@@ -158,6 +158,12 @@ test("persisted application evaluates, retries, renders five regions and restore
     assert.equal(await submit.isEnabled(), true);
     const limit = (4000).toLocaleString(locale);
     const atLimit = "鹰".repeat(4000);
+    const waitForLimitDraftSave = () => page.waitForResponse(response => {
+      const request = response.request();
+      return request.method() === "PUT" && new URL(request.url()).pathname.endsWith("/assessments/application")
+        && request.postDataJSON().attempt?.answer === atLimit;
+    }, { timeout: 10000 });
+    const initialLimitSave = waitForLimitDraftSave();
     await input.fill(atLimit);
     await page.getByText(copy.assessmentFlow.characterCount.replace("{count}", limit).replace("{limit}", limit), { exact: true }).waitFor();
     assert.equal(await submit.isEnabled(), true);
@@ -174,6 +180,7 @@ test("persisted application evaluates, retries, renders five regions and restore
     await page.getByText(copy.assessmentEditor.answerExceedsTheLengthLimit, { exact: true }).waitFor();
     await toggle.click();
     assert.ok(await input.inputValue() === atLimit, "rejected paste preserves the existing source text");
+    assert.equal((await initialLimitSave).ok(), true);
     await page.getByText(copy.assessmentFlow.draftSaved, { exact: true }).waitFor({ timeout: 7000 });
     assert.ok(record.attempt.answer === atLimit, "a draft of exactly 4,000 characters saves");
 
@@ -188,9 +195,11 @@ test("persisted application evaluates, retries, renders five regions and restore
     await toggle.click();
     assert.ok(await input.inputValue() === atLimit + "多", "editing preserves the portion still over the limit");
     assert.equal(await submit.isEnabled(), false);
+    const shortenedDraftSave = waitForLimitDraftSave();
     await input.fill(atLimit);
     assert.ok(await input.inputValue() === atLimit, "an oversized draft can be shortened in source mode");
     assert.equal(await submit.isEnabled(), true);
+    assert.equal((await shortenedDraftSave).ok(), true);
     await page.getByText(copy.assessmentFlow.draftSaved, { exact: true }).waitFor({ timeout: 7000 });
     assert.ok(record.attempt.answer === atLimit, "a shortened draft saves at the limit");
     legacyLimit = true;
