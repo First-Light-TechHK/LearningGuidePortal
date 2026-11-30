@@ -62,7 +62,7 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
     const {quote}=await store.createQuote(user.id,'everything-pc-6');await store.completeDemoCheckout(user.id,quote.id);
     const session=await store.createSession(user.id), context=await browser.newContext({viewport:{width:1440,height:1200}});
     await context.addCookies([{name:'learning_guide_session',value:session.token,url:base}]);
-    const page=await context.newPage();await page.goto(base+'/'+locale);
+    const page=await context.newPage();await page.goto(base+'/'+locale+'?lessonId=entry&from=preview#overview');
     const lesson=page.locator(`section[data-lesson-id="${PREVIEW_LP}"]`), knowledge=lesson.locator('[data-assessment-kind="knowledge"]'), application=lesson.locator('[data-assessment-kind="application"]');
     await knowledge.waitFor();assert.equal(await knowledge.getByText(records.notStarted,{exact:true}).count(),1);
     assert.equal(await lesson.locator('button[aria-expanded]').getByText(labels.available,{exact:true}).count(),0);
@@ -121,7 +121,7 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
       await dialog.getByRole('button',{name:copy.check,exact:true}).click();
       await dialog.getByRole('radio',{name:i%2?copy.wrong:copy.right,exact:true}).check();
       await dialog.getByRole('button',{name:i===5?copy.seeResults:copy.next,exact:true}).click();
-      if(i===0){await dialog.getByRole('textbox').waitFor();await dialog.getByRole('button',{name:copy.close,exact:true}).click();await dialog.waitFor({state:'detached'});await page.reload();await knowledge.getByRole('button',{name:labels.continue,exact:true}).click();await dialog.getByText('02/06',{exact:true}).waitFor();}
+      if(i===0){await dialog.getByRole('textbox').waitFor();await page.reload();await dialog.getByText('02/06',{exact:true}).waitFor();}
     }
     await dialog.getByRole('heading',{name:copy.result,exact:true}).waitFor();await dialog.getByText('50%',{exact:true}).waitFor();
     await dialog.getByRole('button',{name:copy.close,exact:true}).click();await dialog.waitFor({state:'detached'});
@@ -134,6 +134,14 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
     await application.getByRole('button',{name:labels.start,exact:true}).click();await dialog.getByRole('textbox').fill('Actual application draft');
     await dialog.getByRole('button',{name:copy.exit,exact:true}).click();await dialog.waitFor({state:'detached'});
     await application.getByRole('button',{name:labels.continue,exact:true}).click();await dialog.getByRole('textbox').waitFor();assert.equal(await dialog.getByRole('textbox').evaluate(element => element instanceof HTMLTextAreaElement ? element.value : element.textContent || ''),'Actual application draft');
+    const activeUrl=new URL(page.url());
+    assert.equal(activeUrl.searchParams.get('assessment'),'application');
+    assert.equal(activeUrl.searchParams.get('assessmentLessonId'),PREVIEW_LP);
+    assert.equal(activeUrl.searchParams.get('lessonId'),'entry');
+    assert.equal(activeUrl.searchParams.get('from'),'preview');
+    assert.equal(activeUrl.hash,'#overview');
+    await page.reload();await dialog.getByRole('textbox').waitFor();
+    assert.equal(await dialog.getByRole('textbox').evaluate(element => element instanceof HTMLTextAreaElement ? element.value : element.textContent || ''),'Actual application draft');
     const app=getMessages(locale).applicationTest;
     const submitApplication=async(target:import('playwright').Locator)=>{
       const button=target.getByRole('button',{name:app.submit,exact:true});
@@ -155,6 +163,7 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
     await dialog.getByRole('button',{name:copy.exit,exact:true}).click();await dialog.waitFor({state:'detached'});
     await new Promise(resolve=>setTimeout(resolve,600));await page.reload();await application.getByRole('button',{name:labels.viewResult,exact:true}).click();
     await dialog.getByRole('heading',{name:app.feedback,exact:true}).waitFor();
+    await page.reload();await dialog.getByRole('heading',{name:app.feedback,exact:true}).waitFor();
     assert.equal(await dialog.getByText(app.strongResponse,{exact:true}).count(),1);
     assert.equal(await dialog.getByRole('button',{name:app.tryKnowledge,exact:true}).count(),0);
     assert.equal(await dialog.getByRole('button',{name:app.retake,exact:true}).count(),1);assert.equal(await dialog.getByRole('button',{name:app.nextLesson,exact:true}).count(),0);
@@ -163,6 +172,10 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
     await page.screenshot({path:path.join(originalCwd,`test-results/understanding-real/${locale}-application-result.png`)});
     await dialog.getByRole('button',{name:getMessages(locale).applicationTest.back,exact:true}).click();await dialog.waitFor({state:'detached'});
     await application.getByText(labels.completed,{exact:true}).waitFor();await page.reload();await application.getByRole('button',{name:labels.viewResult,exact:true}).waitFor();
+    const closedUrl=new URL(page.url());
+    assert.equal(closedUrl.searchParams.has('assessment'),false);
+    assert.equal(closedUrl.searchParams.has('assessmentLessonId'),false);
+    assert.equal(await dialog.count(),0,'explicit exit stays on the overview after reload');
     assert.equal(await lesson.getByText(labels.completed,{exact:true}).count(),2);
     assert.equal(await application.locator('[data-latest-result]').textContent(),getMessages(locale).applicationAssessment.strong);
     const nextLesson=page.locator(`section[data-lesson-id="${PRIVATE_LP}"]`);await nextLesson.locator('[data-assessment-kind="knowledge"]').getByRole('button',{name:labels.start,exact:true}).waitFor();
