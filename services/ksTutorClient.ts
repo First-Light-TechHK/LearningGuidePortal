@@ -1,8 +1,14 @@
 import type { Locale } from "@/lib/i18n/config";
 import { parseApplicationFeedback, type ApplicationAssessmentRequest, type ApplicationAssessmentResult } from "@/contracts/application-assessment";
 
-export async function resolveApplicationRelease(externalCourseId: string, requestId: string, signal: AbortSignal): Promise<string> {
-  const response = await applicationRequest(`/release/${encodeURIComponent(externalCourseId)}`, requestId, signal);
+export async function resolveApplicationRelease(externalCourseId: string, requestId: string, signal: AbortSignal): Promise<string | undefined> {
+  const path = `/release/${encodeURIComponent(externalCourseId)}`;
+  const response = await applicationRequest(path, requestId, signal).catch((error: unknown) => {
+    // A missing route identifies the legacy API. A missing course must still fail.
+    if (error instanceof KsTutorError && error.status === 404 && error.message === `Cannot GET /api/user/ai/application-assessment${path}`) return undefined;
+    throw error;
+  });
+  if (!response) return undefined;
   const body = await response.json();
   const releaseId: unknown = body?.data?.releaseId;
   if (typeof releaseId !== "string" || !releaseId || releaseId.length > 100) {

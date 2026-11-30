@@ -203,6 +203,7 @@
       "submissionError": "答案提交失败，请重试。",
       "submissionUnknown": "暂时无法确认答案是否已提交。",
       "evaluationError": "暂未生成 AI 反馈，可重试评价。",
+      "legacyEvaluationLimit": "草稿已保存。请将答案缩短至 {limit} 个字符以内，再提交获取反馈。",
       "checkStatus": "查询提交状态",
       "requestReference": "请求编号",
       "draftConflict": "另一个标签页已更新草稿，请选择要保留的版本。",

@@ -6,7 +6,7 @@ import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import { createClientEventId } from "@/lib/clientEventId";
 import { APPLICATION_EVALUATION_LEASE_MS, type AssessmentAttempt, type AssessmentKind, type SavedAssessment } from "@/contracts/lesson-assessment";
-import { APPLICATION_TEST_ANSWER_LIMIT, type ApplicationTestAttempt, type ApplicationTestEntrySource } from "@/contracts/application-test";
+import { APPLICATION_TEST_ANSWER_LIMIT, APPLICATION_TEST_LEGACY_EVALUATION_LIMIT, type ApplicationTestAttempt, type ApplicationTestEntrySource } from "@/contracts/application-test";
 import { KnowledgeTestDialog } from "./KnowledgeTestDialog";
 import { ApplicationTestDialog } from "./ApplicationTestDialog";
 import { PortalDialog } from "./PortalDialog";
@@ -203,7 +203,7 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
       const eventId = evaluationEvent.current.id;
       const evaluationLocale = current?.evaluation?.eventId === eventId ? current.evaluation.locale ?? locale : locale;
       let response: Response | undefined;
-      let body: { ok?: boolean; data?: SavedAssessment; requestId?: string; showRequestReference?: boolean } | undefined;
+      let body: { ok?: boolean; code?: string; data?: SavedAssessment; requestId?: string; showRequestReference?: boolean } | undefined;
       try {
         response = await fetch(`${endpoint}/evaluate`, {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -221,6 +221,11 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
       }
       if (mounted.current && body?.showRequestReference === true && typeof body.requestId === "string") setRequestReference(body.requestId);
       const state = await readStatus();
+      if (response?.status === 422 && body?.code === "ASSESSMENT_EVALUATION_LIMIT") {
+        evaluationEvent.current = null;
+        if (state?.attempt.kind === "application" && state.attempt.answer === answer) pending.current = null;
+        throw new Error(flow.legacyEvaluationLimit.replace("{limit}", APPLICATION_TEST_LEGACY_EVALUATION_LIMIT.toLocaleString(locale)));
+      }
       if (state === undefined) return null;
       if (state?.evaluation?.eventId === eventId) {
         pending.current = null;

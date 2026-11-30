@@ -12,7 +12,7 @@ export type SavedAssessment = { submissions?: { id: string; answer: string; subm
 export type AssessmentWrite = { clientEventId: string; expectedVersion: number; attempt: AssessmentAttempt };
 export type AssessmentSummary = { status: "not_started" | "in_progress" | "completed" | "submitted"; answered: number; total: number; percent: number; score: number | null; latestResult: number | ApplicationResponseBand | null };
 export class AssessmentError extends Error {
-  constructor(public code: "ASSESSMENT_INVALID" | "ASSESSMENT_UNAUTHORISED" | "ASSESSMENT_FORBIDDEN" | "ASSESSMENT_NOT_FOUND" | "ASSESSMENT_CONFLICT" | "ASSESSMENT_UNAVAILABLE", public status = 400) { super(code); }
+  constructor(public code: "ASSESSMENT_INVALID" | "ASSESSMENT_UNAUTHORISED" | "ASSESSMENT_FORBIDDEN" | "ASSESSMENT_NOT_FOUND" | "ASSESSMENT_CONFLICT" | "ASSESSMENT_UNAVAILABLE" | "ASSESSMENT_EVALUATION_LIMIT", public status = 400) { super(code); }
 }
 
 export function parseAssessmentWrite(value: unknown): AssessmentWrite {

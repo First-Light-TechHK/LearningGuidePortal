@@ -203,6 +203,7 @@
       "submissionError": "Your answer couldn’t be submitted. Try again.",
       "submissionUnknown": "We couldn’t confirm whether your answer was submitted.",
       "evaluationError": "AI feedback is unavailable. You can retry the assessment.",
+      "legacyEvaluationLimit": "Draft saved. Shorten your answer to {limit} characters or fewer to submit it for feedback.",
       "checkStatus": "Check submission status",
       "requestReference": "Request ID",
       "draftConflict": "This draft was updated in another tab. Choose which version to keep.",

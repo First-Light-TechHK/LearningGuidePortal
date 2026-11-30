@@ -61,6 +61,7 @@ test("application evaluation uses real persistence, enforces access, replays, re
     const {quote}=await store.createQuote(user.id,"science-pc-6");await store.completeDemoCheckout(user.id,quote.id);
     let calls=0,fail=false,release: (()=>void)|undefined;
     let liveRelease="existing-live";
+    let lookupError: "missing-route" | "missing-course" | undefined;
     const releaseRequests: string[]=[];
     const evaluations: { releaseId: string; question: string; requestId: string | null }[]=[];
     t.mock.method(globalThis,"fetch",async (url: unknown,init: RequestInit)=>{
@@ -71,6 +72,10 @@ test("application evaluation uses real persistence, enforces access, replays, re
       if(init.method==="GET"){
         assert.match(String(url),/application-assessment\/release\/modeling-life$/);
         releaseRequests.push(requestId!);
+        if (lookupError) {
+          const message = lookupError === "missing-route" ? `Cannot GET ${new URL(String(url)).pathname}` : "COURSE_NOT_FOUND";
+          return Response.json({error:{code:"NOT_FOUND",message}},{status:404});
+        }
         return Response.json({data:{releaseId:liveRelease}});
       }
       calls++;if(release) await new Promise<void>(resolve=>{release=resolve;});
@@ -78,7 +83,7 @@ test("application evaluation uses real persistence, enforces access, replays, re
       evaluations.push({releaseId:input.releaseId,question:input.question,requestId});
       if(fail) return Response.json({error:{code:"INTERNAL_ERROR"}},{status:502});
       assert.equal(input.externalCourseId,courseId);assert.equal(input.userId,user.id);assert.ok(input.question.includes("hawks"));
-      return Response.json({data:{evaluationId:input.evaluationId,status:"evaluated",yourAnswer:input.answer,releaseId:input.releaseId,referenceAnswer:{status:"unavailable",contentMarkdown:null,sourceTitle:null},feedback:{schemaVersion:"application_feedback.v2",overallBand:"developing",whatYouDidWell:[],areasToImprove:["Explain the model."],needsReview:false,reviewReason:null}}});
+      return Response.json({data:{evaluationId:input.evaluationId,status:"evaluated",yourAnswer:input.answer,releaseId:input.releaseId ?? liveRelease,referenceAnswer:{status:"unavailable",contentMarkdown:null,sourceTitle:null},feedback:{schemaVersion:"application_feedback.v2",overallBand:"developing",whatYouDidWell:[],areasToImprove:["Explain the model."],needsReview:false,reviewReason:null}}});
     });
     const response=await post();assert.equal(response.status,200);
     const {data: firstResult, requestId}=await response.json();
@@ -189,6 +194,31 @@ test("application evaluation uses real persistence, enforces access, replays, re
     assert.equal((await post(overLimit)).status, 400);
     assert.equal(calls, previousCalls);
     assert.equal((await records.readAssessment(user.id, courseId, lessonId, "application"))?.version, saved!.version);
+    lookupError = "missing-route";
+    const legacyAnswer = "推".repeat(2000);
+    const legacy = { ...value, clientEventId: randomUUID(), expectedVersion: saved!.version, attempt: { ...value.attempt, answer: legacyAnswer } };
+    const legacyResponse = await post(legacy);
+    assert.equal(legacyResponse.status, 200);
+    saved = (await legacyResponse.json()).data;
+    assert.equal(saved.evaluation.result.yourAnswer, legacyAnswer);
+    assert.equal(saved.evaluation.releaseId, liveRelease);
+    assert.equal(evaluations.at(-1)!.releaseId, undefined, "legacy evaluation never receives the new request field");
+
+    const legacyDraft = { ...legacy, clientEventId: randomUUID(), expectedVersion: saved.version, attempt: { ...legacy.attempt, answer: legacyAnswer + "多" } };
+    const countBeforeDraft = saved.submissions.length;
+    const limited = await post(legacyDraft);
+    assert.equal(limited.status, 422);
+    assert.equal((await limited.json()).code, "ASSESSMENT_EVALUATION_LIMIT");
+    saved = await records.readAssessment(user.id, courseId, lessonId, "application");
+    assert.deepEqual(saved.attempt, legacyDraft.attempt);
+    assert.equal(saved.evaluation, undefined);
+    assert.equal(saved.submissions.length, countBeforeDraft);
+    assert.equal(calls, previousCalls + 1, "an over-limit draft never calls the legacy evaluator");
+
+    lookupError = "missing-course";
+    const unknownCourse = await post({ ...legacy, clientEventId: randomUUID(), expectedVersion: saved.version });
+    assert.equal(unknownCourse.status, 503);
+    assert.equal(calls, previousCalls + 1, "a missing course does not fall back to evaluation");
     clearCookies();assert.equal((await post()).status,401);
   } finally {t.mock.restoreAll();await restore();}
 });

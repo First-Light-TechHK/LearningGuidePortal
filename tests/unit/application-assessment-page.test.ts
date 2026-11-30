@@ -12,6 +12,7 @@ test("persisted application evaluates, retries, renders five regions and restore
     const copy=getMessages(locale),page=await browser.newPage({viewport:{width:1440,height:1024}});
     const errors:string[]=[];page.on("pageerror",error=>errors.push(error.message));
     let record:any={version:1,attempt:{kind:"application",answer:String.raw`\frac{2}{3}`,phase:"answer"}},failed=true,calls=0,writes=0,knowledgeUnavailable=false,conflictOnce=false,evaluationFailsAfterSave=false;
+    let legacyLimit = false;
     const draftWrites: {expectedVersion:number;clientEventId:string}[]=[];
     await page.route("http://assessment.test/**",async route=>{
       const url=new URL(route.request().url());
@@ -25,6 +26,10 @@ test("persisted application evaluates, retries, renders five regions and restore
       const body=route.request().postDataJSON();
       if(url.pathname.endsWith("/evaluate")){
         calls++;if(failed){failed=false;return route.fulfill({status:503,json:{ok:false,requestId:"84969580-8001-4bf4-af59-5eb24c737869",showRequestReference:true}});}
+        if (legacyLimit) {
+          record = { ...record, version: body.expectedVersion + 1, attempt: body.attempt, evaluation: undefined };
+          return route.fulfill({ status: 422, json: { ok: false, code: "ASSESSMENT_EVALUATION_LIMIT" } });
+        }
         if (evaluationFailsAfterSave) {
           record = { ...record, version: (record?.version || 0) + 2, attempt: body.attempt, evaluation: {
             status: "failed", id: "evaluation", eventId: body.clientEventId, startedAt: new Date().toISOString(),
@@ -188,6 +193,13 @@ test("persisted application evaluates, retries, renders five regions and restore
     assert.equal(await submit.isEnabled(), true);
     await page.getByText(copy.assessmentFlow.draftSaved, { exact: true }).waitFor({ timeout: 7000 });
     assert.ok(record.attempt.answer === atLimit, "a shortened draft saves at the limit");
+    legacyLimit = true;
+    await submit.click();
+    await page.getByRole("button", { name: copy.assessmentFlow.confirm, exact: true }).click();
+    await page.getByRole("alert").filter({ hasText: copy.assessmentFlow.legacyEvaluationLimit.replace("{limit}", (2000).toLocaleString(locale)) }).waitFor();
+    assert.equal(await input.inputValue(), atLimit, "the legacy evaluation limit keeps the full answer editable");
+    assert.equal(await input.isEditable(), true);
+    legacyLimit = false;
     record={...record,attempt:{kind:"application",answer:"Expired submission",phase:"evaluating"},evaluation:{id:"expired",eventId:"expired-event",status:"pending",startedAt:new Date(Date.now()-90001).toISOString()}};
     await mount();await page.locator('.tiptap[contenteditable="false"]').waitFor();
     assert.equal(await page.getByRole("button",{name:copy.assessmentFlow.retryEvaluation,exact:true}).isEnabled(),true,"an expired submission offers retry without unlocking its answer");
