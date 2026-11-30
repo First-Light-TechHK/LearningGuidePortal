@@ -1,8 +1,46 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { isolate, jsonRequest, setCookie, clearCookies, SESSION_COOKIE } from "../io/harness";
 import { verifiedUser } from "./helpers/my-learning";
+
+test("application failure exposes its request reference to the UI only for an opted-in local development request", async t => {
+  const { restore } = await isolate("lg-assessment-request-reference-");
+  try {
+    const { POST } = await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/application/evaluate/route");
+    const context = { params: Promise.resolve({ courseId: "course", lessonId: "lesson" }) };
+    const warn = t.mock.method(console, "warn", () => {});
+    const loopback = "http://127.0.0.1:5173";
+    const cases = [
+      { runtime: "development", flag: undefined, url: loopback, visible: false },
+      { runtime: "development", flag: "0", url: loopback, visible: false },
+      { runtime: "development", flag: "1", url: loopback, visible: true },
+      { runtime: "development", flag: "1", url: "http://localhost:3014", visible: true },
+      { runtime: "development", flag: "1", url: "http://[::1]:5173", visible: true },
+      { runtime: "development", flag: "1", url: "http://192.0.2.1:5173", visible: false },
+      { runtime: "development", flag: "1", url: loopback, host: "dev.example.test", visible: false },
+      { runtime: "production", flag: "1", url: loopback, visible: false },
+    ];
+    for (const { runtime, flag, url, host, visible } of cases) {
+      // The test needs to simulate both the local dev server and the cloud image.
+      Reflect.set(process.env, "NODE_ENV", runtime);
+      if (flag === undefined) delete process.env.LOCAL_ASSESSMENT_SHOW_REQUEST_ID;
+      else process.env.LOCAL_ASSESSMENT_SHOW_REQUEST_ID = flag;
+      const endpoint = url + "/api/evaluate?showRequestReference=1";
+      const response = await POST(jsonRequest("POST", endpoint, {}, host ? { host, "x-forwarded-host": new URL(url).host } : undefined), context);
+      const body = await response.json();
+      assert.equal(response.status, 401);
+      assert.equal(body.showRequestReference, visible ? true : undefined);
+      assert.match(body.requestId, /^[a-f0-9-]{36}$/);
+      assert.equal(JSON.parse(warn.mock.calls.at(-1)!.arguments[0]).requestId, body.requestId);
+    }
+  } finally {
+    t.mock.restoreAll();
+    await restore();
+  }
+});
 
 test("application evaluation uses real persistence, enforces access, replays, retries and rejects forged completion", async t => {
   const {restore}=await isolate("lg-app-evaluation-");
@@ -22,15 +60,32 @@ test("application evaluation uses real persistence, enforces access, replays, re
     assert.equal((await post()).status,403);
     const {quote}=await store.createQuote(user.id,"science-pc-6");await store.completeDemoCheckout(user.id,quote.id);
     let calls=0,fail=false,release: (()=>void)|undefined;
-    t.mock.method(globalThis,"fetch",async (_url: unknown,init: RequestInit)=>{
-      calls++;assert.equal(new Headers(init.headers).get("X-API-Key"),process.env.KS_TUTOR_API_KEY || null);if(release) await new Promise<void>(resolve=>{release=resolve;});
-      if(fail) return Response.json({message:"provider unavailable"},{status:503});
+    let liveRelease="existing-live";
+    const releaseRequests: string[]=[];
+    const evaluations: { releaseId: string; question: string; requestId: string | null }[]=[];
+    t.mock.method(globalThis,"fetch",async (url: unknown,init: RequestInit)=>{
+      const headers=new Headers(init.headers);
+      assert.equal(headers.get("X-API-Key"),process.env.KS_TUTOR_API_KEY || null);
+      const requestId=headers.get("X-Request-Id");
+      assert.match(requestId ?? "",/^[a-f0-9-]{36}$/);
+      if(init.method==="GET"){
+        assert.match(String(url),/application-assessment\/release\/modeling-life$/);
+        releaseRequests.push(requestId!);
+        return Response.json({data:{releaseId:liveRelease}});
+      }
+      calls++;if(release) await new Promise<void>(resolve=>{release=resolve;});
       const input=JSON.parse(String(init.body));
+      evaluations.push({releaseId:input.releaseId,question:input.question,requestId});
+      if(fail) return Response.json({error:{code:"INTERNAL_ERROR"}},{status:502});
       assert.equal(input.externalCourseId,courseId);assert.equal(input.userId,user.id);assert.ok(input.question.includes("hawks"));
-      return Response.json({data:{evaluationId:input.evaluationId,status:"evaluated",yourAnswer:input.answer,releaseId:"existing-live",referenceAnswer:{status:"unavailable",contentMarkdown:null,sourceTitle:null},feedback:{schemaVersion:"application_feedback.v2",overallBand:"developing",whatYouDidWell:[],areasToImprove:["Explain the model."],needsReview:false,reviewReason:null}}});
+      return Response.json({data:{evaluationId:input.evaluationId,status:"evaluated",yourAnswer:input.answer,releaseId:input.releaseId,referenceAnswer:{status:"unavailable",contentMarkdown:null,sourceTitle:null},feedback:{schemaVersion:"application_feedback.v2",overallBand:"developing",whatYouDidWell:[],areasToImprove:["Explain the model."],needsReview:false,reviewReason:null}}});
     });
     const response=await post();assert.equal(response.status,200);
-    let saved=(await response.json()).data;
+    const {data: firstResult, requestId}=await response.json();
+    let saved=firstResult;
+    assert.equal(releaseRequests[0],requestId);
+    assert.equal(evaluations[0].requestId,requestId);
+    assert.equal(saved.evaluation.releaseId,"existing-live");
     assert.equal(saved.attempt.answer,value.attempt.answer);assert.equal(saved.evaluation.result.feedback.overallBand,"developing");
     assert.deepEqual((await (await post()).json()).data,saved);assert.equal(calls,1,"same event reuses saved result");
     assert.equal((await post({...value,locale:"zh-CN"})).status,409,"changed payload cannot reuse an event");
@@ -45,8 +100,18 @@ test("application evaluation uses real persistence, enforces access, replays, re
     assert.equal((await post(retry)).status,503);
     saved=await records.readAssessment(user.id,courseId,lessonId,"application");
     assert.equal(saved?.evaluation?.status,"failed");assert.equal(saved?.attempt.answer,"Retake");
+    const failedVersion=saved!.version;
+    const failedId=saved!.evaluation!.id;
+    const originalQuestion=saved!.evaluation!.questionParagraphs!.join("\n\n");
+    liveRelease="next-live";
     fail=false;
-    assert.equal((await post({...retry,expectedVersion:saved!.version})).status,200);
+    const retried=await post({...retry,expectedVersion:failedVersion});
+    assert.equal(retried.status,200);
+    const retryResult=(await retried.json()).data;
+    assert.equal(retryResult.evaluation.id,failedId);
+    assert.equal(evaluations.at(-1)!.releaseId,"existing-live");
+    assert.equal(evaluations.at(-1)!.question,originalQuestion);
+    assert.equal(releaseRequests.length,2,"retry uses the previously bound Release");
     saved=await records.readAssessment(user.id,courseId,lessonId,"application");
     const concurrent={...value,clientEventId:randomUUID(),expectedVersion:saved!.version,attempt:{...value.attempt,answer:"Concurrent"}};
     release=()=>{};
@@ -54,12 +119,43 @@ test("application evaluation uses real persistence, enforces access, replays, re
     while(calls<4) await new Promise(resolve=>setTimeout(resolve,5));
     await assert.rejects(submitApplicationAssessment(user.id,courseId,lessonId,concurrent),{code:"ASSESSMENT_CONFLICT"});
     release!();release=undefined;await first;
+    assert.equal(evaluations.at(-1)!.releaseId,"next-live","a new submission binds the new live Release");
     saved=await records.readAssessment(user.id,courseId,lessonId,"application");
+    const originalRename=fs.rename;
+    let writeFault: "before" | "after" | undefined = "before";
+    const renameMock=t.mock.method(fs,"rename",async (source: Parameters<typeof fs.rename>[0], target: Parameters<typeof fs.rename>[1])=>{
+      if (!writeFault || !String(target).includes("lesson_assessments")) return originalRename(source,target);
+      const rows=JSON.parse(await fs.readFile(source,"utf8")) as { record: { evaluation?: { status: string } } }[];
+      if (!rows.some(row=>row.record.evaluation?.status==="done")) return originalRename(source,target);
+      const fault=writeFault;
+      writeFault=undefined;
+      if(fault==="after") await originalRename(source,target);
+      throw new Error("fixture lost result write acknowledgement");
+    });
+    syncBuiltinESMExports();
+    try {
+      for (const fault of ["before","after"] as const) {
+        writeFault=fault;
+        const previousCalls: number=calls;
+        const next={...value,clientEventId:randomUUID(),expectedVersion:saved!.version};
+        const recovered=await post(next);
+        assert.equal(recovered.status,200);
+        saved=(await recovered.json()).data;
+        assert.equal(writeFault,undefined,"the result write fault was exercised");
+        assert.equal(saved!.evaluation!.status,"done");
+        assert.equal(calls,previousCalls+1,"recovery keeps the existing feedback");
+      }
+    } finally {
+      renameMock.mock.restore();
+      syncBuiltinESMExports();
+    }
     const repository=await import("../../repositories/lessonAssessmentRepository");
     const abandoned={...saved!,version:saved!.version+1,evaluation:{id:randomUUID(),eventId:randomUUID(),requestHash:"abandoned",status:"pending" as const,startedAt:new Date(Date.now()-90001).toISOString()}};
     await repository.saveLessonAssessment(user.id,courseId,lessonId,"application",saved!.version,randomUUID(),"abandoned",abandoned);
     delete process.env.KS_TUTOR_API_KEY;
-    assert.equal((await post({...value,clientEventId:randomUUID(),expectedVersion:abandoned.version})).status,200,"expired pending claims recover without waiting forever");
+    const recoveredAbandoned = await post({...value,clientEventId:randomUUID(),expectedVersion:abandoned.version});
+    assert.equal(recoveredAbandoned.status,200,"expired pending claims recover without waiting forever");
+    saved = (await recoveredAbandoned.json()).data;
     assert.equal((await post({...value,clientEventId:randomUUID(),attempt:{...value.attempt,answer:" "}})).status,400);
     assert.equal((await route.POST(jsonRequest("POST","http://localhost/api/evaluate",value),{params:Promise.resolve({courseId,lessonId:"foreign"})})).status,404);
     for(const [oldBand,expected] of [["strong","strong"],["mostly_good","developing"],["partial","developing"],["weak","needs_review"],["insufficient_evidence","needs_review"]]) {
@@ -71,6 +167,28 @@ test("application evaluation uses real persistence, enforces access, replays, re
       delete historical.evaluation;historical.latestResult.band=oldBand;
       assert.equal(records.summariseAssessment(historical,"application").latestResult,expected,"Retake history also uses three bands");
     }
+    const answers = ["鹰", "The equilibrium is two-thirds hawks and one-third doves."];
+    for (const length of [3999, 4000]) {
+      const conclusion = String.raw`\(x=2/3\)`;
+      answers.push("推".repeat(length - conclusion.length) + conclusion);
+    }
+    for (const answer of answers) {
+      const draft = { ...value, clientEventId: randomUUID(), expectedVersion: saved!.version, attempt: { ...value.attempt, answer } };
+      const storedDraft = await records.writeAssessment(user.id, courseId, lessonId, "application", draft);
+      assert.deepEqual((await records.readAssessment(user.id, courseId, lessonId, "application"))?.attempt, draft.attempt);
+      const response = await post({ ...draft, clientEventId: randomUUID(), expectedVersion: storedDraft.version });
+      assert.equal(response.status, 200);
+      saved = (await response.json()).data;
+      assert.equal(saved.evaluation.result.yourAnswer, answer);
+    }
+    const overLimit = { ...value, clientEventId: randomUUID(), expectedVersion: saved!.version, attempt: { ...value.attempt, answer: "推".repeat(4000) + "\n" } };
+    const draftRoute = await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/[kind]/route");
+    const draftResponse = await draftRoute.PUT(jsonRequest("PUT", "http://localhost/api/application", overLimit), { params: Promise.resolve({ courseId, lessonId, kind: "application" }) });
+    assert.equal(draftResponse.status, 400);
+    const previousCalls = calls;
+    assert.equal((await post(overLimit)).status, 400);
+    assert.equal(calls, previousCalls);
+    assert.equal((await records.readAssessment(user.id, courseId, lessonId, "application"))?.version, saved!.version);
     clearCookies();assert.equal((await post()).status,401);
   } finally {t.mock.restoreAll();await restore();}
 });

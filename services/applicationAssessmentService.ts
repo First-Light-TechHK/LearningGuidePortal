@@ -1,45 +1,129 @@
 import { createHash, randomUUID } from "node:crypto";
-import { AssessmentError, parseAssessmentWrite, type SavedAssessment } from "@/contracts/lesson-assessment";
+import { APPLICATION_EVALUATION_LEASE_MS, AssessmentError, parseAssessmentWrite, type SavedAssessment } from "@/contracts/lesson-assessment";
 import { assessmentContext, readAssessment } from "./lessonAssessmentService";
-import { saveLessonAssessment } from "@/repositories/lessonAssessmentRepository";
-import { evaluateApplication } from "./ksTutorClient";
+import { listLessonAssessments, saveLessonAssessment } from "@/repositories/lessonAssessmentRepository";
+import { evaluateApplication, KsTutorError, resolveApplicationRelease } from "./ksTutorClient";
 import { getApplicationTestSample } from "./applicationTestSample";
 
-export const APPLICATION_EVALUATION_LEASE_MS = 90000;
-export async function submitApplicationAssessment(userId: string, courseId: string, lessonId: string, value: unknown) {
+const EVALUATION_REQUEST_MS = 70_000;
+
+export async function submitApplicationAssessment(userId: string, courseId: string, lessonId: string, value: unknown, requestId = randomUUID()) {
   const input = parseAssessmentWrite(value);
   if (input.attempt.kind !== "application" || input.attempt.phase !== "answer" || !input.attempt.answer.trim()) throw new AssessmentError("ASSESSMENT_INVALID");
   const locale = (value as { locale?: unknown }).locale;
   if (locale !== "en-GB" && locale !== "zh-CN") throw new AssessmentError("ASSESSMENT_INVALID");
+  const startedAt = Date.now();
   const { course } = await assessmentContext(userId, courseId);
   const requestHash = createHash("sha256").update(JSON.stringify([input.attempt.answer, locale])).digest("hex");
   const existing = await readAssessment(userId, course.id, lessonId, "application");
-  if (existing?.evaluation?.eventId === input.clientEventId) {
-    if (existing.evaluation.requestHash !== requestHash || existing.attempt.kind !== "application" || existing.attempt.answer !== input.attempt.answer) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
-    if (existing.evaluation.status === "done") return existing;
+  const previous = existing?.evaluation?.eventId === input.clientEventId ? existing.evaluation : undefined;
+  const evaluationId = previous?.id ?? randomUUID();
+  const trace = (event: string, detail: Record<string, unknown> = {}, failure = false) => {
+    const message = JSON.stringify({ event, requestId, evaluationId, courseId: course.slug, lessonId, elapsedMs: Date.now() - startedAt, ...detail });
+    if (failure) console.warn(message);
+    else console.info(message);
+  };
+  if (previous && existing) {
+    if (previous.requestHash !== requestHash || existing?.attempt.kind !== "application" || existing.attempt.answer !== input.attempt.answer) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
+    if (previous.status === "done") {
+      trace("assessment_replayed", { status: "done" });
+      return existing;
+    }
   }
   if (existing?.evaluation?.status === "pending" && Date.now() - Date.parse(existing.evaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
   const lesson = course.sections.flatMap(section => section.lessons).find(item => item.id === lessonId)!;
-  const question = lesson.assessments?.application?.paragraphs || getApplicationTestSample(locale).paragraphs;
-  const id = existing?.evaluation?.eventId === input.clientEventId ? existing.evaluation.id : randomUUID(), timestamp = new Date().toISOString();
-  const submissions = existing?.submissions || (existing?.evaluation?.result ? [{id:existing.evaluation.id,answer:existing.evaluation.result.yourAnswer,submittedAt:existing.updatedAt,result:existing.evaluation.result}] : []);
-  const claim: SavedAssessment = {
-    ...existing, submissions: submissions.some(item=>item.id===id) ? submissions : [...submissions,{id,answer:input.attempt.answer,submittedAt:timestamp}], lessonId, kind: "application", version: input.expectedVersion + 1,
+  const questionParagraphs = previous?.questionParagraphs ?? lesson.assessments?.application?.paragraphs ?? getApplicationTestSample(locale).paragraphs;
+  const timestamp = new Date().toISOString();
+  const submissions = existing?.submissions ?? (existing?.evaluation?.result ? [{ id: existing.evaluation.id, answer: existing.evaluation.result.yourAnswer, submittedAt: existing.updatedAt, result: existing.evaluation.result }] : []);
+  const claim: NonNullable<SavedAssessment["evaluation"]> = {
+    id: evaluationId, eventId: input.clientEventId, locale, requestHash, status: "pending",
+    startedAt: timestamp, questionParagraphs, releaseId: previous?.releaseId,
+  };
+  const pending: SavedAssessment = {
+    ...existing, lessonId, kind: "application", version: input.expectedVersion + 1,
+    submissions: submissions.some(item => item.id === evaluationId) ? submissions : [...submissions, { id: evaluationId, answer: input.attempt.answer, submittedAt: timestamp }],
     attempt: { ...input.attempt, phase: "evaluating" }, updatedAt: timestamp,
-    completedAt: existing?.completedAt || null,
-    evaluation: { id, eventId: input.clientEventId, locale, requestHash, status: "pending", startedAt: timestamp },
+    completedAt: existing?.completedAt ?? null, evaluation: claim,
   };
   const hash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
-  const stored = await saveLessonAssessment(userId, course.id, lessonId, "application", input.expectedVersion, randomUUID(), hash, claim);
+  const save = (version: number, record: SavedAssessment, eventId = randomUUID()) =>
+    saveLessonAssessment(userId, course.id, lessonId, "application", version, eventId, hash, record);
+  const readCurrent = async () => {
+    const records = await listLessonAssessments(userId, course.id);
+    return records.find(item => item.lessonId === lessonId && item.kind === "application");
+  };
+
+  let stored: SavedAssessment;
   try {
-    const result = await evaluateApplication({ externalCourseId: course.slug, question: question.join("\n\n"), answer: input.attempt.answer, locale, userId, evaluationId: id });
-    const finished: SavedAssessment = { ...stored, submissions: stored.submissions?.map(item => item.id === id ? {...item,result} : item), version: stored.version + 1, attempt: { ...input.attempt, phase: "submitted" },
-      updatedAt: new Date().toISOString(), completedAt: existing?.completedAt || new Date().toISOString(),
-      latestResult: { completedAt: new Date().toISOString(), score: null, band: result.feedback.overallBand }, evaluation: { ...claim.evaluation!, status: "done", result } };
-    return await saveLessonAssessment(userId, course.id, lessonId, "application", stored.version, randomUUID(), hash, finished);
-  } catch {
-    await saveLessonAssessment(userId, course.id, lessonId, "application", stored.version, randomUUID(), hash,
-      { ...stored, version: stored.version + 1, attempt: input.attempt, evaluation: { ...claim.evaluation!, status: "failed" } });
+    stored = await save(input.expectedVersion, pending);
+  } catch (error) {
+    trace("assessment_claim_failed", { code: error instanceof AssessmentError ? error.code : "ASSESSMENT_UNAVAILABLE" }, true);
+    throw error;
+  }
+  trace("assessment_saved", { status: "pending", retry: Boolean(previous) });
+  const signal = AbortSignal.timeout(EVALUATION_REQUEST_MS);
+  let stage = "resolve_release";
+  let finished: SavedAssessment | undefined;
+  const resultEventId = randomUUID();
+  try {
+    const releaseId = claim.releaseId ?? await resolveApplicationRelease(course.slug, requestId, AbortSignal.any([signal, AbortSignal.timeout(5_000)]));
+    if (!claim.releaseId) {
+      stage = "bind_release";
+      stored = await save(stored.version, {
+        ...stored, version: stored.version + 1, evaluation: { ...claim, releaseId },
+      });
+      trace("assessment_release_bound", { releaseId, status: "pending" });
+    }
+    const binding = { ...claim, releaseId };
+    stage = "evaluate";
+    const result = await evaluateApplication({
+      externalCourseId: course.slug, question: questionParagraphs.join("\n\n"), answer: input.attempt.answer,
+      locale, userId, evaluationId, releaseId,
+    }, requestId, signal);
+    stage = "save_result";
+    const completedAt = new Date().toISOString();
+    finished = {
+      ...stored, version: stored.version + 1,
+      submissions: stored.submissions?.map(item => item.id === evaluationId ? { ...item, result } : item),
+      attempt: { ...input.attempt, phase: "submitted" },
+      updatedAt: completedAt, completedAt: stored.completedAt ?? completedAt,
+      latestResult: { completedAt, score: null, band: result.feedback.overallBand },
+      evaluation: { ...binding, status: "done", result },
+    };
+    const saved = await save(stored.version, finished, resultEventId);
+    trace("assessment_result_saved", { status: "done", releaseId });
+    return saved;
+  } catch (error) {
+    trace("assessment_failed", {
+      stage, upstreamStatus: error instanceof KsTutorError ? error.status : undefined,
+      code: error instanceof KsTutorError && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : undefined,
+      timeout: signal.aborted || (error instanceof Error && error.name === "TimeoutError"),
+    }, true);
+    let finalStatus = "unknown";
+    try {
+      const current = await readCurrent();
+      finalStatus = current?.evaluation?.status ?? "missing";
+      if (current?.evaluation?.id === evaluationId && current.evaluation.status === "done") {
+        trace("assessment_reconciled", { status: "done" });
+        return current;
+      }
+      if (current?.version === stored.version && current.evaluation?.id === evaluationId) {
+        if (finished) {
+          const saved = await save(stored.version, finished, resultEventId);
+          trace("assessment_reconciled", { status: "done" });
+          return saved;
+        }
+        const updatedAt = new Date().toISOString();
+        const failed = await save(stored.version, {
+          ...current, version: stored.version + 1, updatedAt, attempt: input.attempt,
+          evaluation: { ...current.evaluation, status: "failed" },
+        });
+        finalStatus = failed.evaluation?.status ?? "unknown";
+      }
+    } catch {
+      trace("assessment_reconciliation_failed", { status: finalStatus }, true);
+    }
+    trace("assessment_reconciled", { status: finalStatus }, true);
     throw new AssessmentError("ASSESSMENT_UNAVAILABLE", 503);
   }
 }

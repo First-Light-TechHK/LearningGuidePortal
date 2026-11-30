@@ -8,7 +8,7 @@ import "mathlive/fonts.css";
 import dialogStyles from "./portal-dialog.module.css";
 import styles from "./assessment-answer-input.module.css";
 
-export function AssessmentFormulaDialog({ latex, block, locale, onApply, onClose }: { latex: string; block: boolean; locale: Locale; onApply: (latex: string, block: boolean) => boolean; onClose: () => void }) {
+export function AssessmentFormulaDialog({ latex, block, locale, hasAnswerLimit, onApply, onClose }: { latex: string; hasAnswerLimit: boolean; block: boolean; locale: Locale; onApply: (latex: string, block: boolean) => boolean; onClose: () => void }) {
   const editorCopy = getMessages(locale).assessmentEditor;
   const [host, setHost] = useState<HTMLDivElement | null>(null), [keyboardHost, setKeyboardHost] = useState<HTMLDivElement | null>(null);
   const field = useRef<MathfieldElement | null>(null), close = useRef(onClose);
@@ -60,6 +60,6 @@ export function AssessmentFormulaDialog({ latex, block, locale, onApply, onClose
     <details><summary>LaTeX</summary><textarea aria-label="LaTeX" value={source} onChange={e => { setSource(e.target.value); if (field.current) field.current.value = e.target.value; }}/></details>
     <div ref={setKeyboardHost} className={styles.keyboard}/>
     <p role="status">{error || (editorCopy.equationChangesHaveNotBeenApplied)}</p>
-    <footer><button type="button" onClick={onClose}>{editorCopy.cancel}</button><button type="button" disabled={!ready || !source.trim()} onClick={() => { if (!onApply(source, display)) setError(editorCopy.theEquationCannotBeRenderedOr); }}>{editorCopy.apply}</button></footer>
+    <footer><button type="button" onClick={onClose}>{editorCopy.cancel}</button><button type="button" disabled={!ready || !source.trim()} onClick={() => { if (!onApply(source, display)) setError(hasAnswerLimit ? editorCopy.theEquationCannotBeRenderedOr : editorCopy.invalidFormula); }}>{editorCopy.apply}</button></footer>
   </PortalDialog>;
 }

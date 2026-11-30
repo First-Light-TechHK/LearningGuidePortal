@@ -1,11 +1,14 @@
 import type { ApplicationAssessmentResult, ApplicationResponseBand, LegacyApplicationResponseBand } from "./application-assessment";
+import { APPLICATION_TEST_ANSWER_LIMIT } from "./application-test";
 import type { KnowledgeResponse } from "./knowledge-test";
+
+export const APPLICATION_EVALUATION_LEASE_MS = 90_000;
 
 export type AssessmentKind = "knowledge" | "application";
 export type KnowledgeAttempt = { kind: "knowledge"; responses: KnowledgeResponse[]; index: number; phase: "question" | "answer" | "result" };
 export type ApplicationAttempt = { kind: "application"; answer: string; phase: "answer" | "evaluating" | "submitted" };
 export type AssessmentAttempt = KnowledgeAttempt | ApplicationAttempt;
-export type SavedAssessment = { submissions?: { id: string; answer: string; submittedAt: string; result?: ApplicationAssessmentResult }[]; evaluation?: { id: string; eventId: string; locale?: "en-GB" | "zh-CN"; requestHash: string; status: "pending" | "failed" | "done"; startedAt: string; result?: ApplicationAssessmentResult }; lessonId: string; kind: AssessmentKind; version: number; attempt: AssessmentAttempt; completedAt: string | null; updatedAt: string; evaluationStartedAt?: string | null; latestResult?: { completedAt: string; score: number | null; band?: ApplicationResponseBand | LegacyApplicationResponseBand } };
+export type SavedAssessment = { submissions?: { id: string; answer: string; submittedAt: string; result?: ApplicationAssessmentResult }[]; evaluation?: { id: string; eventId: string; locale?: "en-GB" | "zh-CN"; requestHash: string; status: "pending" | "failed" | "done"; startedAt: string; questionParagraphs?: string[]; releaseId?: string; result?: ApplicationAssessmentResult }; lessonId: string; kind: AssessmentKind; version: number; attempt: AssessmentAttempt; completedAt: string | null; updatedAt: string; evaluationStartedAt?: string | null; latestResult?: { completedAt: string; score: number | null; band?: ApplicationResponseBand | LegacyApplicationResponseBand } };
 export type AssessmentWrite = { clientEventId: string; expectedVersion: number; attempt: AssessmentAttempt };
 export type AssessmentSummary = { status: "not_started" | "in_progress" | "completed" | "submitted"; answered: number; total: number; percent: number; score: number | null; latestResult: number | ApplicationResponseBand | null };
 export class AssessmentError extends Error {
@@ -26,7 +29,7 @@ export function parseAssessmentWrite(value: unknown): AssessmentWrite {
     });
     parsed = { kind: "knowledge", responses, index: Number(attempt.index), phase: attempt.phase as KnowledgeAttempt["phase"] };
   } else if (attempt.kind === "application") {
-    if (typeof attempt.answer !== "string" || attempt.answer.length > 2000 || !["answer", "evaluating", "submitted"].includes(String(attempt.phase)) || (attempt.phase !== "answer" && !attempt.answer.trim())) throw new AssessmentError("ASSESSMENT_INVALID");
+    if (typeof attempt.answer !== "string" || attempt.answer.length > APPLICATION_TEST_ANSWER_LIMIT || !["answer", "evaluating", "submitted"].includes(String(attempt.phase)) || (attempt.phase !== "answer" && !attempt.answer.trim())) throw new AssessmentError("ASSESSMENT_INVALID");
     parsed = { kind: "application", answer: attempt.answer, phase: attempt.phase as ApplicationAttempt["phase"] };
   } else throw new AssessmentError("ASSESSMENT_INVALID");
   return { clientEventId: input.clientEventId, expectedVersion: Number(input.expectedVersion), attempt: parsed };

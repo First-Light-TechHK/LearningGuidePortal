@@ -40,9 +40,11 @@ test("Application Test matches the four page states and retains attempts across 
     await input.fill(" \n ");assert.equal(await submit.isDisabled(),true);
     const answer=getApplicationTestSample(locale).sampleAnswer;
     await input.fill(answer);assert.equal(await submit.isEnabled(),true);
-    assert.equal(await input.getAttribute("maxlength"),"2000");
+    assert.equal(await input.getAttribute("maxlength"), "4000");
     const geometry=await dialog.evaluate(d=>{const q=d.querySelector('section[aria-labelledby="application-question-title"]')!;const a=d.querySelector('textarea')!.parentElement!;return {dialog:[d.getBoundingClientRect().x,d.getBoundingClientRect().y,d.clientWidth,d.clientHeight],question:[q.getBoundingClientRect().x,q.getBoundingClientRect().y,q.getBoundingClientRect().width,q.getBoundingClientRect().height],answer:[a.getBoundingClientRect().x,a.getBoundingClientRect().y,a.getBoundingClientRect().width,a.getBoundingClientRect().height]};});
-    assert.deepEqual(geometry,{dialog:[0,0,1440,1024],question:[80,104,480,888],answer:[592,141,768,753]});
+    assert.deepEqual(geometry,{dialog:[0,0,1440,1024],question:[80,104,480,888],answer:[592,141,768,786]});
+    const count = copy.assessmentFlow.characterCount.replace("{count}", new Intl.NumberFormat(locale).format(answer.length)).replace("{limit}", (4000).toLocaleString(locale));
+    assert.equal(await dialog.getByText(count, { exact: true }).evaluate(counter => getComputedStyle(counter.parentElement!).borderTopWidth), "1px");
     await input.fill("");await input.blur();await page.screenshot({path:`test-results/application-test/${locale}-answer.png`});
     await input.fill(answer);
     await page.keyboard.press("Escape");await openApplication();await dialog.getByRole("switch",{name:copy.assessmentEditor.sourceMode,exact:true}).click();assert.equal(await input.inputValue(),answer,"Exit retains draft within this lesson");
@@ -95,11 +97,16 @@ test("Application Test matches the four page states and retains attempts across 
     }
     await dialog.getByRole("button",{name:app.nextLesson,exact:true}).click();
     assert.equal(await dialog.count(),0);assert.equal(await page.evaluate(()=>(window as unknown as {continued:boolean}).continued),true);
-    await page.getByRole("button",{name:"Reopen"}).click();await openApplication();await input.fill("x".repeat(2000));
+    await page.getByRole("button",{name:"Reopen"}).click();await openApplication();
+    await dialog.getByRole("switch",{name:copy.assessmentEditor.sourceMode,exact:true}).click();
+    await input.fill("x".repeat(4000));
+    await input.press("End");
+    await input.press("a");
+    assert.equal(await input.inputValue(), "x".repeat(4000));
     assert.equal(await dialog.evaluate(e=>e.scrollWidth>e.clientWidth),false);
     await submit.scrollIntoViewIfNeeded();await page.screenshot({path:`test-results/application-test/${locale}-answer-mobile.png`});
     const assets=await dialog.locator('img').evaluateAll(elements=>elements.map(e=>({source:e.getAttribute('src'),loaded:(e as HTMLImageElement).complete&&(e as HTMLImageElement).naturalWidth>0,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})));
-    assert.deepEqual(assets,[{source:"/portal/application-test/back-v2.svg",loaded:true,width:18,height:18},{source:"/portal/application-test/saved-v2.svg",loaded:true,width:7,height:7}]);
+    assert.deepEqual(assets,[{source:"/portal/application-test/back-v2.svg",loaded:true,width:18,height:18}]);
     await dialog.getByRole("button",{name:common.exit,exact:true}).click();await dialog.getByRole("heading",{name:copy.lessonCompleted.nextActionTitle,exact:true}).waitFor();
     await page.close();
   }}finally{await browser.close();}

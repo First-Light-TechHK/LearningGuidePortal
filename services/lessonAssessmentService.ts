@@ -1,6 +1,6 @@
 import { normaliseApplicationResponseBand } from "@/contracts/application-assessment";
 import { createHash } from "node:crypto";
-import { AssessmentError, parseAssessmentWrite, type AssessmentKind, type AssessmentSummary, type SavedAssessment } from "@/contracts/lesson-assessment";
+import { APPLICATION_EVALUATION_LEASE_MS, AssessmentError, parseAssessmentWrite, type AssessmentKind, type AssessmentSummary, type SavedAssessment } from "@/contracts/lesson-assessment";
 import { checkEntitlement, getProductCourse } from "@/services/productStore";
 import { listLessonAssessments, saveLessonAssessment } from "@/repositories/lessonAssessmentRepository";
 import { getKnowledgeTestSamples } from "@/lib/knowledgeTestSamples";
@@ -55,7 +55,7 @@ export async function writeAssessment(userId: string, courseId: string, lessonId
   const attempt = input.attempt;
   if (attempt.kind === "application") {
     if (attempt.phase !== "answer") throw new AssessmentError("ASSESSMENT_INVALID");
-    if (existing?.evaluation?.status === "pending" && Date.now() - Date.parse(existing.evaluation.startedAt) < 90000) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
+    if (existing?.evaluation?.status === "pending" && Date.now() - Date.parse(existing.evaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
   }
   if (attempt.kind === "knowledge") {
     const count = lessonAssessmentAvailability(lesson).knowledge;
