@@ -54,7 +54,8 @@ test("mode-switch service/API resume the last reviewed point instead of the Cour
     for (const mode of ["text", "video"]) {
       const preview = await invoke(mode); assert.equal(preview.status, 200);
       const position = (await preview.json()).data.position;
-      assert.equal(position.lessonId, PREVIEW_LP); assert.ok([1, 2].some(n => position.contentId === `${PREVIEW_LP}-${mode}-${n}`));
+      assert.equal(position.lessonId, PREVIEW_LP);
+      assert.ok((mode === "text" ? [1] : [1, 2]).some(n => position.contentId === `${PREVIEW_LP}-${mode}-${n}`));
     }
   } finally { await stop(); await restore(); }
 });

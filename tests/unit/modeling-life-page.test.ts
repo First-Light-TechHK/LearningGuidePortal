@@ -113,7 +113,7 @@ test("Modeling life renders authored bilingual text, timed video points, resourc
       }
       for(const image of await page.locator('.la-prose img').all())assert.equal(await image.evaluate(async element=>{await (element as HTMLImageElement).decode();return (element as HTMLImageElement).naturalWidth>0;}),true);
       await page.screenshot({path:path.join(output,`${locale}-preview-desktop.png`),fullPage:true});
-      await page.getByRole('button',{name:/^1\.2 Defining Vectors$/}).click();assert.equal(await page.locator('.la-prose img').count(),5,"preview retains only the first readable point");assert.equal(await page.getByRole('dialog').count(),0);
+      assert.equal(await page.getByRole('button',{name:/^1\.2 Defining Vectors$/}).isDisabled(),true);assert.equal(await page.locator('.la-prose img').count(),5,"preview retains only the first readable point");assert.equal(await page.getByRole('dialog').count(),0);
       await mount({...base,key:"full-text",explorationData:courseExploration(course)});
       await page.getByRole('button',{name:/^1\.2 Defining Vectors$/}).click();await page.locator('.la-prose img[src$="lesson-1-image6.png"]').waitFor();
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,"the chapter scrolls with the page and never overflows sideways");
