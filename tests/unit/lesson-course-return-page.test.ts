@@ -143,13 +143,9 @@ test("Course breadcrumb waits for the latest text/video checkpoint before a fres
         const failed = page.waitForResponse(response => new URL(response.url()).pathname === "/api/study/bookmarks" && response.status() === 503);
         await scrollToParagraph(1, 6);
         await failed;
+        assert.equal(await page.locator('[data-reading-toolbar] :is([role="alert"],[role="status"],button)').count(), 0);
       }
       await breadcrumb.click();
-      if (mode === "text") {
-        await page.locator('[data-reading-toolbar] [role="alert"]').waitFor();
-        assert.equal(page.url(), lessonUrl, "failed text saves offer an explicit choice before leaving");
-        await page.getByRole("button", {name: (await import("../../lib/i18n/messages")).getMessages(locale).readingNavigation.leave, exact:true}).click();
-      }
       await page.waitForURL(courseUrl);
       assert.equal(await page.locator("[data-server-lp]").textContent(), latest.lpNumber);
       assert.deepEqual(await readBookmark(), latest);

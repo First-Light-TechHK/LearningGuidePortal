@@ -35,6 +35,7 @@ export interface ApplicationAssessmentRequest {
   locale: 'en-GB' | 'zh-CN';
   userId: string;
   evaluationId: string;
+  releaseId?: string;
 }
 
 export interface ApplicationFeedback {

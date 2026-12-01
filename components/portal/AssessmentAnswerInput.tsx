@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { Extension } from "@tiptap/core";
 import { Slice } from "@tiptap/pm/model";
@@ -18,9 +18,9 @@ const OriginalMath = Extension.create({ name: "originalMath", addGlobalAttribute
 export function AssessmentText({ text, locale }: { text: string; locale: Locale }) {
   return <TutorAnswer text={text} sourcesLabel={getMessages(locale).applicationAssessment.sources}/>;
 }
-export function AssessmentAnswerInput({ id, locale, value, onChange, maxLength, placeholder, readOnly, className }: {
-  id: string; locale: Locale; value: string; onChange: (value: string) => void; maxLength: number;
-  placeholder: string; readOnly?: boolean; className?: string;
+export function AssessmentAnswerInput({ id, locale, value, onChange, maxLength, placeholder, readOnly, className, footer }: {
+  id: string; locale: Locale; value: string; onChange: (value: string) => void; maxLength?: number;
+  placeholder: string; readOnly?: boolean; className?: string; footer?: ReactNode;
 }) {
   const editorCopy = getMessages(locale).assessmentEditor;
   const copy = getMessages(locale).applicationAssessment;
@@ -42,7 +42,7 @@ export function AssessmentAnswerInput({ id, locale, value, onChange, maxLength, 
         doc.descendants(node => { if (node.type.name === "inlineMath" || node.type.name === "blockMath") hasMath = true; });
         if (!hasMath) return false;
         const transaction = view.state.tr.replaceSelection(Slice.maxOpen(doc.content));
-        if (documentAnswer(transaction.doc.toJSON()).length > latest.current.maxLength) { setError(editorCopy.answerExceedsTheLengthLimit); return true; }
+        if (latest.current.maxLength !== undefined && documentAnswer(transaction.doc.toJSON()).length > latest.current.maxLength) { setError(editorCopy.answerExceedsTheLengthLimit); return true; }
         view.dispatch(transaction.scrollIntoView());
         return true;
       }
@@ -50,7 +50,7 @@ export function AssessmentAnswerInput({ id, locale, value, onChange, maxLength, 
     onUpdate: ({ editor }) => {
       const next = documentAnswer(editor.getJSON());
       if (next === latest.current.value) return;
-      if (next.length > latest.current.maxLength) { editor.commands.setContent(answerDocument(latest.current.value), { emitUpdate: false }); setError(editorCopy.answerExceedsTheLengthLimit); return; }
+      if (latest.current.maxLength !== undefined && next.length > latest.current.maxLength) { editor.commands.setContent(answerDocument(latest.current.value), { emitUpdate: false }); setError(editorCopy.answerExceedsTheLengthLimit); return; }
       setError(""); latest.current.onChange(next);
     }
   });
@@ -70,7 +70,7 @@ export function AssessmentAnswerInput({ id, locale, value, onChange, maxLength, 
     if (sourceMode) {
       const { from, to } = selection.current, insertion = block ? `\n\\[${latex}\\]\n` : `\\(${latex}\\)`;
       const next = value.slice(0, from) + insertion + value.slice(to);
-      if (next.length > maxLength) return false;
+      if (maxLength !== undefined && next.length > maxLength) return false;
       onChange(next);
     } else if (editor) {
       const node = { type: block ? "blockMath" : "inlineMath", attrs: { latex } };
@@ -81,7 +81,7 @@ export function AssessmentAnswerInput({ id, locale, value, onChange, maxLength, 
         if (block !== formula.block) transaction.replaceRangeWith(formula.pos, formula.pos + old.nodeSize, editor.schema.nodeFromJSON(node));
         else transaction.setNodeMarkup(formula.pos, undefined, { latex });
       } else transaction.replaceRangeWith(selection.current.from, selection.current.to, editor.schema.nodeFromJSON(node));
-      if (documentAnswer(transaction.doc.toJSON()).length > maxLength) return false;
+      if (maxLength !== undefined && documentAnswer(transaction.doc.toJSON()).length > maxLength) return false;
       editor.view.dispatch(transaction); editor.commands.focus();
     } else return false;
     setFormula(null); return true;
@@ -96,6 +96,7 @@ export function AssessmentAnswerInput({ id, locale, value, onChange, maxLength, 
     {sourceRequired && <p id={`${id}-source-help`} className={styles.sourceHelp}>{editorCopy.sourceRequired}</p>}
     {sourceMode ? <textarea ref={sourceField} id={id} aria-label={copy.edit} value={value} maxLength={maxLength} placeholder={placeholder} readOnly={readOnly} onChange={event => onChange(event.target.value)}/> : <EditorContent editor={editor} className={styles.surface}/>}
     {error && <p role="alert">{error}</p>}
-    {formula && <FormulaDialog latex={formula.latex} block={formula.block} locale={locale} onApply={apply} onClose={() => setFormula(null)}/>}
+    {footer}
+    {formula && <FormulaDialog hasAnswerLimit={maxLength !== undefined} latex={formula.latex} block={formula.block} locale={locale} onApply={apply} onClose={() => setFormula(null)}/>}
   </div>;
 }

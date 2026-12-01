@@ -15,10 +15,14 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
   await mkdir(path.join(originalCwd,'test-results/understanding-real'),{recursive:true});
   const {restore}=await isolate('lg-understanding-browser-');
   const store=await import('../../services/productStore');
+  let evaluations=0, failNextEvaluation=false, pendingEvaluation:Promise<void>|undefined;
+  let finishEvaluation=()=>{};
   process.env.KS_TUTOR_BASE_URL='https://ks.example.test';process.env.KS_TUTOR_API_KEY='test';
   t.mock.method(globalThis,'fetch',async(_url:unknown,init:RequestInit)=>{
-    const input=JSON.parse(String(init.body));await new Promise(resolve=>setTimeout(resolve,500));
-    if(failNextWrite){failNextWrite=false;return Response.json({message:'fixture provider failure'},{status:503});}
+    if(init.method==='GET')return Response.json({data:{releaseId:'existing-live'}});
+    evaluations++;
+    const input=JSON.parse(String(init.body));await pendingEvaluation;
+    if(failNextEvaluation){failNextEvaluation=false;return Response.json({message:'fixture provider failure'},{status:503});}
     return Response.json({data:{evaluationId:input.evaluationId,status:'evaluated',yourAnswer:input.answer,releaseId:'existing-live',referenceAnswer:{status:'unavailable',contentMarkdown:null,sourceTitle:null},feedback:{schemaVersion:'application_feedback.v2',overallBand:'strong',whatYouDidWell:['Fixture feedback.'],areasToImprove:[],needsReview:false,reviewReason:null}}});
   });
   const evaluationRoute=await import('../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/application/evaluate/route');
@@ -62,7 +66,7 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
     const {quote}=await store.createQuote(user.id,'everything-pc-6');await store.completeDemoCheckout(user.id,quote.id);
     const session=await store.createSession(user.id), context=await browser.newContext({viewport:{width:1440,height:1200}});
     await context.addCookies([{name:'learning_guide_session',value:session.token,url:base}]);
-    const page=await context.newPage();await page.goto(base+'/'+locale);
+    const page=await context.newPage();await page.goto(base+'/'+locale+'?lessonId=entry&from=preview#overview');
     const lesson=page.locator(`section[data-lesson-id="${PREVIEW_LP}"]`), knowledge=lesson.locator('[data-assessment-kind="knowledge"]'), application=lesson.locator('[data-assessment-kind="application"]');
     await knowledge.waitFor();assert.equal(await knowledge.getByText(records.notStarted,{exact:true}).count(),1);
     assert.equal(await lesson.locator('button[aria-expanded]').getByText(labels.available,{exact:true}).count(),0);
@@ -121,7 +125,7 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
       await dialog.getByRole('button',{name:copy.check,exact:true}).click();
       await dialog.getByRole('radio',{name:i%2?copy.wrong:copy.right,exact:true}).check();
       await dialog.getByRole('button',{name:i===5?copy.seeResults:copy.next,exact:true}).click();
-      if(i===0){await dialog.getByRole('textbox').waitFor();await dialog.getByRole('button',{name:copy.close,exact:true}).click();await dialog.waitFor({state:'detached'});await page.reload();await knowledge.getByRole('button',{name:labels.continue,exact:true}).click();await dialog.getByText('02/06',{exact:true}).waitFor();}
+      if(i===0){await dialog.getByRole('textbox').waitFor();await page.reload();await dialog.getByText('02/06',{exact:true}).waitFor();}
     }
     await dialog.getByRole('heading',{name:copy.result,exact:true}).waitFor();await dialog.getByText('50%',{exact:true}).waitFor();
     await dialog.getByRole('button',{name:copy.close,exact:true}).click();await dialog.waitFor({state:'detached'});
@@ -132,29 +136,52 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
     await dialog.getByRole('button',{name:copy.close,exact:true}).click();await dialog.waitFor({state:'detached'});await page.reload();await knowledge.getByRole('button',{name:labels.continue,exact:true}).waitFor();assert.equal(await knowledge.locator('[data-latest-result]').textContent(),'50%');assert.equal(await completedTests(),1);
     await knowledge.getByRole('button',{name:labels.continue,exact:true}).click();await dialog.getByRole('textbox').waitFor();for(let i=0;i<6;i++){await dialog.getByRole('button',{name:copy.check,exact:true}).click();await dialog.getByRole('radio',{name:copy.wrong,exact:true}).check();await dialog.getByRole('button',{name:i===5?copy.seeResults:copy.next,exact:true}).click();}await dialog.getByRole('button',{name:copy.close,exact:true}).click();await dialog.waitFor({state:'detached'});await knowledge.getByRole('button',{name:labels.viewResult,exact:true}).waitFor();assert.equal(await knowledge.locator('[data-latest-result]').textContent(),'0%');
     await application.getByRole('button',{name:labels.start,exact:true}).click();await dialog.getByRole('textbox').fill('Actual application draft');
-    await dialog.getByRole('button',{name:copy.exit,exact:true}).click();await dialog.waitFor({state:'detached'});
-    await application.getByRole('button',{name:labels.continue,exact:true}).click();await dialog.getByRole('textbox').waitFor();assert.equal(await dialog.getByRole('textbox').evaluate(element => element instanceof HTMLTextAreaElement ? element.value : element.textContent || ''),'Actual application draft');
-    const app=getMessages(locale).applicationTest;
+    const {applicationTest:app,assessmentFlow:flow}=getMessages(locale);
+    await dialog.getByText(flow.draftSaved,{exact:true}).waitFor();
+    const activeUrl=new URL(page.url());
+    assert.equal(activeUrl.searchParams.get('assessment'),'application');
+    assert.equal(activeUrl.searchParams.get('assessmentLessonId'),PREVIEW_LP);
+    assert.equal(activeUrl.searchParams.get('lessonId'),'entry');
+    assert.equal(activeUrl.searchParams.get('from'),'preview');
+    assert.equal(activeUrl.hash,'#overview');
+    await page.reload();await dialog.getByRole('textbox').waitFor();
+    assert.equal(await dialog.getByRole('textbox').evaluate(element => element instanceof HTMLTextAreaElement ? element.value : element.textContent || ''),'Actual application draft');
     const submitApplication=async(target:import('playwright').Locator)=>{
       const button=target.getByRole('button',{name:app.submit,exact:true});
       if(await button.count()){await button.click();await target.page().getByRole('button',{name:getMessages(locale).assessmentFlow.confirm,exact:true}).click();}
-      else await target.getByRole('button',{name:records.retry,exact:true}).click();
+      else await target.getByRole('button',{name:flow.retryEvaluation,exact:true}).click();
     };
     await page.screenshot({path:path.join(originalCwd,`test-results/understanding-real/${locale}-application-answer.png`)});
-    failNextWrite=true;
+    failNextEvaluation=true;
     await submitApplication(dialog);await dialog.getByRole('alert').waitFor();
+    await page.reload();await dialog.getByRole('button',{name:flow.retryEvaluation,exact:true}).waitFor();
     assert.equal(await dialog.getByRole('progressbar').count(),0);
     assert.equal(await dialog.getByRole('textbox').evaluate(element => element instanceof HTMLTextAreaElement ? element.value : element.textContent || ''),'Actual application draft');
+    pendingEvaluation=new Promise<void>(resolve=>{finishEvaluation=resolve;});
+    const evaluationsBeforeRetry=evaluations;
+    const assessmentUrl=base+`/api/courses/${COURSE_ID}/lessons/${PREVIEW_LP}/assessments/application`;
     await submitApplication(dialog);
+    await dialog.getByText(flow.submitting,{exact:true}).waitFor();
+    await assertPending();
+    async function assertPending(){
+      for(let attempt=0;attempt<50;attempt++){
+        const {data}=await (await context.request.get(assessmentUrl)).json();
+        if(data?.evaluation?.status==='pending')return;
+        await new Promise(resolve=>setTimeout(resolve,50));
+      }
+      assert.fail('Evaluation did not reach the pending state');
+    }
+    await page.reload();
     await dialog.getByRole('status').filter({hasText:app.evaluating}).waitFor();
     assert.equal(await dialog.getByRole('textbox').isEditable(),false);
     const reviewing=await (await context.request.get(base+`/api/courses/${COURSE_ID}/understanding`)).json();
     assert.equal(reviewing.data.lessons[0].application.percent,0);
     assert.equal(reviewing.data.completed,1);
     await page.screenshot({path:path.join(originalCwd,`test-results/understanding-real/${locale}-application-reviewing.png`)});
-    await dialog.getByRole('button',{name:copy.exit,exact:true}).click();await dialog.waitFor({state:'detached'});
-    await new Promise(resolve=>setTimeout(resolve,600));await page.reload();await application.getByRole('button',{name:labels.viewResult,exact:true}).click();
+    finishEvaluation();pendingEvaluation=undefined;
     await dialog.getByRole('heading',{name:app.feedback,exact:true}).waitFor();
+    await page.reload();await dialog.getByRole('heading',{name:app.feedback,exact:true}).waitFor();
+    assert.equal(evaluations,evaluationsBeforeRetry+1,'reload does not submit an extra evaluation');
     assert.equal(await dialog.getByText(app.strongResponse,{exact:true}).count(),1);
     assert.equal(await dialog.getByRole('button',{name:app.tryKnowledge,exact:true}).count(),0);
     assert.equal(await dialog.getByRole('button',{name:app.retake,exact:true}).count(),1);assert.equal(await dialog.getByRole('button',{name:app.nextLesson,exact:true}).count(),0);
@@ -163,6 +190,9 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
     await page.screenshot({path:path.join(originalCwd,`test-results/understanding-real/${locale}-application-result.png`)});
     await dialog.getByRole('button',{name:getMessages(locale).applicationTest.back,exact:true}).click();await dialog.waitFor({state:'detached'});
     await application.getByText(labels.completed,{exact:true}).waitFor();await page.reload();await application.getByRole('button',{name:labels.viewResult,exact:true}).waitFor();
+    assert.equal(new URL(page.url()).searchParams.has('assessment'),false);
+    assert.equal(new URL(page.url()).searchParams.has('assessmentLessonId'),false);
+    assert.equal(await dialog.count(),0,'explicit exit stays on the overview after reload');
     assert.equal(await lesson.getByText(labels.completed,{exact:true}).count(),2);
     assert.equal(await application.locator('[data-latest-result]').textContent(),getMessages(locale).applicationAssessment.strong);
     const nextLesson=page.locator(`section[data-lesson-id="${PRIVATE_LP}"]`);await nextLesson.locator('[data-assessment-kind="knowledge"]').getByRole('button',{name:labels.start,exact:true}).waitFor();
@@ -179,9 +209,8 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
     const otherSession=await store.createSession(other.id), otherContext=await browser.newContext();await otherContext.addCookies([{name:'learning_guide_session',value:otherSession.token,url:base}]);const otherPage=await otherContext.newPage();await otherPage.goto(base+'/'+locale);await otherPage.locator('[data-assessment-kind="knowledge"]').first().getByRole('button',{name:labels.start,exact:true}).waitFor();assert.equal(await otherPage.getByRole('button',{name:labels.viewResult,exact:true}).count(),0);
     await otherPage.locator('[data-assessment-kind="application"]').first().getByRole('button',{name:labels.start,exact:true}).click();
     const otherDialog=otherPage.getByRole('dialog');await otherDialog.getByRole('textbox').fill('A separate answer for this learner');
-    await submitApplication(otherDialog);await otherDialog.getByRole('status').filter({hasText:app.evaluating}).waitFor();
     // Provider failure retains the answer and allows an explicit retry.
-    failNextWrite=true;await otherDialog.getByRole('alert').waitFor();
+    failNextEvaluation=true;await submitApplication(otherDialog);await otherDialog.getByRole('alert').waitFor();
     assert.equal(await otherDialog.getByRole('heading',{name:app.feedback,exact:true}).count(),0);
     await submitApplication(otherDialog);await otherDialog.getByRole('heading',{name:app.feedback,exact:true}).waitFor();
     assert.equal(await otherDialog.getByRole('button',{name:app.retake,exact:true}).count(),1);
@@ -191,5 +220,5 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
     await otherDialog.getByRole('button',{name:app.back,exact:true}).click();await otherDialog.waitFor({state:'detached'});await otherPage.locator('[data-assessment-kind="knowledge"]').first().getByRole('button',{name:labels.start,exact:true}).click();
     await otherDialog.getByText('01/06',{exact:true}).waitFor();assert.equal(await otherDialog.getByRole('textbox').evaluate(element => element instanceof HTMLTextAreaElement ? element.value : element.textContent || ''),'');
     await otherContext.close();
-  }}finally{releaseRead();await browser.close();await new Promise<void>(resolve=>server.close(()=>resolve()));await restore();}
+  }}finally{finishEvaluation();releaseRead();await browser.close();await new Promise<void>(resolve=>server.close(()=>resolve()));await restore();}
 });
