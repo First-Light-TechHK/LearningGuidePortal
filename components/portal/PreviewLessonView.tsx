@@ -210,7 +210,7 @@ export function PreviewLessonView({ autoPlayVideo = false, bookmarkRestore, book
             <div ref={setExhibitContainer} className={styles.exhibitSlot}/>
           </aside>);
   return <div ref={pageRef} className={`${styles.page} ${mode === "text" ? styles.textPage : ""}`} data-course-id={courseId} data-lesson-id={lesson.id}>
-    {mode === "text" && <ReadingNavigation root={pageRef} locale={locale} courseHref={courseHref} beforeNavigate={entitled ? () => resume.flush({ requireSaved: true }) : undefined}/>}
+    {mode === "text" && <ReadingNavigation root={pageRef} locale={locale} courseHref={courseHref} beforeNavigate={entitled ? resume.flush : undefined}/>}
     <nav className={styles.breadcrumb} aria-label={messages.courseDetailDesign.breadcrumb} data-lesson-breadcrumb>
       <Link href={`/${locale}/portal/courses`}>{messages.portal.navigation.courses}</Link><span aria-hidden="true">/</span>
       {category && <><Link href={`/${locale}/portal/courses?category=${encodeURIComponent(category)}`}>{category}</Link><span aria-hidden="true">/</span></>}
@@ -258,7 +258,7 @@ export function PreviewLessonView({ autoPlayVideo = false, bookmarkRestore, book
         </div>
         {tutorOpen && entitled && tutorOnline && <TutorDrawer onClose={() => setTutorOpen(false)}><TutorChat locale={locale} courseId={courseId} lessonId={lesson.id} copy={messages.learning} onClose={() => setTutorOpen(false)}/></TutorDrawer>}
         {!textPolicy && <div className={styles.progress}>
-          <PreviewProgress enabled={entitled && (mode !== "video" || playingId === selected?.id)} showError={entitled && mode !== "video"} endpoint={studyEndpoint} courseId={courseId} lessonId={lesson.id} contentId={selected?.id || null} learningMode={selected ? selected.type === "video" ? "video" : "text" : !contents.length && lesson.body?.trim() ? "text" : undefined} seconds={lesson.durationMinutes * 60} initialCompleted={lessonCompleted || initialCompleted} canComplete={false} copy={{ ...messages.learning, saveError: messages.overviewDesign.previewSaveError }} />
+          <PreviewProgress enabled={entitled && (mode !== "video" || playingId === selected?.id)} showError={false} endpoint={studyEndpoint} courseId={courseId} lessonId={lesson.id} contentId={selected?.id || null} learningMode={selected ? selected.type === "video" ? "video" : "text" : !contents.length && lesson.body?.trim() ? "text" : undefined} seconds={lesson.durationMinutes * 60} initialCompleted={lessonCompleted || initialCompleted} canComplete={false} copy={{ ...messages.learning, saveError: messages.overviewDesign.previewSaveError }} />
         </div>}
       </article>
       {!textPolicy && toolsPanel}

@@ -7,7 +7,7 @@ import { chromium } from "playwright";
 import { getMessages } from "../../lib/i18n/messages";
 import type { LessonBookmark, LessonBookmarkInput, LessonBookmarkSnapshot } from "../../contracts/lesson-bookmark";
 
-test("text reading navigation preserves anchors, saves before leaving and offers retry without affecting previews or video", async () => {
+test("text reading navigation preserves anchors and silently attempts to save before leaving", async () => {
   const bundle = await build({
     stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {PreviewLessonView} from './components/portal/PreviewLessonView';const root=createRoot(document.getElementById('root'));window.mount=props=>flushSync(()=>root.render(<PreviewLessonView key={props.fixtureKey} {...props}/>));` },
     bundle: true, write: false, outfile: "reading.js", platform: "browser", jsx: "automatic",
@@ -29,6 +29,14 @@ test("text reading navigation preserves anchors, saves before leaving and offers
     const copy = getMessages(locale).readingNavigation;
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const saveFeedback: string[] = [];
+    await page.exposeFunction("recordSaveFeedback", (message: string) => saveFeedback.push(message));
+    await page.addInitScript(() => {
+      new MutationObserver(() => {
+        const feedback = document.querySelector('[data-reading-toolbar] :is([role="status"],[role="alert"],button)');
+        if (feedback) void (window as unknown as { recordSaveFeedback: (message: string) => Promise<void> }).recordSaveFeedback(feedback.textContent || "");
+      }).observe(document, { childList: true, subtree: true });
+    });
     const writes: LessonBookmarkInput[] = [];
     let saved: LessonBookmark | undefined, fail = false, conflict = false, release: (() => void) | undefined, hold: Promise<void> | undefined;
     const lessonUrl = `http://reading.test/${locale}/lesson`, coursePath = `/${locale}/portal/courses/course`;
@@ -146,7 +154,7 @@ test("text reading navigation preserves anchors, saves before leaving and offers
     await bar.getByRole("link", { name: copy.backToCourse, exact: true }).click();
     await request;
     assert.equal(page.url(), lessonUrl, "navigation waits for the checkpoint");
-    assert.equal(await bar.getAttribute("aria-busy"), "true");
+    assert.equal(await bar.locator('[role="status"], [role="alert"], button').count(), 0);
     release!(); hold = undefined;
     await page.waitForURL(`http://reading.test${coursePath}`);
     assert.equal(await page.locator("[data-saved]").textContent(), "t2:paragraph:9");
@@ -176,13 +184,6 @@ test("text reading navigation preserves anchors, saves before leaving and offers
       return intercepted;
     });
     assert.equal(modifiedClickIntercepted, false, "modified clicks are left to the browser");
-    await scroll("t1", 15); fail = true;
-    await bar.getByRole("link", { name: copy.backToCourse, exact: true }).click();
-    await bar.getByRole("alert").waitFor();
-    assert.equal(page.url(), lessonUrl);
-    fail = false;
-    await bar.getByRole("button", { name: copy.retry, exact: true }).click();
-    await page.waitForURL(`http://reading.test${coursePath}`);
     await mount("header-navigation");
     await scroll("t2", 17);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
@@ -197,19 +198,19 @@ test("text reading navigation preserves anchors, saves before leaving and offers
     assert.equal(await page.locator("[data-saved]").textContent(), "t1:paragraph:12");
     await mount("conflicting-tab");
     await scroll("t2", 15); conflict = true;
+    const revalidated = page.waitForResponse(response => response.url().includes("/api/study/bookmarks?") && response.ok());
     await bar.getByRole("link", {name:copy.backToCourse,exact:true}).click();
-    await bar.getByRole("alert").waitFor();
-    assert.equal(page.url(), lessonUrl, "revalidating another tab's bookmark is not acknowledgement of this navigation's rejected position");
-    assert.equal(saved?.paragraphId, "t2:paragraph:4");
+    await revalidated;
+    await page.waitForURL(`http://reading.test${coursePath}`);
+    assert.equal(await page.locator("[data-saved]").textContent(), "t2:paragraph:4", "the destination sees the accepted position from the other tab");
     conflict = false;
-    await bar.getByRole("button", {name:copy.leave,exact:true}).click();
-    await page.waitForURL(`http://reading.test${coursePath}`);
-    await mount("leave-anyway");
+    await mount("failed-save");
     await scroll("t2", 12); fail = true;
+    const rejected = page.waitForResponse(response => response.url().endsWith("/api/study/bookmarks") && response.status() === 503);
     await bar.getByRole("link", { name: copy.backToCourse, exact: true }).click();
-    await bar.getByRole("alert").waitFor();
-    await bar.getByRole("button", { name: copy.leave, exact: true }).click();
+    await rejected;
     await page.waitForURL(`http://reading.test${coursePath}`);
+    assert.equal(await page.locator("[data-saved]").textContent(), "t2:paragraph:4", "failed saves leave the last accepted position available at the destination");
     fail = false;
     await mount("preview", { entitled: false, bookmarkSnapshot: undefined, bookmarkOwnerId: undefined });
     const previewCount = writes.length;
@@ -219,6 +220,7 @@ test("text reading navigation preserves anchors, saves before leaving and offers
     assert.equal(writes.length, previewCount, "preview navigation does not create formal history");
     await mount("video", { preferredMode: "video", initialContentId: "video" });
     assert.equal(await bar.count(), 0, "video keeps the existing navigation");
+    assert.deepEqual(saveFeedback, []);
     assert.deepEqual(errors, []);
     await page.close();
   } } finally { await browser.close(); }

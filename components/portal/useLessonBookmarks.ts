@@ -21,7 +21,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
   const [bookmarks, setBookmarks] = useState(initial?.bookmarks || {});
   const [error, setError] = useState(false), [reloadRequired, setReloadRequired] = useState(false);
   const snapshot = useRef(initial), mounted = useRef(true);
-  const flushRef = useRef<(requireSaved?: boolean) => Promise<void>>(async () => {});
+  const flushRef = useRef<() => Promise<void>>(async () => {});
   const restoreContent = useRef(onRestoreContent);
   restoreContent.current = onRestoreContent;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -150,7 +150,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       const headerTop = Math.max(0, header && header.top <= 0 ? header.bottom : 0);
       const viewportTop = Math.max(readingViewportTop(surface), headerTop);
       const breadcrumb = surface.querySelector<HTMLElement>("[data-lesson-breadcrumb]")?.getBoundingClientRect();
-      // A temporary save/error bar must not turn returning to the original nav into reading.
+      // Returning to the original navigation should retain the last reading position.
       if (breadcrumb && breadcrumb.bottom > headerTop && breadcrumb.top < innerHeight) return;
       const top = Math.max(viewportTop, bounds.top);
       const bottom = Math.min(innerHeight, bounds.bottom);
@@ -234,11 +234,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       };
     };
     const sampleAndFlush = (force = false) => { if (mode === "text") sampleText(); else sampleVideo?.(force); return flush(); };
-    flushRef.current = async (requireSaved = false) => {
-      await sampleAndFlush();
-      // Existing background saves remain best-effort; explicit navigation can offer retry.
-      if (requireSaved && (blocked || pending || dirty || latest && !same(latest, snapshot.current?.bookmarks[lessonId]?.[mode]))) throw new Error("bookmark-not-saved");
-    };
+    flushRef.current = () => sampleAndFlush();
     const scroll = () => {
       if (mode !== "text" || !restored || restoring) return;
       // Buffer a newly reached reading position so even a quick trip up to the breadcrumb can save it.
@@ -269,6 +265,6 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     };
   }, [courseId, lessonId, mode, enabled, ownerId, root, restorePolicy]);
 
-  const flush = useCallback((options?: { requireSaved?: boolean }) => flushRef.current(options?.requireSaved), []);
+  const flush = useCallback(() => flushRef.current(), []);
   return { bookmarks, error, reloadRequired, flush };
 }

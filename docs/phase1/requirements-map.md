@@ -1,5 +1,7 @@
 # Phase 1：七份 PRD 实施地图
 
+Silent text Lesson progress saves (2026-12-01): `PreviewProgress.tsx` records Study opens in the background. `ReadingNavigation.tsx` awaits the reading bookmark attempt before following a link and continues to the destination after either outcome. Neither automatic write displays save feedback. Coverage includes `preview-progress-page`, `reading-navigation-page` and the real bookmark Route Handler in `lesson-course-return-page`.
+
 Visitor / Trial text preview (2026-11-30): the published public first Lesson exposes only the numbered text point 1.1. Existing zero-point settings still withhold all text, and unnumbered legacy bodies retain their half-text preview. The preview page ends at the blurred access-plan notice, and locked outline buttons are grey and disabled. The delivery projection, Study event validation and both Course media services apply the same point limit. Coverage: text-lesson-preview, text-preview-route/page, course-media, admin-course-media-proxy and course-mode-position.
 
 My Subscription order visibility (2026-11-24): the account menu opens `account/my-learning/subscription`, which omits the pending-order section and pending payment-history entries. The existing `PendingOrders` component runs on `account/my-learning/subscription/orders` for order recovery links and unresolved Checkout returns. Paid returns continue to My Subscription. Coverage: `subscription-order-routes`, `subscription-records-page` and `pending-orders-page`.
