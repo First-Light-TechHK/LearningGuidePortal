@@ -72,6 +72,15 @@ function ContentPlayer({ content, locale, trialGate, videoSeekTarget, videoPrese
   const linkedNodes = nodes.filter(node => !inlineCards.has(node.id) || !["image", "video", "model3d"].includes(node.type));
   const contentTrialGate = content.type === 'video' ? trialGate : undefined;
   const startApplied = useRef(false);
+
+  useEffect(() => {
+    if (!exhibitPrompt) return;
+    const timeout = window.setTimeout(() => {
+      setExhibitPrompt(current => current === exhibitPrompt ? null : current);
+    }, 15_000);
+    return () => window.clearTimeout(timeout);
+  }, [exhibitPrompt]);
+
   function initialiseVideo() {
     const media = video.current;
     if (!startApplied.current && media) {
@@ -166,7 +175,7 @@ function ContentPlayer({ content, locale, trialGate, videoSeekTarget, videoPrese
     const media = video.current; if (!media || seeking.current || activeRef.current) return;
     const now = media.currentTime;
     const due = dueVideoNodes(nodes, lastTime.current, now, seen.current, content.mode === 'interactive');
-    if (due[0]) { seen.current.add(due[0].id); if (due[0].type === 'exercise') open(due[0]); else setExhibitPrompt(due[0]); }
+    if (due[0]) { seen.current.add(due[0].id); if (due[0].type === 'exercise') open(due[0]); else setExhibitPrompt({ ...due[0] }); }
     else lastTime.current = now;
   }
   const activeDialog = active && (["image", "video", "model3d"].includes(active.type) ? <ExhibitDialog key={active.id} node={active} locale={locale} containedFullscreen={videoFullscreen} onClose={() => { resume.current = false; close(); }}/> : <LessonModal portal={content.type !== "video"} title={active.title || t.newNode} locale={locale} onClose={close}>
