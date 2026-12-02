@@ -11,7 +11,7 @@ const displayFixture = (name:string,locale:string): OverviewDisplay => ({name,co
   learningState:index===1?"completed":"in_progress",lessonTitle:`Actual Lesson ${index+1}`,bookmark:index===1?null:{mode:"video",lpNumber:`${index+1}.2`},id:`record-${index}`,courseId:`actual-${index}`,title:["Actual video course","Completed course","Expired course"][index],category:"Science",
   cover:["/portal/overview-v1/art.png","/portal/overview-v1/history.png","/portal/overview-v1/nature.png"][index],
   lessonCount:3,currentLesson:index+1,lessonId:`lesson-${index}`,contentId:`video-${index}`,progress,mode:"video",
-  action:index===0?"resume":index===1?"review":"plans",href:index===2?`/${locale}/subscription?courseId=actual-2`:`/${locale}/account/learn/actual-${index}?lessonId=lesson-${index}&contentId=video-${index}&viewMode=video`
+  action:index===0?"resume":index===1?"review":"plans",href:[`/${locale}/portal/courses/actual-course`, `/${locale}/account/learn/actual-1?lessonId=lesson-1&viewMode=video`, `/${locale}/subscription?courseId=actual-2`][index]
 }))});
 
 test("Overview matches horizontal Figma cards in both locales and adapts to mobile",async()=>{
@@ -35,7 +35,8 @@ test("Overview matches horizontal Figma cards in both locales and adapts to mobi
     assert.deepEqual(await page.getByRole("progressbar").evaluateAll(nodes=>nodes.map(node=>node.getAttribute("aria-valuenow"))),[]);
     for(const image of await cards.locator('img[width="191"]').all()){await image.evaluate(image=>(image as HTMLImageElement).decode());const parent=(await image.locator("..").boundingBox())!;assert.equal(parent.width,191);assert.equal(parent.height,130);assert.equal(await image.evaluate(image=>(image as HTMLImageElement).naturalWidth>0),true);}
     assert.equal(await cards.last().getByRole("link").getAttribute("href"),`/${locale}/subscription?courseId=actual-2`);
-    assert.ok((await cards.first().getByRole("link").getAttribute("href"))?.includes("contentId=video-0"));
+    assert.equal(await cards.first().getByRole("link").getAttribute("href"),`/${locale}/portal/courses/actual-course`);
+    assert.equal(await cards.nth(1).getByRole("link").getAttribute("href"),`/${locale}/account/learn/actual-1?lessonId=lesson-1&viewMode=video`);
     const copy=getMessages(locale as "en-GB"|"zh-CN").overviewV1;
     assert.equal(await cards.first().getByRole('link').textContent(),copy.actions.resume);
     assert.equal(await cards.nth(1).getByRole('link').textContent(),copy.actions.review);

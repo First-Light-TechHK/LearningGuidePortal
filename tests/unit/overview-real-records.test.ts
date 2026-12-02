@@ -87,7 +87,7 @@ test("Overview follows the current user's actual video points, metadata, access 
   assert.equal(card.progress,0);assert.equal(card.mode,"video");assert.equal(card.currentLesson,1);assert.equal(card.lessonCount,2);
   assert.equal(card.learningState,"in_progress");assert.equal(card.lessonTitle,lessons[0].title);assert.equal(card.bookmark?.lpNumber,"1.2");
   assert.equal(card.contentId,"v2");assert.equal(card.action,"resume");
-  assert.equal(card.href,`/en-GB/account/learn/${COURSE_ID}?viewMode=video&lessonId=${PREVIEW_LP}&contentId=v2`);
+  assert.equal(card.href,`/en-GB/portal/courses/${course.slug}`);
   assert.deepEqual((await readProductData()).studyRecords,before,"rendering Overview never rewrites study progress");
   assert.deepEqual((await getOverviewDisplay(other.id,other.nickname,"zh-CN")).courses,[],"another user cannot see the first user's records");
   await store.recordStudyEvent({userId:user.id,courseId:COURSE_ID,lessonId:PRIVATE_LP,learningMode:"video",contentId:"v3",event:"open",seconds:0,clientEventId:"last-point"});
@@ -117,11 +117,12 @@ test("Overview follows the current user's actual video points, metadata, access 
   assert.deepEqual((await getOverviewDisplay(user.id,user.nickname,"en-GB")).courses,[]);
 });
 
-test("a completed Lesson without a bookmark continues at the unfinished Lesson in both views", async () => {
+test("a completed Lesson without a bookmark shows the unfinished Lesson and links to Course detail", async () => {
   const user = await verifiedUser(store, "completion-without-checkpoint@example.test");
   const data = await readProductData();
   const course: ProductCourse = structuredClone(data.courses.find((item: ProductCourse) => item.id === COURSE_ID));
-  course.id = course.slug = "completion-without-checkpoint";
+  course.id = "completion-without-checkpoint";
+  course.slug = "completion-without-checkpoint-course";
   course.status = "published";
   const [firstLesson, unfinishedLesson] = course.sections.flatMap(section => section.lessons);
   firstLesson.contents = [{ id: "first-video", title: "First", type: "video", mode: "lecture", url: "/first.mp4", nodes: [] }];
@@ -143,8 +144,7 @@ test("a completed Lesson without a bookmark continues at the unfinished Lesson i
     assert.equal(card.action, "resume");
     assert.equal(card.lessonId, PRIVATE_LP);
     assert.equal(card.bookmark, null);
-    assert.equal(new URL(card.href, "http://test").searchParams.get("lessonId"), PRIVATE_LP);
-    assert.equal(new URL(card.href, "http://test").searchParams.has("contentId"), false);
+    assert.equal(card.href, `/${locale}/portal/courses/${course.slug}`);
   }
   const eventsOnly = await readProductData();
   eventsOnly.studyRecords = eventsOnly.studyRecords.filter((record: { userId: string }) => record.userId !== user.id);
