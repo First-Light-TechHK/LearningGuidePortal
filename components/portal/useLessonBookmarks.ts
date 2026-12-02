@@ -206,7 +206,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       const interaction = (event: Event) => { if (event.target instanceof Element && event.target.closest(".la-controlled-video, [data-reading-outline] button")) used = true; };
       surface.addEventListener("pointerdown", interaction, true); surface.addEventListener("keydown", interaction, true);
       const stop = () => { clearInterval(timer); timer = undefined; };
-      const play = () => { used = true; stop(); timer = setInterval(() => { if (!element.paused && !element.seeking && element.readyState >= 3) { sample(); void flush(); } }, 10_000); };
+      const play = () => { used = true; stop(); timer = setInterval(() => { if (!element.paused && !element.seeking && element.readyState >= 3) { sample(); void flush(); } }, 30_000); };
       const save = () => { sample(); void flush(); };
       const pause = () => { stop(); save(); };
       const seeked = () => { if (restoring || !used) return; save(); };

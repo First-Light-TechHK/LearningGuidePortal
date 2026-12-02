@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 
-test("video checkpoints every 10 seconds and on pause; text restores the visible paragraph; preview saves nothing", async () => {
+test("video checkpoints every 30 seconds and on pause; text restores the visible paragraph; preview saves nothing", async () => {
   const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
     import React,{useRef} from 'react'; import {createRoot} from 'react-dom/client'; import {flushSync} from 'react-dom';
     import {useLessonBookmarks} from './components/portal/useLessonBookmarks';
@@ -37,7 +37,7 @@ test("video checkpoints every 10 seconds and on pause; text restores the visible
     await video(1, "loadedmetadata", true);
     assert.equal(requests.length, 0);
     await video(12.345, "playing");
-    await page.clock.runFor(9_999); assert.equal(requests.length, 0);
+    await page.clock.runFor(29_999); assert.equal(requests.length, 0);
     await page.clock.runFor(1); await page.waitForFunction(() => document.querySelector("output")!.textContent!.includes('"revision":1'));
     assert.equal(requests[0].positionMs, 12_345);
     await video(8.123, "pause", true); await page.waitForFunction(() => document.querySelector("output")!.textContent!.includes('"revision":2'));
@@ -66,7 +66,7 @@ test("video checkpoints every 10 seconds and on pause; text restores the visible
     assert.equal(await page.locator('video').evaluate(element => (element as HTMLVideoElement).currentTime), 0, "an explicit start policy ignores saved positions");
     await mount({ key: "preview", mode: "video", enabled: false });
     const previewCount = requests.length;
-    await video(88, "playing"); await page.clock.runFor(10_000); await video(90, "pause", true);
+    await video(88, "playing"); await page.clock.runFor(30_000); await video(90, "pause", true);
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     assert.equal(requests.length, previewCount);
   } finally { await browser.close(); }
