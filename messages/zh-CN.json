@@ -382,6 +382,7 @@
     "error": "升级价格计算失败。"
   },
   "overviewV1": {
+    "bookmark": {"video": "视频 · 已观看至 {lp}", "text": "文字 · 已阅读至 {lp}"},
     "continueLabel": "继续：",
     "continueLesson": "第 {number} 课时 · {title}",
     "completed": "已完成",

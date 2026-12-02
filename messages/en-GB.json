@@ -382,6 +382,7 @@
     "error": "Upgrade price calculation failed."
   },
   "overviewV1": {
+    "bookmark": {"video": "Video · Last viewed {lp}", "text": "Text · Last viewed {lp}"},
     "continueLabel": "Continue:",
     "continueLesson": "Lesson {number} · {title}",
     "completed": "Completed",
