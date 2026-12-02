@@ -21,7 +21,14 @@ const detail: AdminCourseDetail = {
   category: "Science",
   coverUrl: "/api/portal/v1/media/4d22b6a5-c091-4fc1-90d5-1c16bf2cb1b2/cover",
   whatYouLearn: ["Model real systems.", "Understand feedback"],
-  provides: [{ type: "video", title: "Video & text dual-mode learning" }, "ignored-non-object", { title: 42 }],
+  provides: [
+    { type: "video", title: "Video & text dual-mode learning" },
+    "Interactive exhibits",
+    { text: "AI-guided study" },
+    "",
+    { title: 42 },
+    null,
+  ],
   sections: [{
     id: "all",
     title: "Lessons",
@@ -57,7 +64,11 @@ test("a list summary becomes a published, read-only ProductCourse keyed by slug"
 test("a detail becomes a full syllabus with proxied media and no protected body", () => {
   const course = toProductCourseDetail(detail, NOW);
   assert.deepEqual(course.outcomes, ["Model real systems.", "Understand feedback"]);
-  assert.deepEqual(course.features, ["Video & text dual-mode learning"], "non-object / non-string provides are dropped");
+  assert.deepEqual(
+    course.features,
+    ["Video & text dual-mode learning", "Interactive exhibits", "AI-guided study"],
+    "string and object provides are preserved while empty/non-string entries are dropped",
+  );
 
   const lesson = course.sections[0]!.lessons[0]!;
   assert.equal(lesson.id, "lesson-uuid-1");
@@ -115,4 +126,61 @@ test("untitled projection content and nodes remain playable after learner saniti
     assert.match(video?.url || '', /\/api\/admin-course-media\//);
     assert.ok(video?.nodes[0]?.title);
   }
+});
+
+test("video learning points preserve startSeconds and unique nodes across playback sanitization", async () => {
+  const { buildTextLessonPreview } = await import('../../services/textLessonPreview');
+  const videoAsset = `/api/portal/v1/media/${detail.id}/assets/0a1b2c3d-2222-4222-8222-222222222222`;
+  const imageAsset = `/api/portal/v1/media/${detail.id}/assets/0a1b2c3d-3333-4333-8333-333333333333`;
+  const course = toProductCourseDetail({
+    ...detail,
+    sections: [{
+      id: "all",
+      title: "Lessons",
+      lessons: [{
+        id: "lesson-uuid-2",
+        title: "Workplace Communication",
+        isPublic: true,
+        contents: [
+          {
+            id: "L001-video-V1",
+            title: "Structured expression",
+            type: "video",
+            mode: "lecture",
+            url: videoAsset,
+            startSeconds: 0,
+            nodes: [{ id: "E001", title: "Framework", type: "image", url: imageAsset, triggerTime: 15 }],
+          },
+          {
+            id: "L001-video-V2",
+            title: "Upward communication",
+            type: "video",
+            mode: "lecture",
+            url: videoAsset,
+            startSeconds: 180,
+            nodes: [],
+          },
+          {
+            id: "L001-video-V3",
+            title: "Ignored negative start",
+            type: "video",
+            mode: "lecture",
+            url: videoAsset,
+            startSeconds: -5,
+            nodes: [],
+          },
+        ],
+      }],
+    }],
+  }, NOW);
+
+  const lesson = course.sections[0]!.lessons[0]!;
+  const sanitized = buildTextLessonPreview(lesson, course.id, true, course).contents;
+  assert.equal(sanitized.length, 3);
+  assert.equal(sanitized[0]!.title, "Structured expression");
+  assert.equal(sanitized[0]!.startSeconds, 0);
+  assert.equal(sanitized[0]!.nodes[0]!.title, "Framework");
+  assert.equal(sanitized[1]!.title, "Upward communication");
+  assert.equal(sanitized[1]!.startSeconds, 180);
+  assert.equal(sanitized[2]!.startSeconds, undefined);
 });
