@@ -1,5 +1,7 @@
 # Phase 1：七份 PRD 实施地图
 
+Video Lesson bookmark cadence (2026-12-02, My Learning / Study): `useLessonBookmarks.ts` saves a changed video position every 10 seconds during uninterrupted playback. `lesson-bookmarks-page.test.ts` checks the 10-second boundary and immediate pause saves.
+
 Silent text Lesson progress saves (2026-12-01): `PreviewProgress.tsx` records Study opens in the background. `ReadingNavigation.tsx` awaits the reading bookmark attempt before following a link and continues to the destination after either outcome. Neither automatic write displays save feedback. Coverage includes `preview-progress-page`, `reading-navigation-page` and the real bookmark Route Handler in `lesson-course-return-page`.
 
 Visitor / Trial text preview (2026-11-30): the published public first Lesson exposes only the numbered text point 1.1. Existing zero-point settings still withhold all text, and unnumbered legacy bodies retain their half-text preview. The preview page ends at the blurred access-plan notice, and locked outline buttons are grey and disabled. The delivery projection, Study event validation and both Course media services apply the same point limit. Coverage: text-lesson-preview, text-preview-route/page, course-media, admin-course-media-proxy and course-mode-position.
