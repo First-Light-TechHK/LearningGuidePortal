@@ -38,15 +38,14 @@ export async function getOverviewDisplay(userId: string, name: string, locale: L
     // Compatibility only: display state comes from bookmarks and Lesson completion.
     const progress = !points.length ? null : record.progress;
     const category = portal.categories.find(item => item.id === course.categoryId || item.id === course.category || Object.values(item.labels).includes(course.category || ""));
+    const query = new URLSearchParams({ viewMode:mode });
+    if (lessonId) query.set("lessonId", lessonId);
+    if (contentId) query.set("contentId", contentId);
     let action: OverviewDisplayCourse["action"] = "detail";
     let href = `/${locale}/portal/courses/${encodeURIComponent(course.slug)}`;
     if (progress !== null && lessonId && record.entitlement) {
       action = completed ? "review" : learningState === "in_progress" ? "resume" : "start";
-      if (action !== "resume") {
-        const query = new URLSearchParams({ viewMode: mode, lessonId });
-        if (contentId) query.set("contentId", contentId);
-        href = `/${locale}/account/learn/${encodeURIComponent(course.id)}?${query}`;
-      }
+      href = `/${locale}/account/learn/${encodeURIComponent(course.id)}?${query}`;
     } else if (progress !== null && record.cta === "continue_preview") {
       const preview = publicFirstLesson(course);
       const previewPoint = points.find(point => point.lessonId === preview?.id && point.contentId === contentId) || points.find(point => point.lessonId === preview?.id);

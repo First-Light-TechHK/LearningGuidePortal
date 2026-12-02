@@ -1,7 +1,5 @@
 # Phase 1：七份 PRD 实施地图
 
-My Learning Continue learning (2026-12-03): `services/overviewDisplay.ts` links the action to the localized Course detail route. The card still shows the current Lesson and saved learning point. Service and browser coverage is in `overview-real-records` and `overview-design`.
-
 My Learning bookmark copy (2026-12-02): `OverviewDesign.tsx` uses `overviewV1.bookmark` for the current learning point. English Video and Text cards use “Last viewed”. The bilingual `overview-design` browser test verifies both modes.
 
 Silent text Lesson progress saves (2026-12-01): `PreviewProgress.tsx` records Study opens in the background. `ReadingNavigation.tsx` awaits the reading bookmark attempt before following a link and continues to the destination after either outcome. Neither automatic write displays save feedback. Coverage includes `preview-progress-page`, `reading-navigation-page` and the real bookmark Route Handler in `lesson-course-return-page`.
