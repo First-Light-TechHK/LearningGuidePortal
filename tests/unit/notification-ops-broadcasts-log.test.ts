@@ -347,6 +347,80 @@ test("send log filters combine, default to 7 days, page at 20 and expose a Test 
   assert.equal(detailBody.isTest, false);
 });
 
+test("send-log category scope filters before pagination and scopes both detail routes", async () => {
+  const user = await verifiedUser(store, "send-log-category-scope@example.test");
+  const now = Date.now();
+  await store.editProductData((data) => {
+    data.notificationLog ||= [];
+    for (let index = 0; index < 22; index++) {
+      data.notificationLog.push({
+        id: `scope-sub-${index}`,
+        notificationId: null,
+        userId: user.id,
+        ...(index === 21 ? {} : { category: "subscription" as const }),
+        templateId: "SUB_SUCCESS",
+        channel: "in_app",
+        status: "sent",
+        occurredAt: new Date(now + index).toISOString(),
+        isTest: false,
+      });
+    }
+    for (let index = 0; index < 25; index++) {
+      data.notificationLog.push({
+        id: `scope-support-${index}`,
+        notificationId: null,
+        userId: user.id,
+        category: "support",
+        templateId: "HELPDESK_TICKET_REPLIED",
+        channel: "in_app",
+        status: "sent",
+        occurredAt: new Date(now + 100 + index).toISOString(),
+        isTest: false,
+      });
+    }
+    data.notificationLog.push(
+      {
+        id: "scope-broadcast",
+        notificationId: null,
+        userId: user.id,
+        category: "announcement",
+        broadcastId: "scope-broadcast-id",
+        channel: "in_app",
+        status: "sent",
+        occurredAt: new Date(now + 200).toISOString(),
+        isTest: false,
+      },
+      {
+        id: "scope-idless-test-broadcast",
+        notificationId: null,
+        userId: user.id,
+        channel: "in_app",
+        status: "sent",
+        occurredAt: new Date(now + 201).toISOString(),
+        isTest: true,
+      },
+    );
+  });
+
+  const base = `/api/integration/notifications/send-log?recipient=${encodeURIComponent(user.email)}`;
+  const scopedFirst = await (await sendLogRoute.GET(request(`${base}&category=subscription&page=1`, TOKEN))).json();
+  const scopedSecond = await (await sendLogRoute.GET(request(`${base}&category=subscription&page=2`, TOKEN))).json();
+  assert.deepEqual([scopedFirst.total, scopedFirst.items.length, scopedSecond.total, scopedSecond.items.length], [22, 20, 22, 2]);
+  assert.ok([...scopedFirst.items, ...scopedSecond.items].every((item: { id: string }) => item.id.startsWith("scope-sub-")));
+
+  const unscoped = await (await sendLogRoute.GET(request(`${base}&from=2020-01-01`, TOKEN))).json();
+  assert.equal(unscoped.total, 49);
+  for (const id of ["scope-broadcast", "scope-idless-test-broadcast", "scope-support-0"]) {
+    const scoped = await sendLogDetailRoute.GET(request(`/api/integration/notifications/send-log/${id}?category=subscription`, TOKEN), params(id));
+    const unscopedDetail = await sendLogDetailRoute.GET(request(`/api/integration/notifications/send-log/${id}`, TOKEN), params(id));
+    assert.equal(scoped.status, 404, `${id} is hidden by the subscription scope`);
+    assert.equal(unscopedDetail.status, 200, `${id} remains available without a scope`);
+    const shortcut = await sendLogRoute.GET(request(`${base}&id=${id}&category=subscription`, TOKEN));
+    assert.equal(shortcut.status, 404, `${id} is hidden by the scoped detail shortcut`);
+  }
+  assert.equal((await sendLogRoute.GET(request(`${base}&category=not-a-category`, TOKEN))).status, 400);
+});
+
 test("send log shows one row per channel for the same notification (REV-04)", async () => {
   const user = await verifiedUser(store, "send-log-channels@example.test");
   const event = await service.emitNotificationEvent({
