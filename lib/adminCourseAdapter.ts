@@ -102,7 +102,11 @@ function mapNode(adminCourseId: string, raw: unknown, index: number): LessonNode
   const url = adminAssetProxyUrl(adminCourseId, raw.url);
   if (url) node.url = url;
   const thumbnail = nonEmptyString(raw.thumbnail);
-  if (thumbnail) node.thumbnail = thumbnail;
+  if (thumbnail) {
+    node.thumbnail = thumbnail.startsWith("/api/portal/v1/media/")
+      ? adminAssetProxyUrl(adminCourseId, thumbnail)
+      : thumbnail;
+  }
   return node;
 }
 
@@ -126,6 +130,10 @@ function mapContent(adminCourseId: string, raw: unknown, index: number, lessonTi
   }
   const url = adminAssetProxyUrl(adminCourseId, payload.url);
   if (url) base.url = url;
+  if (payload.type === "video") {
+    const startSeconds = finiteNumber(payload.startSeconds);
+    if (startSeconds !== null && startSeconds >= 0) base.startSeconds = startSeconds;
+  }
   return base;
 }
 
@@ -167,7 +175,11 @@ function mapLevel(raw: unknown): ProductCourse["level"] {
 
 function provideTitles(raw: unknown): string[] {
   return list(raw)
-    .map(item => isObject(item) ? nonEmptyString(item.title) : undefined)
+    .map(item => {
+      if (typeof item === "string") return nonEmptyString(item);
+      if (isObject(item)) return nonEmptyString(item.title) ?? nonEmptyString(item.text);
+      return undefined;
+    })
     .filter((title): title is string => Boolean(title));
 }
 

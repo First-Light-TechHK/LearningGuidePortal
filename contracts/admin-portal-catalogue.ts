@@ -54,6 +54,7 @@ export type AdminProjectionContent = {
   type?: string;
   mode?: string;
   url?: string;
+  startSeconds?: number | null;
   html?: string;
   nodes?: unknown;
 };

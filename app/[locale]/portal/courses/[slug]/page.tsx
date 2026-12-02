@@ -151,7 +151,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
             <aside className={styles.aside}>
               <section className={`${styles.card} ${styles.provides}`}>
                 <h2>{detail.provides}</h2>
-                <ul>{(course?.features || detail.features).map((feature, index) => <li key={feature}><Image src={asset(["video", "exhibits", "assistant", "comprehension", "readings", "bilingual"][index % 6])} alt="" width={20} height={20} />{feature}</li>)}</ul>
+                <ul>{(course?.features?.length ? course.features : detail.features).map((feature, index) => <li key={feature}><Image src={asset(["video", "exhibits", "assistant", "comprehension", "readings", "bilingual"][index % 6])} alt="" width={20} height={20} />{feature}</li>)}</ul>
               </section>
               {!hasCourseAccess && <section className={styles.subscription} data-course-plan-status="purchase">
                 <h2>{detail.included}</h2>
