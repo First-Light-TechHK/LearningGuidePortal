@@ -66,7 +66,7 @@ test("video point selection plays real media across same/different sources while
       const lesson = {
         id: "lesson", title: "Modeling", body: "", durationMinutes: 1,
         contents: [
-          { id: "v1", title: "State Spaces", type: "video", mode: "lecture", exhibitMode: "authored", url: "/portal/text-exhibits/flowers.webm", startSeconds: 0, nodes: [] },
+          { id: "v1", title: "State Spaces", type: "video", mode: "lecture", exhibitMode: "authored", url: "/portal/text-exhibits/flowers.webm", startSeconds: 1.7, nodes: [] },
           { id: "v2", title: "Defining Vectors", type: "video", mode: "lecture", exhibitMode: "authored", url: "/portal/text-exhibits/flowers.webm", startSeconds: 0.5, nodes: [] },
           { id: "v3", title: "Other source", type: "video", mode: "lecture", exhibitMode: "authored", url: "/portal/text-exhibits/flowers.webm?source=other", startSeconds: 0.25, nodes: [] },
         ],
@@ -80,6 +80,14 @@ test("video point selection plays real media across same/different sources while
       await mount();await ready();
       assert.equal(await video.evaluate(el=>(el as HTMLVideoElement).currentTime),0,"first entry starts at zero without starting playback");
       assert.equal(await video.evaluate(el=>(el as HTMLVideoElement).paused),true);
+      await point(0).click();await playing();
+      assert.ok(Math.abs(await video.evaluate(el=>(el as HTMLVideoElement).currentTime)-1.7)<0.5,"explicitly selecting the first learning point seeks to its authored timestamp");
+      await video.evaluate(el=>(el as HTMLVideoElement).pause());
+      await mount({key:"stale-bookmark",initialContentId:"removed-learning-point"});await ready();
+      assert.equal(await video.evaluate(el=>(el as HTMLVideoElement).currentTime),0,"a stale bookmark that no longer resolves must not seek the default first point");
+      lesson.contents[0].startSeconds = 0;
+      await mount({key:"default-after-point"});await ready();
+      assert.equal(await video.evaluate(el=>(el as HTMLVideoElement).currentTime),0,"entering the lesson again without a bookmark starts at zero");
       await video.evaluate(el=>{el.setAttribute("data-identity","same-video");(el as HTMLVideoElement).loop=true;});
       const naturallyOpened=!player?page.waitForRequest(request=>request.url().includes("/api/study/")&&request.postDataJSON()?.contentId==="v2"):undefined;
       await video.evaluate(el=>(el as HTMLVideoElement).play());
