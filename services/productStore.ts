@@ -2137,7 +2137,7 @@ export async function convertStripeTrial(input: { subscriptionId: string; invoic
   });
 }
 
-export async function applyStripePaidInvoice(input: { subscriptionId: string; invoiceId: string; amountMinor: number; paymentIntentId?: string | null; currentPeriodStart?: string | null; currentPeriodEnd?: string | null }) {
+export async function applyStripePaidInvoice(input: { subscriptionId: string; invoiceId: string; amountMinor: number; paymentIntentId?: string | null; currentPeriodStart?: string | null; currentPeriodEnd?: string | null; billingReason?: string | null }) {
   return editData((data) => {
     const paidOrder = data.orders.find((order) => order.stripeInvoiceId === input.invoiceId);
     if (paidOrder) return paidOrder;
@@ -2148,7 +2148,8 @@ export async function applyStripePaidInvoice(input: { subscriptionId: string; in
     const start = input.currentPeriodStart || now();
     const end = input.currentPeriodEnd || addMonths(start, plan.termMonths);
     const refunded = data.orders.some(order => order.stripeSubscriptionId === input.subscriptionId && order.status === "refunded");
-    if (!subscription.supersededBy && !refunded) {
+    const periodIsCurrent = new Date(end).getTime() >= new Date(subscription.validTo).getTime();
+    if (!subscription.supersededBy && !refunded && periodIsCurrent) {
       subscription.state = "active";
       subscription.cancelAtPeriodEnd = false;
       subscription.validFrom = start;
@@ -2158,11 +2159,13 @@ export async function applyStripePaidInvoice(input: { subscriptionId: string; in
     // D3: a paid renewal revives the entitlement even after a sweep expired it,
     // mirroring the invoice branch of applyVerifiedStripeEvent.
     const entitlement = data.entitlements.find((item) => entitlementMatchesSubscription(item, subscription));
-    if (entitlement && !subscription.supersededBy && !refunded) {
+    if (entitlement && !subscription.supersededBy && !refunded && periodIsCurrent) {
       entitlement.state = "active";
       entitlement.validTo = end;
     }
-    const initialOrder = data.orders.find((order) => order.stripeSubscriptionId === input.subscriptionId && order.kind === "purchase" && !order.stripeInvoiceId);
+    const initialOrder = input.billingReason === "subscription_create"
+      ? data.orders.find((order) => order.stripeSubscriptionId === input.subscriptionId && order.kind === "purchase" && !order.stripeInvoiceId)
+      : undefined;
     if (initialOrder) {
       initialOrder.stripeInvoiceId = input.invoiceId;
       initialOrder.servicePeriodStart = start;
@@ -2174,12 +2177,14 @@ export async function applyStripePaidInvoice(input: { subscriptionId: string; in
     }
     const order: ProductOrder = { id: id("order"), userId: subscription.userId, planId: plan.id, quoteId: `invoice_${input.invoiceId}`, amountMinor: input.amountMinor, currency: plan.currency, servicePeriodStart: start, servicePeriodEnd: end, status: "paid", paymentMode: "stripe", kind: "purchase", stripeCheckoutSessionId: null, stripeSubscriptionId: input.subscriptionId, stripePaymentIntentId: input.paymentIntentId || null, stripeInvoiceId: input.invoiceId, lastStripeStatus: "paid", lastSyncedAt: now(), createdAt: now() };
     data.orders.unshift(order);
-    notifySafely(data, {
-      userId: subscription.userId,
-      templateId: "SUB_RENEWAL_SUCCESS",
-      eventKey: `${subscription.id}:${input.invoiceId}:SUB_RENEWAL_SUCCESS`,
-      params: { plan_name: planDisplayName(plan), new_valid_to: end, renewal_amount: input.amountMinor, ai_points: plan.aiPoints },
-    });
+    if (input.billingReason !== "subscription_create") {
+      notifySafely(data, {
+        userId: subscription.userId,
+        templateId: "SUB_RENEWAL_SUCCESS",
+        eventKey: `${subscription.id}:${input.currentPeriodStart || input.currentPeriodEnd || end}:SUB_RENEWAL_SUCCESS`,
+        params: { plan_name: planDisplayName(plan), new_valid_to: end, renewal_amount: input.amountMinor, ai_points: plan.aiPoints },
+      });
+    }
     return order;
   });
 }
@@ -2224,10 +2229,12 @@ export function renewalFailedNotificationParams(
   };
 }
 
-export async function markStripeSubscriptionGrace(subscriptionId: string) {
+export async function markStripeSubscriptionGrace(subscriptionId: string, amountDueMinor?: number, billingPeriodKey?: string, invoiceId?: string, invoicePeriodEnd?: string) {
   return editData((data) => {
     const subscription = data.subscriptions.find((item) => item.stripeSubscriptionId === subscriptionId && item.source === "purchase" && item.state !== "expired");
     if (!subscription) return null;
+    if (invoiceId && data.orders.some(order => order.stripeSubscriptionId === subscriptionId && order.stripeInvoiceId === invoiceId && order.status === "paid")) return subscription;
+    if (invoicePeriodEnd && Date.parse(invoicePeriodEnd) <= Date.parse(subscription.validTo)) return subscription;
     if (subscription.state === "grace") return subscription;
     const periodEnd = subscription.validTo;
     const graceEnd = new Date();
@@ -2241,8 +2248,8 @@ export async function markStripeSubscriptionGrace(subscriptionId: string) {
     notifySafely(data, {
       userId: subscription.userId,
       templateId: "SUB_RENEWAL_FAILED",
-      eventKey: `${subscription.id}:${periodEnd}:SUB_RENEWAL_FAILED`,
-      params: renewalFailedNotificationParams(data, subscription, plan, graceEnd.toISOString()),
+      eventKey: `${subscription.id}:${billingPeriodKey || periodEnd}:SUB_RENEWAL_FAILED`,
+      params: renewalFailedNotificationParams(data, subscription, plan, graceEnd.toISOString(), amountDueMinor),
     });
     return subscription;
   });
@@ -2355,7 +2362,18 @@ export async function recordStripeCheckoutFailure(input: { eventId: string; even
   });
 }
 
-function cancelSubscriptionInData(data: ProductData, userId: string, subscriptionId: string, reason?: { code?: ProductSubscription["cancelReasonCode"]; text?: string }) {
+function notifyAutoRenewCancelledInData(data: ProductData, subscription: ProductSubscription, operationId?: string) {
+  if (subscription.source !== "purchase") return;
+  const plan = data.plans.find(item => item.id === subscription.planId);
+  notifySafely(data, {
+    userId: subscription.userId,
+    templateId: "SUB_AUTORENEW_CANCELLED",
+    eventKey: operationId ? `${subscription.id}:${operationId}:SUB_AUTORENEW_CANCELLED` : `${subscription.id}:${subscription.validTo}:SUB_AUTORENEW_CANCELLED`,
+    params: { plan_name: plan ? planDisplayName(plan) : "subscription", valid_to: subscription.validTo },
+  });
+}
+
+function cancelSubscriptionInData(data: ProductData, userId: string, subscriptionId: string, reason?: { code?: ProductSubscription["cancelReasonCode"]; text?: string }, operationId?: string) {
     const subscription = data.subscriptions.find((item) => item.id === subscriptionId && item.userId === userId);
     if (!subscription) throw new SubscriptionManagementError("not_found", 404);
     if (Date.parse(subscription.validTo) <= Date.now() || subscription.state === "expired") throw new SubscriptionManagementError("expired");
@@ -2364,6 +2382,7 @@ function cancelSubscriptionInData(data: ProductData, userId: string, subscriptio
         subscription.cancelReasonCode = reason.code || null;
         subscription.cancelReasonText = reason.code === "other" ? (reason.text || "").trim().slice(0, 500) : null;
       }
+      if (operationId) notifyAutoRenewCancelledInData(data, subscription, operationId);
       return subscription;
     }
     subscription.cancelReasonCode = reason?.code || null;
@@ -2376,13 +2395,7 @@ function cancelSubscriptionInData(data: ProductData, userId: string, subscriptio
     } else {
       subscription.state = "cancel_at_period_end";
       subscription.cancelAtPeriodEnd = true;
-      const plan = data.plans.find((item) => item.id === subscription.planId);
-      notifySafely(data, {
-        userId,
-        templateId: "SUB_AUTORENEW_CANCELLED",
-        eventKey: `${subscription.id}:${subscription.validTo}:SUB_AUTORENEW_CANCELLED`,
-        params: { plan_name: plan ? planDisplayName(plan) : "subscription", valid_to: subscription.validTo },
-      });
+      notifyAutoRenewCancelledInData(data, subscription, operationId);
     }
     return subscription;
 }
@@ -2436,7 +2449,7 @@ export async function completeSubscriptionChange(userId: string, subscriptionId:
     if (operation.completed) return source;
     const current = source.state === "expired" && source.stripeSubscriptionId
       ? data.subscriptions.find(item => item.userId === userId && item.stripeSubscriptionId === source.stripeSubscriptionId && ["active", "cancel_at_period_end", "grace"].includes(item.state)) || source : source;
-    const subscription = operation.action === "cancel" ? cancelSubscriptionInData(data, userId, current.id, { code: operation.reasonCode, text: operation.reasonText })
+    const subscription = operation.action === "cancel" ? cancelSubscriptionInData(data, userId, current.id, { code: operation.reasonCode, text: operation.reasonText }, operation.id)
       : resumeSubscriptionInData(data, userId, current.id);
     operation.completed = true;
     return subscription;
@@ -3251,14 +3264,13 @@ export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
             notifySafely(data, {
               userId: subscription.userId,
               templateId: "SUB_RENEWAL_SUCCESS",
-              eventKey: `${subscription.id}:${event.invoiceId}:SUB_RENEWAL_SUCCESS`,
+              eventKey: `${subscription.id}:${event.periodStart || event.periodEnd}:SUB_RENEWAL_SUCCESS`,
               params: { plan_name: planDisplayName(plan), new_valid_to: event.periodEnd!, renewal_amount: event.amountMinor!, ai_points: plan.aiPoints },
             });
           }
         }
       } else if (!subscription.supersededBy && event.status === "open" && event.periodEnd && new Date(event.periodEnd) > new Date(subscription.validTo)) {
         // Stable grace boundary; retries must never extend access again.
-        const periodEnd = subscription.validTo;
         const end = new Date(new Date(event.periodStart || subscription.validTo).getTime() + TRIAL_DAYS * 86400000).toISOString();
         subscription.state = "grace";
         subscription.graceEndsAt = end;
@@ -3269,8 +3281,8 @@ export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
           notifySafely(data, {
             userId: subscription.userId,
             templateId: "SUB_RENEWAL_FAILED",
-            eventKey: `${subscription.id}:${periodEnd}:SUB_RENEWAL_FAILED`,
-            params: renewalFailedNotificationParams(data, subscription, plan, end, event.amountMinor),
+            params: renewalFailedNotificationParams(data, subscription, plan, end, event.amountDueMinor ?? event.amountMinor),
+            eventKey: `${subscription.id}:${event.periodStart || event.periodEnd || subscription.validFrom}:SUB_RENEWAL_FAILED`,
           });
         }
       }
@@ -3341,8 +3353,8 @@ export async function assertStripeUpgradeAllowed(orderId: string) {
 
 export async function isLegacyStripeSubscription(subscriptionId: string) {
   const data = await ensureProductData();
-  const order = data.orders.find(item => item.stripeSubscriptionId === subscriptionId);
-  return Boolean(order && !order.price);
+  const orders = data.orders.filter(item => item.stripeSubscriptionId === subscriptionId);
+  return orders.length > 0 && !orders.some(item => Boolean(item.price));
 }
 
 export async function isSnapshotStripeCheckout(sessionId: string) {

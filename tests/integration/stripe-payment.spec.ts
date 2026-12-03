@@ -396,18 +396,68 @@ test("failed invoice grace is stable and recovery restores expired access", asyn
   const { session, subscription, start, end } = paidSession(result.order);
   await send("checkout.session.completed", "evt_grace_start", session.id);
   subscription.status = "past_due";
-  invoices.set("in_failed", { id: "in_failed", parent: { subscription_details: { subscription: subscription.id } }, currency: "usd", amount_paid: 0, status: "open", billing_reason: "subscription_cycle", lines: { has_more: false, data: [{ period: { start: end, end: end + 180 * 86400 } }] } } as unknown as Stripe.Invoice);
+  invoices.set("in_failed", { id: "in_failed", parent: { subscription_details: { subscription: subscription.id } }, currency: "usd", amount_paid: 0, amount_due: result.order.amountMinor, status: "open", billing_reason: "subscription_cycle", lines: { has_more: false, data: [{ period: { start: end, end: end + 180 * 86400 } }] } } as unknown as Stripe.Invoice);
   expect((await send("invoice.payment_failed", "evt_grace", "in_failed")).status).toBe(200);
   const first = (await store.getLearningOverview(result.buyer.id)).subscriptions[0];
   expect(first.state).toBe("grace");
   expect((await send("invoice.payment_failed", "evt_grace_again", "in_failed")).status).toBe(200);
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions[0].validTo).toBe(first.validTo);
+  invoices.set("in_failed_replacement", { ...invoices.get("in_failed")!, id: "in_failed_replacement" });
+  expect((await send("invoice.payment_failed", "evt_grace_replacement", "in_failed_replacement")).status).toBe(200);
+  const failedNotifications = (await store.readProductData()).notifications.filter(item => item.userId === result.buyer.id && item.templateId === "SUB_RENEWAL_FAILED");
+  expect(failedNotifications).toHaveLength(1);
+  expect(failedNotifications[0].body).toContain((result.order.amountMinor / 100).toFixed(2));
   subscription.status = "active";
   invoices.get("in_failed")!.status = "paid";
   invoices.get("in_failed")!.amount_paid = result.order.amountMinor;
   expect((await send("invoice.paid", "evt_recovery", "in_failed")).status).toBe(200);
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions[0].state).toBe("active");
   expect(start).toBeLessThan(end);
+});
+
+test("each paid renewal keeps its own order and notice when the initial invoice arrives late", async () => {
+  const result = await checkout();
+  const { session, subscription, start, end } = paidSession(result.order);
+  const initial = { id: "in_late_initial", customer: subscription.customer, parent: { subscription_details: { subscription: subscription.id } }, currency: "usd", amount_paid: result.order.amountMinor, amount_due: result.order.amountMinor, status: "paid", billing_reason: "subscription_create", lines: { has_more: false, data: [{ period: { start, end }, pricing: { price_details: { price: result.order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice;
+  invoices.set(initial.id, initial);
+  session.invoice = initial.id;
+  expect((await send("checkout.session.completed", "evt_late_initial_checkout", session.id)).status).toBe(200);
+
+  async function sendInvoice(invoice: Stripe.Invoice, eventId: string, legacyShape = false) {
+    const object = legacyShape
+      ? { id: invoice.id, subscription: subscription.id }
+      : { id: invoice.id, parent: { subscription_details: { subscription: subscription.id } } };
+    const payload = JSON.stringify({ id: eventId, type: "invoice.paid", data: { object } });
+    const signature = stripe.webhooks.generateTestHeaderString({ payload, secret });
+    return webhook.POST(new Request("https://payment.example.test/api/payment/webhook", { method: "POST", headers: { "stripe-signature": signature }, body: payload }));
+  }
+
+  const periodSeconds = 180 * 86400;
+  const counts: number[] = [];
+  for (const cycle of [1, 2]) {
+    const periodStart = end + (cycle - 1) * periodSeconds;
+    const periodEnd = end + cycle * periodSeconds;
+    const renewal = { ...initial, id: `in_late_cycle_${cycle}`, billing_reason: "subscription_cycle", lines: { ...initial.lines, data: [{ ...initial.lines.data[0], period: { start: periodStart, end: periodEnd } }] } } as Stripe.Invoice;
+    invoices.set(renewal.id, renewal);
+    subscription.items.data[0].current_period_start = periodStart;
+    subscription.items.data[0].current_period_end = periodEnd;
+    expect((await sendInvoice(renewal, `evt_late_cycle_${cycle}`, cycle === 2)).status).toBe(200);
+    counts.push((await store.readProductData()).notifications.filter(item => item.userId === result.buyer.id && item.templateId === "SUB_RENEWAL_SUCCESS").length);
+  }
+
+  const secondCycleStart = end + periodSeconds, secondCycleEnd = end + 2 * periodSeconds;
+  await store.applyVerifiedStripeEvent({ id: "evt_late_cycle_2_alt", type: "invoice.paid", action: "invoice", subscriptionId: subscription.id,
+    invoiceId: "in_late_cycle_2_alt", amountMinor: result.order.amountMinor, currency: "usd", status: "paid", billingReason: "subscription_cycle",
+    subscriptionStatus: "active", cancelAtPeriodEnd: false, periodStart: new Date(secondCycleStart * 1000).toISOString(), periodEnd: new Date(secondCycleEnd * 1000).toISOString() });
+  expect((await store.readProductData()).notifications.filter(item => item.userId === result.buyer.id && item.templateId === "SUB_RENEWAL_SUCCESS")).toHaveLength(2);
+
+  expect((await sendInvoice(initial, "evt_late_initial_invoice")).status).toBe(200);
+  const data = await store.readProductData();
+  const orders = data.orders.filter(item => item.stripeSubscriptionId === subscription.id);
+  expect(counts).toEqual([1, 2]);
+  expect(data.notifications.filter(item => item.userId === result.buyer.id && item.templateId === "SUB_RENEWAL_SUCCESS")).toHaveLength(2);
+  expect(orders.filter(item => [initial.id, "in_late_cycle_1", "in_late_cycle_2", "in_late_cycle_2_alt"].includes(item.stripeInvoiceId || ""))).toHaveLength(4);
+  expect(orders.find(item => item.id === result.order.id)?.stripeInvoiceId).toBe(initial.id);
 });
 
 async function upgradeSource(months: 6 | 12 = 6) {

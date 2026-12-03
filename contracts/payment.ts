@@ -49,6 +49,7 @@ export type VerifiedStripeEvent = {
   paymentIntentId?: string;
   invoiceId?: string;
   amountMinor?: number;
+  amountDueMinor?: number;
   currency?: string;
   periodStart?: string;
   periodEnd?: string;

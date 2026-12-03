@@ -57,6 +57,27 @@ test("Stripe cancellation retains access/end date and recovers a lost response w
   } finally { await stop(); await restore(); }
 });
 
+test("cancel operation notifies once when the provider webhook commits first", async () => {
+  const { restore } = await isolate("lg-subscription-webhook-first-");
+  try {
+    const store = await import("../../services/productStore"), buyer = await verifiedUser(store, "cancel-webhook-first@example.test");
+    const { quote } = await store.createQuote(buyer.id, "science-pc-6"), purchased = await store.completeDemoCheckout(buyer.id, quote.id);
+    const data = await readProductData();
+    const source = data.subscriptions.find((item: { id: string }) => item.id === purchased.subscription.id);
+    Object.assign(source, { stripeSubscriptionId: "sub_cancel_webhook_first", stripeCustomerId: "cus_cancel_webhook_first" });
+    await writeProductData(data);
+
+    const input = { subscriptionId: source.id, action: "cancel" as const };
+    const prepared = await store.prepareSubscriptionChange(buyer.id, input);
+    await store.applyVerifiedStripeEvent({ id: "evt_cancel_webhook_first", type: "customer.subscription.updated", action: "subscription", subscriptionId: "sub_cancel_webhook_first", subscriptionStatus: "active", cancelAtPeriodEnd: true });
+    await store.completeSubscriptionChange(buyer.id, source.id, prepared.operation.id);
+    await store.completeSubscriptionChange(buyer.id, source.id, prepared.operation.id);
+
+    const after = await readProductData();
+    assert.equal(after.notifications.filter((item: { userId: string; templateId: string }) => item.userId === buyer.id && item.templateId === "SUB_AUTORENEW_CANCELLED").length, 1);
+  } finally { await restore(); }
+});
+
 test("wrong Stripe customer cannot be cancelled and the API localises failure without changing local access", async () => {
   const { restore } = await isolate("lg-subscription-owner-");
   try {

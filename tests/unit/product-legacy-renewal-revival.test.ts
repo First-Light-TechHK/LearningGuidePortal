@@ -43,13 +43,14 @@ after(async () => {
 
 test("a paid legacy renewal keeps the entitlement alive alongside the revived subscription", async () => {
   const now = new Date().toISOString();
+  const initialPeriodStart = iso(-200 * DAY), initialPeriodEnd = iso(-10 * DAY);
   const data = await store.ensureProductData();
   data.users.push({ id: USER_ID, email: "d3-legacy@example.test", passwordHash: null, nickname: "Legacy Renewal", locale: "en-GB", role: "student", status: "active", emailVerifiedAt: now, createdAt: now });
   // Legacy shape: the Stripe order predates price snapshots (no `price` field),
   // which is what routes real invoice.paid events through applyStripePaidInvoice.
   data.orders.push({ id: "o-legacy", userId: USER_ID, planId: PLAN_ID, quoteId: "q-legacy", amountMinor: 4900, currency: "usd", status: "paid", paymentMode: "stripe", kind: "purchase", stripeSubscriptionId: STRIPE_SUBSCRIPTION_ID, createdAt: iso(-200 * DAY) });
-  data.subscriptions.push({ id: SUBSCRIPTION_ID, userId: USER_ID, planId: PLAN_ID, courseId: COURSE_ID, state: "active", source: "purchase", validFrom: iso(-200 * DAY), validTo: iso(-10 * DAY), cancelAtPeriodEnd: false, scope: "course", scopeId: COURSE_ID, device: "pc", stripeSubscriptionId: STRIPE_SUBSCRIPTION_ID, stripeCustomerId: "cus_legacy_1" });
-  data.entitlements.push({ id: "e-legacy", userId: USER_ID, courseId: COURSE_ID, state: "active", source: "purchase", validTo: iso(-10 * DAY), scope: "course", scopeId: COURSE_ID, device: "pc" });
+  data.subscriptions.push({ id: SUBSCRIPTION_ID, userId: USER_ID, planId: PLAN_ID, courseId: COURSE_ID, state: "active", source: "purchase", validFrom: initialPeriodStart, validTo: initialPeriodEnd, cancelAtPeriodEnd: false, scope: "course", scopeId: COURSE_ID, device: "pc", stripeSubscriptionId: STRIPE_SUBSCRIPTION_ID, stripeCustomerId: "cus_legacy_1" });
+  data.entitlements.push({ id: "e-legacy", userId: USER_ID, courseId: COURSE_ID, state: "active", source: "purchase", validTo: initialPeriodEnd, scope: "course", scopeId: COURSE_ID, device: "pc" });
   await writeProductData(data);
 
   // Control: the legacy marker selects applyStripePaidInvoice for real events.
@@ -66,6 +67,7 @@ test("a paid legacy renewal keeps the entitlement alive alongside the revived su
   await store.applyStripePaidInvoice({
     subscriptionId: STRIPE_SUBSCRIPTION_ID,
     invoiceId: "in_legacy_1",
+    billingReason: "subscription_cycle",
     amountMinor: 4900,
     paymentIntentId: "pi_legacy_1",
     currentPeriodStart: now,
@@ -77,6 +79,10 @@ test("a paid legacy renewal keeps the entitlement alive alongside the revived su
   const subscription = overview.subscriptions.find((item) => item.id === SUBSCRIPTION_ID);
   assert.equal(subscription?.state, "active", "control: the renewal revives the subscription");
   assert.equal(subscription?.validTo, periodEnd);
+  const renewedData = await store.readProductData();
+  assert.equal(renewedData.orders.find((item) => item.id === "o-legacy")?.stripeInvoiceId, undefined, "a cycle invoice must not consume the original purchase order");
+  assert.equal(renewedData.orders.filter((item) => item.stripeSubscriptionId === STRIPE_SUBSCRIPTION_ID && item.stripeInvoiceId === "in_legacy_1").length, 1);
+  assert.equal(renewedData.notifications.filter((item) => item.userId === USER_ID && item.templateId === "SUB_RENEWAL_SUCCESS").length, 1);
 
   // D3 — desired: the entitlement is revived with the same paid period, so course
   // access matches the Subscription surface; currently it stays expired and the
@@ -84,4 +90,26 @@ test("a paid legacy renewal keeps the entitlement alive alongside the revived su
   const check = await store.checkEntitlement(USER_ID, COURSE_ID);
   assert.equal(check.allowed, true, "D3: a paid legacy renewal must leave the entitlement alive, matching the Subscription surface");
   assert.equal(check.validTo, periodEnd);
+
+  const nextPeriodEnd = iso(330 * DAY);
+  await store.applyStripePaidInvoice({ subscriptionId: STRIPE_SUBSCRIPTION_ID, invoiceId: "in_legacy_2", amountMinor: 4900,
+    currentPeriodStart: periodEnd, currentPeriodEnd: nextPeriodEnd, billingReason: "subscription_cycle" });
+  assert.equal((await store.readProductData()).notifications.filter((item) => item.userId === USER_ID && item.templateId === "SUB_RENEWAL_SUCCESS").length, 2);
+
+  await store.applyStripePaidInvoice({ subscriptionId: STRIPE_SUBSCRIPTION_ID, invoiceId: "in_legacy_initial_late", amountMinor: 4900,
+    currentPeriodStart: initialPeriodStart, currentPeriodEnd: initialPeriodEnd, billingReason: "subscription_create" });
+  const afterLateInitial = await store.readProductData();
+  const original = afterLateInitial.orders.find((item) => item.id === "o-legacy");
+  assert.equal(original?.stripeInvoiceId, "in_legacy_initial_late");
+  assert.equal(original?.servicePeriodStart, initialPeriodStart);
+  assert.equal(original?.servicePeriodEnd, initialPeriodEnd);
+  assert.equal(afterLateInitial.notifications.filter((item) => item.userId === USER_ID && item.templateId === "SUB_RENEWAL_SUCCESS").length, 2);
+  let latest = afterLateInitial.subscriptions.find((item) => item.id === SUBSCRIPTION_ID);
+  assert.equal(latest?.validTo, nextPeriodEnd, "a delayed initial invoice cannot move the current entitlement period backwards");
+  await store.markStripeSubscriptionGrace(STRIPE_SUBSCRIPTION_ID, 4900, periodEnd, "in_legacy_2", nextPeriodEnd);
+  const afterLateFailure = await store.readProductData();
+  latest = afterLateFailure.subscriptions.find((item) => item.id === SUBSCRIPTION_ID);
+  assert.equal(latest?.state, "active", "a delayed failure for an invoice already paid cannot move the subscription into grace");
+  assert.equal(latest?.validTo, nextPeriodEnd);
+  assert.equal(afterLateFailure.notifications.filter((item) => item.userId === USER_ID && item.templateId === "SUB_RENEWAL_FAILED").length, 0);
 });
