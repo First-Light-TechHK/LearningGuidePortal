@@ -67,6 +67,13 @@ export type AdminProjectionLesson = {
   isPublic?: boolean;
   trial?: AdminProjectionTrial | null;
   contents?: unknown;
+  mediaByLanguage?: Record<string, {
+    contents?: unknown;
+    durationSeconds?: number | null;
+    videoCutoffSeconds?: number | null;
+    textCutoffLearningPointId?: string | null;
+    textCutoffCode?: string | null;
+  }>;
 };
 
 export type AdminProjectionSection = {

@@ -1,6 +1,7 @@
 import { adminCatalogueConfig } from "./adminCatalogue";
 import { checkEntitlement, publicFirstLesson, readProductData, type ProductCourse, type ProductLesson, type ProductUser } from "./productStore";
 import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
+import { lessonForLanguage } from "@/lib/adminCourseAdapter";
 
 /**
  * Server-side proxy for Admin-projected course media.
@@ -36,7 +37,9 @@ function contentsReferenceAsset(contents: NonNullable<ProductLesson["contents"]>
 }
 
 function courseReferencesAsset(course: ProductCourse, assetId: string) {
-  return course.sections.some(section => section.lessons.some(lesson => contentsReferenceAsset(lesson.contents || [], assetId)));
+  return course.sections.some(section => section.lessons.some(lesson =>
+    contentsReferenceAsset(lesson.contents || [], assetId)
+    || Object.values(lesson.mediaByLanguage || {}).some(variant => contentsReferenceAsset(variant.contents, assetId))));
 }
 
 async function findMirroredCourse(adminCourseId: string) {
@@ -69,8 +72,10 @@ export async function proxyAdminCourseMedia(
   if (kind === "asset") {
     if (!assetId || !courseReferencesAsset(course, assetId)) throw new AdminMediaError("Media not found.", 404);
     const preview = publicFirstLesson(course);
-    const contents = preview?.contents || [];
-    const policy = textLessonPreviewPolicy(contents, preview?.preview);
+    const language = new URL(request.url).searchParams.get("language") || course.defaultContentLanguage || "";
+    const localizedPreview = preview ? lessonForLanguage(preview, language, course.defaultContentLanguage) : null;
+    const contents = localizedPreview?.contents || [];
+    const policy = textLessonPreviewPolicy(contents, localizedPreview?.preview);
     const previewable = contentsReferenceAsset(contents.filter(content => content.active !== false && policy.points[content.id] !== "locked"), assetId);
     const entitled = user ? (await checkEntitlement(user.id, course.id)).allowed : false;
     if (!previewable && !entitled) throw new AdminMediaError("This media requires course access.", 403);

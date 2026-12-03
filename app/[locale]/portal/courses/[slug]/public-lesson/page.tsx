@@ -17,6 +17,7 @@ import { isCourseLearningMode } from "@/contracts/course-learning-mode";
 import { courseExploration, lessonAssessmentAvailability } from "@/lib/lessonResources";
 import { getTutorAvailability } from "@/services/ksTutorClient";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
+import { lessonForLanguage } from "@/lib/adminCourseAdapter";
 
 export const dynamic = "force-dynamic";
 
@@ -26,7 +27,8 @@ export default async function PublicLessonPage({ params, searchParams }: { param
   const course = await getProductCourse(slug);
   const { lessonId: requestedLesson, viewMode, contentId, resume, modeSwitch, autoplay } = await searchParams;
   const previewLesson = course ? publicFirstLesson(course) : null;
-  const lesson = requestedLesson ? (requestedLesson === previewLesson?.id ? previewLesson : null) : previewLesson;
+  const localizedPreviewLesson = previewLesson && course ? lessonForLanguage(previewLesson, locale, course.defaultContentLanguage) : null;
+  const lesson = requestedLesson ? (requestedLesson === previewLesson?.id ? localizedPreviewLesson : null) : localizedPreviewLesson;
   if (!course || course.status !== "published" || !lesson) notFound();
   const user = await currentProductUser();
   if (!user) {
@@ -42,7 +44,7 @@ export default async function PublicLessonPage({ params, searchParams }: { param
   const access = await checkEntitlement(user.id, course.id);
   const { mode: courseMode, preferredMode: preferredCourseMode } = await getCourseLearningModeSelection(user.id, course.id);
   if (access.allowed && !courseMode && availableCourseLearningModes(course).length > 1) redirect(`/${locale}/portal/courses/${encodeURIComponent(course.id)}?lessonEntry=${encodeURIComponent(lesson.id)}`);
-  const bookmarkSnapshot = access.allowed ? await getLessonBookmarks(user.id, course.id) : undefined;
+  const bookmarkSnapshot = access.allowed ? await getLessonBookmarks(user.id, course.id, locale) : undefined;
   const overview = await getLearningOverview(user.id);
   const record = overview?.courses.find(item => item.courseId === course.id);
   const entry = bookmarkSnapshot ? resolveLessonEntry({ lessonId: lesson.id, snapshot: bookmarkSnapshot, completed: Boolean(record?.completedLessonIds.includes(lesson.id)), courseMode, preferredCourseMode, availableModes: lessonLearningModes(lesson), languageContinuation: resume === "1", switchingMode: modeSwitch === "1", requestedMode: isCourseLearningMode(viewMode) ? viewMode : null }) : { preferredMode: preferredCourseMode || (isCourseLearningMode(viewMode) ? viewMode : courseMode), initialContentId: contentId || null, bookmarkRestore: "position" as const };

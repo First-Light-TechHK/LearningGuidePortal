@@ -108,6 +108,55 @@ test("a public Admin lesson maps its trial cutoffs into Portal preview configura
   });
 });
 
+test("localized media variants keep distinct assets and cutoffs even when learning point ids match", async () => {
+  const { lessonForLanguage } = await import("../../lib/adminCourseAdapter");
+  const course = toProductCourseDetail({
+    ...detail,
+    defaultContentLanguage: "en-GB",
+    sections: [{ id: "all", title: "Lessons", lessons: [{
+      id: "trial-lesson", title: "Trial lesson", isPublic: true,
+      trial: { videoCutoffSeconds: 4, textCutoffCode: "T1" },
+      contents: [{ id: "L001-video-V1", type: "video", url: "/api/portal/v1/media/course/assets/en", nodes: [] }],
+      mediaByLanguage: {
+        "en-GB": { durationSeconds: 6, videoCutoffSeconds: 4, textCutoffCode: "T1", contents: [{ id: "L001-video-V1", type: "video", url: "/api/portal/v1/media/course/assets/en", nodes: [] }] },
+        "zh-CN": { durationSeconds: 7, videoCutoffSeconds: 3, textCutoffLearningPointId: "same-point", textCutoffCode: "T1", contents: [{ id: "L001-video-V1", type: "video", url: "/api/portal/v1/media/course/assets/zh", nodes: [] }] },
+      },
+    }] }],
+  }, NOW);
+  const lesson = course.sections[0]!.lessons[0]!;
+  const en = lessonForLanguage(lesson, "en-GB", course.defaultContentLanguage);
+  assert.equal(en.contents![0]!.url, `/api/admin-course-media/${detail.id}/assets/en?language=en-GB`);
+  assert.equal(lesson.preview!.videoLimitSeconds, 4, "legacy/default field remains EN");
+  const zh = lessonForLanguage(lesson, "zh-CN", course.defaultContentLanguage);
+  assert.equal(zh.contents![0]!.url, `/api/admin-course-media/${detail.id}/assets/zh?language=zh-CN`);
+  assert.equal(zh.preview!.videoLimitSeconds, 3);
+  assert.equal(zh.preview!.textPointCount, 1);
+});
+
+test("localized study points and bookmark numbering use the requested lesson variant", async () => {
+  const { courseKnowledgePoints } = await import("../../lib/knowledgeProgress");
+  const { lessonBookmarkContext, resolveBookmarkLp } = await import("../../services/lessonBookmarkPolicy");
+  const course = toProductCourseDetail({
+    ...detail,
+    defaultContentLanguage: "en-GB",
+    sections: [{ id: "all", title: "Lessons", lessons: [{
+      id: "localized-lesson", title: "Trial lesson", isPublic: true,
+      contents: [{ id: "en-point", type: "video", url: "/en.mp4", nodes: [] }],
+      mediaByLanguage: {
+        "en-GB": { durationSeconds: 6, contents: [{ id: "en-point", type: "video", url: "/en.mp4", nodes: [] }] },
+        "zh-CN": { durationSeconds: 7, contents: [{ id: "zh-point", type: "video", url: "/zh.mp4", nodes: [] }] },
+      },
+    }] }],
+  }, NOW);
+  const lesson = course.sections[0]!.lessons[0]!;
+  assert.deepEqual(courseKnowledgePoints(course, "video", "zh-CN"), [{ lessonId: lesson.id, contentId: "zh-point" }]);
+  const enVersion = lessonBookmarkContext(course, lesson.id, "video", "en-GB");
+  const zhVersion = lessonBookmarkContext(course, lesson.id, "video", "zh-CN");
+  assert.notEqual(zhVersion.contentVersion, enVersion.contentVersion);
+  assert.equal(zhVersion.number, 1);
+  assert.equal(resolveBookmarkLp(course, { courseId: course.id, lessonId: lesson.id, mode: "video", language: "zh-CN", contentId: "zh-point", contentVersion: zhVersion.contentVersion, expectedRevision: 0, expectedLessonRevision: 0, clientEventId: "localized-bookmark", positionMs: 1000 }), "1.1");
+});
+
 test("trial preview configuration keeps zero cutoffs and leaves old or private lessons unchanged", () => {
   const course = toProductCourseDetail({
     ...detail,

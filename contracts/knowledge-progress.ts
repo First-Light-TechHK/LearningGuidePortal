@@ -7,6 +7,7 @@ export type HighestCourseProgress = KnowledgePosition & { progress: number; mode
 export type StudyEventKind = "open" | "video_progress" | "text_progress" | "complete";
 export type StudyProgressInput = {
   courseId: string; lessonId: string; contentId?: string | null; learningMode?: CourseLearningMode;
+  contentLanguage?: "en-GB" | "zh-CN";
   event: StudyEventKind; seconds: number; clientEventId: string; completeLesson?: boolean;
 };
 export type KnowledgeProgress = {

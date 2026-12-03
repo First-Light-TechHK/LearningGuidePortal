@@ -20,3 +20,10 @@ test('mirror media survives preview and entitled read, while writes and other co
   assert.deepEqual(sanitiseLessonContents([{...contents[0],url:url+'?x=1'}],'course-slug',mirror),[]);
   assert.throws(() => validateLessonContents(contents,'course-slug'));
 });
+
+test('mirror media preserves only a supported language selector in its URL', () => {
+  const localized = `${url}?language=zh-CN`;
+  const localizedContent = [{ ...contents[0]!, url: localized }];
+  assert.equal(sanitiseLessonContents(localizedContent,'course-slug',mirror)[0]?.url,localized);
+  assert.deepEqual(sanitiseLessonContents([{...contents[0]!,url:`${url}?language=zh-CN&x=1`}],'course-slug',mirror),[]);
+});

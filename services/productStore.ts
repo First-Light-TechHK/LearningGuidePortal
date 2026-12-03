@@ -10,6 +10,7 @@ import { withPlanAiPoints } from "./planAiPoints";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
 import { courseModePosition } from "@/lib/courseModePosition";
 import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
+import { lessonForLanguage } from "@/lib/adminCourseAdapter";
 import type { StripeUpgradeProration, StripeUpgradeCredit } from "@/contracts/stripe-upgrade";
 import { resolveUpgradeCredit } from "./stripeUpgradeCreditPrice";
 import { previewStripeUpgrade } from "./stripeUpgradeProration";
@@ -115,6 +116,14 @@ export type ProductLesson = LessonResources & {
   durationMinutes: number;
   videoDurationSeconds?: number | null;
   isPublic: boolean;
+  mediaByLanguage?: Record<string, {
+    contents: LessonContent[];
+    durationSeconds: number | null;
+    videoCutoffSeconds?: number | null;
+    textCutoffLearningPointId?: string | null;
+    textCutoffCode?: string | null;
+    preview?: LessonResources["preview"];
+  }>;
 };
 
 export type ProductSection = { id: string; title: string; lessons: ProductLesson[]; archivedAt?: string };
@@ -130,6 +139,7 @@ export type ProductCourse = CourseMetadata & {
   thumbnailPath?: string | null;
   status: "draft" | "published" | "archived";
   sections: ProductSection[];
+  defaultContentLanguage?: string;
   createdAt: string;
   updatedAt: string;
   /** Set when this row is a read-only mirror of an Admin-projected course. */
@@ -270,6 +280,7 @@ export type ProductStudyEvent = {
   accessContext?: "entitled" | "preview";
   completeLesson?: boolean;
   contentId?: string | null;
+  contentLanguage?: Locale;
   learningMode?: CourseLearningMode;
   id: string;
   userId: string;
@@ -791,15 +802,17 @@ export async function saveCourseLearningMode(userId: string, courseId: string, m
       const lessons = course.sections.flatMap(section => section.lessons);
       const preview = publicFirstLesson(course);
       if (!lessons.some(lesson => lesson.id === lessonId) || !entitled && preview?.id !== lessonId) throw new CourseLearningModeError("notFound");
-      const accessiblePoints = courseKnowledgePoints(course, mode).filter(point => {
+      const contentLanguage = user.locale || course.defaultContentLanguage;
+      const localizedPreview = preview ? lessonForLanguage(preview, contentLanguage || "", course.defaultContentLanguage) : null;
+      const accessiblePoints = courseKnowledgePoints(course, mode, contentLanguage).filter(point => {
         if (entitled) return true;
         if (!preview || point.lessonId !== preview.id) return false;
-        if (mode === "text") return !point.contentId || textLessonPreviewPolicy(preview.contents || [], preview.preview).points[point.contentId] !== "locked";
-        const content = preview.contents?.find(content => content.id === point.contentId);
-        return Boolean(content && (content.startSeconds || 0) < (preview.preview?.videoLimitSeconds ?? 60));
+        if (mode === "text") return !point.contentId || textLessonPreviewPolicy(localizedPreview?.contents || [], localizedPreview?.preview).points[point.contentId] !== "locked";
+        const content = localizedPreview?.contents?.find(content => content.id === point.contentId);
+        return Boolean(content && (content.startSeconds || 0) < (localizedPreview?.preview?.videoLimitSeconds ?? 60));
       });
       position = intent === "entry" ? accessiblePoints.find(point => point.lessonId === lessonId) || accessiblePoints[0] || null
-        : courseModePosition({ course, mode, userId, record, events: entitled ? history.events : [], fallbackLessonId: lessonId, accessiblePoints });
+        : courseModePosition({ course, mode, userId, record, events: entitled ? history.events : [], fallbackLessonId: lessonId, accessiblePoints, language: contentLanguage });
       if (intent === "entry" && !position) throw new CourseLearningModeError("invalid");
     }
     const previous = user.courseLearningModePreferences;
@@ -1525,7 +1538,7 @@ export async function getCoursePage(slug: string, userId?: string | null): Promi
     const continuable = new Set(Object.entries(record?.lessonBookmarks || {}).filter(([lessonId, modes]) =>
       !completedLessonIds.includes(lessonId) && Object.values(modes).some(bookmark => {
         if (preferredMode && bookmark.mode !== availableLessonMode(modesByLesson.get(lessonId), preferredMode)) return false;
-        try { return bookmark.contentVersion === lessonBookmarkContext(course, lessonId, bookmark.mode).contentVersion; }
+        try { return bookmark.contentVersion === lessonBookmarkContext(course, lessonId, bookmark.mode, bookmark.language).contentVersion; }
         catch (error) { if (error instanceof LessonBookmarkError) return false; throw error; }
       })).map(([lessonId]) => lessonId));
     const actionLessonId = !entitlement ? page.actionLessonId : page.pageState === "available" ? record?.currentLessonId || course.sections.flatMap(section => section.lessons)[0]?.id || null : null;
@@ -2484,8 +2497,9 @@ export async function getLearningOverview(userId: string) {
       const lastMode = preferredMode || record.currentMode || "text";
       const modes = availableCourseLearningModes(course);
       const mode = modes.includes(lastMode) ? lastMode : modes[0] || "text";
-      const pointProgress = record.knowledgePositions ? knowledgeProgress(course, mode, record.knowledgePositions[mode]) : null;
-      const points = courseKnowledgePoints(course, mode);
+      const contentLanguage = data.users.find(user => user.id === userId)?.locale || course.defaultContentLanguage;
+      const pointProgress = record.knowledgePositions ? knowledgeProgress(course, mode, record.knowledgePositions[mode], contentLanguage) : null;
+      const points = courseKnowledgePoints(course, mode, contentLanguage);
       const position = pointProgress?.lessonId ? pointProgress : points.find(point => point.lessonId === record.currentLessonId) || points[0];
       const currentLessonId = position?.lessonId || record.currentLessonId || null;
       const computed = { progress: 0, progressFailed: false, completed: false };
@@ -2532,7 +2546,7 @@ export async function getLearningOverview(userId: string) {
         legacyCompletedLessonIds: [...new Set(completedLessonIds)],
         // Compatibility point projections inherit the Lesson's shared completion.
         completedContentIds: [...new Set((["text", "video"] as const).flatMap(mode =>
-          courseKnowledgePoints(course, mode).filter(point => completedLessonIds.includes(point.lessonId) && point.contentId).map(point => point.contentId!)))],
+          courseKnowledgePoints(course, mode, contentLanguage).filter(point => completedLessonIds.includes(point.lessonId) && point.contentId).map(point => point.contentId!)))],
         nextPreviewLessonId: previewLessons.find((lesson) => !openedLessonIds.includes(lesson.id))?.id || null,
         previewAvailable: previewLessons.length > 0,
         courseTitle: course.title || courseId,
@@ -2703,6 +2717,7 @@ export async function applyStripeOrderState(input: { orderId: string; operatorId
 export async function recordStudyEvent(input: StudyProgressInput & { userId: string }, access: "paid" | "preview" = "paid") {
   return editData((data) => {
     if (!input.clientEventId.trim()) throw new Error("A client event id is required.");
+    if (input.contentLanguage !== undefined && !["en-GB", "zh-CN"].includes(input.contentLanguage)) throw new Error("Invalid content language.");
     if (!["open", "video_progress", "text_progress", "complete"].includes(input.event)) throw new Error("Invalid study event.");
     const course = data.courses.find((item) => item.id === input.courseId);
     if (!course || course.status !== "published") throw new Error("Course is not available.");
@@ -2714,16 +2729,17 @@ export async function recordStudyEvent(input: StudyProgressInput & { userId: str
     if (input.completeLesson !== undefined && typeof input.completeLesson !== "boolean") throw new Error("Invalid lesson completion.");
     if (input.completeLesson) {
       if (input.event !== "complete" || !input.learningMode) throw new Error("A learning mode and complete event are required for lesson completion.");
-      const finalPoint = courseKnowledgePoints(course, input.learningMode).filter(point => point.lessonId === lesson.id).at(-1);
+      const finalPoint = courseKnowledgePoints(course, input.learningMode, input.contentLanguage).filter(point => point.lessonId === lesson.id).at(-1);
       if (!finalPoint) throw new Error("Knowledge point not found.");
       input = { ...input, contentId: finalPoint.contentId };
     }
     if (input.contentId !== undefined && input.contentId !== null && typeof input.contentId !== "string") throw new Error("Invalid content id.");
     if (input.contentId !== undefined && !input.learningMode) throw new Error("A learning mode is required for a knowledge point.");
-    if (input.learningMode && !courseKnowledgePoints(course, input.learningMode).some(point => point.lessonId === lesson.id && point.contentId === (input.contentId || null))) throw new Error("Knowledge point not found.");
+    if (input.learningMode && !courseKnowledgePoints(course, input.learningMode, input.contentLanguage).some(point => point.lessonId === lesson.id && point.contentId === (input.contentId || null))) throw new Error("Knowledge point not found.");
     if (access === "preview" && publicFirstLesson(course)?.id !== lesson.id) throw new Error("This lesson is outside the preview range.");
-    if (access === "preview" && input.learningMode === "text" && input.contentId && textLessonPreviewPolicy(lesson.contents || [], lesson.preview).points[input.contentId] === "locked") throw new Error("This point is outside the preview range.");
-    if (access === "preview" && input.contentId && lesson.contents?.some(point => point.id === input.contentId && point.type === "video" && (point.startSeconds || 0) >= (lesson.preview?.videoLimitSeconds ?? 60))) throw new Error("This point is outside the preview range.");
+    const localizedLesson = lessonForLanguage(lesson, input.contentLanguage || course.defaultContentLanguage || "", course.defaultContentLanguage);
+    if (access === "preview" && input.learningMode === "text" && input.contentId && textLessonPreviewPolicy(localizedLesson.contents || [], localizedLesson.preview).points[input.contentId] === "locked") throw new Error("This point is outside the preview range.");
+    if (access === "preview" && input.contentId && localizedLesson.contents?.some(point => point.id === input.contentId && point.type === "video" && (point.startSeconds || 0) >= (localizedLesson.preview?.videoLimitSeconds ?? 60))) throw new Error("This point is outside the preview range.");
     if (access === "preview") return null;
     const history = studyHistoryFor(data, input.userId, course);
     const existingClientEvent = data.studyEvents.some((event) => event.userId === input.userId && event.clientEventId === input.clientEventId);
@@ -3364,7 +3380,7 @@ export async function isSnapshotStripeCheckout(sessionId: string) {
 
 
 /** Read only: entering a Lesson cannot manufacture a watched/read position. */
-export async function getLessonBookmarks(userId: string, courseId: string) {
+export async function getLessonBookmarks(userId: string, courseId: string, language?: "en-GB" | "zh-CN") {
   const data = await ensureProductData();
   const course = data.courses.find(item => item.id === courseId && item.status === "published");
   if (!course || !activeEntitlement(data, userId, courseId)) throw new LessonBookmarkError("forbidden", 403);
@@ -3373,7 +3389,7 @@ export async function getLessonBookmarks(userId: string, courseId: string) {
   for (const lesson of course.sections.flatMap(section => section.lessons)) {
     versions[lesson.id] = {};
     for (const mode of ["video", "text"] as const) {
-      try { versions[lesson.id][mode] = lessonBookmarkContext(course, lesson.id, mode).contentVersion; }
+      try { versions[lesson.id][mode] = lessonBookmarkContext(course, lesson.id, mode, language).contentVersion; }
       catch (error) { if (!(error instanceof LessonBookmarkError)) throw error; }
     }
   }

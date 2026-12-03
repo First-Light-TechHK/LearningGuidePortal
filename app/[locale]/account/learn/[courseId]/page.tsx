@@ -15,6 +15,7 @@ import { isCourseLearningMode } from "@/contracts/course-learning-mode";
 import { courseExploration, lessonAssessmentAvailability } from "@/lib/lessonResources";
 import { getTutorAvailability } from "@/services/ksTutorClient";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
+import { lessonForLanguage } from "@/lib/adminCourseAdapter";
 
 export const dynamic = "force-dynamic";
 
@@ -39,12 +40,13 @@ export default async function LearningPage({ params, searchParams }: { params: P
   const access = await checkEntitlement(user.id, course.id);
   if (!access.allowed) redirect(`/${locale}/portal/courses/${course.id}`);
   const lessons = course.sections.flatMap((section) => section.lessons.map((item) => ({ ...item, sectionTitle: section.title })));
-  const lesson = lessonId ? lessons.find((item) => item.id === lessonId) : lessons[0];
-  if (!lesson) notFound();
+  const selectedLesson = lessonId ? lessons.find((item) => item.id === lessonId) : lessons[0];
+  if (!selectedLesson) notFound();
+  const lesson = { ...lessonForLanguage(selectedLesson, locale, course.defaultContentLanguage), sectionTitle: selectedLesson.sectionTitle };
   const { mode: courseMode, preferredMode: preferredCourseMode } = await getCourseLearningModeSelection(user.id, course.id);
   if (!courseMode && availableCourseLearningModes(course).length > 1) redirect(`/${locale}/portal/courses/${encodeURIComponent(course.id)}?lessonEntry=${encodeURIComponent(lesson.id)}`);
   lesson.contents = lesson.contents?.length ? await signCourseMediaReferences(sanitiseLessonContents(lesson.contents, course.id, course)) : undefined;
-  const bookmarkSnapshot = await getLessonBookmarks(user.id, course.id);
+  const bookmarkSnapshot = await getLessonBookmarks(user.id, course.id, locale);
   const overview = await getLearningOverview(user.id);
   const study = overview.courses.find((item) => item.courseId === course.id);
   const entry = bookmarkSnapshot ? resolveLessonEntry({ lessonId: lesson.id, snapshot: bookmarkSnapshot, completed: Boolean(study?.completedLessonIds.includes(lesson.id)), courseMode, preferredCourseMode, availableModes: lessonLearningModes(lesson), languageContinuation: resume === "1", switchingMode: modeSwitch === "1", requestedMode: isCourseLearningMode(viewMode) ? viewMode : null }) : { preferredMode: preferredCourseMode || (isCourseLearningMode(viewMode) ? viewMode : courseMode), initialContentId: contentId || null, bookmarkRestore: "position" as const };
