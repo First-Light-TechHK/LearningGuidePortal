@@ -140,6 +140,25 @@ function mapContent(adminCourseId: string, raw: unknown, index: number, lessonTi
 function mapLesson(adminCourseId: string, raw: unknown, index: number): ProductLesson | null {
   if (!isObject(raw)) return null;
   const payload = raw as AdminProjectionLesson;
+  const trial = payload.isPublic === true && isObject(payload.trial) ? payload.trial : null;
+  const hasTextCutoffFields = trial && (
+    Object.prototype.hasOwnProperty.call(trial, "textCutoffLearningPointId") ||
+    Object.prototype.hasOwnProperty.call(trial, "textCutoffCode")
+  );
+  const hasTextCutoff = Boolean(
+    trial && (nonEmptyString(trial.textCutoffLearningPointId) || nonEmptyString(trial.textCutoffCode)),
+  );
+  const preview = trial
+    ? {
+        // Keep the existing ten-minute default when older or sparse projections
+        // omit a video cutoff; preserve zero if present in a legacy projection.
+        videoLimitSeconds: nonNegativeInteger(trial.videoCutoffSeconds) ?? 600,
+        // Older projections omit both optional text fields, which must retain
+        // Portal's existing first-point behavior. Newer projections send null
+        // explicitly when no text cutoff is configured.
+        textPointCount: !hasTextCutoffFields || hasTextCutoff ? 1 : 0,
+      }
+    : undefined;
   const durationSeconds = finiteNumber(payload.durationSeconds);
   const lessonTitle = nonEmptyString(payload.title) ?? `Lesson ${index + 1}`;
   return {
@@ -151,6 +170,7 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number): ProductL
     durationMinutes: durationSeconds === null ? 0 : Math.max(0, Math.ceil(durationSeconds / 60)),
     videoDurationSeconds: durationSeconds,
     isPublic: payload.isPublic === true,
+    ...(preview ? { preview } : {}),
     contents: list(payload.contents)
       .map((content, contentIndex) => mapContent(adminCourseId, content, contentIndex, lessonTitle))
       .filter((content): content is LessonContent => Boolean(content)),
