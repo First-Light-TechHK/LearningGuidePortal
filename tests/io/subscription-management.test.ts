@@ -69,6 +69,7 @@ test("cancel operation notifies once when the provider webhook commits first", a
 
     const input = { subscriptionId: source.id, action: "cancel" as const };
     const prepared = await store.prepareSubscriptionChange(buyer.id, input);
+    if (!prepared.operation) throw new Error("expected cancellation operation to be prepared");
     await store.applyVerifiedStripeEvent({ id: "evt_cancel_webhook_first", type: "customer.subscription.updated", action: "subscription", subscriptionId: "sub_cancel_webhook_first", subscriptionStatus: "active", cancelAtPeriodEnd: true });
     await store.completeSubscriptionChange(buyer.id, source.id, prepared.operation.id);
     await store.completeSubscriptionChange(buyer.id, source.id, prepared.operation.id);
