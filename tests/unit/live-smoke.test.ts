@@ -66,7 +66,7 @@ function stub(overrides = {}) {
     if (path === "/api/health") return json(200, { ok: true, ready: true, environment: "SIT", version: sha, checks: { database: true, paymentMigration: true, storage: true }, missing: [] });
     if (path === "/api/health/config") return json(200, { ready: true, missing: [], storage: "postgresql+s3", payment: { mode: "stripe" } });
     if (path === "/api/portal/courses") return json(200, { ok: true, courses: [{ slug: "epicureanism", status: "published" }] });
-    if (path === "/api/portal/courses/epicureanism") return json(200, { ok: true, page: { identity: { title: "Epicureanism" } } });
+    if (path === "/api/portal/courses/epicureanism") return json(200, { ok: true, page: { pageState: "available", syllabus: [{ access: "previewable" }], identity: { title: "Epicureanism" } } });
     if (path === "/en-GB/portal/courses/epicureanism") return html(200, "<html><body><main><h1>Epicureanism</h1><img src=\"https://cdn.example.test/cover.jpg\"></main></body></html>");
     if (path === "/en-GB/portal/courses/epicureanism/public-lesson") return html(307, "", { location: "/en-GB/portal/sign-in?returnTo=lesson" });
     if (path === "https://cdn.example.test/cover.jpg") return html(200, "", { "content-type": "image/jpeg" });
@@ -146,6 +146,17 @@ test("course smoke is independent of mail and never mistakes a sign-in page for 
   assert.equal(result.ok, false);
   assert.ok(result.failures.some(item => item.startsWith('public-lesson.access')));
   assert.equal(seen.includes('/api/auth/register'), false);
+});
+
+test("course smoke requires sign-in for a public preview and 404 when the curriculum offers none", async () => {
+  for (const [access, status, expected] of [["locked", 404, true], ["locked", 200, false], ["previewable", 404, false]] as const) {
+    const result = await runLiveSmoke({ origin: "https://sit.example.test", appEnv: "SIT", checkMail: false }, stub({
+      "/api/portal/courses/epicureanism": () => json(200, { page: { pageState: "available", syllabus: [{ access }] } }),
+      "/en-GB/portal/courses/epicureanism/public-lesson": () => html(status),
+    }));
+    assert.equal(result.ok, expected, result.failures.join("; "));
+    assert.equal(result.failures.some(item => item.startsWith("public-lesson.access")), !expected);
+  }
 });
 
 test("course smoke checks courses beyond the first and images beyond the fourth", async () => {
