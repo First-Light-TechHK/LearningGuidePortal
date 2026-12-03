@@ -96,7 +96,7 @@ test("invoice processing retries after a provider failure and accepts current St
   const stripe = client.getStripe();
   const retrieve = stripe.subscriptions.retrieve;
   const id = `evt_invoice_${count}`;
-  const invoice = { id: `in_fixture_${count}`, amount_paid: 9900, parent: { subscription_details: { subscription: f.object.subscription } } };
+  const invoice = { id: `in_fixture_${count}`, amount_paid: 9900, billing_reason: "subscription_create", parent: { subscription_details: { subscription: f.object.subscription } } };
   try {
     stripe.subscriptions.retrieve = (async () => { throw new Error("Temporary provider failure"); }) as typeof retrieve;
     assert.equal((await event("invoice.paid", invoice, id)).status, 500);
@@ -106,5 +106,25 @@ test("invoice processing retries after a provider failure and accepts current St
     const order = await store.getOrderForUser(f.user.id, f.order.id);
     assert.equal(order?.stripeInvoiceId, invoice.id);
     assert.equal(order?.servicePeriodEnd, new Date(1815552000 * 1000).toISOString());
+  } finally { stripe.subscriptions.retrieve = retrieve; }
+});
+
+test("an invoice without an explicit subscription_create reason cannot claim the initial order", async () => {
+  const f = await fixture();
+  await event("checkout.session.completed", f.object);
+  const stripe = client.getStripe(), retrieve = stripe.subscriptions.retrieve;
+  const invoice = { id: `in_unknown_reason_${count}`, amount_paid: 9900, parent: { subscription_details: { subscription: f.object.subscription } } };
+  try {
+    stripe.subscriptions.retrieve = (async () => ({ status: "active", items: { data: [{ current_period_start: 1800000000, current_period_end: 1815552000 }] } })) as unknown as typeof retrieve;
+    assert.equal((await event("invoice.paid", invoice)).status, 200);
+    const file = path.join(directory, "data", "knowledge_system", "learning_guide", "product.json");
+    const data = JSON.parse(await readFile(file, "utf8"));
+    const userOrders = data.orders.filter((order: { userId: string }) => order.userId === f.user.id);
+    assert.equal(userOrders.length, 2);
+    assert.notEqual(userOrders.find((order: { id: string }) => order.id === f.order.id)?.stripeInvoiceId, invoice.id);
+    assert.equal(userOrders.find((order: { stripeInvoiceId?: string }) => order.stripeInvoiceId === invoice.id)?.status, "paid");
+    assert.equal((await event("invoice.paid", invoice)).status, 200);
+    const replayed = JSON.parse(await readFile(file, "utf8"));
+    assert.equal(replayed.orders.filter((order: { userId: string }) => order.userId === f.user.id).length, 2);
   } finally { stripe.subscriptions.retrieve = retrieve; }
 });
