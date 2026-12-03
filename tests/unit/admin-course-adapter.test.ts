@@ -87,6 +87,44 @@ test("a detail becomes a full syllabus with proxied media and no protected body"
   assert.equal(text.html, "<p>Body</p>");
 });
 
+test("a public Admin lesson maps its trial cutoffs into Portal preview configuration", () => {
+  const course = toProductCourseDetail({
+    ...detail,
+    sections: [{ id: "all", title: "Lessons", lessons: [{
+      id: "trial-lesson",
+      title: "Trial lesson",
+      isPublic: true,
+      trial: { videoCutoffSeconds: 4, textCutoffCode: "T1" },
+      contents: [
+        { id: "trial-video", type: "video", url: "/video.mp4", nodes: [] },
+        { id: "trial-text", type: "text", html: "<h1>First point</h1>", nodes: [] },
+      ],
+    }] }],
+  }, NOW);
+
+  assert.deepEqual(course.sections[0]!.lessons[0]!.preview, {
+    textPointCount: 1,
+    videoLimitSeconds: 4,
+  });
+});
+
+test("trial preview configuration keeps zero cutoffs and leaves old or private lessons unchanged", () => {
+  const course = toProductCourseDetail({
+    ...detail,
+    sections: [{ id: "all", title: "Lessons", lessons: [
+      { id: "zero-trial", title: "Zero trial", isPublic: true, trial: { videoCutoffSeconds: 0, textCutoffCode: null } },
+      { id: "sparse-trial", title: "Sparse trial", isPublic: true, trial: { videoCutoffSeconds: 4 } },
+      { id: "legacy-public", title: "Legacy public", isPublic: true },
+      { id: "private", title: "Private", isPublic: false, trial: null },
+    ] }],
+  }, NOW);
+  const lessons = course.sections[0]!.lessons;
+  assert.deepEqual(lessons[0]!.preview, { textPointCount: 0, videoLimitSeconds: 0 });
+  assert.deepEqual(lessons[1]!.preview, { textPointCount: 1, videoLimitSeconds: 4 }, "omitted text fields retain first-point behavior");
+  assert.equal(lessons[2]!.preview, undefined, "old projections retain existing fallback behaviour");
+  assert.equal(lessons[3]!.preview, undefined, "private lessons do not receive trial settings");
+});
+
 test("unknown categories fall back to European Humanities", () => {
   assert.equal(mapAdminCategory("Science"), "Science");
   assert.equal(mapAdminCategory("science"), "Science", "case differences still match");
