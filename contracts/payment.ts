@@ -38,9 +38,10 @@ export class PaymentError extends Error {
 export type VerifiedStripeEvent = {
   id: string;
   type: string;
-  action: "checkout" | "invoice" | "subscription" | "failed_checkout" | "upgrade_invoice" | "credit_upgrade" | "refund";
+  action: "checkout" | "invoice" | "subscription" | "processing_checkout" | "failed_checkout" | "upgrade_invoice" | "credit_upgrade" | "refund";
   chargeId?: string;
   refundedAmountMinor?: number;
+  paidAt?: string;
   taxAmountMinor?: number;
   orderId?: string;
   sessionId?: string;

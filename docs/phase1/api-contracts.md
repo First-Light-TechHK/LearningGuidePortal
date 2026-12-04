@@ -438,3 +438,13 @@ Submission/revision flow (2026-11-16): existing assessment JSON adds submissions
 Evaluator compatibility: when the Course Release lookup route is absent, answers of up to 2,000 UTF-16 code units use the existing evaluation endpoint. For longer answers within the 4,000-unit draft limit, Evaluate saves a draft and returns 422 `ASSESSMENT_EVALUATION_LIMIT` without creating a submission or calling the model.
 
 Application evaluation release binding: Portal claims the submission before calling Backoffice, stores the current release ID with the attempt, and reuses that ID on retry. The request uses a shared request ID for tracing. A failed or expired evaluation can be retried using the saved attempt.
+
+## BackOffice Order Management V1.6
+
+BackOffice 员工会话访问 `GET /api/orders`、`GET /api/orders/:id`、`GET /api/orders/:id/receipt` 和 `POST /api/orders/:id/confirm-refund`。读取要求 Order 的 VIEW 权限，确认要求 EDIT_EXISTING。服务器从员工会话取得操作者，向 Portal 的 `/api/integration/orders` 同名路径转发。列表查询参数为 `search`、`status`、`product`、UTC 支付日 `from/to`、`page/pageSize`。成功收据请求从 BackOffice 重定向到经校验的 Stripe 托管 URL。
+
+双方进程使用同一专用 `PORTAL_ORDERS_TOKEN`。BackOffice 使用 `PORTAL_ORDERS_BASE_URL` 或现有的 Student/HelpDesk Portal 地址访问 Portal。Portal 配置此令牌后，Stripe 退款 webhook 由人工确认流程接管本地状态，旧操作员接口也停止代发 Stripe 退款。切换时应在同一环境配置两端并验收读写。未启用集成的环境使用既有退款流程。
+
+`Paid` 表示付款成功。订阅到期后订单仍保留此状态，课程访问由订阅周期和授权单独决定。续费失败按 Stripe Invoice ID 写入一笔 `Failed` 订单，金额为应付金额，支付日期留空。同一账单重试成功后更新原 Order ID，保存实付金额和实际支付日期。重复或迟到的失败通知不会重复建单，也不会覆盖 `Paid` 或 `Refunded`。
+
+确认以运营已经在 Stripe Dashboard 完成全额退款为前提。Portal 在现有聚合事务中保存订单状态、撤权和审计；重复请求返回相同的当前状态。无法唯一识别历史权限来源时返回 `409 access_unresolved`，订单和权限可在查明后重试。后续独立付款周期、其他订单授权与历史收据分别保留。集成契约见 `contracts/backoffice-orders.ts`。

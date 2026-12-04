@@ -21,8 +21,8 @@ async function verifySubscriptionCheckoutPrice(price: StripePriceSnapshot | unde
 }
 
 // Resolve only identities recorded on the authenticated user's paid Order.
-export async function stripeOrderReceipt(order: Pick<ProductOrder, "id" | "userId" | "status" | "kind" | "paymentMode" | "amountMinor" | "currency" | "stripeInvoiceId" | "stripePaymentIntentId" | "stripeCheckoutSessionId" | "stripeSubscriptionId">): Promise<HostedOrderReceipt | null> {
-  if (order.status !== "paid" || order.kind === "trial_activation" || order.paymentMode !== "stripe") return null;
+export async function stripeOrderReceipt(order: Pick<ProductOrder, "id" | "userId" | "status" | "kind" | "paymentMode" | "amountMinor" | "currency" | "stripeInvoiceId" | "stripePaymentIntentId" | "stripeCheckoutSessionId" | "stripeSubscriptionId">, options?: { includeRefunded: boolean }): Promise<HostedOrderReceipt | null> {
+  if ((order.status !== "paid" && !(options?.includeRefunded && order.status === "refunded")) || order.kind === "trial_activation" || order.paymentMode !== "stripe") return null;
   const stripe = getStripe();
   const hostedReceipt = (url: string | null | undefined, kind: HostedOrderReceipt["kind"]): HostedOrderReceipt | null => {
     if (!url) return null;
@@ -66,7 +66,7 @@ export async function stripeOrderReceipt(order: Pick<ProductOrder, "id" | "userI
   const payment = await stripe.paymentIntents.retrieve(paymentIntentId, { expand: ["latest_charge"] });
   if (payment.id !== paymentIntentId || payment.status !== "succeeded" || payment.amount_received !== order.amountMinor || payment.currency !== order.currency || !payment.latest_charge) return null;
   const charge = typeof payment.latest_charge === "string" ? await stripe.charges.retrieve(payment.latest_charge) : payment.latest_charge;
-  return charge.paid && !charge.refunded && charge.amount === order.amountMinor && charge.currency === order.currency ? hostedReceipt(charge.receipt_url, "charge") : null;
+  return charge.paid && (options?.includeRefunded || !charge.refunded) && charge.amount === order.amountMinor && charge.currency === order.currency ? hostedReceipt(charge.receipt_url, "charge") : null;
 }
 
 // Both HTTPS hosts serve the DEV Portal (see dev-deploy.yml). Keep this

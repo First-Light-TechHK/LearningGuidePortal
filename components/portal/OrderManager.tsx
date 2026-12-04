@@ -11,7 +11,7 @@ import { useBackofficePopupContainer } from "@/components/backoffice/BackofficeP
 
 type Copy = ReturnType<typeof getMessages>["backoffice"]["orders"];
 
-export function OrderManager({ copy, locale = "en-GB" }: { copy: Copy; locale?: "en-GB" | "zh-CN" }) {
+export function OrderManager({ copy, locale = "en-GB", manualStripeRefunds = false }: { copy: Copy; locale?: "en-GB" | "zh-CN"; manualStripeRefunds?: boolean }) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState("");
@@ -68,7 +68,7 @@ export function OrderManager({ copy, locale = "en-GB" }: { copy: Copy; locale?: 
   const activityLabel = (value: string, labels: Record<string, string>) => Object.hasOwn(labels, value) ? labels[value] : value;
   const state = (order: Order) => <Tag color={order.status === "paid" ? "success" : order.status === "failed" ? "error" : order.status === "pending" ? "processing" : "default"}>{copy.paymentStatus[order.status]}</Tag>;
   const actions = (order: Order) => <Space wrap>
-    {order.status === "paid" && (order.paymentMode === "demo" || Boolean(order.stripePaymentIntentId)) && <Button danger disabled={Boolean(busyId)} loading={busyId === order.id} onClick={() => confirmRefund(order)}>{copy.refund}</Button>}
+    {order.status === "paid" && (order.paymentMode === "demo" || !manualStripeRefunds && Boolean(order.stripePaymentIntentId)) && <Button danger disabled={Boolean(busyId)} loading={busyId === order.id} onClick={() => confirmRefund(order)}>{copy.refund}</Button>}
     {order.paymentMode === "stripe" && order.status !== "refunded" && <Button disabled={Boolean(busyId)} loading={busyId === order.id} onClick={() => void action(order.id, "resynchronise")}>{copy.resynchronise}</Button>}
     {order.status === "pending" && <Button disabled={Boolean(busyId)} onClick={() => modal.confirm({ title: getMessages(locale).orderManagement.cancelTitle, content: getMessages(locale).orderManagement.cancelDescription, getContainer, okText: getMessages(locale).orderManagement.confirmCancel, cancelText: common.cancel, onOk: () => action(order.id, "cancel") })}>{getMessages(locale).orderManagement.cancel}</Button>}
   </Space>;
