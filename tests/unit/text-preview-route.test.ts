@@ -10,7 +10,7 @@ test("public Lesson server props exclude hidden text and media before signing, a
   const state = { user: { id: "user", nickname: "Learner" } as unknown, allowed: false, course: course as unknown, signed: [] as unknown[], preferredMode: null as string | null, recommendationRequests: [] as unknown[] };
   (globalThis as unknown as { textPreviewRoute: unknown }).textPreviewRoute = state;
   const bundle = await build({ entryPoints: ["app/[locale]/portal/courses/[slug]/public-lesson/page.tsx"], bundle: true, write: false, platform: "node", format: "cjs", jsx: "automatic", external: ["react/jsx-runtime"], plugins: [{ name: "route-dependencies", setup(b) {
-    b.onResolve({ filter: /next\/navigation|services\/(productStore|productAuth|courseMediaSigning|persistence\/s3)$|components\/portal\/(PreviewLessonView|PortalHeader|CourseThumbnail)$/ }, args => ({ path: args.path, namespace: "mock" }));
+    b.onResolve({ filter: /next\/navigation|services\/(productStore|productAuth|courseMediaSigning|persistence\/s3)$|components\/portal\/(PreviewLessonView|PortalHeader|CourseThumbnail|ReportingTracker)$/ }, args => ({ path: args.path, namespace: "mock" }));
     b.onLoad({ filter: /.*/, namespace: "mock" }, args => ({ contents:
       args.path === "next/navigation" ? "export function redirect(url){throw new Error('redirect:'+url)};export function notFound(){throw new Error('not-found')}"
       : args.path.endsWith("productStore") ? "export async function getProductCourse(){return globalThis.textPreviewRoute.course};export function publicFirstLesson(course){return course.sections[0].lessons[0]};export async function checkEntitlement(){return {allowed:globalThis.textPreviewRoute.allowed}};export async function getLessonBookmarks(){return {bookmarks:{},versions:{}}};export async function getCourseLearningModeSelection(){return {mode:'text',preferredMode:globalThis.textPreviewRoute.preferredMode}};export async function getLearningOverview(){return {courses:[]}};export async function listPreviewCourseRecommendations(course){globalThis.textPreviewRoute.recommendationRequests.push(course);return [{id:'same',title:'Same category',cover:'/same.jpg'},{id:'other',title:'Other category'}]}"
@@ -18,6 +18,7 @@ test("public Lesson server props exclude hidden text and media before signing, a
       : args.path.endsWith("courseMediaSigning") ? "export async function signCourseMediaReferences(value){globalThis.textPreviewRoute.signed.push(value);return value}"
       : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(url){return url}"
       : args.path.endsWith("CourseThumbnail") ? "export function courseImageFor(){return '/fallback.jpg'}"
+      : args.path.endsWith("ReportingTracker") ? "export const ReportingPageView=()=>null;"
       : "export const PreviewLessonView=()=>null;export const PortalHeader=()=>null;" }));
   } }] });
   await mkdir("test-results/text-preview", { recursive: true });
@@ -25,7 +26,7 @@ test("public Lesson server props exclude hidden text and media before signing, a
   const route = createRequire(import.meta.url)(filename).default;
   const invoke = (locale = "en-GB", lessonId = "public", contentId?: string) => route({ params: Promise.resolve({ locale, slug: "course" }), searchParams: Promise.resolve({ lessonId, viewMode: "text", contentId }) });
   for (const locale of ["en-GB", "zh-CN"]) {
-    const props = (await invoke(locale)).props.children[1].props;
+    const props = (await invoke(locale)).props.children.find((child: any) => child.type?.name === "PreviewLessonView").props;
     assert.equal(props.entitled, false); assert.equal(props.textPreview.rule, "first-point"); assert.equal(props.nextHref, null);
     assert.equal(state.recommendationRequests.at(-1), course);
     assert.deepEqual(props.trialGate.recommendations, [
@@ -34,13 +35,13 @@ test("public Lesson server props exclude hidden text and media before signing, a
     ]);
     assert.doesNotMatch(JSON.stringify(props), /POINT-[23]-SECRET|LEGACY-SECRET|hidden-image/);
     assert.ok(!JSON.stringify(state.signed).includes("hidden-image"), "locked media must be removed before issuing signatures");
-    const positioned = (await invoke(locale, "public", "text-2")).props.children[1].props;
+    const positioned = (await invoke(locale, "public", "text-2")).props.children.find((child: any) => child.type?.name === "PreviewLessonView").props;
     assert.equal(positioned.initialContentId, "text-2", "the preview route retains the server-selected mode position");
     assert.doesNotMatch(JSON.stringify(positioned.lesson), /POINT-[23]-SECRET/);
     state.allowed = true;
     state.preferredMode = "video";
     const requestCount = state.recommendationRequests.length;
-    const entitled = (await invoke(locale)).props.children[1].props;
+    const entitled = (await invoke(locale)).props.children.find((child: any) => child.type?.name === "PreviewLessonView").props;
     assert.equal(entitled.textPreview, undefined); assert.equal(entitled.trialGate, undefined); assert.match(JSON.stringify(entitled.lesson), /POINT-3-SECRET/);
     assert.equal(state.recommendationRequests.length, requestCount);
     assert.equal(entitled.preferredMode, "text");

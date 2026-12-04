@@ -126,6 +126,7 @@ test("both locale Course Start entries prompt after preview purchase while detai
         : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(){return ''}"
         : args.path === "next/navigation" ? "export function redirect(url){throw new Error('redirect:'+url)}"
         : args.path.startsWith("next/") ? "export default 'mock-ui'"
+        : args.path.endsWith("ReportingTracker") ? "export const ReportingPageView=()=>null;"
         : `export const ${args.path.split("/").pop()}='${args.path.endsWith("CourseLearningModeDialog") ? "mode-dialog" : "mock-ui"}';`
       }));
     } }] });
