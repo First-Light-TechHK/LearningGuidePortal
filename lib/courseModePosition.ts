@@ -3,16 +3,17 @@ import type { ProductCourse, ProductStudyEvent, ProductStudyRecord } from "@/ser
 import { courseKnowledgePoints } from "@/lib/knowledgeProgress";
 
 /** Resume the mode's latest owned cursor, including deliberate backward review. */
-export function courseModePosition({ course, mode, userId, record, events, fallbackLessonId, accessiblePoints }: {
-  course: Pick<ProductCourse, "id" | "sections">;
+export function courseModePosition({ course, mode, userId, record, events, fallbackLessonId, accessiblePoints, language }: {
+  course: Pick<ProductCourse, "id" | "sections"> & Partial<Pick<ProductCourse, "defaultContentLanguage">>;
   mode: CourseLearningMode;
   userId: string;
   record?: ProductStudyRecord;
   events: ProductStudyEvent[];
   fallbackLessonId: string;
   accessiblePoints: CourseModePosition[];
+  language?: string;
 }): CourseModePosition | null {
-  const allPoints = courseKnowledgePoints(course, mode);
+  const allPoints = courseKnowledgePoints(course, mode, language);
   const points = allPoints.filter(point => accessiblePoints.some(allowed => allowed.lessonId === point.lessonId && allowed.contentId === point.contentId));
   if (!points.length) return null;
   const available = (position?: CourseModePosition | null) => position
@@ -28,6 +29,7 @@ export function courseModePosition({ course, mode, userId, record, events, fallb
   let latestAt = Number.NEGATIVE_INFINITY;
   for (const event of events) {
     if (event.userId !== userId || event.courseId !== course.id || event.learningMode !== mode) continue;
+    if (language && (event.contentLanguage || course.defaultContentLanguage) !== language) continue;
     const position = available({ lessonId: event.lessonId, contentId: event.contentId || null });
     if (!position) continue;
     const timestamp = Date.parse(event.createdAt);

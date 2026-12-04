@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { NextResponse } from "next/server";
 import type { Locale } from "@/lib/i18n/config";
 import { adminHosts, isAdminHost, isKnowledgeAdminPath, requestOriginMatches } from "./adminHost";
-import { getUserBySessionToken, isOperator, type ProductUser } from "./productStore";
+import { getUserBySessionToken, isOperator, type ProductData, type ProductUser } from "./productStore";
 import { canAuthorCourses } from "./backofficeAccess";
 
 export const SESSION_COOKIE = "learning_guide_session";
@@ -67,14 +67,14 @@ export async function isCurrentAdminHost() {
   return adminHosts().includes(await headerHostname());
 }
 
-export async function currentProductUserFromRequest(request: Request, allowEmailBinding = false): Promise<ProductUser | null> {
+export async function currentProductUserFromRequest(request: Request, allowEmailBinding = false, readData?: () => Promise<ProductData>): Promise<ProductUser | null> {
   const header = request.headers.get("cookie") ?? "";
   const token = header
     .split(";")
     .map((part) => part.trim())
     .find((part) => part.startsWith(`${SESSION_COOKIE}=`))
     ?.slice(SESSION_COOKIE.length + 1);
-  return getUserBySessionToken(token, allowEmailBinding);
+  return getUserBySessionToken(token, allowEmailBinding, readData);
 }
 
 export async function currentEmailBindingUser() {

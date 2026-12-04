@@ -55,6 +55,7 @@ export default defineConfig({
       name: "e2e-cloud",
       ...chromium,
       testMatch: [
+        "**/root-html-language.spec.ts",
         "**/E2E-B1-visitor-auth.spec.ts",
         "**/password-reset.spec.ts",
         "**/email-binding.spec.ts",

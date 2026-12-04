@@ -8,6 +8,7 @@ import type {
   AdminProjectionNode,
   AdminProjectionSection,
 } from "@/contracts/admin-portal-catalogue";
+import { localizedTitle } from "@/lib/courseTitles";
 
 /**
  * Maps the Admin projection onto Portal's local `ProductCourse` read model.
@@ -16,7 +17,7 @@ import type {
  * (`services/adminCourseMirror.ts`) and the media proxy own the side effects.
  */
 
-export const ADMIN_COURSE_CATEGORIES = ["Chinese Humanities", "European Humanities", "Science"] as const;
+export const ADMIN_COURSE_CATEGORIES = ["Chinese Humanities", "European Humanities", "Science", "Society"] as const;
 export type AdminCourseCategory = (typeof ADMIN_COURSE_CATEGORIES)[number];
 
 const FALLBACK_CATEGORY: AdminCourseCategory = "European Humanities";
@@ -39,6 +40,10 @@ function finiteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+function nonNegativeInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
 function list(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
@@ -47,16 +52,25 @@ function stringList(value: unknown): string[] {
   return list(value).filter((item): item is string => typeof item === "string" && item.trim().length > 0);
 }
 
+function titleMap(value: unknown): Record<string, string> | undefined {
+  if (!isObject(value)) return undefined;
+  const entries = Object.entries(value)
+    .map(([language, title]) => [language, nonEmptyString(title)] as const)
+    .filter((entry): entry is readonly [string, string] => Boolean(entry[1]));
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
 let warnedCategory: string | null = null;
 
 /**
  * Admin category is free text; Portal's catalogue filter and pricing tracks only
- * understand three names. Unknown values fall back to European Humanities and log
+ * understand the supported names. Unknown values fall back to European Humanities and log
  * once, so a typo in Admin is visible without flooding the log.
  */
 export function mapAdminCategory(raw: unknown): AdminCourseCategory {
   const text = nonEmptyString(raw);
   if (text) {
+    if (text.toLowerCase() === "社会") return "Society";
     const exact = ADMIN_COURSE_CATEGORIES.find(category => category.toLowerCase() === text.toLowerCase());
     if (exact) return exact;
     if (warnedCategory !== text) {
@@ -73,44 +87,49 @@ export function mapAdminCategory(raw: unknown): AdminCourseCategory {
  * same-origin proxy (`services/adminCourseMedia.ts`). Only the last path segment
  * is trusted, and the course id comes from our own record rather than the URL.
  */
-export function adminAssetProxyUrl(adminCourseId: string, raw: unknown): string | undefined {
+export function adminAssetProxyUrl(adminCourseId: string, raw: unknown, language?: string): string | undefined {
   const text = nonEmptyString(raw);
   if (!text) return undefined;
   const path = text.split("?")[0]!.split("#")[0]!;
   const assetId = path.split("/").filter(Boolean).pop();
   if (!assetId || assetId === "cover") return undefined;
-  return `${MEDIA_PROXY_BASE}/${encodeURIComponent(adminCourseId)}/assets/${encodeURIComponent(assetId)}`;
+  const url = `${MEDIA_PROXY_BASE}/${encodeURIComponent(adminCourseId)}/assets/${encodeURIComponent(assetId)}`;
+  return language ? `${url}?language=${encodeURIComponent(language)}` : url;
 }
 
 const NODE_TYPES = new Set<LessonNode["type"]>(["text", "video", "image", "audio", "model3d", "exercise"]);
 
-function mapNode(adminCourseId: string, raw: unknown, index: number): LessonNode | null {
+function mapNode(adminCourseId: string, raw: unknown, index: number, language?: string): LessonNode | null {
   if (!isObject(raw)) return null;
   const type = raw.type;
   if (typeof type !== "string" || !NODE_TYPES.has(type as LessonNode["type"])) return null;
   const node: LessonNode = {
     id: nonEmptyString(raw.id) ?? `node-${index}`,
-    title: stringValue(raw.title) ?? "",
+    title: nonEmptyString(raw.title) ?? `Exhibit ${index + 1}`,
     type: type as LessonNode["type"],
     triggerTime: finiteNumber(raw.triggerTime) ?? 0,
   };
-  const url = adminAssetProxyUrl(adminCourseId, raw.url);
+  const url = adminAssetProxyUrl(adminCourseId, raw.url, language);
   if (url) node.url = url;
   const thumbnail = nonEmptyString(raw.thumbnail);
-  if (thumbnail) node.thumbnail = thumbnail;
+  if (thumbnail) {
+    node.thumbnail = thumbnail.startsWith("/api/portal/v1/media/")
+      ? adminAssetProxyUrl(adminCourseId, thumbnail, language)
+      : thumbnail;
+  }
   return node;
 }
 
-function mapContent(adminCourseId: string, raw: unknown, index: number): LessonContent | null {
+function mapContent(adminCourseId: string, raw: unknown, index: number, lessonTitle: string, language?: string): LessonContent | null {
   if (!isObject(raw)) return null;
   const payload = raw as AdminProjectionContent;
   if (payload.type !== "video" && payload.type !== "text" && payload.type !== "pdf") return null;
   const nodes = list(payload.nodes)
-    .map((node, nodeIndex) => mapNode(adminCourseId, node, nodeIndex))
+    .map((node, nodeIndex) => mapNode(adminCourseId, node, nodeIndex, language))
     .filter((node): node is LessonNode => Boolean(node));
   const base: LessonContent = {
     id: nonEmptyString(payload.id) ?? `content-${index}`,
-    title: stringValue(payload.title) ?? "",
+    title: nonEmptyString(payload.title) ?? lessonTitle,
     type: payload.type,
     mode: payload.mode === "interactive" ? "interactive" : "lecture",
     nodes,
@@ -119,27 +138,98 @@ function mapContent(adminCourseId: string, raw: unknown, index: number): LessonC
     base.html = stringValue(payload.html) ?? "";
     return base;
   }
-  const url = adminAssetProxyUrl(adminCourseId, payload.url);
+  const url = adminAssetProxyUrl(adminCourseId, payload.url, language);
   if (url) base.url = url;
+  if (payload.type === "video") {
+    const startSeconds = finiteNumber(payload.startSeconds);
+    if (startSeconds !== null && startSeconds >= 0) base.startSeconds = startSeconds;
+  }
   return base;
 }
 
 function mapLesson(adminCourseId: string, raw: unknown, index: number): ProductLesson | null {
   if (!isObject(raw)) return null;
   const payload = raw as AdminProjectionLesson;
+  const trial = payload.isPublic === true && isObject(payload.trial) ? payload.trial : null;
+  const hasTextCutoffFields = trial && (
+    Object.prototype.hasOwnProperty.call(trial, "textCutoffLearningPointId") ||
+    Object.prototype.hasOwnProperty.call(trial, "textCutoffCode")
+  );
+  const hasTextCutoff = Boolean(
+    trial && (nonEmptyString(trial.textCutoffLearningPointId) || nonEmptyString(trial.textCutoffCode)),
+  );
+  const preview = trial
+    ? {
+        // Keep the existing ten-minute default when older or sparse projections
+        // omit a video cutoff; preserve zero if present in a legacy projection.
+        videoLimitSeconds: nonNegativeInteger(trial.videoCutoffSeconds) ?? 600,
+        // Older projections omit both optional text fields, which must retain
+        // Portal's existing first-point behavior. Newer projections send null
+        // explicitly when no text cutoff is configured.
+        textPointCount: !hasTextCutoffFields || hasTextCutoff ? 1 : 0,
+      }
+    : undefined;
   const durationSeconds = finiteNumber(payload.durationSeconds);
+  const lessonTitle = nonEmptyString(payload.title) ?? `Lesson ${index + 1}`;
+  const mapContents = (value: unknown, language?: string) => list(value)
+    .map((content, contentIndex) => mapContent(adminCourseId, content, contentIndex, lessonTitle, language))
+    .filter((content): content is LessonContent => Boolean(content));
+  const mediaByLanguage = Object.fromEntries(Object.entries(payload.mediaByLanguage || {}).map(([language, variant]) => {
+    const hasVideoCutoff = Object.prototype.hasOwnProperty.call(variant, "videoCutoffSeconds");
+    const hasTextCutoffFields = Object.prototype.hasOwnProperty.call(variant, "textCutoffLearningPointId") || Object.prototype.hasOwnProperty.call(variant, "textCutoffCode");
+    const hasTextCutoff = Boolean(nonEmptyString(variant.textCutoffLearningPointId) || nonEmptyString(variant.textCutoffCode));
+    const variantDuration = finiteNumber(variant.durationSeconds);
+    return [language, {
+      contents: mapContents(variant.contents, language),
+      durationSeconds: variantDuration,
+      ...(payload.isPublic === true && (hasVideoCutoff || hasTextCutoffFields) ? {
+        ...(hasVideoCutoff ? { videoCutoffSeconds: variant.videoCutoffSeconds ?? null } : {}),
+        ...(hasTextCutoffFields ? {
+          textCutoffLearningPointId: variant.textCutoffLearningPointId ?? null,
+          textCutoffCode: variant.textCutoffCode ?? null,
+        } : {}),
+        preview: {
+          videoLimitSeconds: hasVideoCutoff ? nonNegativeInteger(variant.videoCutoffSeconds) ?? 600 : preview?.videoLimitSeconds ?? 600,
+          textPointCount: hasTextCutoffFields ? (hasTextCutoff ? 1 : 0) : preview?.textPointCount ?? 1,
+        },
+      } : {}),
+    }];
+  }));
   return {
     id: nonEmptyString(payload.id) ?? `lesson-${index}`,
-    title: stringValue(payload.title) ?? "",
+    title: lessonTitle,
+    titlesByLanguage: titleMap(payload.titlesByLanguage),
     // The projection carries protected text in `contents[].html`, not in `body`.
     body: "",
     summary: stringValue(payload.summary) ?? undefined,
     durationMinutes: durationSeconds === null ? 0 : Math.max(0, Math.ceil(durationSeconds / 60)),
     videoDurationSeconds: durationSeconds,
     isPublic: payload.isPublic === true,
-    contents: list(payload.contents)
-      .map((content, contentIndex) => mapContent(adminCourseId, content, contentIndex))
-      .filter((content): content is LessonContent => Boolean(content)),
+    ...(preview ? { preview } : {}),
+    contents: mapContents(payload.contents),
+    ...(Object.keys(mediaByLanguage).length ? { mediaByLanguage } : {}),
+  };
+}
+
+/** Selects a language variant while retaining old default-only projections. */
+export function lessonForLanguage<T extends ProductLesson>(lesson: T, language: string, defaultLanguage?: string): T {
+  const variant = lesson.mediaByLanguage?.[language] ?? lesson.mediaByLanguage?.[defaultLanguage || ""];
+  const localizedLesson = { ...lesson, title: localizedTitle(lesson.title, lesson.titlesByLanguage, language) };
+  if (!variant) return localizedLesson;
+  const hasVideoCutoff = Object.prototype.hasOwnProperty.call(variant, "videoCutoffSeconds");
+  const hasTextCutoff = Object.prototype.hasOwnProperty.call(variant, "textCutoffLearningPointId") || Object.prototype.hasOwnProperty.call(variant, "textCutoffCode");
+  return {
+    ...localizedLesson,
+    contents: variant.contents,
+    videoDurationSeconds: variant.durationSeconds,
+    durationMinutes: variant.durationSeconds === null ? 0 : Math.max(0, Math.ceil(variant.durationSeconds / 60)),
+    ...((variant.preview || lesson.preview) ? {
+      preview: {
+        ...(variant.preview || lesson.preview),
+        ...(hasVideoCutoff ? { videoLimitSeconds: nonNegativeInteger(variant.videoCutoffSeconds) ?? 600 } : {}),
+        ...(hasTextCutoff ? { textPointCount: variant.preview?.textPointCount ?? 0 } : {}),
+      },
+    } : {}),
   };
 }
 
@@ -161,7 +251,11 @@ function mapLevel(raw: unknown): ProductCourse["level"] {
 
 function provideTitles(raw: unknown): string[] {
   return list(raw)
-    .map(item => isObject(item) ? nonEmptyString(item.title) : undefined)
+    .map(item => {
+      if (typeof item === "string") return nonEmptyString(item);
+      if (isObject(item)) return nonEmptyString(item.title) ?? nonEmptyString(item.text);
+      return undefined;
+    })
     .filter((title): title is string => Boolean(title));
 }
 
@@ -176,6 +270,7 @@ function baseCourse(adminCourseId: string, summary: AdminCourseSummary, now: str
     origin: "admin",
     adminCourseId,
     title: nonEmptyString(summary.title) ?? slug,
+    titlesByLanguage: titleMap(summary.titlesByLanguage),
     description: shortDescription ?? description ?? "",
     subtitle,
     category: mapAdminCategory(summary.category),
@@ -185,6 +280,10 @@ function baseCourse(adminCourseId: string, summary: AdminCourseSummary, now: str
     tags: stringList(summary.tags),
     referencePrice: finiteNumber(summary.referencePrice),
     discount: finiteNumber(summary.discount),
+    catalogueLessonCount: nonNegativeInteger(summary.lessonCount),
+    catalogueDurationSeconds: finiteNumber(summary.totalDurationSeconds) !== null && summary.totalDurationSeconds! >= 0
+      ? summary.totalDurationSeconds!
+      : undefined,
     status: "published",
     sections: [],
     createdAt: previous?.createdAt ?? now,
@@ -206,6 +305,7 @@ export function toProductCourseDetail(detail: AdminCourseDetail, now: string, pr
   course.sections = list(detail.sections)
     .map((section, index) => mapSection(detail.id, section, index))
     .filter((section): section is ProductSection => Boolean(section));
+  course.defaultContentLanguage = nonEmptyString(detail.defaultContentLanguage);
   course.adminDetailSyncedAt = now;
   return course;
 }

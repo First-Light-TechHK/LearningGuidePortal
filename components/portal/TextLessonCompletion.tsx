@@ -88,7 +88,7 @@ export function TextLessonCompletion({ onCompleted, locale, courseId, lessonId, 
     inFlight.current = true; setBusy(true); setError("");
     request.current ||= createClientEventId();
     try {
-      await completeLessonOutline(endpoint, courseId, lessonId, learningMode, request.current);
+      await completeLessonOutline(endpoint, courseId, lessonId, learningMode, request.current, locale);
       saved.current = true; onCompleted?.(); setDialogOpen(true); router.refresh();
     } catch { setError(messages.overviewDesign.previewSaveError); }
     finally { inFlight.current = false; setBusy(false); }

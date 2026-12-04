@@ -12,16 +12,17 @@ type Position = Pick<LessonBookmarkInput, "contentId" | "positionMs" | "paragrap
 const blocks = "p,h1,h2,h3,h4,h5,h6,li,blockquote";
 
 /** Reading position is independent of completion. Preview never activates this hook. */
-export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ownerId, initial, contents, onRestoreContent, restorePolicy = "position" }: {
+export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ownerId, initial, contents, language, onRestoreContent, restorePolicy = "position" }: {
   root: RefObject<HTMLDivElement | null>; courseId: string; lessonId: string; mode: "video" | "text";
   enabled: boolean; ownerId?: string; initial?: LessonBookmarkSnapshot; contents: LessonContent[];
+  language: "en-GB" | "zh-CN";
   onRestoreContent: (id: string) => void;
   restorePolicy?: LessonBookmarkRestore;
 }) {
   const [bookmarks, setBookmarks] = useState(initial?.bookmarks || {});
   const [error, setError] = useState(false), [reloadRequired, setReloadRequired] = useState(false);
   const snapshot = useRef(initial), mounted = useRef(true);
-  const flushRef = useRef<(requireSaved?: boolean) => Promise<void>>(async () => {});
+  const flushRef = useRef<() => Promise<void>>(async () => {});
   const restoreContent = useRef(onRestoreContent);
   restoreContent.current = onRestoreContent;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -30,7 +31,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     const version = snapshot.current?.versions[lessonId]?.[mode];
     const surface = root.current;
     if (!enabled || !ownerId || !version || !surface) { flushRef.current = async () => {}; return; }
-    const key = `learning-guide:bookmark:${ownerId}:${courseId}:${lessonId}:${mode}`;
+    const key = `learning-guide:bookmark:${ownerId}:${courseId}:${lessonId}:${mode}:${language}`;
     let active = true, blocked = false, dirty = false;
     let latest: Position | undefined, inFlight: Promise<void> | undefined, pending: LessonBookmarkInput | undefined;
     let restore: Position | undefined;
@@ -55,7 +56,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     const remember = () => { if (pending) try { sessionStorage.setItem(key, JSON.stringify({ request: pending, latest })); } catch { /* Optional recovery cache. */ } };
     const capture = (position: Position) => { if (!same(latest, position)) { latest = position; dirty = true; } };
     const refreshRevision = async () => {
-      const response = await fetch(`/api/study/bookmarks?courseId=${encodeURIComponent(courseId)}`, { cache: "no-store" });
+      const response = await fetch(`/api/study/bookmarks?courseId=${encodeURIComponent(courseId)}&language=${encodeURIComponent(language)}`, { cache: "no-store" });
       if (!active || !response.ok) return false;
       const result = await response.json() as { ok?: boolean; data?: LessonBookmarkSnapshot };
       if (!active || !result.ok || result.data?.versions[lessonId]?.[mode] !== version) return false;
@@ -71,7 +72,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       if (blocked || !pending && (!dirty || !latest)) return Promise.resolve();
       if (!pending) {
         const data = snapshot.current!;
-        pending = { courseId, lessonId, mode, contentVersion: version, ...latest!, expectedRevision: data.bookmarks[lessonId]?.[mode]?.revision || 0,
+        pending = { courseId, lessonId, mode, language, contentVersion: version, ...latest!, expectedRevision: data.bookmarks[lessonId]?.[mode]?.revision || 0,
           expectedLessonRevision: bookmarkLessonRevision(data.bookmarks, lessonId), clientEventId: createClientEventId() };
         dirty = false;
       }
@@ -150,7 +151,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       const headerTop = Math.max(0, header && header.top <= 0 ? header.bottom : 0);
       const viewportTop = Math.max(readingViewportTop(surface), headerTop);
       const breadcrumb = surface.querySelector<HTMLElement>("[data-lesson-breadcrumb]")?.getBoundingClientRect();
-      // A temporary save/error bar must not turn returning to the original nav into reading.
+      // Returning to the original navigation should retain the last reading position.
       if (breadcrumb && breadcrumb.bottom > headerTop && breadcrumb.top < innerHeight) return;
       const top = Math.max(viewportTop, bounds.top);
       const bottom = Math.min(innerHeight, bounds.bottom);
@@ -234,11 +235,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       };
     };
     const sampleAndFlush = (force = false) => { if (mode === "text") sampleText(); else sampleVideo?.(force); return flush(); };
-    flushRef.current = async (requireSaved = false) => {
-      await sampleAndFlush();
-      // Existing background saves remain best-effort; explicit navigation can offer retry.
-      if (requireSaved && (blocked || pending || dirty || latest && !same(latest, snapshot.current?.bookmarks[lessonId]?.[mode]))) throw new Error("bookmark-not-saved");
-    };
+    flushRef.current = () => sampleAndFlush();
     const scroll = () => {
       if (mode !== "text" || !restored || restoring) return;
       // Buffer a newly reached reading position so even a quick trip up to the breadcrumb can save it.
@@ -251,7 +248,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     const visibility = () => { if (document.visibilityState === "hidden") void sampleAndFlush(); };
     const leave = () => { void sampleAndFlush(); };
     const online = () => { void flush(); };
-    const language = (event: Event) => {
+    const languageEvent = (event: Event) => {
       const detail = (event as CustomEvent<LessonLanguageSave>).detail;
       detail.setMode(mode); detail.waitUntil(sampleAndFlush(true));
     };
@@ -260,15 +257,15 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     scan(); if (pending || dirty) void flush();
     window.addEventListener("scroll", scroll, true); window.addEventListener("pagehide", leave);
     window.addEventListener("online", online); document.addEventListener("visibilitychange", visibility);
-    window.addEventListener(lessonLanguageSaveEvent, language);
+    window.addEventListener(lessonLanguageSaveEvent, languageEvent);
     return () => {
       void sampleAndFlush(); active = false; observer.disconnect(); detachMedia?.(); clearTimeout(textTimer); cancelAnimationFrame(restoreFrame);
       window.removeEventListener("scroll", scroll, true); window.removeEventListener("pagehide", leave);
       window.removeEventListener("online", online); document.removeEventListener("visibilitychange", visibility);
-      window.removeEventListener(lessonLanguageSaveEvent, language);
+      window.removeEventListener(lessonLanguageSaveEvent, languageEvent);
     };
-  }, [courseId, lessonId, mode, enabled, ownerId, root, restorePolicy]);
+  }, [courseId, lessonId, mode, enabled, ownerId, root, restorePolicy, language]);
 
-  const flush = useCallback((options?: { requireSaved?: boolean }) => flushRef.current(options?.requireSaved), []);
+  const flush = useCallback(() => flushRef.current(), []);
   return { bookmarks, error, reloadRequired, flush };
 }

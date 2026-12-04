@@ -1,3 +1,4 @@
+import { purgeInteractionEvents } from "./interactions";
 import { createNotificationInData, notificationEmailRow, purgeExpiredNotificationRecordsInData } from "./core";
 import { dispatchPendingNotificationEmails, sendNotificationEmailForUser, type SendEmail } from "./email";
 import { editProductData, planDisplayName, planScopeName, readProductData } from "../productStore";
@@ -21,6 +22,9 @@ import type { ProductData, ProductPlan, ProductSubscription, ProductUser } from 
 export const RENEWAL_REMINDER_DAYS_BEFORE = 5;
 export const RENEWAL_REMINDER_HOUR_HKT = 10;
 export const NOTIFICATION_JOB_TICK_MS = 60_000;
+// The timer runs once a minute. A short catch-up window covers a brief restart
+// while preventing a first deployment from sending notices for old history.
+export const SUBSCRIPTION_EXPIRY_NOTIFICATION_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 
 /** Per-process guards: after the first run of a day, ticks never touch storage again. */
 let renewalDayRun = "";
@@ -115,6 +119,13 @@ export type RenewalReminderSummary = {
   created: number;
   emailsSent: number;
   emailsFailed: number;
+  skipped: number;
+};
+
+export type SubscriptionExpiryNotificationSummary = {
+  ran: boolean;
+  eligible: number;
+  created: number;
   skipped: number;
 };
 
@@ -224,6 +235,90 @@ export async function runRenewalReminderJob(options: {
   return { ran: true, due: claim.due, created: claim.created, emailsSent, emailsFailed, skipped: claim.skipped };
 }
 
+/**
+ * Notifications for subscriptions which have ended by cancellation or have
+ * exhausted their payment grace period. This job deliberately only emits the
+ * learner notice; billing state, access and Stripe cancellation remain owned
+ * by the subscription lifecycle/webhook paths.
+ *
+ * A learner read may already have changed the local state to `expired`, so
+ * retain the cancellation/grace markers as the evidence for a missed notice.
+ * The event key is stable across job retries and Stripe webhook races.
+ */
+export function subscriptionExpiryDate(subscription: ProductSubscription): string | null {
+  if (subscription.source !== "purchase") return null;
+  if (subscription.supersededBy) return null;
+  const canceled = subscription.cancelAtPeriodEnd || subscription.state === "cancel_at_period_end";
+  const graceEnded = subscription.state === "grace" || Boolean(subscription.graceEndsAt);
+  if (!canceled && !graceEnded) return null;
+  return graceEnded ? subscription.graceEndsAt || subscription.validTo : subscription.validTo;
+}
+
+export function subscriptionExpiryNotificationEligible(subscription: ProductSubscription, now: Date | string | number): boolean {
+  const expiry = subscriptionExpiryDate(subscription);
+  const expiryTime = expiry ? Date.parse(expiry) : Number.NaN;
+  const currentTime = now instanceof Date ? now.getTime() : new Date(now).getTime();
+  return Number.isFinite(expiryTime) && Number.isFinite(currentTime)
+    && expiryTime <= currentTime
+    && currentTime - expiryTime <= SUBSCRIPTION_EXPIRY_NOTIFICATION_LOOKBACK_MS;
+}
+
+function subscriptionExpiryEventKey(subscription: ProductSubscription, expiredAt: string): string {
+  return `${subscription.id}:SUB_EXPIRED:${expiredAt}`;
+}
+
+function hasSubscriptionExpiryEvent(data: ProductData, subscription: ProductSubscription, expiredAt: string): boolean {
+  const eventKey = subscriptionExpiryEventKey(subscription, expiredAt);
+  return data.notifications.some((item) => item.userId === subscription.userId && item.eventKey === eventKey && !item.isTest)
+    || (data.notificationLog || []).some((item) => item.userId === subscription.userId && item.eventKey === eventKey && !item.isTest);
+}
+
+export async function runSubscriptionExpiryNotificationJob(options: { now?: Date | string } = {}): Promise<SubscriptionExpiryNotificationSummary> {
+  const now = options.now instanceof Date ? options.now : new Date(options.now || Date.now());
+  const nowIso = now.toISOString();
+  const snapshot = await readProductData();
+  if (!snapshot.subscriptions.some((subscription) => {
+    if (!subscriptionExpiryNotificationEligible(subscription, now)) return false;
+    const user = snapshot.users.find((item) => item.id === subscription.userId);
+    return Boolean(user && user.status === "active" && !user.deactivatedAt && !user.mergedIntoUserId
+      && !hasSubscriptionExpiryEvent(snapshot, subscription, subscriptionExpiryDate(subscription)!));
+  })) {
+    return { ran: true, eligible: 0, created: 0, skipped: 0 };
+  }
+
+  return editProductData((data): SubscriptionExpiryNotificationSummary => {
+    let eligible = 0;
+    let created = 0;
+    let skipped = 0;
+    for (const subscription of data.subscriptions) {
+      if (!subscriptionExpiryNotificationEligible(subscription, now)) continue;
+      const expiredAt = subscriptionExpiryDate(subscription)!;
+      if (hasSubscriptionExpiryEvent(data, subscription, expiredAt)) {
+        skipped += 1;
+        continue;
+      }
+      eligible += 1;
+      const user = data.users.find((item) => item.id === subscription.userId);
+      if (!user || user.status !== "active" || user.deactivatedAt || user.mergedIntoUserId) {
+        skipped += 1;
+        continue;
+      }
+      const plan = data.plans.find((item) => item.id === subscription.planId);
+      const result = createNotificationInData(data, {
+        userId: user.id,
+        templateId: "SUB_EXPIRED",
+        eventKey: subscriptionExpiryEventKey(subscription, expiredAt),
+        params: { plan_name: plan ? planDisplayName(plan) : "subscription", expired_date: expiredAt },
+        related: subscription.id,
+        now: nowIso,
+      });
+      if (result.created) created += 1;
+      else skipped += 1;
+    }
+    return { ran: true, eligible, created, skipped };
+  });
+}
+
 export type RetentionSummary = {
   ran: boolean;
   reason?: "already_ran";
@@ -247,6 +342,7 @@ export async function runNotificationRetentionJob(options: { now?: Date | string
     state.retentionDay = day;
     return { ran: true, ...purged };
   });
+  await purgeInteractionEvents(now);
   if (result.ran || result.reason === "already_ran") retentionDayRun = day;
   return result;
 }
@@ -254,6 +350,7 @@ export async function runNotificationRetentionJob(options: { now?: Date | string
 export type NotificationJobsSummary = {
   renewal: RenewalReminderSummary;
   emails: Awaited<ReturnType<typeof dispatchPendingNotificationEmails>>;
+  expiry: SubscriptionExpiryNotificationSummary;
   retention: RetentionSummary;
 };
 
@@ -265,9 +362,10 @@ export async function runNotificationJobsOnce(options: {
   force?: boolean;
 } = {}): Promise<NotificationJobsSummary> {
   const renewal = await runRenewalReminderJob(options);
+  const expiry = await runSubscriptionExpiryNotificationJob({ now: options.now });
   const emails = await dispatchPendingNotificationEmails({ now: options.now, appUrl: options.appUrl, send: options.send });
   const retention = await runNotificationRetentionJob({ now: options.now, force: options.force });
-  return { renewal, emails, retention };
+  return { renewal, emails, expiry, retention };
 }
 
 type SchedulerHolder = typeof globalThis & {
@@ -289,10 +387,11 @@ export function startNotificationScheduler(): void {
     holder.__lgNotificationSchedulerRunning = true;
     void runNotificationJobsOnce()
       .then((result) => {
-        if (result.renewal.created > 0 || result.emails.attempted > 0 || result.retention.ran) {
+        if (result.renewal.created > 0 || result.emails.attempted > 0 || result.expiry.created > 0 || result.retention.ran) {
           console.info(JSON.stringify({
             type: "notifications.jobs",
             renewal: { created: result.renewal.created, sent: result.renewal.emailsSent, failed: result.renewal.emailsFailed },
+            expiry: { created: result.expiry.created },
             emailDispatch: result.emails,
             retention: { notifications: result.retention.notifications, logs: result.retention.logs },
           }));

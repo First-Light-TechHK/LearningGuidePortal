@@ -4,6 +4,7 @@ import {
   runNotificationJobsOnce,
   runNotificationRetentionJob,
   runRenewalReminderJob,
+  runSubscriptionExpiryNotificationJob,
 } from "@/services/notifications/scheduler";
 import { dispatchPendingNotificationEmails } from "@/services/notifications/email";
 
@@ -16,7 +17,7 @@ export const dynamic = "force-dynamic";
  * in-process timer (started from instrumentation.ts) runs them on its own; this route is the manual/observability
  * path (the same service token as the Admin integration API).
  *
- * Body (all optional): { job?: "all" | "renewal-reminder" | "email-dispatch"
+ * Body (all optional): { job?: "all" | "renewal-reminder" | "subscription-expiry" | "email-dispatch"
  * | "retention", now?: ISO instant, force?: boolean }
  *
  * `now` is for verification in non-production environments and replaying a
@@ -40,7 +41,7 @@ export async function POST(request: Request) {
   }
 
   const job = typeof body.job === "string" ? body.job : "all";
-  if (!["all", "renewal-reminder", "email-dispatch", "retention"].includes(job)) {
+  if (!["all", "renewal-reminder", "subscription-expiry", "email-dispatch", "retention"].includes(job)) {
     return NextResponse.json({ ok: false, error: "Unknown job." }, { status: 400 });
   }
   if (body.now !== undefined && (typeof body.now !== "string" || Number.isNaN(Date.parse(body.now)))) {
@@ -55,6 +56,9 @@ export async function POST(request: Request) {
 
   if (job === "renewal-reminder") {
     return NextResponse.json({ ok: true, job, result: await runRenewalReminderJob({ now, force }) }, { headers: { "Cache-Control": "private, no-store" } });
+  }
+  if (job === "subscription-expiry") {
+    return NextResponse.json({ ok: true, job, result: await runSubscriptionExpiryNotificationJob({ now }) }, { headers: { "Cache-Control": "private, no-store" } });
   }
   if (job === "email-dispatch") {
     return NextResponse.json({ ok: true, job, result: await dispatchPendingNotificationEmails({ now }) }, { headers: { "Cache-Control": "private, no-store" } });

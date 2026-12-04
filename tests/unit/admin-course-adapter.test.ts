@@ -21,7 +21,14 @@ const detail: AdminCourseDetail = {
   category: "Science",
   coverUrl: "/api/portal/v1/media/4d22b6a5-c091-4fc1-90d5-1c16bf2cb1b2/cover",
   whatYouLearn: ["Model real systems.", "Understand feedback"],
-  provides: [{ type: "video", title: "Video & text dual-mode learning" }, "ignored-non-object", { title: 42 }],
+  provides: [
+    { type: "video", title: "Video & text dual-mode learning" },
+    "Interactive exhibits",
+    { text: "AI-guided study" },
+    "",
+    { title: 42 },
+    null,
+  ],
   sections: [{
     id: "all",
     title: "Lessons",
@@ -42,7 +49,7 @@ const detail: AdminCourseDetail = {
 };
 
 test("a list summary becomes a published, read-only ProductCourse keyed by slug", () => {
-  const course = toProductCourseSummary(detail, NOW);
+  const course = toProductCourseSummary({ ...detail, titlesByLanguage: { "en-GB": "Modeling life", "zh-CN": "建模生命" } }, NOW);
   assert.equal(course.id, "modeling-life", "Portal URL/entitlement key stays the slug");
   assert.equal(course.slug, "modeling-life");
   assert.equal(course.adminCourseId, detail.id);
@@ -50,18 +57,27 @@ test("a list summary becomes a published, read-only ProductCourse keyed by slug"
   assert.equal(course.status, "published");
   assert.equal(course.cover, `/api/admin-course-media/${detail.id}/cover`);
   assert.equal(course.category, "Science");
+  assert.deepEqual(course.titlesByLanguage, { "en-GB": "Modeling life", "zh-CN": "建模生命" });
   assert.equal(course.sections.length, 0, "sections arrive with the detail fetch");
   assert.equal(course.createdAt, NOW);
 });
 
 test("a detail becomes a full syllabus with proxied media and no protected body", () => {
-  const course = toProductCourseDetail(detail, NOW);
+  const sourceSections = detail.sections as Array<{ id: string; title: string; lessons: Array<Record<string, unknown>> }>;
+  const localizedDetail = { ...detail, titlesByLanguage: { "en-GB": "Modeling life", "zh-CN": "建模生命" }, sections: [{ ...sourceSections[0]!, lessons: [{ ...sourceSections[0]!.lessons[0]!, titlesByLanguage: { "en-GB": "State spaces", "zh-CN": "状态空间" } }] }] };
+  const course = toProductCourseDetail(localizedDetail, NOW);
   assert.deepEqual(course.outcomes, ["Model real systems.", "Understand feedback"]);
-  assert.deepEqual(course.features, ["Video & text dual-mode learning"], "non-object / non-string provides are dropped");
+  assert.deepEqual(
+    course.features,
+    ["Video & text dual-mode learning", "Interactive exhibits", "AI-guided study"],
+    "string and object provides are preserved while empty/non-string entries are dropped",
+  );
 
   const lesson = course.sections[0]!.lessons[0]!;
   assert.equal(lesson.id, "lesson-uuid-1");
   assert.equal(lesson.title, "State spaces");
+  assert.deepEqual(course.titlesByLanguage, { "en-GB": "Modeling life", "zh-CN": "建模生命" });
+  assert.deepEqual(lesson.titlesByLanguage, { "en-GB": "State spaces", "zh-CN": "状态空间" });
   assert.equal(lesson.body, "");
   assert.equal(lesson.durationMinutes, 25, "1469s rounds up to 25 minutes");
   assert.equal(lesson.videoDurationSeconds, 1469);
@@ -76,9 +92,117 @@ test("a detail becomes a full syllabus with proxied media and no protected body"
   assert.equal(text.html, "<p>Body</p>");
 });
 
+test("localized title selection falls back to the projected default title when no translation exists", async () => {
+  const { localizedTitle } = await import("../../lib/courseTitles");
+  assert.equal(localizedTitle("建模生命", { "en-GB": "Modeling life", "zh-CN": "建模生命" }, "en-GB"), "Modeling life");
+  assert.equal(localizedTitle("Modeling life", { "en-GB": "Modeling life", "zh-CN": "   " }, "zh-CN"), "Modeling life");
+});
+
+test("a public Admin lesson maps its trial cutoffs into Portal preview configuration", () => {
+  const course = toProductCourseDetail({
+    ...detail,
+    sections: [{ id: "all", title: "Lessons", lessons: [{
+      id: "trial-lesson",
+      title: "Trial lesson",
+      isPublic: true,
+      trial: { videoCutoffSeconds: 4, textCutoffCode: "T1" },
+      contents: [
+        { id: "trial-video", type: "video", url: "/video.mp4", nodes: [] },
+        { id: "trial-text", type: "text", html: "<h1>First point</h1>", nodes: [] },
+      ],
+    }] }],
+  }, NOW);
+
+  assert.deepEqual(course.sections[0]!.lessons[0]!.preview, {
+    textPointCount: 1,
+    videoLimitSeconds: 4,
+  });
+});
+
+test("localized media variants keep distinct assets and cutoffs even when learning point ids match", async () => {
+  const { lessonForLanguage } = await import("../../lib/adminCourseAdapter");
+  const course = toProductCourseDetail({
+    ...detail,
+    defaultContentLanguage: "en-GB",
+    sections: [{ id: "all", title: "Lessons", lessons: [{
+      id: "trial-lesson", title: "Trial lesson", titlesByLanguage: { "en-GB": "Trial lesson", "zh-CN": "试看课时" }, isPublic: true,
+      trial: { videoCutoffSeconds: 4, textCutoffCode: "T1" },
+      contents: [{ id: "L001-video-V1", type: "video", url: "/api/portal/v1/media/course/assets/en", nodes: [] }],
+      mediaByLanguage: {
+        "en-GB": { durationSeconds: 6, videoCutoffSeconds: 4, textCutoffCode: "T1", contents: [{ id: "L001-video-V1", type: "video", url: "/api/portal/v1/media/course/assets/en", nodes: [] }] },
+        "zh-CN": { durationSeconds: 7, videoCutoffSeconds: 3, textCutoffLearningPointId: "same-point", textCutoffCode: "T1", contents: [{ id: "L001-video-V1", type: "video", url: "/api/portal/v1/media/course/assets/zh", nodes: [] }] },
+      },
+    }] }],
+  }, NOW);
+  const lesson = course.sections[0]!.lessons[0]!;
+  const en = lessonForLanguage(lesson, "en-GB", course.defaultContentLanguage);
+  assert.equal(en.contents![0]!.url, `/api/admin-course-media/${detail.id}/assets/en?language=en-GB`);
+  assert.equal(lesson.preview!.videoLimitSeconds, 4, "legacy/default field remains EN");
+  const zh = lessonForLanguage(lesson, "zh-CN", course.defaultContentLanguage);
+  assert.equal(zh.title, "试看课时");
+  assert.equal(zh.contents![0]!.url, `/api/admin-course-media/${detail.id}/assets/zh?language=zh-CN`);
+  assert.equal(zh.preview!.videoLimitSeconds, 3);
+  assert.equal(zh.preview!.textPointCount, 1);
+});
+
+test("localized lesson titles work when the requested language has no media variant", async () => {
+  const { lessonForLanguage } = await import("../../lib/adminCourseAdapter");
+  const course = toProductCourseDetail({
+    ...detail,
+    sections: [{ id: "all", title: "Lessons", lessons: [{
+      id: "lesson-uuid-1", title: "State spaces", titlesByLanguage: { "zh-CN": "状态空间" },
+      mediaByLanguage: { "en-GB": { durationSeconds: 30, contents: [] } },
+    }] }],
+  }, NOW);
+  assert.equal(lessonForLanguage(course.sections[0]!.lessons[0]!, "zh-CN", "en-GB").title, "状态空间");
+});
+
+test("localized study points and bookmark numbering use the requested lesson variant", async () => {
+  const { courseKnowledgePoints } = await import("../../lib/knowledgeProgress");
+  const { lessonBookmarkContext, resolveBookmarkLp } = await import("../../services/lessonBookmarkPolicy");
+  const course = toProductCourseDetail({
+    ...detail,
+    defaultContentLanguage: "en-GB",
+    sections: [{ id: "all", title: "Lessons", lessons: [{
+      id: "localized-lesson", title: "Trial lesson", isPublic: true,
+      contents: [{ id: "en-point", type: "video", url: "/en.mp4", nodes: [] }],
+      mediaByLanguage: {
+        "en-GB": { durationSeconds: 6, contents: [{ id: "en-point", type: "video", url: "/en.mp4", nodes: [] }] },
+        "zh-CN": { durationSeconds: 7, contents: [{ id: "zh-point", type: "video", url: "/zh.mp4", nodes: [] }] },
+      },
+    }] }],
+  }, NOW);
+  const lesson = course.sections[0]!.lessons[0]!;
+  assert.deepEqual(courseKnowledgePoints(course, "video", "zh-CN"), [{ lessonId: lesson.id, contentId: "zh-point" }]);
+  const enVersion = lessonBookmarkContext(course, lesson.id, "video", "en-GB");
+  const zhVersion = lessonBookmarkContext(course, lesson.id, "video", "zh-CN");
+  assert.notEqual(zhVersion.contentVersion, enVersion.contentVersion);
+  assert.equal(zhVersion.number, 1);
+  assert.equal(resolveBookmarkLp(course, { courseId: course.id, lessonId: lesson.id, mode: "video", language: "zh-CN", contentId: "zh-point", contentVersion: zhVersion.contentVersion, expectedRevision: 0, expectedLessonRevision: 0, clientEventId: "localized-bookmark", positionMs: 1000 }), "1.1");
+});
+
+test("trial preview configuration keeps zero cutoffs and leaves old or private lessons unchanged", () => {
+  const course = toProductCourseDetail({
+    ...detail,
+    sections: [{ id: "all", title: "Lessons", lessons: [
+      { id: "zero-trial", title: "Zero trial", isPublic: true, trial: { videoCutoffSeconds: 0, textCutoffCode: null } },
+      { id: "sparse-trial", title: "Sparse trial", isPublic: true, trial: { videoCutoffSeconds: 4 } },
+      { id: "legacy-public", title: "Legacy public", isPublic: true },
+      { id: "private", title: "Private", isPublic: false, trial: null },
+    ] }],
+  }, NOW);
+  const lessons = course.sections[0]!.lessons;
+  assert.deepEqual(lessons[0]!.preview, { textPointCount: 0, videoLimitSeconds: 0 });
+  assert.deepEqual(lessons[1]!.preview, { textPointCount: 1, videoLimitSeconds: 4 }, "omitted text fields retain first-point behavior");
+  assert.equal(lessons[2]!.preview, undefined, "old projections retain existing fallback behaviour");
+  assert.equal(lessons[3]!.preview, undefined, "private lessons do not receive trial settings");
+});
+
 test("unknown categories fall back to European Humanities", () => {
   assert.equal(mapAdminCategory("Science"), "Science");
   assert.equal(mapAdminCategory("science"), "Science", "case differences still match");
+  assert.equal(mapAdminCategory("Society"), "Society");
+  assert.equal(mapAdminCategory("社会"), "Society", "legacy Chinese value remains compatible");
   assert.equal(mapAdminCategory("Philosophy"), "European Humanities");
   assert.equal(mapAdminCategory(null), "European Humanities");
 });
@@ -99,4 +223,75 @@ test("the media URL rewrite trusts only the last path segment", () => {
   );
   assert.equal(adminAssetProxyUrl("course-uuid", "/api/portal/v1/media/course-uuid/cover"), undefined);
   assert.equal(adminAssetProxyUrl("course-uuid", ""), undefined);
+});
+
+test("untitled projection content and nodes remain playable after learner sanitisation", async () => {
+  const { buildTextLessonPreview } = await import('../../services/textLessonPreview');
+  const course = toProductCourseDetail({ ...detail, sections: [{ id: 's', title: 'Section', lessons: [{
+    id: 'l', title: 'Community introduction', isPublic: true, contents: [{ id: 'v', type: 'video', url: `/api/portal/v1/media/${detail.id}/assets/0a1b2c3d-2222-4222-8222-222222222222`, nodes: [{ id: 'n', type: 'image', triggerTime: 2, url: `/api/portal/v1/media/${detail.id}/assets/0a1b2c3d-3333-4333-8333-333333333333` }] }],
+  }] }] }, NOW);
+  const lesson = course.sections[0]!.lessons[0]!;
+  for (const entitled of [false, true]) {
+    const video = buildTextLessonPreview(lesson, course.id, entitled, course).contents[0];
+    assert.equal(video?.title, 'Community introduction');
+    assert.match(video?.url || '', /\/api\/admin-course-media\//);
+    assert.ok(video?.nodes[0]?.title);
+  }
+});
+
+test("video learning points preserve startSeconds and unique nodes across playback sanitization", async () => {
+  const { buildTextLessonPreview } = await import('../../services/textLessonPreview');
+  const videoAsset = `/api/portal/v1/media/${detail.id}/assets/0a1b2c3d-2222-4222-8222-222222222222`;
+  const imageAsset = `/api/portal/v1/media/${detail.id}/assets/0a1b2c3d-3333-4333-8333-333333333333`;
+  const course = toProductCourseDetail({
+    ...detail,
+    sections: [{
+      id: "all",
+      title: "Lessons",
+      lessons: [{
+        id: "lesson-uuid-2",
+        title: "Workplace Communication",
+        isPublic: true,
+        contents: [
+          {
+            id: "L001-video-V1",
+            title: "Structured expression",
+            type: "video",
+            mode: "lecture",
+            url: videoAsset,
+            startSeconds: 0,
+            nodes: [{ id: "E001", title: "Framework", type: "image", url: imageAsset, triggerTime: 15 }],
+          },
+          {
+            id: "L001-video-V2",
+            title: "Upward communication",
+            type: "video",
+            mode: "lecture",
+            url: videoAsset,
+            startSeconds: 180,
+            nodes: [],
+          },
+          {
+            id: "L001-video-V3",
+            title: "Ignored negative start",
+            type: "video",
+            mode: "lecture",
+            url: videoAsset,
+            startSeconds: -5,
+            nodes: [],
+          },
+        ],
+      }],
+    }],
+  }, NOW);
+
+  const lesson = course.sections[0]!.lessons[0]!;
+  const sanitized = buildTextLessonPreview(lesson, course.id, true, course).contents;
+  assert.equal(sanitized.length, 3);
+  assert.equal(sanitized[0]!.title, "Structured expression");
+  assert.equal(sanitized[0]!.startSeconds, 0);
+  assert.equal(sanitized[0]!.nodes[0]!.title, "Framework");
+  assert.equal(sanitized[1]!.title, "Upward communication");
+  assert.equal(sanitized[1]!.startSeconds, 180);
+  assert.equal(sanitized[2]!.startSeconds, undefined);
 });

@@ -14,9 +14,8 @@ export function ReadingNavigation({ root, locale, courseHref, beforeNavigate }: 
   const copy = getMessages(locale).readingNavigation;
   const bar = useRef<HTMLElement>(null);
   const save = useRef(beforeNavigate), navigating = useRef(false), mounted = useRef(true);
-  const destination = useRef<string | null>(null);
   save.current = beforeNavigate;
-  const [visible, setVisible] = useState(false), [busy, setBusy] = useState(false), [failedHref, setFailedHref] = useState<string | null>(null);
+  const [visible, setVisible] = useState(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
     const page = root.current, element = bar.current, breadcrumb = page?.querySelector("[data-lesson-breadcrumb]");
@@ -24,10 +23,18 @@ export function ReadingNavigation({ root, locale, courseHref, beforeNavigate }: 
     let frame = 0;
     const update = () => {
       frame = 0;
-      const shown = breadcrumb.getBoundingClientRect().bottom <= 0 || busy || Boolean(failedHref);
+      const shown = breadcrumb.getBoundingClientRect().bottom <= 0;
       const height = Math.ceil(element.getBoundingClientRect().height);
       page.style.setProperty("--reading-toolbar-height", `${height}px`);
-      page.style.setProperty("--reading-top-inset", `${shown ? height : 0}px`);
+      const inset = `${shown ? height : 0}px`;
+      if (page.style.getPropertyValue("--reading-top-inset") !== inset) {
+        const outline = page.querySelector<HTMLElement>("[data-reading-outline] nav");
+        const atBottom = Boolean(outline && outline.scrollHeight > outline.clientHeight &&
+          outline.scrollTop > 0 && outline.scrollTop >= outline.scrollHeight - outline.clientHeight - 1);
+        page.style.setProperty("--reading-top-inset", inset);
+        // Preserve the user's position at the end when the toolbar changes the available height.
+        if (outline && atBottom) outline.scrollTop = outline.scrollHeight;
+      }
       setVisible(shown);
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
@@ -43,18 +50,16 @@ export function ReadingNavigation({ root, locale, courseHref, beforeNavigate }: 
       window.visualViewport?.removeEventListener("resize", schedule);
       page.style.removeProperty("--reading-toolbar-height"); page.style.removeProperty("--reading-top-inset");
     };
-  }, [root, busy, failedHref]);
-
+  }, [root]);
 
   async function navigate(href: string) {
     if (navigating.current) return;
-    navigating.current = true; destination.current = href; setBusy(true); setFailedHref(null);
+    navigating.current = true;
     try {
-      await save.current?.();
+      await save.current?.().catch(() => undefined);
       if (mounted.current) window.location.assign(href);
-    } catch {
+    } finally {
       navigating.current = false;
-      if (mounted.current) { setFailedHref(href); setBusy(false); }
     }
   }
   const navigateRef = useRef(navigate); navigateRef.current = navigate;
@@ -75,14 +80,10 @@ export function ReadingNavigation({ root, locale, courseHref, beforeNavigate }: 
     return () => document.removeEventListener("click", follow, true);
   }, [root]);
 
-  return <>
-    <nav ref={bar} className={styles.bar} data-reading-toolbar data-visible={visible} aria-label={copy.label} aria-hidden={!visible} inert={!visible} aria-busy={busy}>
-      <div className={styles.row}>
-        <Link prefetch={false} className={styles.back} href={courseHref}><ArrowLeft size={16} aria-hidden="true"/>{copy.backToCourse}</Link>
-        <Link prefetch={false} href={`/${locale}/account/my-learning`}>{copy.myLearning}</Link>
-      </div>
-      {busy && <div className={styles.feedback}><span role="status">{copy.saving}</span><button type="button" onClick={() => { if (destination.current) window.location.assign(destination.current); }}>{copy.leave}</button></div>}
-      {failedHref && <div className={styles.feedback} role="alert"><span>{copy.saveError}</span><button type="button" onClick={() => void navigate(failedHref)}>{copy.retry}</button><button type="button" onClick={() => window.location.assign(failedHref)}>{copy.leave}</button><button type="button" onClick={() => setFailedHref(null)}>{copy.stay}</button></div>}
-    </nav>
-  </>;
+  return <nav ref={bar} className={styles.bar} data-reading-toolbar data-visible={visible} aria-label={copy.label} aria-hidden={!visible} inert={!visible}>
+    <div className={styles.row}>
+      <Link prefetch={false} className={styles.back} href={courseHref}><ArrowLeft size={16} aria-hidden="true"/>{copy.backToCourse}</Link>
+      <Link prefetch={false} href={`/${locale}/account/my-learning`}>{copy.myLearning}</Link>
+    </div>
+  </nav>;
 }

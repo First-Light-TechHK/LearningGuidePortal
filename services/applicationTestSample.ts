@@ -7,7 +7,7 @@ export function applicationEvaluationProgress(elapsedMs: number): number {
   return Math.max(0, Math.min(100, elapsedMs / APPLICATION_TEST_EVALUATION_MS * 100));
 }
 export function canSubmitApplicationAnswer(answer: string): boolean {
-  return answer.trim().length > 0 && answer.length <= APPLICATION_TEST_ANSWER_LIMIT;
+  return answer.length <= APPLICATION_TEST_ANSWER_LIMIT && answer.trim().length > 0;
 }
 export function resolveApplicationAttempt(attempt: ApplicationTestAttempt, now: number): ApplicationTestAttempt {
   return attempt.phase === "evaluating" && attempt.startedAt !== null && now - attempt.startedAt >= APPLICATION_TEST_EVALUATION_MS

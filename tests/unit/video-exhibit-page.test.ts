@@ -7,7 +7,7 @@ import { chromium } from "playwright";
 import { getMessages } from "../../lib/i18n/messages";
 import { lessonMessages } from "../../messages/lesson-authoring";
 
-test("video exhibits appear at configured times, dismiss, reopen and respect seek/trial boundaries", async () => {
+test("video exhibit prompts expire after 15 seconds, reopen and respect seek/trial boundaries", async () => {
   const bundle = await build({
     stdin:{contents:`import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {PreviewLessonView} from './components/portal/PreviewLessonView';import {LearningRoom} from './components/portal/LearningRoom';import {getMessages} from './lib/i18n/messages';const root=createRoot(document.getElementById('root'));window.mount=props=>flushSync(()=>root.render(props.room ? <LearningRoom key={props.key} {...props} copy={getMessages(props.locale).learning}/> : <PreviewLessonView key={props.key} {...props}/>));`,resolveDir:process.cwd(),loader:"tsx"},
     bundle:true,write:false,outfile:"completion.js",platform:"browser",jsx:"automatic",external:["/portal/*"],loader:{".css":"local-css", ".woff2": "dataurl"},define:{"process.env.NODE_ENV":'"production"'},
@@ -122,11 +122,15 @@ test("video exhibits appear at configured times, dismiss, reopen and respect see
       await page.screenshot({path:`test-results/video-exhibit/${locale}-study-layout.png`,fullPage:true});
       for(const width of [1280,1200,768,390,320]) {
         await page.setViewportSize({width,height:900});
-        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,`video layout fits ${width}px`);
+        // The video Lesson keeps a 1500px stage, so desktop windows narrower than that
+        // scroll sideways instead of shrinking the player (see preview-access-page).
+        const canvasScrolls = width > 700 && width < 1500;
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),canvasScrolls,`video layout stage at ${width}px`);
+        const canvas = await page.evaluate(()=>document.documentElement.scrollWidth);
         const videoBox=(await page.locator("video.la-lesson-video").boundingBox())!;
         assert.ok(Math.abs(videoBox.width/videoBox.height-16/9)<.01);
         for(const action of await deepTools.locator("a,button").all()) {
-          const bounds=(await action.boundingBox())!;assert.ok(bounds.x>=0&&bounds.x+bounds.width<=width);
+          const bounds=(await action.boundingBox())!;assert.ok(bounds.x>=0&&bounds.x+bounds.width<=canvas,`${width}: tool stays on the stage`);
         }
         if(width===390) await page.screenshot({path:`test-results/video-exhibit/${locale}-study-layout-mobile.png`,fullPage:true});
       }
@@ -303,6 +307,29 @@ test("video exhibits appear at configured times, dismiss, reopen and respect see
       await expandedBar.getByRole("button",{name:getMessages(locale as "en-GB" | "zh-CN").videoExhibit.view,exact:true}).click();await page.getByRole('dialog').waitFor();assert.equal(await page.locator('.la-video-expanded').count(),1);assert.equal(await page.getByRole('dialog').evaluate(dialog=>Boolean(dialog.closest('.la-video-expanded'))),true);await page.keyboard.press('Escape');assert.equal(await page.locator('.la-video-expanded').count(),1);
       await mount("sample-trial",false);await time(60);assert.equal(await bar.count(),0,"sample model cannot bypass the trial limit");
       lesson.contents[0].nodes=configuredNodes;
+
+      const clockStart = new Date("2026-01-01T00:00:00Z");
+      await page.clock.install({ time: clockStart });
+      await page.clock.pauseAt(new Date(clockStart.getTime() + 1000));
+      await mount("prompt-timeout");
+      await time(10);
+      await bar.waitFor();
+      await page.clock.runFor(5000);
+      await time(20);
+      await bar.getByRole("heading", { name: "Second exhibit" }).waitFor();
+      await page.clock.runFor(10_000);
+      assert.equal(await bar.count(), 1, "the previous prompt's deadline does not dismiss the replacement");
+      await page.locator('.la-controlled-video').evaluate(container => {
+        Object.defineProperty(container, "requestFullscreen", { value: undefined, configurable: true });
+        container.querySelector<HTMLButtonElement>('.la-video-controls > button:last-child')!.click();
+      });
+      await expandedBar.waitFor();
+      await page.clock.runFor(4999);
+      assert.equal(await expandedBar.count(), 1, "the prompt is still visible just before its deadline");
+      await page.clock.runFor(1);
+      await expandedBar.waitFor({ state: "detached" });
+      await time(21);
+      assert.equal(await expandedBar.count(), 0, "an expired prompt does not immediately reappear");
       await page.close();
     }
   } finally {await browser.close();}

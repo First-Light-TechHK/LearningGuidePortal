@@ -7,7 +7,7 @@ import { chromium } from "playwright";
 import { getMessages } from "../../lib/i18n/messages";
 import type { LessonBookmark, LessonBookmarkInput, LessonBookmarkSnapshot } from "../../contracts/lesson-bookmark";
 
-test("text reading navigation preserves anchors, saves before leaving and offers retry without affecting previews or video", async () => {
+test("text reading navigation preserves anchors and silently attempts to save before leaving", async () => {
   const bundle = await build({
     stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {PreviewLessonView} from './components/portal/PreviewLessonView';const root=createRoot(document.getElementById('root'));window.mount=props=>flushSync(()=>root.render(<PreviewLessonView key={props.fixtureKey} {...props}/>));` },
     bundle: true, write: false, outfile: "reading.js", platform: "browser", jsx: "automatic",
@@ -29,6 +29,14 @@ test("text reading navigation preserves anchors, saves before leaving and offers
     const copy = getMessages(locale).readingNavigation;
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const saveFeedback: string[] = [];
+    await page.exposeFunction("recordSaveFeedback", (message: string) => saveFeedback.push(message));
+    await page.addInitScript(() => {
+      new MutationObserver(() => {
+        const feedback = document.querySelector('[data-reading-toolbar] :is([role="status"],[role="alert"],button)');
+        if (feedback) void (window as unknown as { recordSaveFeedback: (message: string) => Promise<void> }).recordSaveFeedback(feedback.textContent || "");
+      }).observe(document, { childList: true, subtree: true });
+    });
     const writes: LessonBookmarkInput[] = [];
     let saved: LessonBookmark | undefined, fail = false, conflict = false, release: (() => void) | undefined, hold: Promise<void> | undefined;
     const lessonUrl = `http://reading.test/${locale}/lesson`, coursePath = `/${locale}/portal/courses/course`;
@@ -48,7 +56,7 @@ test("text reading navigation preserves anchors, saves before leaving and offers
       }
       if (pathname.startsWith("/api/")) return route.fulfill({ json: { ok: true } });
       if (pathname.startsWith("/portal/")) return route.fulfill({ body: await readFile(path.join("public", pathname)) });
-      if (pathname.endsWith("/lesson")) return route.fulfill({ contentType: "text/html", body: `<header class="portal-header" style="height:68px"><a href="/${locale}/portal/courses">Courses</a></header><div id="root"></div>` });
+      if (pathname.endsWith("/lesson")) return route.fulfill({ contentType: "text/html", body: `<main class="portal-page portal-public-lesson-page"><header class="portal-header" style="height:68px"><a href="/${locale}/portal/courses">Courses</a></header><div id="root"></div></main>` });
       return route.fulfill({ contentType: "text/html", body: `<h1>Destination</h1><p data-saved>${saved?.paragraphId || "none"}</p>` });
     });
     const contents = ["First reading", "Second reading"].map((title, index) => ({ id: `t${index + 1}`, title, type: "text", mode: "lecture", html: Array.from({ length: 35 }, (_, paragraph) => `<p>Paragraph ${paragraph}. Reading a long Lesson should keep navigation available without losing the current place.</p>`).join(""), nodes: [] }));
@@ -86,12 +94,35 @@ test("text reading navigation preserves anchors, saves before leaving and offers
     assert.equal(await paragraph("t1", 8).evaluate(element => element.getBoundingClientRect().top + scrollY), documentY, "showing the bar does not shift the document");
     assert.equal(await bar.evaluate(element => element.getBoundingClientRect().top), 0);
     assert.ok(await page.locator("[data-reading-outline]").evaluate(element => element.getBoundingClientRect().top >= document.querySelector("[data-reading-toolbar]")!.getBoundingClientRect().bottom), "sticky outline clears the bar");
-    for (const width of [1440, 1300, 1024, 768, 390, 320]) {
+    for (const width of [1440, 1401, 1400, 1399, 1200, 1024, 1023, 900, 768, 701, 700, 390, 320]) {
       await page.setViewportSize({ width, height: 900 });
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), width > 700 && width < 1400, `${locale}/${width}: only narrow non-mobile layouts scroll horizontally`);
+      if (width > 700) {
+        const layout = await page.locator('[data-reading-outline]').evaluate(left => {
+          const main = left.parentElement!.querySelector("article")!, right = left.parentElement!.querySelector("[data-reading-tools]")!;
+          const l=left.getBoundingClientRect(),m=main.getBoundingClientRect(),r=right.getBoundingClientRect();
+          return {left:{width:l.width,y:l.y},main:{width:m.width,right:m.right},right:{width:r.width,y:r.y,x:r.x},width:left.parentElement!.getBoundingClientRect().width};
+        });
+        assert.equal(layout.left.width, 304);
+        assert.equal(layout.right.width, 160);
+        assert.ok(Math.abs(layout.main.width - (layout.width - 304 - 160 - 12)) < 1, "only the middle column stretches");
+        assert.ok(layout.right.x >= layout.main.right - 1, `${width}: Deep Learning remains beside the content ${JSON.stringify(layout)}`);
+        if (width < 1400) {
+          const y = await page.evaluate(() => scrollY);
+          await page.evaluate(() => window.scrollTo(document.documentElement.scrollWidth - innerWidth, scrollY));
+          assert.ok(await page.locator('[data-reading-tools]').evaluate(element => element.getBoundingClientRect().right <= innerWidth), "horizontal scroll reaches the complete tool panel");
+          assert.equal(await page.evaluate(() => scrollY), y);
+          await page.evaluate(() => window.scrollTo(0, scrollY));
+        }
+      }
+      const frame = await page.locator('[data-course-id="course"]').evaluate(root => {
+        const layout=root.querySelector('[data-reading-outline]')!.parentElement!,crumb=root.querySelector('[data-lesson-breadcrumb]')!;
+        return {shell:root.closest(".portal-public-lesson-page")!.getBoundingClientRect().right,outer:root.getBoundingClientRect().right,layout:layout.getBoundingClientRect().right,crumb:crumb.getBoundingClientRect().right,header:document.querySelector(".portal-header")!.getBoundingClientRect().right};
+      });
+      assert.ok(frame.outer >= frame.layout && frame.crumb >= frame.layout && frame.header >= frame.layout, `${locale}/${width}: text frame covers the content ${JSON.stringify(frame)}`);
       assert.deepEqual(await bar.getByRole("link").allTextContents(), [copy.backToCourse, copy.myLearning]);
       assert.equal(await bar.locator('details,summary,[title]').count(), 0, "reading bar contains no title or overflow menu");
-      if (width === 1440 || width === 390) await page.screenshot({ path: `${output}/${locale}-${width}.png` });
+      if ([1440, 1024, 768, 390].includes(width)) await page.screenshot({ path: `${output}/${locale}-${width}.png` });
     }
     assert.equal(await bar.getByRole("button", {name:copy.outline,exact:true}).count(), 0, "compact navigation has no Outline entry");
     assert.equal(await page.getByRole("dialog").count(), 0);
@@ -123,7 +154,7 @@ test("text reading navigation preserves anchors, saves before leaving and offers
     await bar.getByRole("link", { name: copy.backToCourse, exact: true }).click();
     await request;
     assert.equal(page.url(), lessonUrl, "navigation waits for the checkpoint");
-    assert.equal(await bar.getAttribute("aria-busy"), "true");
+    assert.equal(await bar.locator('[role="status"], [role="alert"], button').count(), 0);
     release!(); hold = undefined;
     await page.waitForURL(`http://reading.test${coursePath}`);
     assert.equal(await page.locator("[data-saved]").textContent(), "t2:paragraph:9");
@@ -153,13 +184,6 @@ test("text reading navigation preserves anchors, saves before leaving and offers
       return intercepted;
     });
     assert.equal(modifiedClickIntercepted, false, "modified clicks are left to the browser");
-    await scroll("t1", 15); fail = true;
-    await bar.getByRole("link", { name: copy.backToCourse, exact: true }).click();
-    await bar.getByRole("alert").waitFor();
-    assert.equal(page.url(), lessonUrl);
-    fail = false;
-    await bar.getByRole("button", { name: copy.retry, exact: true }).click();
-    await page.waitForURL(`http://reading.test${coursePath}`);
     await mount("header-navigation");
     await scroll("t2", 17);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
@@ -174,19 +198,19 @@ test("text reading navigation preserves anchors, saves before leaving and offers
     assert.equal(await page.locator("[data-saved]").textContent(), "t1:paragraph:12");
     await mount("conflicting-tab");
     await scroll("t2", 15); conflict = true;
+    const revalidated = page.waitForResponse(response => response.url().includes("/api/study/bookmarks?") && response.ok());
     await bar.getByRole("link", {name:copy.backToCourse,exact:true}).click();
-    await bar.getByRole("alert").waitFor();
-    assert.equal(page.url(), lessonUrl, "revalidating another tab's bookmark is not acknowledgement of this navigation's rejected position");
-    assert.equal(saved?.paragraphId, "t2:paragraph:4");
+    await revalidated;
+    await page.waitForURL(`http://reading.test${coursePath}`);
+    assert.equal(await page.locator("[data-saved]").textContent(), "t2:paragraph:4", "the destination sees the accepted position from the other tab");
     conflict = false;
-    await bar.getByRole("button", {name:copy.leave,exact:true}).click();
-    await page.waitForURL(`http://reading.test${coursePath}`);
-    await mount("leave-anyway");
+    await mount("failed-save");
     await scroll("t2", 12); fail = true;
+    const rejected = page.waitForResponse(response => response.url().endsWith("/api/study/bookmarks") && response.status() === 503);
     await bar.getByRole("link", { name: copy.backToCourse, exact: true }).click();
-    await bar.getByRole("alert").waitFor();
-    await bar.getByRole("button", { name: copy.leave, exact: true }).click();
+    await rejected;
     await page.waitForURL(`http://reading.test${coursePath}`);
+    assert.equal(await page.locator("[data-saved]").textContent(), "t2:paragraph:4", "failed saves leave the last accepted position available at the destination");
     fail = false;
     await mount("preview", { entitled: false, bookmarkSnapshot: undefined, bookmarkOwnerId: undefined });
     const previewCount = writes.length;
@@ -196,6 +220,7 @@ test("text reading navigation preserves anchors, saves before leaving and offers
     assert.equal(writes.length, previewCount, "preview navigation does not create formal history");
     await mount("video", { preferredMode: "video", initialContentId: "video" });
     assert.equal(await bar.count(), 0, "video keeps the existing navigation");
+    assert.deepEqual(saveFeedback, []);
     assert.deepEqual(errors, []);
     await page.close();
   } } finally { await browser.close(); }

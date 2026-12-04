@@ -1,17 +1,44 @@
 import type { Locale } from "@/lib/i18n/config";
 import { parseApplicationFeedback, type ApplicationAssessmentRequest, type ApplicationAssessmentResult } from "@/contracts/application-assessment";
 
-export async function evaluateApplication(input: ApplicationAssessmentRequest): Promise<ApplicationAssessmentResult> {
+export async function resolveApplicationRelease(externalCourseId: string, requestId: string, signal: AbortSignal): Promise<string | undefined> {
+  const path = `/release/${encodeURIComponent(externalCourseId)}`;
+  const response = await applicationRequest(path, requestId, signal).catch((error: unknown) => {
+    // A missing route identifies the legacy API. A missing course must still fail.
+    if (error instanceof KsTutorError && error.status === 404 && error.message === `Cannot GET /api/user/ai/application-assessment${path}`) return undefined;
+    throw error;
+  });
+  if (!response) return undefined;
+  const body = await response.json();
+  const releaseId: unknown = body?.data?.releaseId;
+  if (typeof releaseId !== "string" || !releaseId || releaseId.length > 100) {
+    throw new KsTutorError("Invalid Assessment Release.", 502, "INVALID_APPLICATION_RELEASE");
+  }
+  return releaseId;
+}
+
+async function applicationRequest(path: string, requestId: string, signal: AbortSignal, input?: ApplicationAssessmentRequest) {
   const { baseUrl, apiKey } = config();
   if (!baseUrl) throw new KsTutorError("AI Tutor is not configured.", 503, "KS_TUTOR_NOT_CONFIGURED");
-  const response = await fetch(`${baseUrl}/api/user/ai/application-assessment`, {
-    method: "POST", headers: { "Content-Type": "application/json", ...(apiKey ? { "X-API-Key": apiKey } : {}) },
-    body: JSON.stringify(input), cache: "no-store", signal: AbortSignal.timeout(70000),
+  const response = await fetch(`${baseUrl}/api/user/ai/application-assessment${path}`, {
+    method: input ? "POST" : "GET",
+    headers: { "X-Request-Id": requestId, ...(input ? { "Content-Type": "application/json" } : {}), ...(apiKey ? { "X-API-Key": apiKey } : {}) },
+    ...(input ? { body: JSON.stringify(input) } : {}),
+    cache: "no-store",
+    signal,
   });
-  if (!response.ok) { const error = await readError(response); throw new KsTutorError(error.message, response.status, error.code); }
+  if (!response.ok) {
+    const error = await readError(response);
+    throw new KsTutorError(error.message, response.status, error.code);
+  }
+  return response;
+}
+
+export async function evaluateApplication(input: ApplicationAssessmentRequest, requestId: string, signal: AbortSignal): Promise<ApplicationAssessmentResult> {
+  const response = await applicationRequest("", requestId, signal, input);
   const body = await response.json();
   const result = body.data as ApplicationAssessmentResult;
-  if (!result || result.evaluationId !== input.evaluationId || result.yourAnswer !== input.answer || typeof result.releaseId !== "string" || !result.releaseId
+  if (!result || result.evaluationId !== input.evaluationId || result.yourAnswer !== input.answer || typeof result.releaseId !== "string" || !result.releaseId || (input.releaseId && result.releaseId !== input.releaseId)
     || !result.referenceAnswer || !["available", "unavailable"].includes(result.referenceAnswer.status)
     || result.referenceAnswer.status === "available" && (typeof result.referenceAnswer.contentMarkdown !== "string" || !result.referenceAnswer.contentMarkdown.trim() || typeof result.referenceAnswer.sourceTitle !== "string")
     || result.referenceAnswer.status === "unavailable" && (result.referenceAnswer.contentMarkdown !== null || result.referenceAnswer.sourceTitle !== null)) throw new Error("INVALID_APPLICATION_RESULT");
@@ -236,6 +263,7 @@ export async function* streamTutorText(input: {
   // KS quota bucket: the learning page's 1:1 Tutor ("portal", the default)
   // and the Live Session room ("study-group") never spend each other's budget.
   channel?: "portal" | "study-group";
+  requireCompletion?: boolean;
   // Portal 学员 userId：用于 KS 侧日志审计和用户级限流分桶（2026-10-28）
   userId?: string;
 }): AsyncGenerator<string> {
@@ -316,6 +344,7 @@ export async function* streamTutorText(input: {
         boundary = buffer.indexOf("\n\n");
       }
     }
+    if (!done && input.requireCompletion) throw new KsTutorError("AI Tutor stream ended early.", 502, "KS_TUTOR_STREAM_ERROR");
   } finally {
     timeout.dispose();
     await reader.cancel().catch(() => undefined);

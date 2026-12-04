@@ -127,12 +127,12 @@ test("(a) ensureSchema on an EMPTY database succeeds in one pass and the freshne
 
 test("(b) every db/migrations file applies in numeric order on an EMPTY database; the chain alone is current only once app_files has a migration (known gap); one bootstrap on top is enough; beyond the known gaps the two sources declare the same objects", () => {
   assert.deepEqual(chainThenBootstrap.applied, MIGRATIONS, "every migration file applied, in order");
-  assert.ok(chainThenBootstrap.applied.at(-1)?.startsWith("028_"), "028_app_files.sql is the last file of the chain");
   assert.equal(chainThenBootstrap.readyAfterMigrations, CHAIN_ALONE_IS_CURRENT, CHAIN_ALONE_IS_CURRENT
     ? "after the whole chain, SCHEMA_PROBE is ready: ensureSchema runs no DDL"
     : `the chain alone cannot satisfy SCHEMA_PROBE while ${KNOWN_BOOTSTRAP_ONLY_TABLES.join(", ")} has no migration (known gap)`);
   assert.equal(chainThenBootstrap.readyAfterBootstrap, true, "one bootstrap on top of the chain makes the probe ready");
   const migrated = chainThenBootstrap.migratedCatalog as Catalog;
+  assert.ok(migrated.tables.reporting_page_events, "the migration chain creates reporting event storage before bootstrap");
   const addedByBootstrap = diffCatalog(migrated, chainThenBootstrap.catalog, ["migrations", "migrations+bootstrap"]);
   assert.deepEqual(addedByBootstrap.filter((line) => !belongsToKnownGap(line)), [], "on top of the chain the bootstrap adds nothing beyond the known gap");
   for (const table of KNOWN_BOOTSTRAP_ONLY_TABLES) {

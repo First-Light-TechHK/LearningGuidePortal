@@ -9,6 +9,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { getMessages } from "../../lib/i18n/messages";
 import type { CoursePage } from "../../lib/coursePage";
+import { buildCoursePage } from "../../lib/coursePage";
 import type { CourseCurriculumAction } from "../../components/portal/CourseCurriculumAction";
 import {
   COURSE_ID,
@@ -89,6 +90,18 @@ test("UC-PORTAL-1: course identity comes from the product store, not KS leftover
   assert.equal(identity.previewAvailable, true);
   assert.equal(identity.totalMinutes, 45);
   assert.notEqual(identity.track, "Course");
+});
+
+test("course detail title and syllabus use the requested language with default title fallback", () => {
+  const page = buildCoursePage({
+    course: { title: "English course", titlesByLanguage: { "en-GB": "English course", "zh-CN": "中文课程" }, category: "Science", status: "published", sections: [{ lessons: [
+      { id: "translated", title: "English lesson", titlesByLanguage: { "zh-CN": "中文课时" }, isPublic: true },
+      { id: "fallback", title: "Untranslated lesson", titlesByLanguage: { "en-GB": "Untranslated lesson" }, isPublic: false },
+    ] }] },
+    locale: "zh-CN", hasLiveEntitlement: false, accessEnded: false, accessState: "none", openedLessonIds: [], completedLessonIds: [],
+  });
+  assert.equal(page.identity?.title, "中文课程");
+  assert.deepEqual(page.syllabus.map(item => item.title), ["中文课时", "Untranslated lesson"]);
 });
 
 test("UC-PORTAL-1: course service exposes the shared video duration with configured-minute fallback", async () => {

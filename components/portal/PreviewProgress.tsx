@@ -4,9 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import type { CourseLearningMode } from "@/contracts/course-learning-mode";
 import { useRouter } from "next/navigation";
 
-export function PreviewProgress({ courseId, lessonId, contentId, learningMode, seconds, initialCompleted, copy, canComplete = true, enabled = true, showError = true, endpoint = "/api/study/preview" }: {
+export function PreviewProgress({ courseId, lessonId, contentId, learningMode, contentLanguage, seconds, initialCompleted, copy, canComplete = true, enabled = true, showError = true, endpoint = "/api/study/preview" }: {
   courseId: string; lessonId: string; seconds: number; initialCompleted: boolean;
   contentId?: string | null; learningMode?: CourseLearningMode;
+  contentLanguage?: "en-GB" | "zh-CN";
   copy: { completeLesson: string; completed: string; saveError: string };
   canComplete?: boolean;
   enabled?: boolean;
@@ -20,18 +21,17 @@ export function PreviewProgress({ courseId, lessonId, contentId, learningMode, s
   const openRequest = useRef<{ key: string; id: string } | null>(null);
   useEffect(() => {
     if (!enabled) return;
-    const key = `${courseId}:${lessonId}:${learningMode || ""}:${contentId || ""}`;
+    const key = `${courseId}:${lessonId}:${contentLanguage || ""}:${learningMode || ""}:${contentId || ""}`;
     if (openRequest.current?.key !== key) openRequest.current = { key, id: learningMode ? `open_${Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16)).join("_")}` : `open_${courseId}_${lessonId}` };
-    fetch(endpoint, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ courseId, lessonId, ...(learningMode ? {contentId:contentId || null,learningMode} : {}), event: "open", seconds:0, clientEventId:openRequest.current.id }) })
-      .then(response => { if (!response.ok) setError(copy.saveError); })
-      .catch(error => { if (error.name !== "AbortError") setError(copy.saveError); });
-  }, [courseId, lessonId, contentId, learningMode, copy.saveError, endpoint, enabled]);
+    void fetch(endpoint, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ courseId, lessonId, ...(contentLanguage ? {contentLanguage} : {}), ...(learningMode ? {contentId:contentId || null,learningMode} : {}), event: "open", seconds:0, clientEventId:openRequest.current.id }) })
+      .catch(() => undefined);
+  }, [courseId, lessonId, contentId, learningMode, contentLanguage, endpoint, enabled]);
 
 
   async function complete() {
     setBusy(true); setError("");
     try {
-      const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ courseId, lessonId, ...(learningMode ? {contentId:contentId || null,learningMode} : {}), event: "complete", seconds, clientEventId:`complete_${courseId}_${lessonId}_${contentId || "legacy"}` }) });
+      const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ courseId, lessonId, ...(contentLanguage ? {contentLanguage} : {}), ...(learningMode ? {contentId:contentId || null,learningMode} : {}), event: "complete", seconds, clientEventId:`complete_${courseId}_${lessonId}_${contentLanguage || "legacy"}_${contentId || "legacy"}` }) });
       if (!response.ok) throw new Error(copy.saveError);
       setCompleted(true); router.refresh();
     } catch { setError(copy.saveError); }

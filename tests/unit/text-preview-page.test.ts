@@ -32,7 +32,7 @@ test("text previews stop inline, blur withheld material and open access plans on
     for (const weight of [400, 500, 600, 700]) { const font = (await readFile(`node_modules/@fontsource/inter/files/inter-latin-${weight}-normal.woff2`)).toString("base64"); await page.addStyleTag({ content: `@font-face{font-family:Inter;src:url(data:font/woff2;base64,${font});font-weight:${weight}}` }); }
     await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith("js"))!.text });
     const reading = "Looking closely is not simply a matter of seeing more detail. It is a way of slowing down, noticing relationships, and allowing meaning to emerge over time. When we encounter an artwork, our first interpretation often arrives quickly. Careful observation asks us to pause before deciding what the work means.";
-    const contents: LessonContent[] = ["Observe composition", "Read visual cues", "Form your own interpretation", "Continue in this Lesson"].map((title, index) => ({ id: `text-${index + 1}`, title, type: "text", mode: "lecture", html: index > 1 ? `<p>WITHHELD-SECRET-${index}</p>` : `<h2>Why close observation matters</h2>${Array.from({ length: 5 }, () => `<p>${reading}</p>`).join("")}`, nodes: [] }));
+    const contents: LessonContent[] = ["Observe composition", "Read visual cues", "Form your own interpretation", "Continue in this Lesson"].map((title, index) => ({ id: `text-${index + 1}`, title, type: "text", mode: "lecture", html: index ? `<p>WITHHELD-SECRET-${index}</p>` : `<h2>Why close observation matters</h2>${Array.from({ length: 12 }, () => `<p>${reading}</p>`).join("")}`, nodes: [] }));
     const props = { locale, courseId: "course", courseTitle: "The Art of Seeing", category: "Art", description: "Learn to observe a work of art with attention, curiosity and confidence.", lesson: { id: "lesson", title: "Looking closely", body: "LEGACY-SECRET", durationMinutes: 2, contents }, outline: [{ id: "lesson", title: "Looking closely", number: "01", href: "/lesson", modes: ["text", "video"] }], poster: "", initialCompleted: false, nextHref: null, entitled: false, preferredMode: "text", trialGate: { pricingHref: `/${locale}/subscription?courseId=course`, recommendations: [] } };
     const mount = (key: string, lesson = props.lesson, entitled = false, initialContentId?: string) => {
       const projection = buildTextLessonPreview(lesson, "course", entitled);
@@ -43,13 +43,26 @@ test("text previews stop inline, blur withheld material and open access plans on
     assert.equal(await end.count(), 1, "continuous preview renders its boundary after all readable points"); assert.equal(await dialog.count(), 0);
     await titleCta.click(); await dialog.getByRole("heading", { name: copy.heroTitle }).waitFor(); await page.keyboard.press("Escape");
     assert.equal(await titleCta.evaluate(e => e === document.activeElement), true);
-    await page.getByRole("button", { name: "1.2 Read visual cues", exact: true }).click();
+    const locked = page.getByRole("button", { name: "1.2 Read visual cues", exact: true });
+    assert.equal(await locked.isDisabled(), true);
+    assert.equal(await locked.evaluate(e => getComputedStyle(e).color), "rgb(123, 135, 151)");
+    const lockedPosition = (await locked.boundingBox())!;
+    await page.mouse.click(lockedPosition.x + 5, lockedPosition.y + 5);
+    assert.equal(await locked.evaluate(e => e === document.activeElement), false);
     const scroller = page.getByLabel(getMessages(locale).previewVideoDesign.textMode, { exact: true }).filter({ has: end });
     await end.waitFor();
-    // The reading surface is page-scrolled now (.textPlayer is overflow:visible and
-    // TextLessonReader tracks window scroll when overflowY is visible), so setting
-    // element.scrollTop on it does nothing. Scroll the page the way a reader does.
+    const assertAtBoundary = async () => {
+      await scroller.focus();
+      await page.keyboard.press("End");
+      await page.waitForFunction(() => Math.abs(document.querySelector("[data-text-preview-end]")!.getBoundingClientRect().bottom - innerHeight) <= 2);
+      const bottom = await page.evaluate(() => window.scrollY);
+      await end.hover();
+      await page.mouse.wheel(0, 1500);
+      await page.keyboard.press("PageDown");
+      assert.equal(await page.evaluate(() => window.scrollY), bottom);
+    };
     await end.scrollIntoViewIfNeeded();
+    await assertAtBoundary();
     await end.getByRole("button", { name: copy.choosePlan }).waitFor({ state: "visible" });
     assert.equal(await dialog.count(), 0, "scrolling to the preview boundary must never open a modal");
     assert.deepEqual(await end.locator("img").evaluate(e => [e.getBoundingClientRect().width, e.getBoundingClientRect().height, (e as HTMLImageElement).naturalWidth]), [16, 16, 16]);
@@ -64,32 +77,36 @@ test("text previews stop inline, blur withheld material and open access plans on
     assert.equal(await dialog.isVisible(), true, "scroll tracking cannot dismiss an explicitly opened access dialog");
     await page.keyboard.press("Escape");
     assert.equal(await end.getByRole("button", { name: copy.choosePlan }).evaluate(e => e === document.activeElement), true);
-    await page.getByRole("button", { name: "1.3 Form your own interpretation", exact: true }).click();
-    await end.waitFor(); assert.equal(await page.getByText("WITHHELD-SECRET-2", { exact: true }).count(), 0);
-    assert.equal(await dialog.count(), 0); assert.equal(await page.locator(".la-content-player").count(), 2, "readable points stay mounted when jumping to a locked anchor");
+    assert.equal(await page.getByRole("button", { name: "1.3 Form your own interpretation", exact: true }).isDisabled(), true);
+    await end.waitFor(); assert.equal(await page.getByText(/^WITHHELD-SECRET-/).count(), 0);
+    assert.equal(await dialog.count(), 0); assert.equal(await page.locator(".la-content-player").count(), 1);
     assert.equal(study.some(event => event.contentId === "text-3"), false, "locked point cannot advance preview progress");
-    await page.getByRole("button", { name: "1.4 Continue in this Lesson", exact: true }).click(); assert.equal(await dialog.count(), 0);
+    assert.equal(await page.getByRole("button", { name: "1.4 Continue in this Lesson", exact: true }).isDisabled(), true);
     await mount("deep-link", props.lesson, false, "text-4"); await end.waitFor(); assert.equal(await dialog.count(), 0);
+    assert.equal(await page.locator('button[aria-current="step"]').textContent(), "1.1 Observe composition");
     for (const [width, height] of [[390, 844], [320, 700], [844, 390]]) {
       await page.setViewportSize({ width, height });
       await end.getByRole("button", { name: copy.choosePlan }).scrollIntoViewIfNeeded();
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+      await assertAtBoundary();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), width > 700 && width < 1400);
       assert.equal(await scroller.evaluate(e => e.scrollWidth > e.clientWidth), false);
       if (width === 390) await page.screenshot({ path: `${output}/${locale}-mobile.png`, fullPage: true });
     }
     await page.setViewportSize({ width: 1440, height: 1024 });
     const one = { ...props.lesson, contents: [contents[0]] };
     await mount("one", one); await end.waitFor(); await scroller.evaluate(e => { e.scrollTop = e.scrollHeight; }); assert.equal(await dialog.count(), 0);
-    await page.screenshot({ path: `${output}/${locale}-half.png`, fullPage: true });
+    assert.equal(await page.getByRole("heading", { name: "Why close observation matters" }).count(), 1);
     const legacy = { ...props.lesson, body: "Readable half.\n\nReadable half.\n\nLOCKED-CONTENT.\n\nLOCKED-CONTENT.", contents: [] };
     await mount("legacy", legacy); await end.waitFor(); assert.equal(await page.getByText("LOCKED-CONTENT.", { exact: true }).count(), 0);
     await mount("two", { ...props.lesson, contents: contents.slice(0, 2) }, false, "text-2"); await end.waitFor();
     await mount("mixed", { ...props.lesson, contents: [{ id: "video", title: "Video", type: "video", mode: "lecture", url: "https://media.test/video.mp4", nodes: [] }, ...contents] });
-    await page.getByRole("button", { name: "1.3 Form your own interpretation", exact: true }).click(); await end.waitFor(); assert.equal(await dialog.count(), 0);
+    assert.equal(await page.getByRole("button", { name: "1.3 Form your own interpretation", exact: true }).isDisabled(), true);
+    await end.waitFor(); assert.equal(await dialog.count(), 0);
     await mount("empty", { ...props.lesson, contents: [], body: "" }); await end.waitFor();
     assert.equal(await page.locator(".la-content-player,.lesson-body").count(), 0, "empty lessons cannot fabricate sample reading before the cutoff");
     await mount("entitled", props.lesson, true, "text-4");
     assert.equal(await titleCta.count(), 0); assert.equal(await end.count(), 0); await page.getByText("WITHHELD-SECRET-3", { exact: true }).waitFor();
+    assert.equal(await locked.isEnabled(), true);
     await mount("expired", props.lesson, false, "text-4"); await end.waitFor(); assert.equal(await titleCta.count(), 1);
     await titleCta.click(); await dialog.waitFor(); await mount("expired", props.lesson, true, "text-4"); assert.equal(await dialog.count(), 0);
     assert.equal(study.some(event => event.event === "complete"), false); assert.deepEqual(errors, []); await page.close();

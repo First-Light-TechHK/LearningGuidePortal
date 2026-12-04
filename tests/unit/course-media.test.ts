@@ -373,12 +373,12 @@ test("teacher learner cookie cannot bypass publication or entitlement through ad
   assert.equal((await fetchAdminAsset(orphan, teacherToken)).status, 200);
 });
 
-test("text preview media follows the third-point and half-text delivery boundary, including direct range and HEAD requests", async () => {
+test("text preview media follows the 1.1 boundary, including direct range and HEAD requests", async () => {
   const id = "text-preview-media";
   await editFixture(data => { data.courses.push({ id, slug: id, title: "Text preview", description: "Test", status: "published", authorIds: [teacher.id], sections: [{ id: "text-section", title: "Section", lessons: [{ id: "text-public", title: "Text", body: "", isPublic: true, durationMinutes: 5, contents: [] }] }], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }); });
   const visible = await media.uploadCourseMedia(teacher, id, input()), hidden = await media.uploadCourseMedia(teacher, id, input());
   await editFixture(data => {
-    data.courses.find(course => course.id === id)!.sections[0].lessons[0].contents = [visible, visible, hidden].map((asset, index) => ({
+    data.courses.find(course => course.id === id)!.sections[0].lessons[0].contents = [visible, hidden].map((asset, index) => ({
       ...contents(asset)[0], id: `point-${index}`, html: contents(asset)[0].html!.replaceAll("node-1", `node-${index}`), nodes: contents(asset)[0].nodes.map(node => ({ ...node, id: `node-${index}` })),
     }));
   });
@@ -392,10 +392,6 @@ test("text preview media follows the third-point and half-text delivery boundary
   assert.equal((await fetchAsset(hidden, studentToken)).status, 200);
   await editFixture(data => {
     data.entitlements.find(item => item.id === "text-media-entitlement")!.validTo = new Date(0).toISOString();
-    data.courses.find(course => course.id === id)!.sections[0].lessons[0].contents = [{ id: "single", title: "Half text", type: "text", mode: "lecture", html: `<p><span data-node-id="visible">Visible</span>${"Reading material. ".repeat(20)}<span data-node-id="hidden">Hidden</span></p>`, nodes: [
-      { id: "visible", title: "Visible", type: "image", triggerTime: 0, url: visible.url },
-      { id: "hidden", title: "Hidden", type: "image", triggerTime: 0, url: hidden.url },
-    ] }];
   });
   assert.equal((await fetchAsset(visible)).status, 200);
   assert.equal((await fetchAsset(hidden, studentToken)).status, 404);

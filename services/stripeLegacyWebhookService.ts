@@ -18,9 +18,10 @@ export async function processLegacyStripeEvent(event: Stripe.Event) {
       const session = event.data.object as { id: string; metadata?: Record<string, string> };
       if (session.metadata?.orderId) await recordStripeCheckoutFailure({ eventId: event.id, eventType: event.type, orderId: session.metadata.orderId, sessionId: session.id, status: event.type === "checkout.session.expired" ? "canceled" : "failed" });
     } else if (["invoice.paid", "invoice.payment_failed"].includes(event.type)) {
-      const invoice = event.data.object as { id: string; subscription?: string | { id?: string } | null; parent?: { subscription_details?: { subscription?: string | { id?: string } | null } }; amount_paid?: number; payment_intent?: string | { id?: string } | null };
+      const invoice = event.data.object as { id: string; subscription?: string | { id?: string } | null; parent?: { subscription_details?: { subscription?: string | { id?: string } | null } }; amount_paid?: number; amount_due?: number; payment_intent?: string | { id?: string } | null; billing_reason?: string | null; lines?: { data?: Array<{ period?: { start?: number; end?: number } }> } };
       const reference = invoice.parent?.subscription_details?.subscription || invoice.subscription;
       const subscriptionId = typeof reference === "string" ? reference : reference?.id;
+      const invoicePeriod = invoice.lines?.data?.find(item => item.period?.start && item.period.end)?.period;
       if (subscriptionId && !await stripeEventProcessed(event.id)) {
         if (event.type === "invoice.paid") {
           const remote = await getStripe().subscriptions.retrieve(subscriptionId);
@@ -29,14 +30,16 @@ export async function processLegacyStripeEvent(event: Stripe.Event) {
           const converted = await convertStripeTrial({ subscriptionId, invoiceId: invoice.id, amountMinor: invoice.amount_paid || 0, paymentIntentId });
           if (!converted) {
             const legacy = remote as unknown as { current_period_start?: number; current_period_end?: number };
-            const start = remote.items.data[0]?.current_period_start || legacy.current_period_start;
-            const end = remote.items.data[0]?.current_period_end || legacy.current_period_end;
-            const applied = await applyStripePaidInvoice({ subscriptionId, invoiceId: invoice.id, amountMinor: invoice.amount_paid || 0, paymentIntentId, currentPeriodStart: start ? new Date(start * 1000).toISOString() : null, currentPeriodEnd: end ? new Date(end * 1000).toISOString() : null });
+            const start = invoicePeriod?.start || remote.items.data[0]?.current_period_start || legacy.current_period_start;
+            const end = invoicePeriod?.end || remote.items.data[0]?.current_period_end || legacy.current_period_end;
+            const applied = await applyStripePaidInvoice({ subscriptionId, invoiceId: invoice.id, amountMinor: invoice.amount_paid || 0, paymentIntentId, currentPeriodStart: start ? new Date(start * 1000).toISOString() : null, currentPeriodEnd: end ? new Date(end * 1000).toISOString() : null, billingReason: invoice.billing_reason });
             if (!applied) throw new Error("Subscription is not ready for invoice processing; retry this event.");
           }
         } else {
           const trial = await markStripeTrialGrace(subscriptionId);
-          if (!trial && !await markStripeSubscriptionGrace(subscriptionId)) return { ok: true, ignored: true };
+          const billingPeriodKey = invoicePeriod?.start ? new Date(invoicePeriod.start * 1000).toISOString() : invoicePeriod?.end ? new Date(invoicePeriod.end * 1000).toISOString() : undefined;
+          const invoicePeriodEnd = invoicePeriod?.end ? new Date(invoicePeriod.end * 1000).toISOString() : undefined;
+          if (!trial && !await markStripeSubscriptionGrace(subscriptionId, invoice.amount_due, billingPeriodKey, invoice.id, invoicePeriodEnd)) return { ok: true, ignored: true };
         }
         await completeStripeEvent(event.id, event.type);
       }
