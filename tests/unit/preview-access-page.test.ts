@@ -56,7 +56,7 @@ test("video previews choose access from the title row, share the cutoff modal an
       }
       const frame = await page.locator('[data-course-id="course"]').evaluate(root => {
         const layout=root.querySelector('[data-reading-outline]')!.parentElement!, crumb=root.querySelector('[data-lesson-breadcrumb]')!;
-        return {outer:root.getBoundingClientRect().right,layout:layout.getBoundingClientRect().right,crumb:crumb.getBoundingClientRect().right,header:document.querySelector(".portal-header")!.getBoundingClientRect().right,shell:document.querySelector(".portal-public-lesson-page")!.getBoundingClientRect().right};
+        return {shell:root.closest(".portal-public-lesson-page")!.getBoundingClientRect().right,outer:root.getBoundingClientRect().right,layout:layout.getBoundingClientRect().right,crumb:crumb.getBoundingClientRect().right,header:document.querySelector(".portal-header")!.getBoundingClientRect().right,shell:document.querySelector(".portal-public-lesson-page")!.getBoundingClientRect().right};
       });
       assert.ok(frame.outer >= frame.layout && frame.crumb >= frame.layout && frame.header >= frame.layout && frame.shell >= frame.layout, `${locale}/${width}: background and breadcrumb cover the three-column frame ${JSON.stringify(frame)}`);
       if (width === 1024 || width === 768) await page.screenshot({path:`${output}/${locale}-columns-${width}.png`,fullPage:true});
@@ -71,7 +71,7 @@ test("video previews choose access from the title row, share the cutoff modal an
         const button = header.querySelector("button")!.getBoundingClientRect();
         return { height: box.height, line: parseFloat(getComputedStyle(element).lineHeight), beside: button.x >= box.right && Math.abs(button.y + button.height / 2 - box.y - box.height / 2) <= 1, right: button.right, edge: header.getBoundingClientRect().right - 20 };
       });
-      // BUG-0353: same size as the subscribed title (28px), so beside the button it may take a second line on a narrow desktop.
+      // BUG-0353: same size as the subscribed title (26px), so beside the button it may take a second line on a narrow desktop.
       assert.ok(geometry.height <= geometry.line * 2 + 1, `${locale}/${width}: preview Lesson title fits in two lines`);
       assert.equal(geometry.beside, true, "purchase entry stays beside the Lesson title");
       assert.equal(geometry.right, geometry.edge);
@@ -90,8 +90,8 @@ test("video previews choose access from the title row, share the cutoff modal an
       await mount("title-parity-entitled", { entitled: true });
       const entitledTitle = await page.getByRole("heading", { name: "Looking closely", exact: true }).evaluate(titleStyle);
       assert.deepEqual(previewTitle, entitledTitle, `${locale}/${width}: preview title renders like the subscribed title`);
-      // One shared rule: the subscribed title keeps its own size (28/38, 24/32 on a phone), the preview does not shrink it.
-      assert.deepEqual([entitledTitle.fontSize, entitledTitle.lineHeight], width < 701 ? ["24px", "32px"] : ["28px", "38px"], `${locale}/${width}: shared title size`);
+      // One shared rule: the subscribed title keeps its own size (26/38, 24/32 on a phone), the preview does not shrink it.
+      assert.deepEqual([entitledTitle.fontSize, entitledTitle.lineHeight], width < 701 ? ["24px", "32px"] : ["26px", "38px"], `${locale}/${width}: shared title size`);
     }
     await page.setViewportSize({ width: 1440, height: 1024 });
     await mount("preview");

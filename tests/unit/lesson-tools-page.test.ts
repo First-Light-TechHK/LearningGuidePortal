@@ -251,8 +251,8 @@ test("lesson tools show access hints only for unentitled previews and retain ena
     for (const width of [1200, 768, 390, 320]) {
       await page.setViewportSize({ width, height: 900 });
       await mount(`reading-narrow-${width}`, true, 'text', 'Looking closely', longReading);
-      // A text Lesson keeps a 1300px stage, so narrower desktop windows scroll sideways.
-      const canvasScrolls = width > 700 && width < 1300;
+      // A text Lesson keeps a 1400px stage, so narrower desktop windows scroll sideways.
+      const canvasScrolls = width > 700 && width < 1400;
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), canvasScrolls, `${locale}/${width}: text stage keeps its width`);
       const toolsBox = (await tools.boundingBox())!, articleBox = (await page.locator('article').boundingBox())!;
       if (width > 700) assert.ok(toolsBox.x >= articleBox.x + articleBox.width - 1, 'desktop tools stay beside the reading article');

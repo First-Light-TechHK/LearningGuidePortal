@@ -88,7 +88,7 @@ test("text previews stop inline, blur withheld material and open access plans on
       await page.setViewportSize({ width, height });
       await end.getByRole("button", { name: copy.choosePlan }).scrollIntoViewIfNeeded();
       await assertAtBoundary();
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), width > 700 && width < 1300);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), width > 700 && width < 1400);
       assert.equal(await scroller.evaluate(e => e.scrollWidth > e.clientWidth), false);
       if (width === 390) await page.screenshot({ path: `${output}/${locale}-mobile.png`, fullPage: true });
     }
