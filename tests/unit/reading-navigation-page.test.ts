@@ -94,9 +94,9 @@ test("text reading navigation preserves anchors and silently attempts to save be
     assert.equal(await paragraph("t1", 8).evaluate(element => element.getBoundingClientRect().top + scrollY), documentY, "showing the bar does not shift the document");
     assert.equal(await bar.evaluate(element => element.getBoundingClientRect().top), 0);
     assert.ok(await page.locator("[data-reading-outline]").evaluate(element => element.getBoundingClientRect().top >= document.querySelector("[data-reading-toolbar]")!.getBoundingClientRect().bottom), "sticky outline clears the bar");
-    for (const width of [1440, 1301, 1300, 1299, 1200, 1024, 1023, 900, 768, 701, 700, 390, 320]) {
+    for (const width of [1440, 1401, 1400, 1399, 1200, 1024, 1023, 900, 768, 701, 700, 390, 320]) {
       await page.setViewportSize({ width, height: 900 });
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), width > 700 && width < 1300, `${locale}/${width}: only narrow non-mobile layouts scroll horizontally`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), width > 700 && width < 1400, `${locale}/${width}: only narrow non-mobile layouts scroll horizontally`);
       if (width > 700) {
         const layout = await page.locator('[data-reading-outline]').evaluate(left => {
           const main = left.parentElement!.querySelector("article")!, right = left.parentElement!.querySelector("[data-reading-tools]")!;
@@ -107,7 +107,7 @@ test("text reading navigation preserves anchors and silently attempts to save be
         assert.equal(layout.right.width, 160);
         assert.ok(Math.abs(layout.main.width - (layout.width - 304 - 160 - 12)) < 1, "only the middle column stretches");
         assert.ok(layout.right.x >= layout.main.right - 1, `${width}: Deep Learning remains beside the content ${JSON.stringify(layout)}`);
-        if (width < 1300) {
+        if (width < 1400) {
           const y = await page.evaluate(() => scrollY);
           await page.evaluate(() => window.scrollTo(document.documentElement.scrollWidth - innerWidth, scrollY));
           assert.ok(await page.locator('[data-reading-tools]').evaluate(element => element.getBoundingClientRect().right <= innerWidth), "horizontal scroll reaches the complete tool panel");
@@ -117,7 +117,7 @@ test("text reading navigation preserves anchors and silently attempts to save be
       }
       const frame = await page.locator('[data-course-id="course"]').evaluate(root => {
         const layout=root.querySelector('[data-reading-outline]')!.parentElement!,crumb=root.querySelector('[data-lesson-breadcrumb]')!;
-        return {outer:root.getBoundingClientRect().right,layout:layout.getBoundingClientRect().right,crumb:crumb.getBoundingClientRect().right,header:document.querySelector(".portal-header")!.getBoundingClientRect().right};
+        return {shell:root.closest(".portal-public-lesson-page")!.getBoundingClientRect().right,outer:root.getBoundingClientRect().right,layout:layout.getBoundingClientRect().right,crumb:crumb.getBoundingClientRect().right,header:document.querySelector(".portal-header")!.getBoundingClientRect().right};
       });
       assert.ok(frame.outer >= frame.layout && frame.crumb >= frame.layout && frame.header >= frame.layout, `${locale}/${width}: text frame covers the content ${JSON.stringify(frame)}`);
       assert.deepEqual(await bar.getByRole("link").allTextContents(), [copy.backToCourse, copy.myLearning]);

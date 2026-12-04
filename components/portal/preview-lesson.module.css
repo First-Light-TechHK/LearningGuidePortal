@@ -31,7 +31,7 @@
 .main { min-width:0; padding:20px 196px 20px 0; }
 .heading { position:relative; display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; column-gap:8px; row-gap:4px; min-height:96px; margin:0; padding:20px 20px 14px; border-radius:12px 12px 0 0; background:#fff; }
 .heading > p { margin:0; padding:4px 12px; border-radius:8px; background:#e8f1ff; color:#155dfc; font-size:14px; line-height:19px; font-weight:600; }
-.heading h1 { margin:0; font-size:28px; line-height:38px; font-weight:600; overflow-wrap:anywhere; }
+.heading h1 { margin:0; font-size:26px; line-height:38px; font-weight:600; overflow-wrap:anywhere; }
 .chooseAccess { justify-self:end; padding:10px 18px; border:0; border-radius:8px; background:#1d6bff; color:#fff; font:600 14px/17px Inter,Arial,sans-serif; white-space:nowrap; cursor:pointer; }
 .chooseAccess:hover { background:#155dfc; }
 @media(max-width:700px) { .chooseAccess { grid-column:1 / -1; min-height:44px; } }
@@ -132,11 +132,11 @@
   .textLayout > .tools > .toolTooltip { top:0; bottom:auto; }
 }
 
-/* Preserve the video columns on a 1500px canvas; text can shrink to 1300px. */
+/* Preserve the video columns on a 1500px canvas; text can shrink to 1400px. */
 @media(min-width:701px) {
   .page { min-width:1500px; }
-  .textPage,.textLayout { min-width:1300px; }
+  .textPage,.textLayout { min-width:1400px; }
   /* The shared header, breadcrumb and page background must span the same canvas. */
   :global(.portal-public-lesson-page):has(.page) { min-width:1500px; }
-  :global(.portal-public-lesson-page):has(.textPage) { min-width:1300px; }
+  :global(.portal-public-lesson-page):has(.textPage) { min-width:1400px; }
 }
