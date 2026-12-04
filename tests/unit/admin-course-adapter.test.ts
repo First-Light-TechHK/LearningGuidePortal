@@ -49,7 +49,7 @@ const detail: AdminCourseDetail = {
 };
 
 test("a list summary becomes a published, read-only ProductCourse keyed by slug", () => {
-  const course = toProductCourseSummary(detail, NOW);
+  const course = toProductCourseSummary({ ...detail, titlesByLanguage: { "en-GB": "Modeling life", "zh-CN": "建模生命" } }, NOW);
   assert.equal(course.id, "modeling-life", "Portal URL/entitlement key stays the slug");
   assert.equal(course.slug, "modeling-life");
   assert.equal(course.adminCourseId, detail.id);
@@ -57,12 +57,15 @@ test("a list summary becomes a published, read-only ProductCourse keyed by slug"
   assert.equal(course.status, "published");
   assert.equal(course.cover, `/api/admin-course-media/${detail.id}/cover`);
   assert.equal(course.category, "Science");
+  assert.deepEqual(course.titlesByLanguage, { "en-GB": "Modeling life", "zh-CN": "建模生命" });
   assert.equal(course.sections.length, 0, "sections arrive with the detail fetch");
   assert.equal(course.createdAt, NOW);
 });
 
 test("a detail becomes a full syllabus with proxied media and no protected body", () => {
-  const course = toProductCourseDetail(detail, NOW);
+  const sourceSections = detail.sections as Array<{ id: string; title: string; lessons: Array<Record<string, unknown>> }>;
+  const localizedDetail = { ...detail, titlesByLanguage: { "en-GB": "Modeling life", "zh-CN": "建模生命" }, sections: [{ ...sourceSections[0]!, lessons: [{ ...sourceSections[0]!.lessons[0]!, titlesByLanguage: { "en-GB": "State spaces", "zh-CN": "状态空间" } }] }] };
+  const course = toProductCourseDetail(localizedDetail, NOW);
   assert.deepEqual(course.outcomes, ["Model real systems.", "Understand feedback"]);
   assert.deepEqual(
     course.features,
@@ -73,6 +76,8 @@ test("a detail becomes a full syllabus with proxied media and no protected body"
   const lesson = course.sections[0]!.lessons[0]!;
   assert.equal(lesson.id, "lesson-uuid-1");
   assert.equal(lesson.title, "State spaces");
+  assert.deepEqual(course.titlesByLanguage, { "en-GB": "Modeling life", "zh-CN": "建模生命" });
+  assert.deepEqual(lesson.titlesByLanguage, { "en-GB": "State spaces", "zh-CN": "状态空间" });
   assert.equal(lesson.body, "");
   assert.equal(lesson.durationMinutes, 25, "1469s rounds up to 25 minutes");
   assert.equal(lesson.videoDurationSeconds, 1469);
@@ -85,6 +90,12 @@ test("a detail becomes a full syllabus with proxied media and no protected body"
 
   const text = lesson.contents!.find(content => content.type === "text")!;
   assert.equal(text.html, "<p>Body</p>");
+});
+
+test("localized title selection falls back to the projected default title when no translation exists", async () => {
+  const { localizedTitle } = await import("../../lib/courseTitles");
+  assert.equal(localizedTitle("建模生命", { "en-GB": "Modeling life", "zh-CN": "建模生命" }, "en-GB"), "Modeling life");
+  assert.equal(localizedTitle("Modeling life", { "en-GB": "Modeling life", "zh-CN": "   " }, "zh-CN"), "Modeling life");
 });
 
 test("a public Admin lesson maps its trial cutoffs into Portal preview configuration", () => {
@@ -114,7 +125,7 @@ test("localized media variants keep distinct assets and cutoffs even when learni
     ...detail,
     defaultContentLanguage: "en-GB",
     sections: [{ id: "all", title: "Lessons", lessons: [{
-      id: "trial-lesson", title: "Trial lesson", isPublic: true,
+      id: "trial-lesson", title: "Trial lesson", titlesByLanguage: { "en-GB": "Trial lesson", "zh-CN": "试看课时" }, isPublic: true,
       trial: { videoCutoffSeconds: 4, textCutoffCode: "T1" },
       contents: [{ id: "L001-video-V1", type: "video", url: "/api/portal/v1/media/course/assets/en", nodes: [] }],
       mediaByLanguage: {
@@ -128,9 +139,22 @@ test("localized media variants keep distinct assets and cutoffs even when learni
   assert.equal(en.contents![0]!.url, `/api/admin-course-media/${detail.id}/assets/en?language=en-GB`);
   assert.equal(lesson.preview!.videoLimitSeconds, 4, "legacy/default field remains EN");
   const zh = lessonForLanguage(lesson, "zh-CN", course.defaultContentLanguage);
+  assert.equal(zh.title, "试看课时");
   assert.equal(zh.contents![0]!.url, `/api/admin-course-media/${detail.id}/assets/zh?language=zh-CN`);
   assert.equal(zh.preview!.videoLimitSeconds, 3);
   assert.equal(zh.preview!.textPointCount, 1);
+});
+
+test("localized lesson titles work when the requested language has no media variant", async () => {
+  const { lessonForLanguage } = await import("../../lib/adminCourseAdapter");
+  const course = toProductCourseDetail({
+    ...detail,
+    sections: [{ id: "all", title: "Lessons", lessons: [{
+      id: "lesson-uuid-1", title: "State spaces", titlesByLanguage: { "zh-CN": "状态空间" },
+      mediaByLanguage: { "en-GB": { durationSeconds: 30, contents: [] } },
+    }] }],
+  }, NOW);
+  assert.equal(lessonForLanguage(course.sections[0]!.lessons[0]!, "zh-CN", "en-GB").title, "状态空间");
 });
 
 test("localized study points and bookmark numbering use the requested lesson variant", async () => {

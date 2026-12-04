@@ -16,6 +16,7 @@ import { courseExploration, lessonAssessmentAvailability } from "@/lib/lessonRes
 import { getTutorAvailability } from "@/services/ksTutorClient";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
 import { lessonForLanguage } from "@/lib/adminCourseAdapter";
+import { localizedTitle } from "@/lib/courseTitles";
 
 export const dynamic = "force-dynamic";
 
@@ -54,7 +55,7 @@ export default async function LearningPage({ params, searchParams }: { params: P
   const tutorAvailability = await getTutorAvailability(course.slug);
   return <main className="portal-page portal-public-lesson-page">
     <PortalHeader locale={locale} active="courses" signedIn displayName={user.nickname} avatarUrl={user.avatarPath ? "/api/my-learning/avatar" : undefined} />
-    <PreviewLessonView {...entry} preferredCourseMode={preferredCourseMode} autoPlayVideo={autoplay === "1" && entry.preferredMode === "video"} bookmarkSnapshot={bookmarkSnapshot} bookmarkOwnerId={user.id} explorationData={courseExploration(course)} assessmentAvailability={lessonAssessmentAvailability(lesson)} completedContentIds={study?.completedContentIds || []} key={`${locale}:${lesson.id}`} locale={locale} courseId={course.id} courseTitle={course.title} category={course.category || ""} description={lesson.summary?.trim() || ""}
+    <PreviewLessonView {...entry} preferredCourseMode={preferredCourseMode} autoPlayVideo={autoplay === "1" && entry.preferredMode === "video"} bookmarkSnapshot={bookmarkSnapshot} bookmarkOwnerId={user.id} explorationData={courseExploration(course)} assessmentAvailability={lessonAssessmentAvailability(lesson)} completedContentIds={study?.completedContentIds || []} key={`${locale}:${lesson.id}`} locale={locale} courseId={course.id} courseTitle={localizedTitle(course.title, course.titlesByLanguage, locale)} category={course.category || ""} description={lesson.summary?.trim() || ""}
       lesson={{ id: lesson.id, title: lesson.title, body: lesson.body, durationMinutes: lesson.durationMinutes, contents: lesson.contents, preview: lesson.preview }} outline={previewLessonOutline(course, locale, true)} poster={poster} entitled tutorOnline={tutorAvailability.online}
       studyEndpoint="/api/study/events" initialCompleted={study?.completedLessonIds.includes(lesson.id) || false} nextHref={nextLessonHref(locale, course.id, lessons, lesson.id)} />
   </main>;

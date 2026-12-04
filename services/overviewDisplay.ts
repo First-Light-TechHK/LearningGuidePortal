@@ -6,6 +6,7 @@ import { getLearningOverview, getPortalContent, getLessonBookmarks, listPublishe
 import { latestLessonBookmark, lessonModeBookmark } from "@/lib/lessonBookmarkDisplay";
 import { availableLessonMode, lessonLearningModes } from "@/lib/previewLessonPresentation";
 import { signCourseMediaUrl } from "./persistence/s3";
+import { localizedTitle } from "@/lib/courseTitles";
 
 export async function getOverviewDisplay(userId: string, name: string, locale: Locale): Promise<OverviewDisplay> {
   const [overview, courses, portal] = await Promise.all([getLearningOverview(userId), listPublishedCourses(), getPortalContent()]);
@@ -57,11 +58,11 @@ export async function getOverviewDisplay(userId: string, name: string, locale: L
       action = "plans";
       href = `/${locale}/subscription?courseId=${encodeURIComponent(course.id)}`;
     }
-    return { id:record.id, courseId:course.id, title:course.title, category:category?.labels[locale] || course.category || "",
+    return { id:record.id, courseId:course.id, title:localizedTitle(course.title, course.titlesByLanguage, locale), category:category?.labels[locale] || course.category || "",
       cover:await signCourseMediaUrl(course.cover || course.thumbnailPath || "/portal/course-study.jpg"),
       lessonCount:lessons.length, currentLesson:lessonId ? lessons.findIndex(lesson => lesson.id === lessonId) + 1 : null,
       lessonId, contentId, progress, mode, action, href, learningState,
-      lessonTitle: lessons.find(lesson => lesson.id === lessonId)?.title || null,
+      lessonTitle: lessons.find(lesson => lesson.id === lessonId) ? localizedTitle(lessons.find(lesson => lesson.id === lessonId)!.title, lessons.find(lesson => lesson.id === lessonId)!.titlesByLanguage, locale) : null,
       bookmark: resume ? { mode: resume.mode, lpNumber: resume.lpNumber } : null };
   }));
   return { name, courses:cards.filter((card): card is OverviewDisplayCourse => card !== null),

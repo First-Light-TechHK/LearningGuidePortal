@@ -110,6 +110,7 @@ export type ProductLesson = LessonResources & {
   contents?: LessonContent[];
   id: string;
   title: string;
+  titlesByLanguage?: Record<string, string>;
   body: string;
   /** Public plain-text syllabus introduction; never derived from protected content. */
   summary?: string;
@@ -134,6 +135,7 @@ export type ProductCourse = CourseMetadata & {
   id: string;
   slug: string;
   title: string;
+  titlesByLanguage?: Record<string, string>;
   description: string;
   category?: "Chinese Humanities" | "European Humanities" | "Science" | "Society";
   thumbnailPath?: string | null;
@@ -1484,7 +1486,7 @@ function studyBookmarkRevision(record: ProductStudyRecord | undefined) {
 }
 
 /** D1 Course page view: identity, syllabus access, CTA bands, unique-LP progress. */
-export async function getCoursePage(slug: string, userId?: string | null): Promise<CoursePage> {
+export async function getCoursePage(slug: string, userId?: string | null, locale?: string): Promise<CoursePage> {
   // Network work happens before any product write lock (Sandbox plan §4.5).
   const adminMode = adminCatalogueEnabled();
   if (adminMode) await ensureCourseSourceFresh(slug);
@@ -1493,6 +1495,7 @@ export async function getCoursePage(slug: string, userId?: string | null): Promi
     const course = findVisibleCourse(data.courses, slug, adminMode);
     return buildCoursePage({
       course,
+      locale,
       hasLiveEntitlement: false,
       accessEnded: false,
       accessState: "none",
@@ -1526,6 +1529,7 @@ export async function getCoursePage(slug: string, userId?: string | null): Promi
 
     const page = buildCoursePage({
       course,
+      locale,
       hasLiveEntitlement: Boolean(entitlement),
       accessEnded,
       accessState,

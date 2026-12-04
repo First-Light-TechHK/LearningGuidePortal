@@ -31,7 +31,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const { locale: rawLocale, slug } = await params;
   const locale = localeFrom(rawLocale);
   const user = await currentProductUser();
-  const [page, course] = await Promise.all([getCoursePage(slug, user?.id), getProductCourse(slug)]);
+  const [page, course] = await Promise.all([getCoursePage(slug, user?.id, locale), getProductCourse(slug)]);
   const savedMode = user && course ? await getCourseLearningMode(user.id, course.id) : null;
   // A visitor signs in to return to the course detail, not to replay the
   // unauthenticated lesson-entry redirect. Preview remains an explicit action.

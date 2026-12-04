@@ -8,6 +8,7 @@ import type {
   AdminProjectionNode,
   AdminProjectionSection,
 } from "@/contracts/admin-portal-catalogue";
+import { localizedTitle } from "@/lib/courseTitles";
 
 /**
  * Maps the Admin projection onto Portal's local `ProductCourse` read model.
@@ -49,6 +50,14 @@ function list(value: unknown): unknown[] {
 
 function stringList(value: unknown): string[] {
   return list(value).filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+}
+
+function titleMap(value: unknown): Record<string, string> | undefined {
+  if (!isObject(value)) return undefined;
+  const entries = Object.entries(value)
+    .map(([language, title]) => [language, nonEmptyString(title)] as const)
+    .filter((entry): entry is readonly [string, string] => Boolean(entry[1]));
+  return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
 let warnedCategory: string | null = null;
@@ -189,6 +198,7 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number): ProductL
   return {
     id: nonEmptyString(payload.id) ?? `lesson-${index}`,
     title: lessonTitle,
+    titlesByLanguage: titleMap(payload.titlesByLanguage),
     // The projection carries protected text in `contents[].html`, not in `body`.
     body: "",
     summary: stringValue(payload.summary) ?? undefined,
@@ -204,11 +214,12 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number): ProductL
 /** Selects a language variant while retaining old default-only projections. */
 export function lessonForLanguage<T extends ProductLesson>(lesson: T, language: string, defaultLanguage?: string): T {
   const variant = lesson.mediaByLanguage?.[language] ?? lesson.mediaByLanguage?.[defaultLanguage || ""];
-  if (!variant) return lesson;
+  const localizedLesson = { ...lesson, title: localizedTitle(lesson.title, lesson.titlesByLanguage, language) };
+  if (!variant) return localizedLesson;
   const hasVideoCutoff = Object.prototype.hasOwnProperty.call(variant, "videoCutoffSeconds");
   const hasTextCutoff = Object.prototype.hasOwnProperty.call(variant, "textCutoffLearningPointId") || Object.prototype.hasOwnProperty.call(variant, "textCutoffCode");
   return {
-    ...lesson,
+    ...localizedLesson,
     contents: variant.contents,
     videoDurationSeconds: variant.durationSeconds,
     durationMinutes: variant.durationSeconds === null ? 0 : Math.max(0, Math.ceil(variant.durationSeconds / 60)),
@@ -259,6 +270,7 @@ function baseCourse(adminCourseId: string, summary: AdminCourseSummary, now: str
     origin: "admin",
     adminCourseId,
     title: nonEmptyString(summary.title) ?? slug,
+    titlesByLanguage: titleMap(summary.titlesByLanguage),
     description: shortDescription ?? description ?? "",
     subtitle,
     category: mapAdminCategory(summary.category),
