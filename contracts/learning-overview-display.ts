@@ -4,6 +4,7 @@ export type OverviewCourseIdentity = {
   courseId: string;
   slug: string;
   title: string;
+  titlesByLanguage?: Record<string, string>;
   category: string;
   cover: string | null;
 };

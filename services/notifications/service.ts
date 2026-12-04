@@ -446,8 +446,8 @@ export async function querySendLog(filters: SendLogFilters) {
 }
 
 /** Send-log "View" detail (NTF-LOG-005), 404 once the row is past 180 days. */
-export async function sendLogDetail(logId: string) {
-  return sendLogDetailInData(await readProductData(), logId);
+export async function sendLogDetail(logId: string, category?: SendLogFilters["category"]) {
+  return sendLogDetailInData(await readProductData(), logId, new Date(), category);
 }
 
 /** Daily retention clean-up (design §7, NTF-LOG-007). */

@@ -80,6 +80,10 @@ const SCHEMA_PROBE = `
     AND to_regclass('app_files') IS NOT NULL
     AND to_regclass('data_migrations') IS NOT NULL
     AND to_regclass('orm_rows') IS NOT NULL
+    AND to_regclass('reporting_page_events') IS NOT NULL
+    AND to_regclass('reporting_page_events_time_idx') IS NOT NULL
+    AND to_regclass('reporting_page_events_course_time_idx') IS NOT NULL
+    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'reporting_page_events' AND column_name = 'student_id' AND table_schema = ANY (current_schemas(false)))
     AND to_regclass('notification_interaction_events') IS NOT NULL
     AND to_regclass('notification_interaction_user_time_idx') IS NOT NULL
     AND to_regclass('notification_interaction_time_idx') IS NOT NULL
@@ -198,6 +202,22 @@ async function runSchemaBatchOnce(): Promise<void> {
 -- for support history. Drop only after an approved export/retention decision.
 -- User-owned assessment participation, independent of Study/Entitlement.
 -- Independent append-only learner interaction events, isolated from product snapshot writes.
+CREATE TABLE IF NOT EXISTS reporting_page_events (
+  event_id UUID PRIMARY KEY,
+  visitor_id UUID NOT NULL,
+  student_id TEXT,
+  event_type TEXT NOT NULL CHECK (event_type IN ('visit', 'course', 'lesson')),
+  course_id TEXT,
+  lesson_id TEXT,
+  occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CHECK ((event_type = 'visit' AND course_id IS NULL AND lesson_id IS NULL)
+      OR (event_type = 'course' AND course_id IS NOT NULL AND lesson_id IS NULL)
+      OR (event_type = 'lesson' AND course_id IS NOT NULL AND lesson_id IS NOT NULL))
+);
+ALTER TABLE reporting_page_events ADD COLUMN IF NOT EXISTS student_id TEXT;
+CREATE INDEX IF NOT EXISTS reporting_page_events_time_idx ON reporting_page_events (occurred_at);
+CREATE INDEX IF NOT EXISTS reporting_page_events_course_time_idx ON reporting_page_events (course_id, occurred_at) WHERE course_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS notification_interaction_events (
  id TEXT PRIMARY KEY,
  user_id TEXT NOT NULL,

@@ -17,9 +17,9 @@ export function highestProgressLesson(course: ProductCourse, record: ProductStud
   for (const event of events) {
     if (event.userId !== record.userId || event.courseId !== course.id || !event.learningMode) continue;
     const point = event.completeLesson
-      ? courseKnowledgePoints(course, event.learningMode).filter(point => point.lessonId === event.lessonId).at(-1)
+      ? courseKnowledgePoints(course, event.learningMode, event.contentLanguage).filter(point => point.lessonId === event.lessonId).at(-1)
       : { lessonId: event.lessonId, contentId: event.contentId || null };
-    const position = knowledgeProgress(course, event.learningMode, point);
+    const position = knowledgeProgress(course, event.learningMode, point, event.contentLanguage);
     if (!position.lessonId || position.progress > record.progress) continue;
     if (!highest || position.progress > highest.progress || position.progress === highest.progress
       && lessons.findIndex(lesson => lesson.id === position.lessonId) > lessons.findIndex(lesson => lesson.id === highest!.lessonId)) {

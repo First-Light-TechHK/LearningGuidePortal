@@ -125,7 +125,14 @@ function isAdminMirrorMedia(value: unknown, mirror?: ReadMirror): boolean {
   if (mirror?.origin !== "admin" || !mirror.adminCourseId ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(mirror.adminCourseId) || typeof value !== "string") return false;
   const prefix = `/api/admin-course-media/${mirror.adminCourseId}/assets/`;
-  return value.startsWith(prefix) && /^[a-zA-Z0-9_-]+$/.test(value.slice(prefix.length));
+  if (!value.startsWith(prefix)) return false;
+  const [assetId, ...queryParts] = value.slice(prefix.length).split("?");
+  if (!/^[a-zA-Z0-9_-]+$/.test(assetId || "") || queryParts.length > 1) return false;
+  if (!queryParts.length) return true;
+  const query = new URLSearchParams(queryParts[0]);
+  return [...query.keys()].length === 1 &&
+    query.getAll("language").length === 1 &&
+    ["en-GB", "zh-CN"].includes(query.get("language") || "");
 }
 
 export function validateLessonContents(value: unknown, courseId: string, options: { allowExternalMedia?: boolean } = {}): LessonContent[] {

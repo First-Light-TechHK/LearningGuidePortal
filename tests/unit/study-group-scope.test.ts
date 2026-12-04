@@ -125,14 +125,16 @@ test("file adapter: a scoped read returns the scope, a scoped update changes and
 });
 
 test("pruneHistory removes only settled outbox rows and tutor requests older than the cutoff, oldest first and bounded; product history stays", async () => {
-  const old = new Date(Date.now() - 40 * 86_400_000).toISOString();
-  const older = new Date(Date.now() - 50 * 86_400_000).toISOString();
+  const now = Date.now();
+  const old = new Date(now - 40 * 86_400_000).toISOString();
+  const older = new Date(now - 50 * 86_400_000).toISOString();
+  const recent = new Date(now - 1).toISOString();
   await repository.update((store) => {
     Object.assign(store, fixture());
     const outbox = (id: string, status: "queued" | "delivered" | "dead", createdAt: string) => ({ id, kind: "room_message" as const, dedupeKey: id, sessionId: "s1", payload: { room: "s1", projectId: "", text: "", messageId: id }, status, attempts: 0, leaseOwner: null, leaseExpiresAt: null, nextAttemptAt: null, failureClass: null, createdAt, deliveredAt: null });
-    store.outbox.push(outbox("o-old-delivered", "delivered", old), outbox("o-older-dead", "dead", older), outbox("o-old-queued", "queued", older), outbox("o-new-delivered", "delivered", AT));
+    store.outbox.push(outbox("o-old-delivered", "delivered", old), outbox("o-older-dead", "dead", older), outbox("o-old-queued", "queued", older), outbox("o-new-delivered", "delivered", recent));
     const tutor = (id: string, status: "queued" | "answered" | "dead_letter", receivedAt: string) => ({ id, sessionId: "s1", userId: "anna", clientEventId: `e-${id}`, text: "q", receivedAt, inFlight: false, status });
-    store.tutorRequests.push(tutor("t-old-answered", "answered", old), tutor("t-older-dead", "dead_letter", older), tutor("t-old-queued", "queued", older), tutor("t-new-answered", "answered", AT),
+    store.tutorRequests.push(tutor("t-old-answered", "answered", old), tutor("t-older-dead", "dead_letter", older), tutor("t-old-queued", "queued", older), tutor("t-new-answered", "answered", recent),
       tutor("t-old-referenced", "answered", older), tutor("t-old-noticed", "dead_letter", older));
     // Like PostgreSQL: a settled request whose answer or "unavailable" notice is still queued in the outbox waits.
     store.outbox.push(outbox("t-old-referenced", "queued", older), { ...outbox("t-old-noticed:unavailable", "queued", older), id: "o-notice" });

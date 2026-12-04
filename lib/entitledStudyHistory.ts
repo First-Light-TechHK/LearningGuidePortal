@@ -24,7 +24,7 @@ export function entitledStudyHistory(course: ProductCourse, record: ProductStudy
     rebuilt.totalSeconds += Math.max(0, event.seconds);
     let contentId = event.contentId || null;
     if (event.learningMode) {
-      if (event.completeLesson) contentId = courseKnowledgePoints(course, event.learningMode).filter(point => point.lessonId === event.lessonId).at(-1)?.contentId || null;
+      if (event.completeLesson) contentId = courseKnowledgePoints(course, event.learningMode, event.contentLanguage).filter(point => point.lessonId === event.lessonId).at(-1)?.contentId || null;
       rebuilt.currentMode = event.learningMode;
       rebuilt.knowledgePositions = { ...rebuilt.knowledgePositions, [event.learningMode]: { lessonId: event.lessonId, contentId } };
     }

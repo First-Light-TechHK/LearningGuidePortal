@@ -12,9 +12,10 @@ type Position = Pick<LessonBookmarkInput, "contentId" | "positionMs" | "paragrap
 const blocks = "p,h1,h2,h3,h4,h5,h6,li,blockquote";
 
 /** Reading position is independent of completion. Preview never activates this hook. */
-export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ownerId, initial, contents, onRestoreContent, restorePolicy = "position" }: {
+export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ownerId, initial, contents, language, onRestoreContent, restorePolicy = "position" }: {
   root: RefObject<HTMLDivElement | null>; courseId: string; lessonId: string; mode: "video" | "text";
   enabled: boolean; ownerId?: string; initial?: LessonBookmarkSnapshot; contents: LessonContent[];
+  language: "en-GB" | "zh-CN";
   onRestoreContent: (id: string) => void;
   restorePolicy?: LessonBookmarkRestore;
 }) {
@@ -30,7 +31,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     const version = snapshot.current?.versions[lessonId]?.[mode];
     const surface = root.current;
     if (!enabled || !ownerId || !version || !surface) { flushRef.current = async () => {}; return; }
-    const key = `learning-guide:bookmark:${ownerId}:${courseId}:${lessonId}:${mode}`;
+    const key = `learning-guide:bookmark:${ownerId}:${courseId}:${lessonId}:${mode}:${language}`;
     let active = true, blocked = false, dirty = false;
     let latest: Position | undefined, inFlight: Promise<void> | undefined, pending: LessonBookmarkInput | undefined;
     let restore: Position | undefined;
@@ -55,7 +56,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     const remember = () => { if (pending) try { sessionStorage.setItem(key, JSON.stringify({ request: pending, latest })); } catch { /* Optional recovery cache. */ } };
     const capture = (position: Position) => { if (!same(latest, position)) { latest = position; dirty = true; } };
     const refreshRevision = async () => {
-      const response = await fetch(`/api/study/bookmarks?courseId=${encodeURIComponent(courseId)}`, { cache: "no-store" });
+      const response = await fetch(`/api/study/bookmarks?courseId=${encodeURIComponent(courseId)}&language=${encodeURIComponent(language)}`, { cache: "no-store" });
       if (!active || !response.ok) return false;
       const result = await response.json() as { ok?: boolean; data?: LessonBookmarkSnapshot };
       if (!active || !result.ok || result.data?.versions[lessonId]?.[mode] !== version) return false;
@@ -71,7 +72,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       if (blocked || !pending && (!dirty || !latest)) return Promise.resolve();
       if (!pending) {
         const data = snapshot.current!;
-        pending = { courseId, lessonId, mode, contentVersion: version, ...latest!, expectedRevision: data.bookmarks[lessonId]?.[mode]?.revision || 0,
+        pending = { courseId, lessonId, mode, language, contentVersion: version, ...latest!, expectedRevision: data.bookmarks[lessonId]?.[mode]?.revision || 0,
           expectedLessonRevision: bookmarkLessonRevision(data.bookmarks, lessonId), clientEventId: createClientEventId() };
         dirty = false;
       }
@@ -247,7 +248,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     const visibility = () => { if (document.visibilityState === "hidden") void sampleAndFlush(); };
     const leave = () => { void sampleAndFlush(); };
     const online = () => { void flush(); };
-    const language = (event: Event) => {
+    const languageEvent = (event: Event) => {
       const detail = (event as CustomEvent<LessonLanguageSave>).detail;
       detail.setMode(mode); detail.waitUntil(sampleAndFlush(true));
     };
@@ -256,14 +257,14 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     scan(); if (pending || dirty) void flush();
     window.addEventListener("scroll", scroll, true); window.addEventListener("pagehide", leave);
     window.addEventListener("online", online); document.addEventListener("visibilitychange", visibility);
-    window.addEventListener(lessonLanguageSaveEvent, language);
+    window.addEventListener(lessonLanguageSaveEvent, languageEvent);
     return () => {
       void sampleAndFlush(); active = false; observer.disconnect(); detachMedia?.(); clearTimeout(textTimer); cancelAnimationFrame(restoreFrame);
       window.removeEventListener("scroll", scroll, true); window.removeEventListener("pagehide", leave);
       window.removeEventListener("online", online); document.removeEventListener("visibilitychange", visibility);
-      window.removeEventListener(lessonLanguageSaveEvent, language);
+      window.removeEventListener(lessonLanguageSaveEvent, languageEvent);
     };
-  }, [courseId, lessonId, mode, enabled, ownerId, root, restorePolicy]);
+  }, [courseId, lessonId, mode, enabled, ownerId, root, restorePolicy, language]);
 
   const flush = useCallback(() => flushRef.current(), []);
   return { bookmarks, error, reloadRequired, flush };

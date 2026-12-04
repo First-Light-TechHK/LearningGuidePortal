@@ -1,5 +1,5 @@
 /**
- * Tolerant types for the Admin Portal projection API (v1.2, `docs/Portal_Projection_API.md`).
+ * Tolerant types for the Admin Portal projection API (v1.3, `docs/Portal_Projection_API.md`).
  *
  * Admin is the single writer for course content and Portal only consumes the
  * read-only projection. Every field except the course id is therefore optional:
@@ -19,6 +19,8 @@ export type AdminCourseSummary = {
   slug?: string;
   code?: string;
   title?: string;
+  /** Published title per content language; older projections may omit it. */
+  titlesByLanguage?: Record<string, string>;
   subtitle?: string | null;
   shortDescription?: string | null;
   description?: string | null;
@@ -62,11 +64,19 @@ export type AdminProjectionContent = {
 export type AdminProjectionLesson = {
   id?: string;
   title?: string;
+  titlesByLanguage?: Record<string, string>;
   summary?: string | null;
   durationSeconds?: number | null;
   isPublic?: boolean;
   trial?: AdminProjectionTrial | null;
   contents?: unknown;
+  mediaByLanguage?: Record<string, {
+    contents?: unknown;
+    durationSeconds?: number | null;
+    videoCutoffSeconds?: number | null;
+    textCutoffLearningPointId?: string | null;
+    textCutoffCode?: string | null;
+  }>;
 };
 
 export type AdminProjectionSection = {

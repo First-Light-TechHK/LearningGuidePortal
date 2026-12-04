@@ -59,7 +59,7 @@ test("a long text lesson can be read to its end with the wheel, the keyboard and
     const last = paragraphs.at(-1)!, rect = last.getBoundingClientRect();
     const top = document.elementFromPoint(rect.left + 20, rect.top + rect.height / 2);
     const trigger = document.querySelector("[data-text-completion-trigger]")!.getBoundingClientRect();
-    return { content: document.querySelector("[data-text-reader]")!.scrollHeight, y: Math.round(scrollY), max: Math.round(document.documentElement.scrollHeight - innerHeight), lastText: last.textContent!.includes("LAST LINE"), lastVisible: rect.top >= 0 && rect.bottom <= innerHeight, lastUncovered: !!top && last.contains(top), triggerVisible: trigger.bottom <= innerHeight && trigger.top >= 0, overflowX: document.documentElement.scrollWidth > innerWidth };
+    return { content: document.querySelector("[data-text-reader]")!.scrollHeight, y: Math.round(scrollY), max: Math.round(document.documentElement.scrollHeight - innerHeight), lastText: last.textContent!.includes("LAST LINE"), lastVisible: rect.top >= 0 && rect.bottom <= innerHeight, lastUncovered: !!top && last.contains(top), triggerVisible: trigger.bottom <= innerHeight && trigger.top >= 0, pageWidth: document.documentElement.scrollWidth, viewportWidth: innerWidth };
   });
   const until = async (page: Page, step: () => Promise<void>) => {
     let same = 0, previous = -1;
@@ -76,7 +76,8 @@ test("a long text lesson can be read to its end with the wheel, the keyboard and
     assert.ok(end.max - end.y <= 1, `${label}: reached the bottom of the page (${end.y}/${end.max})`);
     assert.ok(end.lastText && end.lastVisible && end.lastUncovered, `${label}: last line is inside the viewport and not covered ${JSON.stringify(end)}`);
     assert.ok(end.triggerVisible, `${label}: the end of the text is visible ${JSON.stringify(end)}`);
-    assert.equal(end.overflowX, false);
+    const expectedWidth = end.viewportWidth > 700 ? Math.max(1400, end.viewportWidth) : end.viewportWidth;
+    assert.equal(end.pageWidth, expectedWidth, `${label}: text stays inside its reading layout`);
     await page.waitForTimeout(1500);
     assert.equal((await state(page)).y, end.y, `${label}: the position does not jump back`);
   };

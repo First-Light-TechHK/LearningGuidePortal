@@ -2,16 +2,17 @@ import { NextResponse } from "next/server";
 import { requireNotificationsService } from "@/services/notifications/token";
 import { querySendLog, sendLogDetail } from "@/services/notifications/service";
 import type { SendLogFilters } from "@/services/notifications/core";
-import type { NotificationChannel, NotificationLogStatus } from "@/services/notifications/types";
+import type { NotificationCategory, NotificationChannel, NotificationLogStatus } from "@/services/notifications/types";
 import { notificationJson } from "../http";
 
 export const dynamic = "force-dynamic";
 
 const CHANNELS = new Set(["in_app", "email"]);
 const STATUSES = new Set(["delivered", "read", "withdrawn", "sent", "failed"]);
+const CATEGORIES = new Set(["subscription", "support", "course", "study_group", "announcement"]);
 
 /**
- * GET /api/integration/notifications/send-log?recipient=&template=&broadcast=&channel=&status=&from=&to=&page=
+ * GET /api/integration/notifications/send-log?category=&recipient=&template=&broadcast=&channel=&status=&from=&to=&page=
  * Defaults to the last 7 days, 20 per page; records older than 180 days are
  * never returned (design §2/§7).
  * Also serves ?id=<logId> as a detail shortcut.
@@ -21,8 +22,12 @@ export async function GET(request: Request) {
   if (denied) return denied;
   const params = new URL(request.url).searchParams;
   const id = params.get("id");
+  const rawCategory = params.get("category") || undefined;
+  if (rawCategory && !CATEGORIES.has(rawCategory))
+    return notificationJson({ ok: false, code: "invalid_request", error: "Unknown category." }, 400);
+  const category = rawCategory as NotificationCategory | undefined;
   if (id) {
-    const detail = await sendLogDetail(id);
+    const detail = await sendLogDetail(id, category);
     if (!detail) return notificationJson({ ok: false, code: "not_found", error: "Send-log record not found." }, 404);
     return notificationJson({ ok: true, ...detail });
   }
@@ -40,6 +45,7 @@ export async function GET(request: Request) {
     }
   }
   const filters: SendLogFilters = {
+    category,
     recipient: params.get("recipient") || undefined,
     template: params.get("template") || undefined,
     broadcast: params.get("broadcast") || undefined,

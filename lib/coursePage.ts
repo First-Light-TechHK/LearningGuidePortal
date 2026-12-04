@@ -1,5 +1,6 @@
 import { totalCourseMinutes } from "@/lib/courseDuration";
 import type { CourseLearningMode } from "@/contracts/course-learning-mode";
+import { localizedTitle } from "@/lib/courseTitles";
 import {
   courseProgressFromUniqueLearningPoints,
   type AccessState,
@@ -53,16 +54,17 @@ export type CoursePage = {
 
 type CourseLike = {
   title: string;
+  titlesByLanguage?: Record<string, string>;
   category?: string | null;
   status: string;
-  sections: Array<{ lessons: Array<{ id: string; title: string; isPublic: boolean; durationMinutes?: number; videoDurationSeconds?: number | null }> }>;
+  sections: Array<{ lessons: Array<{ id: string; title: string; titlesByLanguage?: Record<string, string>; isPublic: boolean; durationMinutes?: number; videoDurationSeconds?: number | null }> }>;
 };
 
 /** D1.1 Identity is title / track / lesson count / preview-available from the store. */
-export function courseIdentityFrom(course: CourseLike): CourseIdentity {
+export function courseIdentityFrom(course: CourseLike, locale?: string): CourseIdentity {
   const lessons = course.sections.flatMap((section) => section.lessons);
   return {
-    title: course.title,
+    title: locale ? localizedTitle(course.title, course.titlesByLanguage, locale) : course.title,
     track: course.category || "European Humanities",
     lessonCount: lessons.length,
     previewAvailable: Boolean(lessons[0]?.isPublic),
@@ -127,6 +129,7 @@ export function emptyFailedCoursePage(): CoursePage {
 
 export function buildCoursePage(input: {
   course: CourseLike | null;
+  locale?: string;
   hasLiveEntitlement: boolean;
   accessEnded: boolean;
   accessState: AccessState;
@@ -150,14 +153,14 @@ export function buildCoursePage(input: {
   });
   return {
     pageState,
-    identity: courseIdentityFrom(input.course),
+    identity: courseIdentityFrom(input.course, input.locale),
     syllabus: lessons.map((lesson) => {
       const access = syllabusAccessForLesson({
         pageState,
         hasLiveEntitlement: input.hasLiveEntitlement,
         isPublic: lesson.id === previewLessons[0]?.id,
       });
-      return { lessonId: lesson.id, title: lesson.title, access, openable: access === "previewable" || access === "entitled" };
+      return { lessonId: lesson.id, title: input.locale ? localizedTitle(lesson.title, lesson.titlesByLanguage, input.locale) : lesson.title, access, openable: access === "previewable" || access === "entitled" };
     }),
     cta,
     secondaryCta: resolveCoursePageSecondaryCta(cta),

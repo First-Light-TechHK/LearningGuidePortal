@@ -11,6 +11,7 @@ const DETAIL = {
   slug: "modeling-life",
   title: "Modeling life",
   category: "Science",
+  defaultContentLanguage: "en-GB",
   sections: [
     {
       id: "all",
@@ -30,6 +31,11 @@ const DETAIL = {
               { id: "text-image", title: "Text image", type: "image", url: `/api/portal/v1/media/${ADMIN_ID}/assets/asset-locked-text`, triggerTime: 0 },
             ] },
           ],
+          mediaByLanguage: {
+            "zh-CN": { durationSeconds: 600, videoCutoffSeconds: 3, textCutoffCode: "T1", contents: [
+              { id: "zh-video", type: "video", mode: "lecture", url: `/api/portal/v1/media/${ADMIN_ID}/assets/asset-zh`, nodes: [] },
+            ] },
+          },
         },
         {
           id: "private-lesson",
@@ -124,6 +130,20 @@ test("a public-lesson asset is readable without purchase; a private asset is ref
     const privateRequest = new Request(`https://portal.test/api/admin-course-media/${ADMIN_ID}/assets/asset-private`);
     await assert.rejects(
       proxyAdminCourseMedia(privateRequest, null, "asset", ADMIN_ID, "asset-private"),
+      error => error instanceof AdminMediaError && error.status === 403,
+    );
+  });
+});
+
+test("public media authorization follows the requested language variant only", async () => {
+  await withAdminEnv(async () => {
+    await seedMirror();
+    mediaFetch(() => new Response(new Uint8Array([9]), { status: 200, headers: { "content-type": "video/mp4" } }));
+    const zhRequest = new Request(`https://portal.test/api/admin-course-media/${ADMIN_ID}/assets/asset-zh?language=zh-CN`);
+    assert.equal((await proxyAdminCourseMedia(zhRequest, null, "asset", ADMIN_ID, "asset-zh")).status, 200);
+    const wrongLanguage = new Request(`https://portal.test/api/admin-course-media/${ADMIN_ID}/assets/asset-zh?language=en-GB`);
+    await assert.rejects(
+      proxyAdminCourseMedia(wrongLanguage, null, "asset", ADMIN_ID, "asset-zh"),
       error => error instanceof AdminMediaError && error.status === 403,
     );
   });

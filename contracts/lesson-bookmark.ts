@@ -1,9 +1,9 @@
 export type LessonBookmarkInput = {
-  courseId: string; lessonId: string; mode: "video" | "text"; contentId: string | null;
+  courseId: string; lessonId: string; mode: "video" | "text"; contentId: string | null; language?: "en-GB" | "zh-CN";
   contentVersion: string; expectedRevision: number; expectedLessonRevision: number; clientEventId: string;
   positionMs?: number; paragraphId?: string;
 };
-const allowedKeys = new Set(["courseId", "lessonId", "mode", "contentId", "contentVersion", "expectedRevision", "expectedLessonRevision", "clientEventId", "positionMs", "paragraphId"]);
+const allowedKeys = new Set(["courseId", "lessonId", "mode", "contentId", "language", "contentVersion", "expectedRevision", "expectedLessonRevision", "clientEventId", "positionMs", "paragraphId"]);
 const boundedString = (value: unknown, limit: number): value is string => typeof value === "string" && value.trim().length > 0 && value.length <= limit;
 export const lessonBookmarkInput = {
   safeParse(value: unknown): { success: true; data: LessonBookmarkInput } | { success: false } {
@@ -12,6 +12,7 @@ export const lessonBookmarkInput = {
     if (Object.keys(input).some(key => !allowedKeys.has(key))
       || !boundedString(input.courseId, 255) || !boundedString(input.lessonId, 255)
       || !["video", "text"].includes(String(input.mode))
+      || (input.language !== undefined && !["en-GB", "zh-CN"].includes(String(input.language)))
       || !(input.contentId === null || boundedString(input.contentId, 255))
       || !boundedString(input.contentVersion, 128) || !boundedString(input.clientEventId, 128)
       || typeof input.expectedRevision !== "number" || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0
