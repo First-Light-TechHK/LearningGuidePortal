@@ -63,6 +63,13 @@ export async function processStripeWebhook(rawBody: string, signature: string) {
     try {
       invoice = await stripe.invoices.retrieve((event.data.object as Stripe.Invoice).id);
     } catch {
+      // An unclassified failure without a local subscription does not identify a Portal renewal.
+      if (event.type === "invoice.payment_failed" && !incoming.billing_reason && incoming.metadata?.app !== "learning_guide") {
+        const data = await readProductData();
+        if (!incomingSubscription || ![...data.subscriptions, ...data.orders].some(item => item.stripeSubscriptionId === incomingSubscription)) {
+          return { ignored: true };
+        }
+      }
       throw new Error("Invoice is not available yet.");
     }
     const upgraded = await reconcileStripeUpgradeInvoice(event, invoice);
