@@ -1,0 +1,15 @@
+import { StudentProblem } from "@/contracts/student-management";
+import { requireStudentIntegration, studentJson, studentProblem } from "@/modules/student-management/http";
+import { courseSummary } from "@/modules/reporting/analytics";
+import type { ReportingPeriod } from "@/modules/reporting/registrations";
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export async function GET(request: Request) {
+  try {
+    requireStudentIntegration(request);
+    const raw = new URL(request.url).searchParams.get("period") ?? "7";
+    if (!["1", "7", "30"].includes(raw)) throw new StudentProblem("validation_failed", "period must be 1, 7 or 30", "period");
+    try { return studentJson(await courseSummary(Number(raw) as ReportingPeriod)); }
+    catch { return studentJson({ code: "analytics_unavailable", message: "Course analytics is unavailable for this period." }, 503); }
+  } catch (error) { return studentProblem(error, "reporting.course-views"); }
+}

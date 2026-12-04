@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import type { Metadata } from "next";
 import { isLocale, locales } from "@/lib/i18n/config";
+import { ReportingTracker } from "@/components/portal/ReportingTracker";
 import { CookieConsent } from "@/components/portal/CookieConsent";
 import { SandboxEnvironmentBadge } from "@/components/portal/SandboxEnvironmentBadge";
 import { StreamedContent } from "@/components/portal/StreamedContent";
@@ -32,5 +33,5 @@ export default async function LocaleLayout({
   const { locale } = await params;
   if (!isLocale(locale)) notFound();
 
-  return <html lang={locale}><body><SandboxEnvironmentBadge locale={locale} /><StreamedContent>{children}<CookieConsent locale={locale} /></StreamedContent></body></html>;
+  return <html lang={locale}><body><SandboxEnvironmentBadge locale={locale} /><StreamedContent><ReportingTracker enabled />{children}<CookieConsent locale={locale} /></StreamedContent></body></html>;
 }

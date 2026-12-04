@@ -27,7 +27,7 @@ import { constants as fsConstants } from "fs";
 import { open as openFile, unlink } from "fs/promises";
 import path from "path";
 import { promisify } from "util";
-import { atomicWriteJson, ensureDir, now, readBinary, readJson, removeDir, systemRoot, writeBinary } from "./fileStore";
+import { atomicWriteJson, ensureDir, now, readBinary, readJson, readText, removeDir, systemRoot, writeBinary } from "./fileStore";
 import { persistenceEnabled } from "./persistence/config";
 import { adminCatalogueEnabled } from "./adminCatalogue";
 import { query } from "./persistence/db";
@@ -695,6 +695,23 @@ async function saveData(data: ProductData) {
 
 let editQueue = Promise.resolve();
 
+/** Read the existing store without running seed or repair writes. */
+export async function readPersistedProductSnapshot(): Promise<ProductData> {
+  if (!persistenceEnabled()) throw new Error("Product persistence unavailable");
+  const raw = await readText(productFile());
+  let data: ProductData;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new Error("Stored product snapshot is unreadable");
+  }
+  if (data?.version !== 1 || !Array.isArray(data.users) || !Array.isArray(data.sessions) || !Array.isArray(data.courses)) {
+    throw new Error("Stored product snapshot is incomplete");
+  }
+  await hydrateOrmFromSql(data as unknown as Record<string, unknown>, { query });
+  return data;
+}
+
 export async function readProductAggregate() {
   const current = await readJson<ProductData | null>(productFile(), null);
   if (current?.version === 1) {
@@ -1301,9 +1318,9 @@ export async function createSession(userId: string, options?: { replaceExisting?
   return { token, expiresAt: session.expiresAt };
 }
 
-export async function getUserBySessionToken(token: string | undefined, allowEmailBinding = false) {
+export async function getUserBySessionToken(token: string | undefined, allowEmailBinding = false, readData = ensureProductData) {
   if (!token) return null;
-  const data = await ensureProductData();
+  const data = await readData();
   const session = data.sessions.find((item) => item.tokenHash === hashToken(token) && new Date(item.expiresAt) > new Date());
   if (!session) return null;
   return data.users.find((user) => user.id === session.userId && user.status === "active" && !user.deactivatedAt && ((Boolean(user.email) && Boolean(user.emailVerifiedAt)) || (allowEmailBinding && data.accounts.some((account) => account.userId === user.id && account.provider === "wechat")))) || null;
@@ -1414,7 +1431,7 @@ function courseVisibleInSource(course: ProductCourse, adminMode: boolean) {
   return adminMode || course.origin !== "admin";
 }
 
-function findVisibleCourse(courses: ProductCourse[], slugOrId: string, adminMode: boolean) {
+export function findVisibleCourse(courses: ProductCourse[], slugOrId: string, adminMode: boolean) {
   const matches = courses.filter(course => (course.slug === slugOrId || course.id === slugOrId) && courseVisibleInSource(course, adminMode));
   if (!adminMode) return matches[0] || null;
   // Admin is the single writer, so a recorded mirror shadows a legacy local row

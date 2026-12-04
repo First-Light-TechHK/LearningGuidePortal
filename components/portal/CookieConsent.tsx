@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { saveAnalyticsPreference } from "@/components/portal/ReportingTracker";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 
@@ -20,7 +21,7 @@ export function CookieConsent({ locale }: { locale: Locale }) {
   }, []);
 
   function save(value: "essential" | "optional") {
-    window.localStorage.setItem(COOKIE_PREFERENCE, value);
+    saveAnalyticsPreference(value);
     setVisible(false);
     setSaved(true);
   }

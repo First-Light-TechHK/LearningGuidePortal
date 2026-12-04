@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useReportingPageView } from "./reportingClient";
 import type { LessonBookmarkRestore, LessonBookmarkSnapshot } from "@/contracts/lesson-bookmark";
 import { useLessonBookmarks } from "./useLessonBookmarks";
 import { Select } from "antd";
@@ -46,6 +47,7 @@ export function PreviewLessonView({ autoPlayVideo = false, bookmarkRestore, book
   initialContentId?: string | null;
   studyEndpoint?: "/api/study/preview" | "/api/study/events";
 }) {
+  useReportingPageView(courseId, lesson.id);
   const [lessonCompleted, setLessonCompleted] = useState(initialCompleted);
   const pageRef = useRef<HTMLDivElement>(null);
   const toolId = useId();
