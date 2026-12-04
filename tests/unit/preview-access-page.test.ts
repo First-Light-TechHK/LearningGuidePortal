@@ -56,7 +56,7 @@ test("video previews choose access from the title row, share the cutoff modal an
       }
       const frame = await page.locator('[data-course-id="course"]').evaluate(root => {
         const layout=root.querySelector('[data-reading-outline]')!.parentElement!, crumb=root.querySelector('[data-lesson-breadcrumb]')!;
-        return {shell:root.closest(".portal-public-lesson-page")!.getBoundingClientRect().right,outer:root.getBoundingClientRect().right,layout:layout.getBoundingClientRect().right,crumb:crumb.getBoundingClientRect().right,header:document.querySelector(".portal-header")!.getBoundingClientRect().right,shell:document.querySelector(".portal-public-lesson-page")!.getBoundingClientRect().right};
+        return {shell:root.closest(".portal-public-lesson-page")!.getBoundingClientRect().right,outer:root.getBoundingClientRect().right,layout:layout.getBoundingClientRect().right,crumb:crumb.getBoundingClientRect().right,header:document.querySelector(".portal-header")!.getBoundingClientRect().right};
       });
       assert.ok(frame.outer >= frame.layout && frame.crumb >= frame.layout && frame.header >= frame.layout && frame.shell >= frame.layout, `${locale}/${width}: background and breadcrumb cover the three-column frame ${JSON.stringify(frame)}`);
       if (width === 1024 || width === 768) await page.screenshot({path:`${output}/${locale}-columns-${width}.png`,fullPage:true});
