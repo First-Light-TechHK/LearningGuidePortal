@@ -1,11 +1,8 @@
-import path from "node:path";
-import { pathExists, systemRoot } from "@/services/fileStore";
 import { StudentProblem } from "@/contracts/student-management";
 import { requireStudentIntegration, studentJson, studentProblem } from "@/modules/student-management/http";
 import { visitorSummary } from "@/modules/reporting/analytics";
 import { registrationReport, type ReportingPeriod } from "@/modules/reporting/registrations";
-import { persistenceEnabled } from "@/services/persistence/config";
-import { readProductData } from "@/services/productStore";
+import { readPersistedProductSnapshot } from "@/services/productStore";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,13 +15,7 @@ export async function GET(request: Request) {
     const period = Number(raw) as ReportingPeriod;
     const now = new Date();
     const [accounts, visits] = await Promise.allSettled([
-      (async () => {
-        // The local seeded product aggregate must never count as real registrations.
-        if (!persistenceEnabled() || !await pathExists(path.join(systemRoot(), "learning_guide", "product.json"))) {
-          throw new Error("Registration data unavailable");
-        }
-        return registrationReport((await readProductData()).users, period, now);
-      })(),
+      readPersistedProductSnapshot().then(data => registrationReport(data.users, period, now)),
       visitorSummary(period, undefined, now),
     ]);
     const registrations = accounts.status === "fulfilled" ? accounts.value : null;

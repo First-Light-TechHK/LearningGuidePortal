@@ -4,9 +4,12 @@ import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { visitorSummary, courseSummary } from "@/modules/reporting/analytics";
+import { postgresSsl } from "@/services/persistence/db";
 
 test("Postgres event uniqueness and Hong Kong distinct counts reconcile", { skip: process.env.REPORTING_TEST_PG !== "1" }, async () => {
-  const client = new Client(); await client.connect();
+  const databaseUrl = process.env.DATABASE_URL;
+  const client = new Client(databaseUrl ? { connectionString: databaseUrl, ssl: postgresSsl(databaseUrl) } : undefined);
+  await client.connect();
   const schema = `reporting_test_${randomUUID().replaceAll("-", "")}`;
   const previousApproved = process.env.REPORTING_ANALYTICS_APPROVED, previousStart = process.env.REPORTING_ANALYTICS_START_DATE, previousVerified = process.env.REPORTING_ANALYTICS_VERIFIED_THROUGH;
   process.env.REPORTING_ANALYTICS_APPROVED = "true"; process.env.REPORTING_ANALYTICS_START_DATE = "2026-11-27"; process.env.REPORTING_ANALYTICS_VERIFIED_THROUGH = "2026-12-03";

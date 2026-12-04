@@ -20,7 +20,11 @@ export function parseEvent(value: unknown): ReportingEvent {
 }
 
 /** A submitted lesson can only count beneath its canonical published parent. */
-export function validCourseReference(event: ReportingEvent, course: { id: string; status: string; sections: Array<{ lessons: Array<{ id: string }> }> } | null): boolean {
+export function stableCourseId(course: { id: string; adminCourseId?: string }): string {
+  return course.adminCourseId || course.id;
+}
+
+export function validCourseReference(event: ReportingEvent, course: { id: string; slug?: string; status: string; sections: Array<{ lessons: Array<{ id: string }> }> } | null): boolean {
   if (!event.courseId) return event.type === "visit";
-  return Boolean(course && course.status === "published" && course.id === event.courseId && (!event.lessonId || course.sections.some(section => section.lessons.some(lesson => lesson.id === event.lessonId))));
+  return Boolean(course && course.status === "published" && (course.id === event.courseId || course.slug === event.courseId) && (!event.lessonId || course.sections.some(section => section.lessons.some(lesson => lesson.id === event.lessonId))));
 }
