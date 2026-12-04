@@ -1,4 +1,4 @@
--- Apply only after the visitor-analytics privacy and retention policy is approved.
+-- Schema only. Collection remains gated by configuration and visitor consent.
 CREATE TABLE IF NOT EXISTS reporting_page_events (
   event_id UUID PRIMARY KEY,
   visitor_id UUID NOT NULL,

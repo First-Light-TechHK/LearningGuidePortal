@@ -15,7 +15,9 @@ test("bounded analytics reconcile daily and course totals while preserving disti
     assert.deepEqual(courses.daily, [{ date: "2026-12-02", views: 3 }]);
     const visitors = await visitorSummary(1, q, now);
     assert.equal(visitors.uniqueVisitors, 2);
-    await assert.rejects(() => courseSummary(1, q, now, [{ id: "c1", title: "Course 1" }]));
+    const archived = await courseSummary(1, q, now, [{ id: "c1", title: "Course 1" }]);
+    assert.equal(archived.totalViews, 3);
+    assert.equal(archived.courses[1].courseName, "c2");
     process.env.REPORTING_ANALYTICS_VERIFIED_THROUGH = "9999-99-99";
     await assert.rejects(() => visitorSummary(1, q, now));
     process.env.REPORTING_ANALYTICS_VERIFIED_THROUGH = "2026-12-03";

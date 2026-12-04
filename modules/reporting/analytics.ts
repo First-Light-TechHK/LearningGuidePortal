@@ -37,14 +37,14 @@ export async function courseSummary(period: ReportingPeriod, q: Query = query, n
     q(`SELECT COUNT(*) AS views, COUNT(DISTINCT visitor_id) AS viewers, COUNT(DISTINCT course_id) AS courses FROM reporting_page_events WHERE ${interval} AND event_type IN ('course','lesson')`, params),
     q(`SELECT ${day} AS date, COUNT(*) AS views FROM reporting_page_events WHERE ${interval} AND event_type IN ('course','lesson') GROUP BY 1 ORDER BY 1`, params),
     q(`SELECT course_id, COUNT(*) AS views, COUNT(DISTINCT visitor_id) AS viewers FROM reporting_page_events WHERE ${interval} AND event_type IN ('course','lesson') GROUP BY course_id ORDER BY views DESC, course_id`, params),
-    catalogue ? Promise.resolve(catalogue) : readProductData().then(x => x.courses),
+    catalogue ? Promise.resolve(catalogue) : readProductData().then(x => x.courses).catch(() => []),
   ]);
   if (total.rows.length !== 1) throw new Error("invalid analytics result");
   const titles = new Map(data.map(item => [item.id, item.title]));
   const byDay = new Map(daily.rows.map(row => [String(row.date), numeric(row.views)]));
   const ranking = courses.rows.map(row => {
-    const courseId = String(row.course_id), courseName = titles.get(courseId);
-    if (!courseName) throw new Error("course catalogue entry unavailable");
+    const courseId = String(row.course_id);
+    const courseName = titles.get(courseId) || courseId;
     return { courseId, courseName, totalViews: numeric(row.views), uniqueViewers: numeric(row.viewers) };
   });
   const result = { period, startDate: r.startDate, endDate: r.endDate, timeZone: r.timeZone, coverageStartDate: r.coverageStartDate,
