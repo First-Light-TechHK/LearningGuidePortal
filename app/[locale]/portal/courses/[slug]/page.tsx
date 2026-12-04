@@ -1,3 +1,4 @@
+import { ReportingPageView } from "@/components/portal/ReportingTracker";
 import { getLessonBookmarks } from "@/services/productStore";
 import { latestLessonBookmark, lessonModeBookmark } from "@/lib/lessonBookmarkDisplay";
 import { availableLessonMode, lessonLearningModes } from "@/lib/previewLessonPresentation";
@@ -72,6 +73,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
   return (
     <main className={`portal-page ${styles.page}`} data-page-state={page.pageState} data-course-cta={page.cta || "none"} data-access-state={page.accessState}>
       <StreamedContent>
+      {course && page.pageState === "available" && <ReportingPageView enabled courseId={course.id} />}
       {user && course && <CourseDetailSync slug={slug} snapshot={{ bookmarkRevision: page.bookmarkRevision, preferredMode: page.preferredMode, pageState: page.pageState, cta: page.cta, actionLessonId: page.actionLessonId, progress: page.progress, openedLearningPointCount: page.openedLearningPointCount, continuableLessonIds: page.syllabus.filter(lesson => lesson.continuable).map(lesson => lesson.lessonId), completedLessonIds: page.syllabus.filter(lesson => lesson.completed).map(lesson => lesson.lessonId) }}/>}
       <PortalHeader locale={locale} active="courses" signedIn={Boolean(user)} displayName={user?.nickname} avatarUrl={user?.avatarPath ? "/api/my-learning/avatar" : undefined} serverUserId={user?.id ?? null} />
       {page.pageState === "failed" || !identity ? (
