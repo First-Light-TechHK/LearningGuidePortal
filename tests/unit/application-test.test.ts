@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { applicationEvaluationProgress, canSubmitApplicationAnswer, getApplicationTestSample, resolveApplicationAttempt } from "../../services/applicationTestSample";
-test("sample application assessment requires a nonblank bounded answer and reaches 100% in three seconds", () => {
+test("sample application assessment requires a nonblank answer and reaches 100% in three seconds", () => {
   assert.equal(canSubmitApplicationAnswer(" \n "),false);
-  assert.equal(canSubmitApplicationAnswer("x".repeat(2000)),true);
-  assert.equal(canSubmitApplicationAnswer("x".repeat(2001)),false);
+  for (const length of [1, 2001, 3999, 4000]) {
+    assert.equal(canSubmitApplicationAnswer("x".repeat(length)), true);
+  }
+  assert.equal(canSubmitApplicationAnswer("鹰".repeat(4001)), false);
   assert.equal(applicationEvaluationProgress(-10),0);
   assert.equal(applicationEvaluationProgress(1500),50);
   assert.equal(applicationEvaluationProgress(2999)<100,true);

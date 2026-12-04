@@ -11,7 +11,7 @@ const displayFixture = (name:string,locale:string): OverviewDisplay => ({name,co
   learningState:index===1?"completed":"in_progress",lessonTitle:`Actual Lesson ${index+1}`,bookmark:index===1?null:{mode:"video",lpNumber:`${index+1}.2`},id:`record-${index}`,courseId:`actual-${index}`,title:["Actual video course","Completed course","Expired course"][index],category:"Science",
   cover:["/portal/overview-v1/art.png","/portal/overview-v1/history.png","/portal/overview-v1/nature.png"][index],
   lessonCount:3,currentLesson:index+1,lessonId:`lesson-${index}`,contentId:`video-${index}`,progress,mode:"video",
-  action:index===0?"resume":index===1?"review":"plans",href:index===2?`/${locale}/subscription?courseId=actual-2`:`/${locale}/account/learn/actual-${index}?lessonId=lesson-${index}&contentId=video-${index}&viewMode=video`
+  action:index===0?"resume":index===1?"review":"plans",href:index===2?`/${locale}/subscription?courseId=actual-2`:`/${locale}/portal/courses/actual-course-${index}`
 }))});
 
 test("Overview matches horizontal Figma cards in both locales and adapts to mobile",async()=>{
@@ -35,13 +35,14 @@ test("Overview matches horizontal Figma cards in both locales and adapts to mobi
     assert.deepEqual(await page.getByRole("progressbar").evaluateAll(nodes=>nodes.map(node=>node.getAttribute("aria-valuenow"))),[]);
     for(const image of await cards.locator('img[width="191"]').all()){await image.evaluate(image=>(image as HTMLImageElement).decode());const parent=(await image.locator("..").boundingBox())!;assert.equal(parent.width,191);assert.equal(parent.height,130);assert.equal(await image.evaluate(image=>(image as HTMLImageElement).naturalWidth>0),true);}
     assert.equal(await cards.last().getByRole("link").getAttribute("href"),`/${locale}/subscription?courseId=actual-2`);
-    assert.ok((await cards.first().getByRole("link").getAttribute("href"))?.includes("contentId=video-0"));
+    assert.equal(await cards.first().getByRole("link").getAttribute("href"),`/${locale}/portal/courses/actual-course-0`);
+    assert.equal(await cards.nth(1).getByRole("link").getAttribute("href"),`/${locale}/portal/courses/actual-course-1`);
     const copy=getMessages(locale as "en-GB"|"zh-CN").overviewV1;
     assert.equal(await cards.first().getByRole('link').textContent(),copy.actions.resume);
     assert.equal(await cards.nth(1).getByRole('link').textContent(),copy.actions.review);
     assert.equal(await cards.nth(1).locator('[data-course-completed]').textContent(),copy.completed);
     assert.equal(await cards.nth(1).locator('[data-course-bookmark]').count(),0);
-    assert.equal(await cards.first().locator('[data-course-bookmark]').textContent(),getMessages(locale as "en-GB"|"zh-CN").lessonBookmark.video.replace('{lp}','1.2'));
+    assert.equal(await cards.first().locator('[data-course-bookmark]').textContent(),locale === "en-GB" ? "Video · Last viewed 1.2" : "视频 · 已观看至 1.2");
     assert.ok((await cards.first().textContent())?.includes(copy.continueLesson.replace('{number}','1').replace('{title}','Actual Lesson 1')));
     for(const [cardIndex,selector,size] of [[0,'[data-course-bookmark] img',16],[1,'[data-course-completed] img',14]] as const){
       const icon=cards.nth(cardIndex).locator(selector);await icon.evaluate(image=>(image as HTMLImageElement).decode());
@@ -56,7 +57,7 @@ test("Overview matches horizontal Figma cards in both locales and adapts to mobi
     await page.setViewportSize({width:1440,height:800});
     const textState={...states,courses:states.courses.map((course,index)=>index===0?{...course,mode:"text",bookmark:{mode:"text",lpNumber:"1.2"}}:course)};
     await page.evaluate(props=>(window as unknown as {mount:(p:unknown)=>void}).mount(props),{locale,data:textState});
-    await page.waitForFunction(expected=>document.querySelector('[data-course-bookmark]')?.textContent===expected,getMessages(locale as "en-GB"|"zh-CN").lessonBookmark.text.replace('{lp}','1.2'));
+    await page.waitForFunction(expected=>document.querySelector('[data-course-bookmark]')?.textContent===expected,locale === "en-GB" ? "Text · Last viewed 1.2" : "文字 · 已阅读至 1.2");
     const textIcon=cards.first().locator('[data-course-bookmark] img');await textIcon.evaluate(image=>(image as HTMLImageElement).decode());
     assert.deepEqual(await textIcon.evaluate(image=>({width:image.getBoundingClientRect().width,height:image.getBoundingClientRect().height})),{width:16,height:16});
     await page.screenshot({path:`test-results/overview-v1/${locale}-text-position.png`});

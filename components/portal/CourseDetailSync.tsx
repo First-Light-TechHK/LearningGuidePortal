@@ -1,17 +1,20 @@
 "use client";
 
 import { useEffect } from "react";
+import { useReportingPageView } from "./reportingClient";
 import { useRouter } from "next/navigation";
 import type { CourseEntrySnapshot, CoursePageResponse } from "@/contracts/course-page";
 import { isCourseLearningMode } from "@/contracts/course-learning-mode";
 
 /** Reconcile history-restored course actions with the current server Study record. */
-export function CourseDetailSync({ slug, snapshot }: { slug: string; snapshot: CourseEntrySnapshot }) {
+export function CourseDetailSync({ slug, snapshot, courseId, syncEnabled = true }: { slug: string; snapshot: CourseEntrySnapshot; courseId?: string; syncEnabled?: boolean }) {
+  useReportingPageView(courseId);
   const router = useRouter();
   const { pageState, cta, actionLessonId, progress, openedLearningPointCount, bookmarkRevision = 0, preferredMode = null } = snapshot;
   const continuationKey = JSON.stringify([...(snapshot.continuableLessonIds || [])].sort());
   const completionKey = JSON.stringify([...(snapshot.completedLessonIds || [])].sort());
   useEffect(() => {
+    if (!syncEnabled) return;
     let controller: AbortController | undefined, refreshRequested = false, disposed = false, pending = false;
     let restoreTimer: ReturnType<typeof setTimeout> | undefined;
     const coursePath = window.location.pathname;
@@ -94,6 +97,6 @@ export function CourseDetailSync({ slug, snapshot }: { slug: string; snapshot: C
       window.removeEventListener("focus", restore);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [slug, pageState, cta, actionLessonId, progress, openedLearningPointCount, bookmarkRevision, preferredMode, continuationKey, completionKey, router]);
+  }, [slug, pageState, cta, actionLessonId, progress, openedLearningPointCount, bookmarkRevision, preferredMode, continuationKey, completionKey, router, syncEnabled]);
   return null;
 }

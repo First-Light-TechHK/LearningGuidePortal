@@ -32,7 +32,7 @@ export function LessonCompletionBar({ onCompleted, locale, courseId, lessonId, l
     continueLock.current = true; setBusy(true); setError(""); setContinuationFailed(false);
     continueRequest.current ||= createClientEventId();
     try {
-      await completeLessonOutline(endpoint, courseId, lessonId, "video", continueRequest.current);
+      await completeLessonOutline(endpoint, courseId, lessonId, "video", continueRequest.current, locale);
       setDialogOpen(false); router.push(nextHref || `/${locale}/account/my-learning`);
     } catch {
       continueLock.current = false; setDialogOpen(false); setContinuationFailed(true); setError(messages.overviewDesign.previewSaveError);
@@ -48,7 +48,7 @@ export function LessonCompletionBar({ onCompleted, locale, courseId, lessonId, l
     inFlight.current = true;
     setBusy(true); setError("");
     try {
-      const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ courseId, lessonId, ...(contentId ? {contentId,learningMode:"video"} : {}), event: "complete", seconds, clientEventId: `complete_${courseId}_${lessonId}_${contentId || "legacy"}` }) });
+      const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ courseId, lessonId, contentLanguage: locale, ...(contentId ? {contentId,learningMode:"video"} : {}), event: "complete", seconds, clientEventId: `complete_${courseId}_${lessonId}_${locale}_${contentId || "legacy"}` }) });
       if (!response.ok) throw new Error();
       saved.current = true; onCompleted?.(); setCompleted(true); if (showDialog || handledEnd.current > 0) setDialogOpen(true); router.refresh();
     } catch { setError(messages.overviewDesign.previewSaveError); }

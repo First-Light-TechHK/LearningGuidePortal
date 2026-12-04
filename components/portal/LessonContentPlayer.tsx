@@ -72,10 +72,19 @@ function ContentPlayer({ content, locale, trialGate, videoSeekTarget, videoPrese
   const linkedNodes = nodes.filter(node => !inlineCards.has(node.id) || !["image", "video", "model3d"].includes(node.type));
   const contentTrialGate = content.type === 'video' ? trialGate : undefined;
   const startApplied = useRef(false);
+
+  useEffect(() => {
+    if (!exhibitPrompt) return;
+    const timeout = window.setTimeout(() => {
+      setExhibitPrompt(current => current === exhibitPrompt ? null : current);
+    }, 15_000);
+    return () => window.clearTimeout(timeout);
+  }, [exhibitPrompt]);
+
   function initialiseVideo() {
     const media = video.current;
     if (!startApplied.current && media) {
-      const start = content.startSeconds || 0;
+      const start = videoSeekTarget?.startSeconds ?? content.startSeconds ?? 0;
       seen.current = new Set(nodes.filter(node => node.triggerTime < start).map(node => node.id));
       lastTime.current = start - 0.01;
       if (start > 0) media.currentTime = start;
@@ -166,7 +175,7 @@ function ContentPlayer({ content, locale, trialGate, videoSeekTarget, videoPrese
     const media = video.current; if (!media || seeking.current || activeRef.current) return;
     const now = media.currentTime;
     const due = dueVideoNodes(nodes, lastTime.current, now, seen.current, content.mode === 'interactive');
-    if (due[0]) { seen.current.add(due[0].id); if (due[0].type === 'exercise') open(due[0]); else setExhibitPrompt(due[0]); }
+    if (due[0]) { seen.current.add(due[0].id); if (due[0].type === 'exercise') open(due[0]); else setExhibitPrompt({ ...due[0] }); }
     else lastTime.current = now;
   }
   const activeDialog = active && (["image", "video", "model3d"].includes(active.type) ? <ExhibitDialog key={active.id} node={active} locale={locale} containedFullscreen={videoFullscreen} onClose={() => { resume.current = false; close(); }}/> : <LessonModal portal={content.type !== "video"} title={active.title || t.newNode} locale={locale} onClose={close}>
@@ -190,7 +199,7 @@ function ContentPlayer({ content, locale, trialGate, videoSeekTarget, videoPrese
   </section>;
 }
 
-export function LessonContentPlayer({ contents, locale, trialGate, videoNavigationRequest, selectedContentId, initialContentId, onContentChange, hideNavigation = false, videoPresentation, nodeRequest, onVideoProgress, onVideoEnded, onVideoStart, exhibitContainer, onPreviewAccess }: { contents: LessonContent[]; videoNavigationRequest?: VideoNavigationRequest; locale: LessonLocale; fallbackImageUrl?: string | null; trialGate?: TrialGate; selectedContentId?: string; initialContentId?: string; onContentChange?: (id: string) => void; hideNavigation?: boolean; videoPresentation?: VideoPresentation; nodeRequest?: { id: string; request: number }; onVideoProgress?: (progress: VideoPlaybackProgress) => void; onVideoEnded?: (progress: VideoPlaybackProgress) => void; onVideoStart?: (contentId: string) => void; exhibitContainer?: HTMLElement | null; onPreviewAccess?: () => void }) {
+export function LessonContentPlayer({ contents, locale, trialGate, videoNavigationRequest, selectedContentId, initialContentId, startAtAuthoredOffset, onContentChange, hideNavigation = false, videoPresentation, nodeRequest, onVideoProgress, onVideoEnded, onVideoStart, exhibitContainer, onPreviewAccess }: { contents: LessonContent[]; videoNavigationRequest?: VideoNavigationRequest; locale: LessonLocale; fallbackImageUrl?: string | null; trialGate?: TrialGate; selectedContentId?: string; initialContentId?: string; startAtAuthoredOffset?: boolean; onContentChange?: (id: string) => void; hideNavigation?: boolean; videoPresentation?: VideoPresentation; nodeRequest?: { id: string; request: number }; onVideoProgress?: (progress: VideoPlaybackProgress) => void; onVideoEnded?: (progress: VideoPlaybackProgress) => void; onVideoStart?: (contentId: string) => void; exhibitContainer?: HTMLElement | null; onPreviewAccess?: () => void }) {
   contents = contents.filter(content => content.active !== false);
   const [selectedId, setSelectedId] = useState(initialContentId || contents[0]?.id || '');
   const selected = contents.find(content => content.id === (selectedContentId ?? selectedId)) || contents[0];
@@ -201,9 +210,11 @@ export function LessonContentPlayer({ contents, locale, trialGate, videoNavigati
   // A playback-driven highlight change must not seek back to the point's start.
   const following = followedPoint.current?.id === selected?.id && followedPoint.current?.navigation === request;
   const navigationRequest = selected?.type === "video" && request?.id === selected.id ? request.request : undefined;
+  const authoredStart = startAtAuthoredOffset ?? Boolean(initialContentId && contents.some(content => content.id === initialContentId));
+  const targetStart = authoredStart || navigationRequest !== undefined ? selected?.startSeconds ?? 0 : 0;
   if (selected?.type === "video" && !following && (seekTarget.current?.id !== selected.id
-    || seekTarget.current.startSeconds !== (selected.startSeconds ?? 0) || seekTarget.current.request !== navigationRequest)) {
-    seekTarget.current = { id: selected.id, startSeconds: selected.startSeconds ?? 0, request: navigationRequest };
+    || seekTarget.current.startSeconds !== targetStart || seekTarget.current.request !== navigationRequest)) {
+    seekTarget.current = { id: selected.id, startSeconds: targetStart, request: navigationRequest };
   }
   function reportProgress(progress: VideoPlaybackProgress, followTimeline = false, playing = false) {
     if (!selected) return;

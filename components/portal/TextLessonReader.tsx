@@ -21,13 +21,12 @@ export function TextLessonReader({ contents, body, locale, lessonNumber, initial
   onContentChange: (id: string) => void; preview?: TextLessonPreview; previewEnd?: ReactNode; ending?: ReactNode;
   className: string; label: string;
 }) {
-  const root = useRef<HTMLDivElement>(null), contentRoot = useRef<HTMLDivElement>(null), boundary = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLDivElement>(null), contentRoot = useRef<HTMLDivElement>(null);
   const prefix = useId(), active = useRef(initialContentId), onChange = useRef(onContentChange);
   const initialized = useRef(false), frame = useRef<number | null>(null);
   onChange.current = onContentChange;
   const points = contents.filter(point => point.active !== false && point.type !== "video");
   const readable = points.filter(point => preview?.points[point.id] !== "locked" && !(preview && point.type === "text" && !point.html?.trim()));
-  const firstLocked = points.find(point => preview?.points[point.id] === "locked");
 
   function select(id: string) {
     if (id && active.current !== id) { active.current = id; onChange.current(id); }
@@ -74,7 +73,7 @@ export function TextLessonReader({ contents, body, locale, lessonNumber, initial
       observer.disconnect();
       if (frameId !== undefined) cancelAnimationFrame(frameId);
       frameId = requestAnimationFrame(() => {
-        const target = sections.find(section => section.dataset.textPointId === id) || (id ? boundary.current : null);
+        const target = sections.find(section => section.dataset.textPointId === id);
         initialized.current = true;
         element.dataset.bookmarkReady = "true";
         if (getComputedStyle(element).overflowY === "visible") {
@@ -82,7 +81,7 @@ export function TextLessonReader({ contents, body, locale, lessonNumber, initial
         } else {
           element.scrollTo({ top: !target || target === sections[0] ? 0 : element.scrollTop + target.getBoundingClientRect().top - element.getBoundingClientRect().top - element.clientTop - 12, behavior: "auto" });
         }
-        select(id);
+        if (target) select(id);
       });
     }
     if (contentRoot.current) observer.observe(contentRoot.current, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-text-ready"] });
@@ -97,7 +96,7 @@ export function TextLessonReader({ contents, body, locale, lessonNumber, initial
         <LessonContentPlayer contents={[point]} locale={locale} hideNavigation/>
       </section>)}
       {!points.length && body.trim() && <section data-text-point-id="body"><LegacyLessonBody body={body} locale={locale}/></section>}
-      {previewEnd && <div ref={boundary} data-text-point-id={firstLocked?.id}>{previewEnd}</div>}
+      {previewEnd}
       {ending}
     </div>
   </div>;

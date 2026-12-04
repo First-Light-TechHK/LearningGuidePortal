@@ -2,20 +2,22 @@ import { createHash } from "node:crypto";
 import type { ProductCourse } from "./productStore";
 import type { LessonBookmarkInput } from "@/contracts/lesson-bookmark";
 import { LessonBookmarkError } from "@/contracts/lesson-bookmark";
+import { lessonForLanguage } from "@/lib/adminCourseAdapter";
 
-export function lessonBookmarkContext(course: ProductCourse, lessonId: string, mode: "video" | "text") {
+export function lessonBookmarkContext(course: ProductCourse, lessonId: string, mode: "video" | "text", language?: string) {
   const lessons = course.sections.flatMap(section => section.lessons);
-  const lesson = lessons.find(item => item.id === lessonId);
-  if (!lesson) throw new LessonBookmarkError("not_found", 404);
+  const sourceLesson = lessons.find(item => item.id === lessonId);
+  if (!sourceLesson) throw new LessonBookmarkError("not_found", 404);
+  const lesson = lessonForLanguage(sourceLesson, language || course.defaultContentLanguage || "", course.defaultContentLanguage);
   const points = (lesson.contents || []).filter(point => point.active !== false && (mode === "video" ? point.type === "video" : point.type !== "video"));
   if (!points.length && (mode === "video" || !lesson.body?.trim())) throw new LessonBookmarkError("mode_unavailable", 400);
   const contentVersion = createHash("sha256").update(JSON.stringify({ mode, body: mode === "text" ? lesson.body : undefined,
     points: points.map(point => ({ id: point.id, type: point.type, html: point.html, url: point.url?.split("?")[0], startSeconds: point.startSeconds })) })).digest("hex");
-  return { lesson, points, contentVersion, number: lessons.indexOf(lesson) + 1 };
+  return { lesson, points, contentVersion, number: lessons.indexOf(sourceLesson) + 1 };
 }
 
 export function resolveBookmarkLp(course: ProductCourse, input: LessonBookmarkInput) {
-  const context = lessonBookmarkContext(course, input.lessonId, input.mode);
+  const context = lessonBookmarkContext(course, input.lessonId, input.mode, input.language);
   if (context.contentVersion !== input.contentVersion) throw new LessonBookmarkError("content_changed", 409);
   const point = context.points.find(point => point.id === input.contentId);
   if (context.points.length ? !point : input.contentId !== null) throw new LessonBookmarkError("invalid_content", 400);

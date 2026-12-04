@@ -67,3 +67,11 @@ jobs:
             tests/io/postgres/notification-interactions.test.ts \
             tests/io/postgres/product-lock-directory.test.ts \
             tests/io/postgres/schema-fresh-vs-migrations.test.ts
+
+      - name: Run the Reporting PostgreSQL io tests
+        env:
+          REPORTING_TEST_PG: "1"
+        run: |
+          bash scripts/pg-io-postgres.sh \
+            tests/io/postgres/reporting-analytics.test.ts \
+            tests/io/postgres/reporting-source-integrity.test.ts

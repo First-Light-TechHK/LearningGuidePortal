@@ -14,8 +14,11 @@ export async function GET(request: Request) {
     const user = await currentProductUser();
     if (!user) throw new LessonBookmarkError("unauthenticated", 401);
     const courseId = new URL(request.url).searchParams.get("courseId");
+    const language = new URL(request.url).searchParams.get("language");
     if (!courseId || courseId.length > 255) throw new LessonBookmarkError("invalid_request", 400);
-    return NextResponse.json({ ok: true, data: await getLessonBookmarks(user.id, courseId) }, { headers });
+    if (language && !["en-GB", "zh-CN"].includes(language)) throw new LessonBookmarkError("invalid_request", 400);
+    const contentLanguage = language === "en-GB" || language === "zh-CN" ? language : undefined;
+    return NextResponse.json({ ok: true, data: await getLessonBookmarks(user.id, courseId, contentLanguage) }, { headers });
   } catch (error) { return failure(error); }
 }
 export async function POST(request: Request) {

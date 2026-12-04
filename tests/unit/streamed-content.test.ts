@@ -85,7 +85,7 @@ test("streamed content retains the server DOM when a Flight child resolves durin
 });
 
 test("course page and layout host elements keep the streamed-content boundary", async () => {
-  for (const file of ["app/layout.tsx", "app/[locale]/layout.tsx",
+  for (const file of ["app/(default)/layout.tsx", "app/[locale]/layout.tsx",
     "app/[locale]/portal/courses/page.tsx", "app/[locale]/portal/courses/[slug]/page.tsx"]) {
     const source = await readFile(resolve(file), "utf8");
     assert.match(source, /<StreamedContent>/, file);

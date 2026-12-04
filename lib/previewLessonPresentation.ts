@@ -1,5 +1,6 @@
 import type { ProductCourse } from "@/services/productStore";
 import type { CourseLearningMode } from "@/contracts/course-learning-mode";
+import { localizedTitle } from "@/lib/courseTitles";
 
 export function lessonLearningModes(lesson: Pick<ProductCourse["sections"][number]["lessons"][number], "contents" | "body">): CourseLearningMode[] {
   const active = (lesson.contents || []).filter(content => content.active !== false);
@@ -19,7 +20,7 @@ export function previewLessonOutline(course: ProductCourse, locale: string, enti
     ? course.sections.flatMap(section => section.lessons)[0]?.id : null;
   return course.sections.flatMap(section => section.lessons).map((lesson, index) => ({
     id: lesson.id,
-    title: lesson.title,
+    title: localizedTitle(lesson.title, lesson.titlesByLanguage, locale),
     number: String(index + 1).padStart(2, "0"),
     modes: lessonLearningModes(lesson),
     href: entitled ? `/${locale}/account/learn/${course.id}?lessonId=${encodeURIComponent(lesson.id)}` : lesson.id === previewLessonId

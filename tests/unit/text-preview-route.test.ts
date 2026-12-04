@@ -26,17 +26,17 @@ test("public Lesson server props exclude hidden text and media before signing, a
   const invoke = (locale = "en-GB", lessonId = "public", contentId?: string) => route({ params: Promise.resolve({ locale, slug: "course" }), searchParams: Promise.resolve({ lessonId, viewMode: "text", contentId }) });
   for (const locale of ["en-GB", "zh-CN"]) {
     const props = (await invoke(locale)).props.children[1].props;
-    assert.equal(props.entitled, false); assert.equal(props.textPreview.rule, "third-point"); assert.equal(props.nextHref, null);
+    assert.equal(props.entitled, false); assert.equal(props.textPreview.rule, "first-point"); assert.equal(props.nextHref, null);
     assert.equal(state.recommendationRequests.at(-1), course);
     assert.deepEqual(props.trialGate.recommendations, [
       { title: "Same category", href: `/${locale}/portal/courses/same`, image: "/same.jpg" },
       { title: "Other category", href: `/${locale}/portal/courses/other`, image: "/fallback.jpg" }
     ]);
-    assert.ok(!JSON.stringify(props).includes("POINT-3-SECRET")); assert.ok(!JSON.stringify(props).includes("LEGACY-SECRET")); assert.ok(!JSON.stringify(props).includes("hidden-image"));
+    assert.doesNotMatch(JSON.stringify(props), /POINT-[23]-SECRET|LEGACY-SECRET|hidden-image/);
     assert.ok(!JSON.stringify(state.signed).includes("hidden-image"), "locked media must be removed before issuing signatures");
     const positioned = (await invoke(locale, "public", "text-2")).props.children[1].props;
     assert.equal(positioned.initialContentId, "text-2", "the preview route retains the server-selected mode position");
-    assert.ok(!JSON.stringify(positioned.lesson).includes("POINT-3-SECRET"));
+    assert.doesNotMatch(JSON.stringify(positioned.lesson), /POINT-[23]-SECRET/);
     state.allowed = true;
     state.preferredMode = "video";
     const requestCount = state.recommendationRequests.length;

@@ -38,8 +38,13 @@ test("Modeling life renders authored bilingual text, timed video points, resourc
     lesson2Exhibits.apply(orm,{store:"memory",dryRun:true,now:"2026-10-29T08:00:00Z"});
     const course=orm.table<ProductCourse>("courses").findById(fixture.id)!,[first,second]=course.sections[0].lessons;
     process.env.KS_TUTOR_BASE_URL="https://ks.example.test";process.env.KS_TUTOR_API_KEY="test";
-    t.mock.method(globalThis,"fetch",async(_url:unknown,init:RequestInit)=>{
+    t.mock.method(globalThis,"fetch",async(url:unknown,init:RequestInit)=>{
+      if(init.method==="GET"){
+        assert.equal(new URL(String(url)).pathname,"/api/user/ai/application-assessment/release/modeling-life");
+        return Response.json({data:{releaseId:"fixture-release"}});
+      }
       const input=JSON.parse(String(init.body));
+      assert.equal(input.releaseId,"fixture-release");
       return Response.json({data:{evaluationId:input.evaluationId,status:"evaluated",yourAnswer:input.answer,releaseId:"fixture-release",referenceAnswer:{status:"available",contentMarkdown:first.assessments!.application!.reference.join("\n\n"),sourceTitle:"Fixture release Q&A"},feedback:{schemaVersion:"application_feedback.v2",overallBand:"developing",whatYouDidWell:["Provider fixture feedback."],areasToImprove:[],needsReview:false,reviewReason:null}}});
     });
     const evaluationRoute=await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/application/evaluate/route");
@@ -113,7 +118,7 @@ test("Modeling life renders authored bilingual text, timed video points, resourc
       }
       for(const image of await page.locator('.la-prose img').all())assert.equal(await image.evaluate(async element=>{await (element as HTMLImageElement).decode();return (element as HTMLImageElement).naturalWidth>0;}),true);
       await page.screenshot({path:path.join(output,`${locale}-preview-desktop.png`),fullPage:true});
-      await page.getByRole('button',{name:/^1\.2 Defining Vectors$/}).click();assert.equal(await page.locator('.la-prose img').count(),5,"preview retains only the first readable point");assert.equal(await page.getByRole('dialog').count(),0);
+      assert.equal(await page.getByRole('button',{name:/^1\.2 Defining Vectors$/}).isDisabled(),true);assert.equal(await page.locator('.la-prose img').count(),5,"preview retains only the first readable point");assert.equal(await page.getByRole('dialog').count(),0);
       await mount({...base,key:"full-text",explorationData:courseExploration(course)});
       await page.getByRole('button',{name:/^1\.2 Defining Vectors$/}).click();await page.locator('.la-prose img[src$="lesson-1-image6.png"]').waitFor();
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,"the chapter scrolls with the page and never overflows sideways");
@@ -227,9 +232,9 @@ test("Modeling life renders authored bilingual text, timed video points, resourc
       await page.screenshot({path:path.join(output,`${locale}-knowledge-result.png`),fullPage:true});
       await mount({view:"assessment",kind:"application",key:"application",locale,courseId:course.id,lessonId:first.id,lessonTitle:first.title,lessonNumber:"01"});
       await dialog.getByRole('textbox').waitFor();await dialog.getByRole('textbox').fill('The mixed equilibrium consists of two thirds hawks and one third doves.');
-      await dialog.getByRole('button',{name:messages.applicationTest.submit,exact:true}).click();await page.getByRole('button',{name:messages.assessmentFlow.confirm,exact:true}).click();await dialog.getByRole('button',{name:messages.applicationTest.retake,exact:true}).waitFor();
+      await dialog.getByRole('button',{name:messages.applicationTest.submit,exact:true}).click();await page.getByRole('button',{name:messages.assessmentFlow.confirm,exact:true}).click();await dialog.getByRole('heading',{name:messages.applicationTest.feedback,exact:true}).waitFor();
       await dialog.getByText(first.assessments!.application!.reference[0],{exact:true}).waitFor();
-      assert.equal(await dialog.getByRole('heading',{name:messages.applicationTest.feedback,exact:true}).count(),1);await dialog.getByText("Provider fixture feedback.",{exact:true}).waitFor();
+      assert.equal(await dialog.getByRole('button',{name:messages.applicationTest.retake,exact:true}).count(),1);await dialog.getByText("Provider fixture feedback.",{exact:true}).waitFor();
       await page.screenshot({path:path.join(output,`${locale}-application-result.png`),fullPage:true});
       const data=await overview.getUnderstandingOverview(user.id,course.id);assert.equal(data.total,4);assert.equal(data.completed,2);assert.equal(data.lessons[0].application.latestResult,"developing");assert.equal(data.lessons[1].knowledge.total,8);
       await mount({view:'overview',key:'overview',locale,courseId:course.id,courseTitle:course.title,category:'Science',backHref:`/${locale}/account/learn/${course.id}`,data});

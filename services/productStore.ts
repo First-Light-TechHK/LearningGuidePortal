@@ -10,6 +10,7 @@ import { withPlanAiPoints } from "./planAiPoints";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
 import { courseModePosition } from "@/lib/courseModePosition";
 import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
+import { lessonForLanguage } from "@/lib/adminCourseAdapter";
 import type { StripeUpgradeProration, StripeUpgradeCredit } from "@/contracts/stripe-upgrade";
 import { resolveUpgradeCredit } from "./stripeUpgradeCreditPrice";
 import { previewStripeUpgrade } from "./stripeUpgradeProration";
@@ -26,7 +27,7 @@ import { constants as fsConstants } from "fs";
 import { open as openFile, unlink } from "fs/promises";
 import path from "path";
 import { promisify } from "util";
-import { atomicWriteJson, ensureDir, now, readBinary, readJson, removeDir, systemRoot, writeBinary } from "./fileStore";
+import { atomicWriteJson, ensureDir, now, readBinary, readJson, readText, removeDir, systemRoot, writeBinary } from "./fileStore";
 import { persistenceEnabled } from "./persistence/config";
 import { adminCatalogueEnabled } from "./adminCatalogue";
 import { query } from "./persistence/db";
@@ -109,12 +110,21 @@ export type ProductLesson = LessonResources & {
   contents?: LessonContent[];
   id: string;
   title: string;
+  titlesByLanguage?: Record<string, string>;
   body: string;
   /** Public plain-text syllabus introduction; never derived from protected content. */
   summary?: string;
   durationMinutes: number;
   videoDurationSeconds?: number | null;
   isPublic: boolean;
+  mediaByLanguage?: Record<string, {
+    contents: LessonContent[];
+    durationSeconds: number | null;
+    videoCutoffSeconds?: number | null;
+    textCutoffLearningPointId?: string | null;
+    textCutoffCode?: string | null;
+    preview?: LessonResources["preview"];
+  }>;
 };
 
 export type ProductSection = { id: string; title: string; lessons: ProductLesson[]; archivedAt?: string };
@@ -125,11 +135,13 @@ export type ProductCourse = CourseMetadata & {
   id: string;
   slug: string;
   title: string;
+  titlesByLanguage?: Record<string, string>;
   description: string;
   category?: "Chinese Humanities" | "European Humanities" | "Science" | "Society";
   thumbnailPath?: string | null;
   status: "draft" | "published" | "archived";
   sections: ProductSection[];
+  defaultContentLanguage?: string;
   createdAt: string;
   updatedAt: string;
   /** Set when this row is a read-only mirror of an Admin-projected course. */
@@ -270,6 +282,7 @@ export type ProductStudyEvent = {
   accessContext?: "entitled" | "preview";
   completeLesson?: boolean;
   contentId?: string | null;
+  contentLanguage?: Locale;
   learningMode?: CourseLearningMode;
   id: string;
   userId: string;
@@ -280,7 +293,7 @@ export type ProductStudyEvent = {
   clientEventId: string;
   createdAt: string;
 };
-export type ProductConversationMessage = { role: "user" | "assistant"; content: string; createdAt: string };
+export type ProductConversationMessage = { id?: string; role: "user" | "assistant"; content: string; createdAt: string };
 export type ProductConversation = {
   id: string;
   userId: string;
@@ -682,6 +695,23 @@ async function saveData(data: ProductData) {
 
 let editQueue = Promise.resolve();
 
+/** Read the existing store without running seed or repair writes. */
+export async function readPersistedProductSnapshot(): Promise<ProductData> {
+  if (!persistenceEnabled()) throw new Error("Product persistence unavailable");
+  const raw = await readText(productFile());
+  let data: ProductData;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new Error("Stored product snapshot is unreadable");
+  }
+  if (data?.version !== 1 || !Array.isArray(data.users) || !Array.isArray(data.sessions) || !Array.isArray(data.courses)) {
+    throw new Error("Stored product snapshot is incomplete");
+  }
+  await hydrateOrmFromSql(data as unknown as Record<string, unknown>, { query });
+  return data;
+}
+
 export async function readProductAggregate() {
   const current = await readJson<ProductData | null>(productFile(), null);
   if (current?.version === 1) {
@@ -791,15 +821,17 @@ export async function saveCourseLearningMode(userId: string, courseId: string, m
       const lessons = course.sections.flatMap(section => section.lessons);
       const preview = publicFirstLesson(course);
       if (!lessons.some(lesson => lesson.id === lessonId) || !entitled && preview?.id !== lessonId) throw new CourseLearningModeError("notFound");
-      const accessiblePoints = courseKnowledgePoints(course, mode).filter(point => {
+      const contentLanguage = user.locale || course.defaultContentLanguage;
+      const localizedPreview = preview ? lessonForLanguage(preview, contentLanguage || "", course.defaultContentLanguage) : null;
+      const accessiblePoints = courseKnowledgePoints(course, mode, contentLanguage).filter(point => {
         if (entitled) return true;
         if (!preview || point.lessonId !== preview.id) return false;
-        if (mode === "text") return !point.contentId || textLessonPreviewPolicy(preview.contents || [], preview.preview).points[point.contentId] !== "locked";
-        const content = preview.contents?.find(content => content.id === point.contentId);
-        return Boolean(content && (content.startSeconds || 0) < (preview.preview?.videoLimitSeconds ?? 60));
+        if (mode === "text") return !point.contentId || textLessonPreviewPolicy(localizedPreview?.contents || [], localizedPreview?.preview).points[point.contentId] !== "locked";
+        const content = localizedPreview?.contents?.find(content => content.id === point.contentId);
+        return Boolean(content && (content.startSeconds || 0) < (localizedPreview?.preview?.videoLimitSeconds ?? 60));
       });
       position = intent === "entry" ? accessiblePoints.find(point => point.lessonId === lessonId) || accessiblePoints[0] || null
-        : courseModePosition({ course, mode, userId, record, events: entitled ? history.events : [], fallbackLessonId: lessonId, accessiblePoints });
+        : courseModePosition({ course, mode, userId, record, events: entitled ? history.events : [], fallbackLessonId: lessonId, accessiblePoints, language: contentLanguage });
       if (intent === "entry" && !position) throw new CourseLearningModeError("invalid");
     }
     const previous = user.courseLearningModePreferences;
@@ -1286,9 +1318,9 @@ export async function createSession(userId: string, options?: { replaceExisting?
   return { token, expiresAt: session.expiresAt };
 }
 
-export async function getUserBySessionToken(token: string | undefined, allowEmailBinding = false) {
+export async function getUserBySessionToken(token: string | undefined, allowEmailBinding = false, readData = ensureProductData) {
   if (!token) return null;
-  const data = await ensureProductData();
+  const data = await readData();
   const session = data.sessions.find((item) => item.tokenHash === hashToken(token) && new Date(item.expiresAt) > new Date());
   if (!session) return null;
   return data.users.find((user) => user.id === session.userId && user.status === "active" && !user.deactivatedAt && ((Boolean(user.email) && Boolean(user.emailVerifiedAt)) || (allowEmailBinding && data.accounts.some((account) => account.userId === user.id && account.provider === "wechat")))) || null;
@@ -1399,7 +1431,7 @@ function courseVisibleInSource(course: ProductCourse, adminMode: boolean) {
   return adminMode || course.origin !== "admin";
 }
 
-function findVisibleCourse(courses: ProductCourse[], slugOrId: string, adminMode: boolean) {
+export function findVisibleCourse(courses: ProductCourse[], slugOrId: string, adminMode: boolean) {
   const matches = courses.filter(course => (course.slug === slugOrId || course.id === slugOrId) && courseVisibleInSource(course, adminMode));
   if (!adminMode) return matches[0] || null;
   // Admin is the single writer, so a recorded mirror shadows a legacy local row
@@ -1471,7 +1503,7 @@ function studyBookmarkRevision(record: ProductStudyRecord | undefined) {
 }
 
 /** D1 Course page view: identity, syllabus access, CTA bands, unique-LP progress. */
-export async function getCoursePage(slug: string, userId?: string | null): Promise<CoursePage> {
+export async function getCoursePage(slug: string, userId?: string | null, locale?: string): Promise<CoursePage> {
   // Network work happens before any product write lock (Sandbox plan §4.5).
   const adminMode = adminCatalogueEnabled();
   if (adminMode) await ensureCourseSourceFresh(slug);
@@ -1480,6 +1512,7 @@ export async function getCoursePage(slug: string, userId?: string | null): Promi
     const course = findVisibleCourse(data.courses, slug, adminMode);
     return buildCoursePage({
       course,
+      locale,
       hasLiveEntitlement: false,
       accessEnded: false,
       accessState: "none",
@@ -1513,6 +1546,7 @@ export async function getCoursePage(slug: string, userId?: string | null): Promi
 
     const page = buildCoursePage({
       course,
+      locale,
       hasLiveEntitlement: Boolean(entitlement),
       accessEnded,
       accessState,
@@ -1525,7 +1559,7 @@ export async function getCoursePage(slug: string, userId?: string | null): Promi
     const continuable = new Set(Object.entries(record?.lessonBookmarks || {}).filter(([lessonId, modes]) =>
       !completedLessonIds.includes(lessonId) && Object.values(modes).some(bookmark => {
         if (preferredMode && bookmark.mode !== availableLessonMode(modesByLesson.get(lessonId), preferredMode)) return false;
-        try { return bookmark.contentVersion === lessonBookmarkContext(course, lessonId, bookmark.mode).contentVersion; }
+        try { return bookmark.contentVersion === lessonBookmarkContext(course, lessonId, bookmark.mode, bookmark.language).contentVersion; }
         catch (error) { if (error instanceof LessonBookmarkError) return false; throw error; }
       })).map(([lessonId]) => lessonId));
     const actionLessonId = !entitlement ? page.actionLessonId : page.pageState === "available" ? record?.currentLessonId || course.sections.flatMap(section => section.lessons)[0]?.id || null : null;
@@ -2137,7 +2171,7 @@ export async function convertStripeTrial(input: { subscriptionId: string; invoic
   });
 }
 
-export async function applyStripePaidInvoice(input: { subscriptionId: string; invoiceId: string; amountMinor: number; paymentIntentId?: string | null; currentPeriodStart?: string | null; currentPeriodEnd?: string | null }) {
+export async function applyStripePaidInvoice(input: { subscriptionId: string; invoiceId: string; amountMinor: number; paymentIntentId?: string | null; currentPeriodStart?: string | null; currentPeriodEnd?: string | null; billingReason?: string | null }) {
   return editData((data) => {
     const paidOrder = data.orders.find((order) => order.stripeInvoiceId === input.invoiceId);
     if (paidOrder) return paidOrder;
@@ -2148,7 +2182,8 @@ export async function applyStripePaidInvoice(input: { subscriptionId: string; in
     const start = input.currentPeriodStart || now();
     const end = input.currentPeriodEnd || addMonths(start, plan.termMonths);
     const refunded = data.orders.some(order => order.stripeSubscriptionId === input.subscriptionId && order.status === "refunded");
-    if (!subscription.supersededBy && !refunded) {
+    const periodIsCurrent = new Date(end).getTime() >= new Date(subscription.validTo).getTime();
+    if (!subscription.supersededBy && !refunded && periodIsCurrent) {
       subscription.state = "active";
       subscription.cancelAtPeriodEnd = false;
       subscription.validFrom = start;
@@ -2158,11 +2193,13 @@ export async function applyStripePaidInvoice(input: { subscriptionId: string; in
     // D3: a paid renewal revives the entitlement even after a sweep expired it,
     // mirroring the invoice branch of applyVerifiedStripeEvent.
     const entitlement = data.entitlements.find((item) => entitlementMatchesSubscription(item, subscription));
-    if (entitlement && !subscription.supersededBy && !refunded) {
+    if (entitlement && !subscription.supersededBy && !refunded && periodIsCurrent) {
       entitlement.state = "active";
       entitlement.validTo = end;
     }
-    const initialOrder = data.orders.find((order) => order.stripeSubscriptionId === input.subscriptionId && order.kind === "purchase" && !order.stripeInvoiceId);
+    const initialOrder = input.billingReason === "subscription_create"
+      ? data.orders.find((order) => order.stripeSubscriptionId === input.subscriptionId && order.kind === "purchase" && !order.stripeInvoiceId)
+      : undefined;
     if (initialOrder) {
       initialOrder.stripeInvoiceId = input.invoiceId;
       initialOrder.servicePeriodStart = start;
@@ -2174,12 +2211,14 @@ export async function applyStripePaidInvoice(input: { subscriptionId: string; in
     }
     const order: ProductOrder = { id: id("order"), userId: subscription.userId, planId: plan.id, quoteId: `invoice_${input.invoiceId}`, amountMinor: input.amountMinor, currency: plan.currency, servicePeriodStart: start, servicePeriodEnd: end, status: "paid", paymentMode: "stripe", kind: "purchase", stripeCheckoutSessionId: null, stripeSubscriptionId: input.subscriptionId, stripePaymentIntentId: input.paymentIntentId || null, stripeInvoiceId: input.invoiceId, lastStripeStatus: "paid", lastSyncedAt: now(), createdAt: now() };
     data.orders.unshift(order);
-    notifySafely(data, {
-      userId: subscription.userId,
-      templateId: "SUB_RENEWAL_SUCCESS",
-      eventKey: `${subscription.id}:${input.invoiceId}:SUB_RENEWAL_SUCCESS`,
-      params: { plan_name: planDisplayName(plan), new_valid_to: end, renewal_amount: input.amountMinor, ai_points: plan.aiPoints },
-    });
+    if (input.billingReason !== "subscription_create") {
+      notifySafely(data, {
+        userId: subscription.userId,
+        templateId: "SUB_RENEWAL_SUCCESS",
+        eventKey: `${subscription.id}:${input.currentPeriodStart || input.currentPeriodEnd || end}:SUB_RENEWAL_SUCCESS`,
+        params: { plan_name: planDisplayName(plan), new_valid_to: end, renewal_amount: input.amountMinor, ai_points: plan.aiPoints },
+      });
+    }
     return order;
   });
 }
@@ -2224,10 +2263,12 @@ export function renewalFailedNotificationParams(
   };
 }
 
-export async function markStripeSubscriptionGrace(subscriptionId: string) {
+export async function markStripeSubscriptionGrace(subscriptionId: string, amountDueMinor?: number, billingPeriodKey?: string, invoiceId?: string, invoicePeriodEnd?: string) {
   return editData((data) => {
     const subscription = data.subscriptions.find((item) => item.stripeSubscriptionId === subscriptionId && item.source === "purchase" && item.state !== "expired");
     if (!subscription) return null;
+    if (invoiceId && data.orders.some(order => order.stripeSubscriptionId === subscriptionId && order.stripeInvoiceId === invoiceId && order.status === "paid")) return subscription;
+    if (invoicePeriodEnd && Date.parse(invoicePeriodEnd) <= Date.parse(subscription.validTo)) return subscription;
     if (subscription.state === "grace") return subscription;
     const periodEnd = subscription.validTo;
     const graceEnd = new Date();
@@ -2241,8 +2282,8 @@ export async function markStripeSubscriptionGrace(subscriptionId: string) {
     notifySafely(data, {
       userId: subscription.userId,
       templateId: "SUB_RENEWAL_FAILED",
-      eventKey: `${subscription.id}:${periodEnd}:SUB_RENEWAL_FAILED`,
-      params: renewalFailedNotificationParams(data, subscription, plan, graceEnd.toISOString()),
+      eventKey: `${subscription.id}:${billingPeriodKey || periodEnd}:SUB_RENEWAL_FAILED`,
+      params: renewalFailedNotificationParams(data, subscription, plan, graceEnd.toISOString(), amountDueMinor),
     });
     return subscription;
   });
@@ -2355,7 +2396,18 @@ export async function recordStripeCheckoutFailure(input: { eventId: string; even
   });
 }
 
-function cancelSubscriptionInData(data: ProductData, userId: string, subscriptionId: string, reason?: { code?: ProductSubscription["cancelReasonCode"]; text?: string }) {
+function notifyAutoRenewCancelledInData(data: ProductData, subscription: ProductSubscription, operationId?: string) {
+  if (subscription.source !== "purchase") return;
+  const plan = data.plans.find(item => item.id === subscription.planId);
+  notifySafely(data, {
+    userId: subscription.userId,
+    templateId: "SUB_AUTORENEW_CANCELLED",
+    eventKey: operationId ? `${subscription.id}:${operationId}:SUB_AUTORENEW_CANCELLED` : `${subscription.id}:${subscription.validTo}:SUB_AUTORENEW_CANCELLED`,
+    params: { plan_name: plan ? planDisplayName(plan) : "subscription", valid_to: subscription.validTo },
+  });
+}
+
+function cancelSubscriptionInData(data: ProductData, userId: string, subscriptionId: string, reason?: { code?: ProductSubscription["cancelReasonCode"]; text?: string }, operationId?: string) {
     const subscription = data.subscriptions.find((item) => item.id === subscriptionId && item.userId === userId);
     if (!subscription) throw new SubscriptionManagementError("not_found", 404);
     if (Date.parse(subscription.validTo) <= Date.now() || subscription.state === "expired") throw new SubscriptionManagementError("expired");
@@ -2364,6 +2416,7 @@ function cancelSubscriptionInData(data: ProductData, userId: string, subscriptio
         subscription.cancelReasonCode = reason.code || null;
         subscription.cancelReasonText = reason.code === "other" ? (reason.text || "").trim().slice(0, 500) : null;
       }
+      if (operationId) notifyAutoRenewCancelledInData(data, subscription, operationId);
       return subscription;
     }
     subscription.cancelReasonCode = reason?.code || null;
@@ -2376,13 +2429,7 @@ function cancelSubscriptionInData(data: ProductData, userId: string, subscriptio
     } else {
       subscription.state = "cancel_at_period_end";
       subscription.cancelAtPeriodEnd = true;
-      const plan = data.plans.find((item) => item.id === subscription.planId);
-      notifySafely(data, {
-        userId,
-        templateId: "SUB_AUTORENEW_CANCELLED",
-        eventKey: `${subscription.id}:${subscription.validTo}:SUB_AUTORENEW_CANCELLED`,
-        params: { plan_name: plan ? planDisplayName(plan) : "subscription", valid_to: subscription.validTo },
-      });
+      notifyAutoRenewCancelledInData(data, subscription, operationId);
     }
     return subscription;
 }
@@ -2436,7 +2483,7 @@ export async function completeSubscriptionChange(userId: string, subscriptionId:
     if (operation.completed) return source;
     const current = source.state === "expired" && source.stripeSubscriptionId
       ? data.subscriptions.find(item => item.userId === userId && item.stripeSubscriptionId === source.stripeSubscriptionId && ["active", "cancel_at_period_end", "grace"].includes(item.state)) || source : source;
-    const subscription = operation.action === "cancel" ? cancelSubscriptionInData(data, userId, current.id, { code: operation.reasonCode, text: operation.reasonText })
+    const subscription = operation.action === "cancel" ? cancelSubscriptionInData(data, userId, current.id, { code: operation.reasonCode, text: operation.reasonText }, operation.id)
       : resumeSubscriptionInData(data, userId, current.id);
     operation.completed = true;
     return subscription;
@@ -2471,8 +2518,9 @@ export async function getLearningOverview(userId: string) {
       const lastMode = preferredMode || record.currentMode || "text";
       const modes = availableCourseLearningModes(course);
       const mode = modes.includes(lastMode) ? lastMode : modes[0] || "text";
-      const pointProgress = record.knowledgePositions ? knowledgeProgress(course, mode, record.knowledgePositions[mode]) : null;
-      const points = courseKnowledgePoints(course, mode);
+      const contentLanguage = data.users.find(user => user.id === userId)?.locale || course.defaultContentLanguage;
+      const pointProgress = record.knowledgePositions ? knowledgeProgress(course, mode, record.knowledgePositions[mode], contentLanguage) : null;
+      const points = courseKnowledgePoints(course, mode, contentLanguage);
       const position = pointProgress?.lessonId ? pointProgress : points.find(point => point.lessonId === record.currentLessonId) || points[0];
       const currentLessonId = position?.lessonId || record.currentLessonId || null;
       const computed = { progress: 0, progressFailed: false, completed: false };
@@ -2519,7 +2567,7 @@ export async function getLearningOverview(userId: string) {
         legacyCompletedLessonIds: [...new Set(completedLessonIds)],
         // Compatibility point projections inherit the Lesson's shared completion.
         completedContentIds: [...new Set((["text", "video"] as const).flatMap(mode =>
-          courseKnowledgePoints(course, mode).filter(point => completedLessonIds.includes(point.lessonId) && point.contentId).map(point => point.contentId!)))],
+          courseKnowledgePoints(course, mode, contentLanguage).filter(point => completedLessonIds.includes(point.lessonId) && point.contentId).map(point => point.contentId!)))],
         nextPreviewLessonId: previewLessons.find((lesson) => !openedLessonIds.includes(lesson.id))?.id || null,
         previewAvailable: previewLessons.length > 0,
         courseTitle: course.title || courseId,
@@ -2690,6 +2738,7 @@ export async function applyStripeOrderState(input: { orderId: string; operatorId
 export async function recordStudyEvent(input: StudyProgressInput & { userId: string }, access: "paid" | "preview" = "paid") {
   return editData((data) => {
     if (!input.clientEventId.trim()) throw new Error("A client event id is required.");
+    if (input.contentLanguage !== undefined && !["en-GB", "zh-CN"].includes(input.contentLanguage)) throw new Error("Invalid content language.");
     if (!["open", "video_progress", "text_progress", "complete"].includes(input.event)) throw new Error("Invalid study event.");
     const course = data.courses.find((item) => item.id === input.courseId);
     if (!course || course.status !== "published") throw new Error("Course is not available.");
@@ -2701,16 +2750,17 @@ export async function recordStudyEvent(input: StudyProgressInput & { userId: str
     if (input.completeLesson !== undefined && typeof input.completeLesson !== "boolean") throw new Error("Invalid lesson completion.");
     if (input.completeLesson) {
       if (input.event !== "complete" || !input.learningMode) throw new Error("A learning mode and complete event are required for lesson completion.");
-      const finalPoint = courseKnowledgePoints(course, input.learningMode).filter(point => point.lessonId === lesson.id).at(-1);
+      const finalPoint = courseKnowledgePoints(course, input.learningMode, input.contentLanguage).filter(point => point.lessonId === lesson.id).at(-1);
       if (!finalPoint) throw new Error("Knowledge point not found.");
       input = { ...input, contentId: finalPoint.contentId };
     }
     if (input.contentId !== undefined && input.contentId !== null && typeof input.contentId !== "string") throw new Error("Invalid content id.");
     if (input.contentId !== undefined && !input.learningMode) throw new Error("A learning mode is required for a knowledge point.");
-    if (input.learningMode && !courseKnowledgePoints(course, input.learningMode).some(point => point.lessonId === lesson.id && point.contentId === (input.contentId || null))) throw new Error("Knowledge point not found.");
+    if (input.learningMode && !courseKnowledgePoints(course, input.learningMode, input.contentLanguage).some(point => point.lessonId === lesson.id && point.contentId === (input.contentId || null))) throw new Error("Knowledge point not found.");
     if (access === "preview" && publicFirstLesson(course)?.id !== lesson.id) throw new Error("This lesson is outside the preview range.");
-    if (access === "preview" && input.learningMode === "text" && input.contentId && textLessonPreviewPolicy(lesson.contents || [], lesson.preview).points[input.contentId] === "locked") throw new Error("This point is outside the preview range.");
-    if (access === "preview" && input.contentId && lesson.contents?.some(point => point.id === input.contentId && point.type === "video" && (point.startSeconds || 0) >= (lesson.preview?.videoLimitSeconds ?? 60))) throw new Error("This point is outside the preview range.");
+    const localizedLesson = lessonForLanguage(lesson, input.contentLanguage || course.defaultContentLanguage || "", course.defaultContentLanguage);
+    if (access === "preview" && input.learningMode === "text" && input.contentId && textLessonPreviewPolicy(localizedLesson.contents || [], localizedLesson.preview).points[input.contentId] === "locked") throw new Error("This point is outside the preview range.");
+    if (access === "preview" && input.contentId && localizedLesson.contents?.some(point => point.id === input.contentId && point.type === "video" && (point.startSeconds || 0) >= (localizedLesson.preview?.videoLimitSeconds ?? 60))) throw new Error("This point is outside the preview range.");
     if (access === "preview") return null;
     const history = studyHistoryFor(data, input.userId, course);
     const existingClientEvent = data.studyEvents.some((event) => event.userId === input.userId && event.clientEventId === input.clientEventId);
@@ -2771,15 +2821,16 @@ export async function saveConversation(conversation: ProductConversation) {
 }
 
 /** Prevent an older stream from restoring history removed by Undo or New chat. */
-export async function saveTutorReplyIfUnchanged(conversation: ProductConversation, history: ProductConversationMessage[], expectExisting: boolean) {
+export async function saveTutorReplyIfUnchanged(conversation: ProductConversation, expectedHistory: ProductConversationMessage[], expectExisting: boolean) {
   return editData((data) => {
     const index = data.conversations.findIndex((item) => item.id === conversation.id && item.userId === conversation.userId);
     const current = index >= 0 ? data.conversations[index] : null;
     if (expectExisting && !current) return false;
-    if (current && JSON.stringify(current.messages.slice(-10)) !== JSON.stringify(history)) return false;
+    if (current && JSON.stringify(current.messages) !== JSON.stringify(expectedHistory)) return false;
     if (!current && data.conversations.some((item) => item.userId === conversation.userId && item.courseId === conversation.courseId && item.lessonId === conversation.lessonId)) return false;
-    if (index >= 0) data.conversations[index] = { ...conversation, messages: conversation.messages.slice(-12), updatedAt: now() };
-    else data.conversations.unshift({ ...conversation, messages: conversation.messages.slice(-12), updatedAt: now() });
+    const next = { ...conversation, messages: conversation.messages.slice(-40), updatedAt: now() };
+    if (index >= 0) data.conversations[index] = next;
+    else data.conversations.unshift(next);
     return true;
   });
 }
@@ -3250,14 +3301,13 @@ export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
             notifySafely(data, {
               userId: subscription.userId,
               templateId: "SUB_RENEWAL_SUCCESS",
-              eventKey: `${subscription.id}:${event.invoiceId}:SUB_RENEWAL_SUCCESS`,
+              eventKey: `${subscription.id}:${event.periodStart || event.periodEnd}:SUB_RENEWAL_SUCCESS`,
               params: { plan_name: planDisplayName(plan), new_valid_to: event.periodEnd!, renewal_amount: event.amountMinor!, ai_points: plan.aiPoints },
             });
           }
         }
       } else if (!subscription.supersededBy && event.status === "open" && event.periodEnd && new Date(event.periodEnd) > new Date(subscription.validTo)) {
         // Stable grace boundary; retries must never extend access again.
-        const periodEnd = subscription.validTo;
         const end = new Date(new Date(event.periodStart || subscription.validTo).getTime() + TRIAL_DAYS * 86400000).toISOString();
         subscription.state = "grace";
         subscription.graceEndsAt = end;
@@ -3268,8 +3318,8 @@ export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
           notifySafely(data, {
             userId: subscription.userId,
             templateId: "SUB_RENEWAL_FAILED",
-            eventKey: `${subscription.id}:${periodEnd}:SUB_RENEWAL_FAILED`,
-            params: renewalFailedNotificationParams(data, subscription, plan, end, event.amountMinor),
+            params: renewalFailedNotificationParams(data, subscription, plan, end, event.amountDueMinor ?? event.amountMinor),
+            eventKey: `${subscription.id}:${event.periodStart || event.periodEnd || subscription.validFrom}:SUB_RENEWAL_FAILED`,
           });
         }
       }
@@ -3340,8 +3390,8 @@ export async function assertStripeUpgradeAllowed(orderId: string) {
 
 export async function isLegacyStripeSubscription(subscriptionId: string) {
   const data = await ensureProductData();
-  const order = data.orders.find(item => item.stripeSubscriptionId === subscriptionId);
-  return Boolean(order && !order.price);
+  const orders = data.orders.filter(item => item.stripeSubscriptionId === subscriptionId);
+  return orders.length > 0 && !orders.some(item => Boolean(item.price));
 }
 
 export async function isSnapshotStripeCheckout(sessionId: string) {
@@ -3351,7 +3401,7 @@ export async function isSnapshotStripeCheckout(sessionId: string) {
 
 
 /** Read only: entering a Lesson cannot manufacture a watched/read position. */
-export async function getLessonBookmarks(userId: string, courseId: string) {
+export async function getLessonBookmarks(userId: string, courseId: string, language?: "en-GB" | "zh-CN") {
   const data = await ensureProductData();
   const course = data.courses.find(item => item.id === courseId && item.status === "published");
   if (!course || !activeEntitlement(data, userId, courseId)) throw new LessonBookmarkError("forbidden", 403);
@@ -3360,7 +3410,7 @@ export async function getLessonBookmarks(userId: string, courseId: string) {
   for (const lesson of course.sections.flatMap(section => section.lessons)) {
     versions[lesson.id] = {};
     for (const mode of ["video", "text"] as const) {
-      try { versions[lesson.id][mode] = lessonBookmarkContext(course, lesson.id, mode).contentVersion; }
+      try { versions[lesson.id][mode] = lessonBookmarkContext(course, lesson.id, mode, language).contentVersion; }
       catch (error) { if (!(error instanceof LessonBookmarkError)) throw error; }
     }
   }

@@ -302,6 +302,46 @@ test("renewal reminder is skipped when auto-renewal is off, six days out, or bef
   assert.equal(data.notifications.some((item) => item.userId === due.id && item.templateId === "SUB_RENEWAL_REMINDER"), true);
 });
 
+test("subscription expiry notices cover cancellation and grace after a learner read, but not an auto-renewing pending period", async () => {
+  const now = new Date("2026-12-11T02:00:00.000Z");
+  const expiredAt = "2026-12-11T01:59:00.000Z";
+  const cancelledUser = await cleanUser("expiry-cancelled@example.test");
+  const graceUser = await cleanUser("expiry-grace@example.test");
+  const pendingUser = await cleanUser("expiry-pending@example.test");
+  const supersededUser = await cleanUser("expiry-superseded@example.test");
+  const oldUser = await cleanUser("expiry-old@example.test");
+  const cancelled = await activeSubscription(cancelledUser.id, { validTo: expiredAt, cancelAtPeriodEnd: true, state: "cancel_at_period_end" });
+  const grace = await activeSubscription(graceUser.id, { validTo: expiredAt, cancelAtPeriodEnd: false, state: "grace" });
+  const pending = await activeSubscription(pendingUser.id, { validTo: expiredAt, cancelAtPeriodEnd: false, state: "active" });
+  const superseded = await activeSubscription(supersededUser.id, { validTo: expiredAt, cancelAtPeriodEnd: true, state: "cancel_at_period_end" });
+  const old = await activeSubscription(oldUser.id, { validTo: "2026-12-09T01:59:00.000Z", cancelAtPeriodEnd: true, state: "cancel_at_period_end" });
+  await store.editProductData(data => {
+    data.subscriptions.find(item => item.id === grace.id)!.graceEndsAt = expiredAt;
+    data.subscriptions.find(item => item.id === pending.id)!.graceEndsAt = null;
+    data.subscriptions.find(item => item.id === superseded.id)!.supersededBy = "replacement-subscription";
+  });
+
+  // Learner overview can mark an ended subscription expired before the job runs.
+  await Promise.all([cancelledUser, graceUser, pendingUser, supersededUser, oldUser].map(user => store.getLearningOverview(user.id)));
+  const scheduled = await Promise.all([
+    scheduler.runSubscriptionExpiryNotificationJob({ now }),
+    scheduler.runSubscriptionExpiryNotificationJob({ now }),
+  ]);
+  const after = await store.ensureProductData();
+  const noticesFor = (userId: string) => after.notifications.filter(item => item.userId === userId && item.templateId === "SUB_EXPIRED");
+  const replay = await scheduler.runSubscriptionExpiryNotificationJob({ now });
+
+  assert.equal(scheduled.reduce((sum, result) => sum + result.created, 0), 2, "parallel job retries create one notice per eligible subscription");
+  assert.equal(noticesFor(cancelledUser.id).length, 1);
+  assert.equal(noticesFor(graceUser.id).length, 1);
+  assert.equal(noticesFor(pendingUser.id).length, 0, "do not expire an active auto-renewal while its webhook is pending");
+  assert.equal(noticesFor(supersededUser.id).length, 0, "do not notify for a source replaced by an upgrade");
+  assert.equal(noticesFor(oldUser.id).length, 0, "do not backfill an expiry older than the 24-hour restart window");
+  assert.deepEqual(replay, { ran: true, eligible: 0, created: 0, skipped: 0 }, "a settled replay avoids another write");
+  assert.equal(noticesFor(cancelledUser.id)[0].eventKey, `${cancelled.id}:SUB_EXPIRED:${expiredAt}`);
+  assert.equal(noticesFor(graceUser.id)[0].eventKey, `${grace.id}:SUB_EXPIRED:${expiredAt}`);
+});
+
 /* ------------------------------------------------------------------ *
  * §6 deferred email for events written outside the notification service
  * ------------------------------------------------------------------ */

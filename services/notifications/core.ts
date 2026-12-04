@@ -1054,6 +1054,7 @@ export function broadcastDetailInData(data: ProductData, broadcastId: string) {
  * ------------------------------------------------------------------ */
 
 export type SendLogFilters = {
+  category?: NotificationCategory;
   recipient?: string;
   template?: string;
   broadcast?: string;
@@ -1119,6 +1120,17 @@ function sendLogItem(
   };
 }
 
+function sendLogCategory(
+  entry: NotificationLogEntry,
+  templates: Map<string, NotificationTemplate>,
+  notifications: Map<string, ProductNotification>,
+): NotificationCategory | undefined {
+  return entry.category
+    || (entry.templateId ? templates.get(entry.templateId)?.category : undefined)
+    || (entry.notificationId ? notifications.get(entry.notificationId)?.category : undefined)
+    || (entry.broadcastId ? "announcement" : undefined);
+}
+
 export function querySendLogInData(data: ProductData, filters: SendLogFilters = {}, now = new Date()) {
   const pageSize = 20;
   const page = Math.max(1, Math.floor(filters.page || 1));
@@ -1132,6 +1144,7 @@ export function querySendLogInData(data: ProductData, filters: SendLogFilters = 
   const users = new Map(data.users.map((user) => [user.id, user]));
   const broadcasts = new Map(notificationTables(data).broadcasts.map((item) => [item.id, item]));
   const templates = new Map(notificationTables(data).templates.map((item) => [item.id, item]));
+  const notifications = new Map(data.notifications.map((item) => [item.id, item]));
   // One row per message per channel: the newest status of each channel wins.
   const latest = new Map<string, NotificationLogEntry>();
   for (const entry of [...notificationTables(data).log].sort((left, right) => right.occurredAt.localeCompare(left.occurredAt))) {
@@ -1144,6 +1157,7 @@ export function querySendLogInData(data: ProductData, filters: SendLogFilters = 
     if (filters.channel && entry.channel !== filters.channel) return [];
     if (filters.status && entry.status !== filters.status) return [];
     const item = sendLogItem(data, entry, { users, broadcasts, templates });
+    if (filters.category && sendLogCategory(entry, templates, notifications) !== filters.category) return [];
     if (filters.recipient) {
       const needle = filters.recipient.toLowerCase();
       if (!item.recipientEmail.toLowerCase().includes(needle) && !item.recipientName.toLowerCase().includes(needle)) return [];
@@ -1179,13 +1193,20 @@ export type SendLogDetail = {
 };
 
 /** "View" panel: the message as sent, status times, failure reason and related record (NTF-LOG-005). */
-export function sendLogDetailInData(data: ProductData, logId: string, now = new Date()): SendLogDetail | null {
+export function sendLogDetailInData(
+  data: ProductData,
+  logId: string,
+  now = new Date(),
+  category?: NotificationCategory,
+): SendLogDetail | null {
   const log = notificationTables(data).log.find((entry) => entry.id === logId);
   if (!log) return null;
   if (Date.parse(log.occurredAt) < now.getTime() - RETENTION_DAYS * DAY_MS) return null;
   const users = new Map(data.users.map((user) => [user.id, user]));
   const broadcasts = new Map(notificationTables(data).broadcasts.map((item) => [item.id, item]));
   const templates = new Map(notificationTables(data).templates.map((item) => [item.id, item]));
+  const notifications = new Map(data.notifications.map((item) => [item.id, item]));
+  if (category && sendLogCategory(log, templates, notifications) !== category) return null;
   const entry = sendLogItem(data, log, { users, broadcasts, templates });
   const notification = log.notificationId ? data.notifications.find((item) => item.id === log.notificationId) : undefined;
   const relatedLogs = log.notificationId

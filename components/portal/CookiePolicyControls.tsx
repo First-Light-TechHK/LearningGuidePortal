@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { saveAnalyticsPreference } from "@/components/portal/reportingClient";
 
 const COOKIE_PREFERENCE = "learning-guide-cookie-preference";
 
@@ -12,7 +13,7 @@ export function CookiePolicyControls({ copy }: { copy: { rejectOptional: string;
   }, []);
 
   function save(value: "essential" | "optional") {
-    window.localStorage.setItem(COOKIE_PREFERENCE, value);
+    saveAnalyticsPreference(value);
     setPreference(value);
   }
 

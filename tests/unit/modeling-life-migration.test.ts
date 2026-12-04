@@ -153,7 +153,7 @@ test("authored points, source video starts, thumbnail pairs, readings and questi
 
 test("preview delivers only 1.1, preserves all metadata and never serialises hidden text or assessment answers",()=>{
   const preview=buildTextLessonPreview(first,course.id,false);
-  assert.equal(preview.textPreview?.rule,"configured-points");
+  assert.equal(preview.textPreview?.rule,"first-point");
   assert.deepEqual(Object.values(preview.textPreview!.points),["full","locked","locked","locked","locked"]);
   assert.equal(preview.contents.length,10);assert.equal(preview.contents[0].html,first.contents![0].html);
   for(const content of preview.contents.filter(c=>c.type==="text").slice(1))assert.deepEqual(Object.keys(content).sort(),["id","mode","nodes","title","type"]);

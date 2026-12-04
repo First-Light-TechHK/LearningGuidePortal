@@ -137,15 +137,23 @@ export async function runLiveSmoke(input, request) {
   for (const item of published) {
     const courseSlug = item.slug || item.id;
     const course = await http(`/api/portal/courses/${courseSlug}`);
-    if (course.status !== 200 || !course.body?.page) fail(failures, "course.api", `HTTP ${course.status}`);
+    const syllabus = course.body?.page?.syllabus;
+    if (course.status !== 200 || course.body?.page?.pageState !== "available" || !Array.isArray(syllabus)) {
+      fail(failures, "course.api", `${courseSlug} returned HTTP ${course.status} without an available syllabus`);
+    }
     const html = await http(`/en-GB/portal/courses/${courseSlug}`);
     if (html.status !== 200) fail(failures, "course.page", `HTTP ${html.status}`);
     else if (!/<(main|h1)\b/i.test(html.text || "")) fail(failures, "course.page", `${courseSlug} did not render`);
     else await assertCourseMedia(http, origin, html.text || "", `/en-GB/portal/courses/${courseSlug}`, failures);
-    // Anonymous preview access requires sign-in. This is an access check, NOT a lesson-render check.
     const lessonPage = await http(`/en-GB/portal/courses/${courseSlug}/public-lesson`, { redirect: "manual" });
     const location = lessonPage.headers?.get?.("location") || "";
-    if (![302, 303, 307, 308].includes(lessonPage.status) || !location.includes('/portal/sign-in')) fail(failures, "public-lesson.access", `${courseSlug} did not require sign-in`);
+    if (syllabus?.[0]?.access === "previewable") {
+      if (![302, 303, 307, 308].includes(lessonPage.status) || !location.includes("/portal/sign-in")) {
+        fail(failures, "public-lesson.access", `${courseSlug} did not require sign-in`);
+      }
+    } else if (lessonPage.status !== 404) {
+      fail(failures, "public-lesson.access", `${courseSlug} has no public preview but returned HTTP ${lessonPage.status}`);
+    }
   }
 
   const learningPage = await http("/en-GB/account/my-learning");

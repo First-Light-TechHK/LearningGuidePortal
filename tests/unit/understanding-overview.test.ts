@@ -81,6 +81,7 @@ test('Understanding exposes every available test without Study or preceding-test
   process.env.KS_TUTOR_BASE_URL='https://ks.example.test';process.env.KS_TUTOR_API_KEY='test';
   t.after(()=>{if(oldUrl===undefined)delete process.env.KS_TUTOR_BASE_URL;else process.env.KS_TUTOR_BASE_URL=oldUrl;if(oldKey===undefined)delete process.env.KS_TUTOR_API_KEY;else process.env.KS_TUTOR_API_KEY=oldKey;});
   t.mock.method(globalThis,'fetch',(_url:unknown,init:RequestInit)=>{
+    if(init.method==='GET') return Promise.resolve(Response.json({data:{releaseId:'live'}}));
     const input=JSON.parse(String(init.body));
     return Promise.resolve(Response.json({data:{evaluationId:input.evaluationId,status:'evaluated',yourAnswer:input.answer,releaseId:'live',referenceAnswer:{status:'unavailable',contentMarkdown:null,sourceTitle:null},feedback:{schemaVersion:'application_feedback.v2',overallBand:'developing',whatYouDidWell:[],areasToImprove:[],needsReview:false,reviewReason:null}}}));
   });

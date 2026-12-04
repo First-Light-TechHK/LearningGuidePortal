@@ -1,5 +1,7 @@
 # Phase 1：数据设计
 
+Text Lesson preview limit (2026-11-30): a published public first Lesson has at most one readable numbered point in preview. A text 1.1 may be delivered in full, PDF 1.1 stays locked, and later points carry only outline metadata. A stored textPointCount of zero continues to disable the text preview. Unnumbered legacy bodies keep a half-body preview. The live Course Entitlement still determines full access. No persisted fields change.
+
 ## 待支付订阅订单规则（2026-11-24）
 
 适用于同一账户的 Stripe 订阅购买和 Category → Everything 升级。免费试用的 Stripe 支付方式设置沿用独立的试用规则，DEV Demo 模拟付款也沿用原流程。

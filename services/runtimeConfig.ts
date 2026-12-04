@@ -22,6 +22,14 @@ export function localResetPreviewAllowed(request: Request) {
     && url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
 }
 
+export function showAssessmentRequestReference(request: Request) {
+  if (process.env.NODE_ENV !== "development" || process.env.LOCAL_ASSESSMENT_SHOW_REQUEST_ID !== "1") return false;
+  const host = request.headers.get("host")?.toLowerCase();
+  const origin = request.headers.get("origin");
+  return Boolean(host && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)
+    && (origin === `http://${host}` || origin === `https://${host}`));
+}
+
 export function secureAuthCookie(request: Request) {
   if (appEnvironment() !== "DEV") return true;
   const url = new URL(request.url);

@@ -79,7 +79,7 @@ export async function processStripeWebhook(rawBody: string, signature: string) {
     const paymentIntentId = identifier(legacy.payment_intent) || (await stripe.invoicePayments.list({ invoice: invoice.id, status: "paid", limit: 10 })).data
       .map(item => identifier(item.payment.payment_intent)).find(Boolean);
     const result = await applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "invoice", subscriptionId, invoiceId: invoice.id,
-      amountMinor: invoice.amount_paid, currency: invoice.currency, status: invoice.status || undefined, billingReason: invoice.billing_reason,
+      amountMinor: invoice.amount_paid, amountDueMinor: invoice.amount_due, currency: invoice.currency, status: invoice.status || undefined, billingReason: invoice.billing_reason,
       subscriptionStatus: subscription.status, cancelAtPeriodEnd: subscription.cancel_at_period_end,
       paymentIntentId, periodStart: iso(line.period.start), periodEnd: iso(line.period.end) });
     if (invoice.status === "paid") await closeStaleUpgrades(await stripeCategoryOwner(subscriptionId));
