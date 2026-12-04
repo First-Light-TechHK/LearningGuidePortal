@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { saveAnalyticsPreference } from "@/components/portal/ReportingTracker";
+import { saveAnalyticsPreference } from "@/components/portal/reportingClient";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 

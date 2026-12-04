@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { saveAnalyticsPreference } from "@/components/portal/ReportingTracker";
+import { saveAnalyticsPreference } from "@/components/portal/reportingClient";
 
 const COOKIE_PREFERENCE = "learning-guide-cookie-preference";
 
