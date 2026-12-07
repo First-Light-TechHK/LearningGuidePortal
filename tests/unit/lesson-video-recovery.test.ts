@@ -13,8 +13,10 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
       import React from "react";
       import {createRoot} from "react-dom/client";
       import {LessonContentPlayer} from "./components/portal/LessonContentPlayer";
+      const trial = location.pathname === "/trial";
       createRoot(document.querySelector("main")).render(<LessonContentPlayer locale="en-GB"
-        contents={[{id:"lesson", type:"video", mode:"lecture", title:"Lesson", url:"/film.webm", exhibitMode:"authored",
+        trialGate={trial ? {pricingHref:"/buy",recommendations:[],videoLimitSeconds:2.5} : undefined}
+        contents={[{id:"lesson", type:"video", mode:"lecture", title:"Lesson", url:trial?"/trial.webm":"/film.webm", exhibitMode:"authored",
           nodes:[{id:"photo",type:"image",title:"Photo",triggerTime:0,url:"/photo.png"}]},
           {id:"next",type:"video",title:"Next",startSeconds:1.2,url:"/next.webm",nodes:[]}]}/>);
     `, loader: "tsx" },
@@ -25,13 +27,14 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
       builder.onLoad({ filter: /.*/, namespace: "preview" }, () => ({ contents: "export const CourseModelPreview=()=>null;export const CoursePdfPreview=()=>null;" }));
     } }],
   });
-  let attempts = 0, nextAttempts = 0;
+  let attempts = 0, nextAttempts = 0, releaseTrial = false;
   let sendFirstFrame!: () => void;
   const firstFrame = new Promise<void>(resolve => { sendFirstFrame = resolve; });
   const server = createServer((req, res) => {
     const next = req.url === "/next.webm";
     if (next && ++nextAttempts === 2) return res.writeHead(502).end();
-    if (!next && req.url !== "/film.webm") return res.writeHead(200, { "Content-Type": "text/html" }).end("<main></main>");
+    const trial = req.url === "/trial.webm";
+    if (!trial && !next && req.url !== "/film.webm") return res.writeHead(200, { "Content-Type": "text/html" }).end("<main></main>");
     const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
     const start = Number(range?.[1] || 0), end = range?.[2] ? Number(range[2]) : bytes.length - 1;
     res.writeHead(range ? 206 : 200, {
@@ -40,6 +43,13 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
       ...(range ? { "Content-Range": `bytes ${start}-${end}/${bytes.length}` } : {}),
     });
     // Leave the first socket open without finishing the response. No error or close event.
+    if (trial) {
+      if (releaseTrial) return res.end(bytes.subarray(start, end + 1));
+      // Include metadata but withhold the tail, including any separate range probe.
+      res.flushHeaders();
+      res.write(bytes.subarray(start, Math.min(end + 1, Math.floor(bytes.length / 2))));
+      return;
+    }
     if (next && nextAttempts === 1) return res.flushHeaders();
     if (!next && ++attempts === 1) void firstFrame.then(() => res.write(bytes.subarray(0, Math.floor(bytes.length / 2))));
     else res.end(bytes.subarray(start, end + 1));
@@ -109,6 +119,22 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
       });
       assert.equal(await retry.count(), 0);
       assert.equal(nextAttempts, 3);
+    });
+    await t.test("a stalled tail range offers recovery even if the browser reports playing", async () => {
+      await page.goto(`http://127.0.0.1:${address.port}/trial`);
+      await page.addScriptTag({ content: "window.__name=value=>value" });
+      await page.addScriptTag({ content: bundle.outputFiles.find(f => f.path.endsWith(".js"))!.text });
+      await video.evaluate(el => { (el as HTMLVideoElement).muted = true; });
+      await page.locator(".la-video-surface").click();
+      const retry = page.getByRole("button", { name: /retry playback/i });
+      await retry.waitFor({ timeout: 16000 });
+      releaseTrial = true;
+      await retry.click();
+      await page.locator(".la-trial-modal").waitFor();
+      assert.deepEqual(await video.evaluate(el => {
+        const v = el as HTMLVideoElement;
+        return [v.paused, v.currentTime];
+      }), [true, 2.5]);
     });
     assert.deepEqual(errors, []);
   } finally {

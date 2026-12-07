@@ -4,7 +4,8 @@ const IDLE_MS = 5_000;
 
 export function watchLessonVideo(media: HTMLVideoElement, offerRetry: (action: (() => void) | null) => void) {
   // A chapter or bookmark sets currentTime before the first frame is available.
-  let hasPlayed = !media.paused && media.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA;
+  let hasAdvanced = false;
+  let lastTime = media.currentTime;
   let retryVisible = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let retryAt: number | undefined;
@@ -16,13 +17,15 @@ export function watchLessonVideo(media: HTMLVideoElement, offerRetry: (action: (
     clearTimeout(timer);
     timer = undefined;
   }
-  function blocked() {
+  function needsWatch() {
     return media.isConnected && !media.paused && !media.ended && !media.error
-      && media.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
+      && (media.readyState < HTMLMediaElement.HAVE_FUTURE_DATA
+        || media.networkState === HTMLMediaElement.NETWORK_LOADING);
   }
   // An unfinished seek may never fire seeked. Start the clock at the latest
   // destination, and let incoming bytes extend the wait even before it decodes.
   function restart() {
+    lastTime = media.currentTime;
     cancel();
     waiting();
   }
@@ -37,9 +40,14 @@ export function watchLessonVideo(media: HTMLVideoElement, offerRetry: (action: (
   function failed() {
     if (media.error && media.error.code !== MediaError.MEDIA_ERR_ABORTED) showRetry();
   }
-  function playing() {
-    hasPlayed = true;
-    cancel();
+  // Chromium can emit playing with HAVE_ENOUGH_DATA while a tail request
+  // prevents the first frame. Only moving media time confirms playback.
+  function timeUpdate() {
+    if (!media.seeking && !media.paused && media.currentTime > lastTime) {
+      hasAdvanced = true;
+      if (retryVisible || timer !== undefined) restart();
+    }
+    lastTime = media.currentTime;
   }
   function paused() {
     // A terminal error is followed by a browser-generated pause. Keep its retry action.
@@ -57,22 +65,23 @@ export function watchLessonVideo(media: HTMLVideoElement, offerRetry: (action: (
     void media.play().catch(() => { /* A pause or navigation can supersede this attempt. */ });
   }
   function waiting() {
-    if (timer !== undefined || retryVisible || !blocked()) return;
+    if (timer !== undefined || retryVisible || !needsWatch()) return;
     const position = media.currentTime;
     timer = setTimeout(() => {
       timer = undefined;
-      if (!blocked()) return;
+      if (!needsWatch()) return;
       if (media.currentTime !== position) return waiting();
       // Do not keep reloading the same stalled interval. The learner can
       // retry explicitly, or leave the current connection open to catch up.
-      if (!hasPlayed || position === 0 || (retryAt !== undefined && Math.abs(position - retryAt) < 2)) {
+      if (!hasAdvanced || position === 0 || (retryAt !== undefined && Math.abs(position - retryAt) < 2)) {
         showRetry();
       } else {
         reload();
       }
     }, IDLE_MS);
   }
-  media.addEventListener("playing", playing);
+  media.addEventListener("timeupdate", timeUpdate);
+  media.addEventListener("playing", restart);
   media.addEventListener("pause", paused);
   media.addEventListener("play", waiting);
   media.addEventListener("error", failed);
@@ -86,7 +95,8 @@ export function watchLessonVideo(media: HTMLVideoElement, offerRetry: (action: (
   for (const event of stops) media.addEventListener(event, cancel);
   return () => {
     cancel();
-    media.removeEventListener("playing", playing);
+    media.removeEventListener("timeupdate", timeUpdate);
+    media.removeEventListener("playing", restart);
     media.removeEventListener("pause", paused);
     media.removeEventListener("play", waiting);
     media.removeEventListener("error", failed);
