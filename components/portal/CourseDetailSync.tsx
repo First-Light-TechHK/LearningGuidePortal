@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect } from "react";
+import type { Locale } from "@/lib/i18n/config";
 import { useReportingPageView } from "./reportingClient";
 import { useRouter } from "next/navigation";
 import type { CourseEntrySnapshot, CoursePageResponse } from "@/contracts/course-page";
 import { isCourseLearningMode } from "@/contracts/course-learning-mode";
 
 /** Reconcile history-restored course actions with the current server Study record. */
-export function CourseDetailSync({ slug, snapshot, courseId, syncEnabled = true }: { slug: string; snapshot: CourseEntrySnapshot; courseId?: string; syncEnabled?: boolean }) {
+export function CourseDetailSync({ locale, slug, snapshot, courseId, syncEnabled = true }: { locale: Locale; slug: string; snapshot: CourseEntrySnapshot; courseId?: string; syncEnabled?: boolean }) {
   useReportingPageView(courseId);
   const router = useRouter();
   const { pageState, cta, actionLessonId, progress, openedLearningPointCount, bookmarkRevision = 0, preferredMode = null } = snapshot;
@@ -32,7 +33,7 @@ export function CourseDetailSync({ slug, snapshot, courseId, syncEnabled = true 
       if (controller) { pending = true; return; }
       const request = controller = new AbortController();
       try {
-        const response = await fetch(`/api/portal/courses/${encodeURIComponent(slug)}`, { cache: "no-store", credentials: "same-origin", signal: request.signal });
+        const response = await fetch(`/api/portal/courses/${encodeURIComponent(slug)}?locale=${locale}`, { cache: "no-store", credentials: "same-origin", signal: request.signal });
         if (!response.ok || request.signal.aborted || !active()) return;
         const result = await response.json() as CoursePageResponse;
         const current = result.page;
@@ -97,6 +98,6 @@ export function CourseDetailSync({ slug, snapshot, courseId, syncEnabled = true 
       window.removeEventListener("focus", restore);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [slug, pageState, cta, actionLessonId, progress, openedLearningPointCount, bookmarkRevision, preferredMode, continuationKey, completionKey, router, syncEnabled]);
+  }, [locale, slug, pageState, cta, actionLessonId, progress, openedLearningPointCount, bookmarkRevision, preferredMode, continuationKey, completionKey, router, syncEnabled]);
   return null;
 }
