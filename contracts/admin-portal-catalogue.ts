@@ -51,6 +51,7 @@ export type AdminProjectionNode = {
 };
 
 export type AdminProjectionContent = {
+  videoSegment?: unknown;
   id?: string;
   title?: string;
   type?: string;

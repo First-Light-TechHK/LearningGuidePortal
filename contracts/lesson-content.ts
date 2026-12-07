@@ -15,6 +15,13 @@ export type LessonNode = {
   correctOptions?: number[];
 };
 
+export type VideoSegmentIdentity = {
+  id: string;
+  index: number;
+  offsetSeconds: number;
+  durationSeconds: number | null;
+};
+
 export type LessonContent = {
   id: string;
   title: string;
@@ -25,7 +32,8 @@ export type LessonContent = {
   html?: string;
   url?: string;
   nodes: LessonNode[];
-  /** Absolute position in the shared source video, in seconds. */
+  videoSegment?: VideoSegmentIdentity;
+  /** Position within the source video, in seconds. */
   startSeconds?: number;
   exhibitMode?: "authored" | "samples";
 };

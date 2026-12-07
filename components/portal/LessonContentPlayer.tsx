@@ -70,7 +70,9 @@ function ContentPlayer({ content, locale, trialGate, videoSeekTarget, videoPrese
   const nodes = videoExhibitNodes(content, locale), titles = Object.fromEntries(nodes.map(node => [node.id, node.title || t.newNode]));
   const inlineCards = content.type === 'text' ? textExhibitCardIds(content.html || '') : new Set<string>();
   const linkedNodes = nodes.filter(node => !inlineCards.has(node.id) || !["image", "video", "model3d"].includes(node.type));
-  const contentTrialGate = content.type === 'video' ? trialGate : undefined;
+  const contentTrialGate = content.type === 'video' && trialGate && content.videoSegment
+    ? { ...trialGate, videoLimitSeconds: Math.max(0, (trialGate.videoLimitSeconds ?? 60) - content.videoSegment.offsetSeconds) }
+    : content.type === 'video' ? trialGate : undefined;
   const startApplied = useRef(false);
 
   useEffect(() => {
@@ -191,7 +193,7 @@ function ContentPlayer({ content, locale, trialGate, videoSeekTarget, videoPrese
       // A forward seek skips earlier instances; seeking backwards rearms later ones.
       seen.current = new Set(nodes.filter(node => node.triggerTime < now - 0.05).map(node => node.id));
       setExhibitPrompt(null); lastTime.current = now - 0.05; seeking.current = false; reportProgress(true); tick();
-    }} onEnded={() => { resume.current = false; reportProgress(true); const media = video.current; if (media && Number.isFinite(media.duration) && media.duration > 0) { if (document.fullscreenElement) void document.exitFullscreen().catch(() => {}); onVideoEnded?.({ contentId: content.id, currentTime: media.currentTime, duration: media.duration }); } }}/>{videoPresentation?.badge && <span className="la-video-badge">{videoPresentation.badge}</span>}{videoPresentation && !started && <span className="la-video-play" aria-hidden="true"><span>▶</span></span>}</div> : null)}
+    }} onEnded={(event) => { resume.current = false; reportProgress(true); const media = event.currentTarget; if (Number.isFinite(media.duration) && media.duration > 0) { if (document.fullscreenElement) void document.exitFullscreen().catch(() => {}); onVideoEnded?.({ contentId: content.id, currentTime: media.currentTime, duration: media.duration }); } }}/>{videoPresentation?.badge && <span className="la-video-badge">{videoPresentation.badge}</span>}{videoPresentation && !started && <span className="la-video-play" aria-hidden="true"><span>▶</span></span>}</div> : null)}
     {content.type === "video" && !videoFullscreen && exhibitPrompt && (exhibitContainer ? createPortal(<VideoExhibitBar node={exhibitPrompt} locale={locale} onDismiss={() => setExhibitPrompt(null)} onView={() => open(exhibitPrompt)}/>, exhibitContainer) : <VideoExhibitBar node={exhibitPrompt} locale={locale} onDismiss={() => setExhibitPrompt(null)} onView={() => open(exhibitPrompt)}/>) }
     {content.type !== 'video' && linkedNodes.length > 0 && <div className="la-node-links" aria-label={t.nodes}>{linkedNodes.map(node => <button type="button" key={node.id} onClick={() => open(node)}>{node.title || t.newNode}</button>)}</div>}
     {(content.type !== "video" || !safeMediaUrl(content.url)) && activeDialog}
@@ -227,7 +229,11 @@ export function LessonContentPlayer({ contents, locale, trialGate, videoNavigati
     }
     onVideoProgress?.({ ...progress, contentId: point.id });
   }
-  return <div className="la la-player">{!hideNavigation && contents.length > 1 && <nav className="la-content-nav" aria-label={lessonMessages(locale).contents}>{contents.map((content, index) => <button type="button" key={content.id} aria-current={content.id === selected?.id ? 'step' : undefined} onClick={() => { setSelectedId(content.id); onContentChange?.(content.id); if (content.type === "video") setNavigation(previous => ({ id: content.id, request: (previous?.request || 0) + 1 })); }}><span>{index + 1}</span>{content.title}</button>)}</nav>}{selected ? <ContentPlayer key={selected.url || selected.id} videoSeekTarget={seekTarget.current} content={selected} locale={locale} trialGate={trialGate} videoPresentation={videoPresentation} nodeRequest={nodeRequest} onVideoProgress={reportProgress} onVideoEnded={progress => onVideoEnded?.({ ...progress, contentId: videoLessonPoint(contents, selected, progress.currentTime).id })} onVideoStart={onVideoStart} exhibitContainer={exhibitContainer} onPreviewAccess={onPreviewAccess}/> : <p>{lessonMessages(locale).empty}</p>}</div>;
+  const segmentRoot = selected?.videoSegment
+    ? contents.find(content => content.videoSegment?.id === selected.videoSegment?.id && content.startSeconds === undefined)
+    : undefined;
+  const playbackContent = selected && segmentRoot ? { ...selected, nodes: segmentRoot.nodes } : selected;
+  return <div className="la la-player">{!hideNavigation && contents.length > 1 && <nav className="la-content-nav" aria-label={lessonMessages(locale).contents}>{contents.map((content, index) => <button type="button" key={content.id} aria-current={content.id === selected?.id ? 'step' : undefined} onClick={() => { setSelectedId(content.id); onContentChange?.(content.id); if (content.type === "video") setNavigation(previous => ({ id: content.id, request: (previous?.request || 0) + 1 })); }}><span>{index + 1}</span>{content.title}</button>)}</nav>}{selected && playbackContent ? <ContentPlayer key={selected.videoSegment?.id || selected.url || selected.id} videoSeekTarget={seekTarget.current} content={playbackContent} locale={locale} trialGate={trialGate} videoPresentation={videoPresentation} nodeRequest={nodeRequest} onVideoProgress={reportProgress} onVideoEnded={progress => onVideoEnded?.({ ...progress, contentId: videoLessonPoint(contents, selected, progress.currentTime).id })} onVideoStart={onVideoStart} exhibitContainer={exhibitContainer} onPreviewAccess={onPreviewAccess}/> : <p>{lessonMessages(locale).empty}</p>}</div>;
 }
 
 export function LegacyLessonBody({ body, locale }: { body: string; locale: LessonLocale }) {

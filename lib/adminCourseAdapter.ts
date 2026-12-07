@@ -1,3 +1,4 @@
+import { parseVideoSegmentIdentity } from "@/lib/lessonVideoSegments";
 import type { LessonContent, LessonNode } from "@/contracts/lesson-content";
 import type { ProductCourse, ProductLesson, ProductSection } from "@/services/productStore";
 import type {
@@ -137,6 +138,10 @@ function mapContent(adminCourseId: string, raw: unknown, index: number, lessonTi
   if (payload.type === "text") {
     base.html = stringValue(payload.html) ?? "";
     return base;
+  }
+  if (payload.type === "video") {
+    const segment = parseVideoSegmentIdentity(payload.videoSegment);
+    if (segment) { base.videoSegment = segment; base.exhibitMode = "authored"; }
   }
   const url = adminAssetProxyUrl(adminCourseId, payload.url, language);
   if (url) base.url = url;

@@ -1,6 +1,8 @@
+import { parseVideoSegmentIdentity } from "@/lib/lessonVideoSegments";
 import sanitizeHtml from "sanitize-html";
 import { createHash } from "node:crypto";
-import { LESSON_CONTENT_LIMITS as LIMITS, type CourseMediaAsset, type LessonContent, type LessonNode } from "@/contracts/lesson-content";
+import { isDeepStrictEqual } from "node:util";
+import { LESSON_CONTENT_LIMITS as LIMITS, type CourseMediaAsset, type LessonContent, type LessonNode, type VideoSegmentIdentity } from "@/contracts/lesson-content";
 import { isCourseStaticImage } from "@/lib/courseStaticMedia";
 
 export type { LessonContent, LessonNode } from "@/contracts/lesson-content";
@@ -12,6 +14,40 @@ export class LessonContentError extends Error {
 
 export function isContentId(value: unknown): value is string {
   return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(value);
+}
+
+type VideoExhibitReference = { segment: VideoSegmentIdentity; mediaUrl: string; entry: "segment" | "learningPoint" };
+
+/** A lesson owns its content and exhibit IDs. The Admin video projection references
+ * a timed exhibit twice: once in its segment timeline and once under its learning
+ * point. These two entries refer to the same trigger regardless of arrival order. */
+export class LessonContentIdentities {
+  private readonly entries = new Map<string, { reference: VideoExhibitReference; exhibit: Record<string, unknown>; paired: boolean } | null>();
+
+  private reserve(id: unknown): string {
+    if (!isContentId(id) || this.entries.has(id)) throw new LessonContentError("Content and node IDs must be unique.");
+    this.entries.set(id, null);
+    return id;
+  }
+
+  claimContent(id: unknown): string {
+    return this.reserve(id);
+  }
+
+  claimExhibit(exhibit: Record<string, unknown>, reference?: VideoExhibitReference): string {
+    const id = exhibit.id;
+    if (!isContentId(id)) throw new LessonContentError("Content and node IDs must be unique.");
+    const previous = this.entries.get(id);
+    if (reference && previous && !previous.paired && previous.reference.entry !== reference.entry
+      && previous.reference.mediaUrl === reference.mediaUrl && isDeepStrictEqual(previous.reference.segment, reference.segment)
+      && isDeepStrictEqual(previous.exhibit, exhibit)) {
+      previous.paired = true;
+      return id;
+    }
+    const unique = this.reserve(id);
+    if (reference) this.entries.set(unique, { reference, exhibit, paired: false });
+    return unique;
+  }
 }
 
 export function courseMediaAssetId(value: unknown, courseId: string): string | null {
@@ -144,13 +180,8 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
   try {
     if (Buffer.byteLength(JSON.stringify(value), "utf8") > LIMITS.lessonBytes) throw new LessonContentError("Lesson content is too large.");
   } catch { throw new LessonContentError("Lesson content is too large or invalid."); }
-  const ids = new Set<string>();
+  const identities = new LessonContentIdentities();
   let nodeCount = 0;
-  const identity = (id: unknown) => {
-    if (!isContentId(id) || ids.has(id)) throw new LessonContentError("Content and node IDs must be unique.");
-    ids.add(id);
-    return id;
-  };
   const url = (value: unknown, image = false) => {
     if (!courseMediaAssetId(value, courseId) && !isAdminMirrorMedia(value, options.mirror) && !(image && isCourseStaticImage(value, courseId)) && !(options.allowExternalMedia && safeExternalMediaUrl(value))) throw new LessonContentError("Media must belong to this course.");
     return value as string;
@@ -163,11 +194,18 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
   return value.map(item => {
     const input = record(item);
     if (!["text", "video", "pdf"].includes(input.type as string) || !["lecture", "interactive"].includes(input.mode as string) || !Array.isArray(input.nodes) || input.nodes.length > LIMITS.nodesPerContent) throw new LessonContentError();
-    const id = identity(input.id);
+    const id = identities.claimContent(input.id);
+    const segment = options.mirror?.origin === "admin" ? parseVideoSegmentIdentity(input.videoSegment) : undefined;
+    if (options.mirror?.origin === "admin" && input.videoSegment !== undefined && (input.type !== "video" || !segment)) {
+      throw new LessonContentError("Invalid video segment.");
+    }
+    const reference: VideoExhibitReference | undefined = segment && typeof input.url === "string"
+      ? { segment, mediaUrl: input.url, entry: input.startSeconds === undefined ? "segment" : "learningPoint" }
+      : undefined;
     const nodes: LessonNode[] = input.nodes.map(item => {
       const node = record(item);
       if (++nodeCount > LIMITS.nodesPerLesson || !["text", "video", "image", "audio", "model3d", "exercise"].includes(node.type as string) || typeof node.triggerTime !== "number" || !Number.isFinite(node.triggerTime) || node.triggerTime < 0 || node.triggerTime > LIMITS.triggerSeconds) throw new LessonContentError();
-      const result: LessonNode = { id: identity(node.id), title: text(node.title, LIMITS.titleCharacters), type: node.type as LessonNode["type"], active: active(node.active), triggerTime: node.triggerTime };
+      const result: LessonNode = { id: identities.claimExhibit(node, reference), title: text(node.title, LIMITS.titleCharacters), type: node.type as LessonNode["type"], active: active(node.active), triggerTime: node.triggerTime };
       if (["video", "image", "audio", "model3d"].includes(result.type)) result.url = url(node.url, result.type === "image");
       else if (node.url) throw new LessonContentError();
       if (node.thumbnail !== undefined) result.thumbnail = url(node.thumbnail, true);
@@ -199,6 +237,7 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
       if (result.type !== "video" || typeof input.startSeconds !== "number" || !Number.isFinite(input.startSeconds) || input.startSeconds < 0 || input.startSeconds > LIMITS.triggerSeconds) throw new LessonContentError("Invalid video start position.");
       result.startSeconds = input.startSeconds;
     }
+    if (segment) result.videoSegment = segment;
     if (input.exhibitMode !== undefined) {
       if (input.exhibitMode !== "authored" && input.exhibitMode !== "samples") throw new LessonContentError("Invalid exhibit mode.");
       result.exhibitMode = input.exhibitMode;

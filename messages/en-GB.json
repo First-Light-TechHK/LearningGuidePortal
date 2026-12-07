@@ -414,6 +414,7 @@
   },
   "brand": "Learning Guide",
   "previewVideoDesign": {
+    "videoSegment": "Video {number}",
     "learningMode": "Learning mode",
     "videoMode": "Video mode",
     "textMode": "Text mode",

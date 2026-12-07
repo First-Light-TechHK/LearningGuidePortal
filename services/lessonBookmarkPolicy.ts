@@ -30,8 +30,17 @@ export function resolveBookmarkLp(course: ProductCourse, input: LessonBookmarkIn
     return `${context.number}.${Math.max(0, context.points.findIndex(item => item.id === input.contentId)) + 1}`;
   }
   const source = point!.url?.split("?")[0];
-  const timeline = context.points.map((item, index) => ({ item, index })).filter(({ item }) => item.url?.split("?")[0] === source)
+  const timeline = context.points.map((item, index) => ({ item, index })).filter(({ item }) => item.url?.split("?")[0] === source && item.videoSegment?.id === point!.videoSegment?.id)
     .sort((a, b) => (a.item.startSeconds || 0) - (b.item.startSeconds || 0) || a.index - b.index);
   const current = timeline.filter(({ item }) => (item.startSeconds || 0) * 1000 <= input.positionMs!).at(-1) || timeline[0];
   return `${context.number}.${current.index + 1}`;
+}
+
+export function isLegacyVideoBookmark(context: ReturnType<typeof lessonBookmarkContext>, bookmark: { contentId: string | null; contentVersion: string }): boolean {
+  const point = context.points.find(point => point.id === bookmark.contentId);
+  if (!point?.videoSegment?.id.startsWith("legacy:") || !point.id.endsWith("-video")) return false;
+  const legacyVersion = createHash("sha256").update(JSON.stringify({
+    mode: "video", points: [{ id: point.id, type: point.type, url: point.url?.split("?")[0] }],
+  })).digest("hex");
+  return bookmark.contentVersion === legacyVersion;
 }

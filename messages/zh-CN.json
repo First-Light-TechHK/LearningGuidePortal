@@ -414,6 +414,7 @@
   },
   "brand": "Learning Guide",
   "previewVideoDesign": {
+    "videoSegment": "视频 {number}",
     "learningMode": "学习模式",
     "videoMode": "视频模式",
     "textMode": "文本模式",
