@@ -1,3 +1,4 @@
+import { previewVideoAllowed } from "@/lib/lessonVideoSegments";
 import type { LessonContent } from "@/contracts/lesson-content";
 import type { TextLessonPreview } from "@/contracts/text-lesson-preview";
 import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
@@ -12,8 +13,18 @@ export function buildTextLessonPreview(lesson: { contents?: LessonContent[]; bod
     textPreview,
     // Legacy bodies are not an alternative route to an authored Lesson's text.
     body: contents.length || lesson.preview ? "" : Array.from(lesson.body).slice(0, Math.ceil(Array.from(lesson.body).length / 2)).join(""),
-    contents: contents.map(content => textPreview.points[content.id] === "locked"
-      ? { id: content.id, title: content.title, type: content.type, mode: content.mode, nodes: [] }
-      : content),
+    contents: contents.map(content => {
+      const cutoff = lesson.preview?.videoLimitSeconds ?? 600;
+      if (content.videoSegment) {
+        if (!previewVideoAllowed(content, cutoff)) {
+          const { id, title, type, mode, videoSegment, startSeconds } = content;
+          return { id, title, type, mode, videoSegment, startSeconds, nodes: [] };
+        }
+        return { ...content, nodes: content.nodes.filter(node => previewVideoAllowed(content, cutoff, node.triggerTime)) };
+      }
+      return textPreview.points[content.id] === "locked"
+        ? { id: content.id, title: content.title, type: content.type, mode: content.mode, nodes: [] }
+        : content;
+    }),
   };
 }

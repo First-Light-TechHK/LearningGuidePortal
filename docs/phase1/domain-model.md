@@ -265,3 +265,7 @@ Three-band Application display (2026-11-16): new feedback persists strong/develo
 
 
 Application submission snapshots (2026-11-16): submissions are server-owned JSON record entries, never accepted from client writes. Each stores the accepted answer, submission time, id and optional evaluated result. Revision drafts retain the prior submissions and latest completed grade. Existing evaluated rows are copied into snapshots on the first subsequent draft write. A retry does not create a second submission snapshot. No DDL or bulk historical rewrite.
+
+## Admin video segments
+
+A lesson can have an ordered list of video segments per learning language. Segment IDs remain stable through reordering. Point and exhibit times are segment-local. Trial cutoffs measure the elapsed position from the start of the lesson.

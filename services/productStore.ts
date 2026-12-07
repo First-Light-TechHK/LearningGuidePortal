@@ -1,5 +1,6 @@
+import { previewVideoAllowed, videoSegmentRoots } from "@/lib/lessonVideoSegments";
 import { lessonBookmarkInput, LessonBookmarkError, type LessonBookmarks } from "@/contracts/lesson-bookmark";
-import { lessonBookmarkContext, resolveBookmarkLp } from "./lessonBookmarkPolicy";
+import { isLegacyVideoBookmark, lessonBookmarkContext, resolveBookmarkLp } from "./lessonBookmarkPolicy";
 import { PaymentError, subscriptionPrices, type StripePriceSnapshot, type VerifiedStripeEvent, type PlanPurchaseAvailability } from "@/contracts/payment";
 import { BackofficeOrderProblem } from "@/contracts/backoffice-orders";
 import type { PaymentReview, OrderAction } from "@/contracts/order-management";
@@ -2851,7 +2852,7 @@ export async function recordStudyEvent(input: StudyProgressInput & { userId: str
     if (!course || course.status !== "published") throw new Error("Course is not available.");
     if (access === "paid" && !activeEntitlement(data, input.userId, input.courseId)) throw new Error("Course access is required.");
     if (access === "preview" && input.event === "complete") throw new Error("Preview lessons cannot be completed.");
-    const lesson = course?.sections.flatMap((section) => section.lessons).find((item) => item.id === input.lessonId);
+    const lesson = course.sections.flatMap((section) => section.lessons).find((item) => item.id === input.lessonId);
     if (!lesson) throw new Error("Lesson not found.");
     if (input.learningMode !== undefined && !isCourseLearningMode(input.learningMode)) throw new Error("Invalid learning mode.");
     if (input.completeLesson !== undefined && typeof input.completeLesson !== "boolean") throw new Error("Invalid lesson completion.");
@@ -2867,7 +2868,15 @@ export async function recordStudyEvent(input: StudyProgressInput & { userId: str
     if (access === "preview" && publicFirstLesson(course)?.id !== lesson.id) throw new Error("This lesson is outside the preview range.");
     const localizedLesson = lessonForLanguage(lesson, input.contentLanguage || course.defaultContentLanguage || "", course.defaultContentLanguage);
     if (access === "preview" && input.learningMode === "text" && input.contentId && textLessonPreviewPolicy(localizedLesson.contents || [], localizedLesson.preview).points[input.contentId] === "locked") throw new Error("This point is outside the preview range.");
-    if (access === "preview" && input.contentId && localizedLesson.contents?.some(point => point.id === input.contentId && point.type === "video" && (point.startSeconds || 0) >= (localizedLesson.preview?.videoLimitSeconds ?? 60))) throw new Error("This point is outside the preview range.");
+    const selected = localizedLesson.contents?.find(point => point.id === input.contentId && point.type === "video");
+    if (access === "preview" && selected) {
+      const cutoff = localizedLesson.preview?.videoLimitSeconds ?? 60;
+      if (selected.videoSegment ? !previewVideoAllowed(selected, cutoff) : (selected.startSeconds ?? 0) >= cutoff) throw new Error("This point is outside the preview range.");
+    }
+    const finalSegment = videoSegmentRoots(localizedLesson.contents ?? []).at(-1)?.videoSegment;
+    if (!input.completeLesson && input.event === "complete" && input.learningMode !== "text" && finalSegment && selected?.videoSegment?.id !== finalSegment.id) {
+      throw new Error("Only the final video segment can complete this lesson.");
+    }
     if (access === "preview") return null;
     const history = studyHistoryFor(data, input.userId, course);
     const existingClientEvent = data.studyEvents.some((event) => event.userId === input.userId && event.clientEventId === input.clientEventId);
@@ -3537,14 +3546,22 @@ export async function getLessonBookmarks(userId: string, courseId: string, langu
   if (!course || !activeEntitlement(data, userId, courseId)) throw new LessonBookmarkError("forbidden", 403);
   const record = data.studyRecords.find(item => item.userId === userId && item.courseId === courseId);
   const versions: Record<string, Partial<Record<"video" | "text", string>>> = {};
+  const bookmarks = { ...record?.lessonBookmarks };
   for (const lesson of course.sections.flatMap(section => section.lessons)) {
     versions[lesson.id] = {};
     for (const mode of ["video", "text"] as const) {
-      try { versions[lesson.id][mode] = lessonBookmarkContext(course, lesson.id, mode, language).contentVersion; }
+      try {
+        const context = lessonBookmarkContext(course, lesson.id, mode, language);
+        versions[lesson.id][mode] = context.contentVersion;
+        const bookmark = bookmarks[lesson.id]?.[mode];
+        if (mode === "video" && bookmark && isLegacyVideoBookmark(context, bookmark)) {
+          bookmarks[lesson.id] = { ...bookmarks[lesson.id], video: { ...bookmark, contentVersion: context.contentVersion } };
+        }
+      }
       catch (error) { if (!(error instanceof LessonBookmarkError)) throw error; }
     }
   }
-  return { bookmarks: record?.lessonBookmarks || {}, versions };
+  return { bookmarks, versions };
 }
 
 /** Transactional optimistic concurrency: late tabs cannot overwrite newer positions. */

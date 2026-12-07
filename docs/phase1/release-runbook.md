@@ -831,3 +831,7 @@ Reading-navigation dev integration (2026-11-19): retain saved Course-mode routin
 发布前流程读取生产和 Sandbox 状态、验证证据，更新前复查两边配置；更新仅替换 Sandbox 的 image digest 和 APP_VERSION，保留其环境变量、密钥引用和身份配置。App Runner 操作成功后复查目标 digest，再检查 Sandbox 健康。Portal 使用现有 live smoke；Admin 仅检查健康及环境，完整业务验收仍需另行执行。健康或部署失败时，若服务已稳定且其完整来源配置与本次目标一致（忽略对象键顺序），恢复原 Sandbox 来源并等待操作结果；若服务仍忙或被他人变更，不覆盖其状态，报错交运维处理。失败始终使 workflow 失败。CLI 请求结果不确定时不能假定未发生写入，应先检查 App Runner 操作与来源，再手工决定恢复。
 
 本地离线验证：Admin `node --test scripts/sandbox-promotion.test.mjs`，Portal `node --test tests/unit/sandbox-release-policy.test.mjs tests/unit/sandbox-pg-ci.test.mjs`。这只验证策略和回退决策，不构成 AWS、签名服务、实时健康或实际回滚演练。启用前应由运维在隔离账户演练正反例、权限及失败恢复。
+
+## Admin multi-video compatibility
+
+Verify Admin and Portal together before enabling publication of multi-video content. Test v2 course-pack round trips, per-language playback, legacy video resume, and direct protected media and Range requests from a learner without course access. Standalone single-video packages remain v1.

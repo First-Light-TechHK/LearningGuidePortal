@@ -448,3 +448,8 @@ BackOffice 员工会话访问 `GET /api/orders`、`GET /api/orders/:id`、`GET /
 `Paid` 表示付款成功。订阅到期后订单仍保留此状态，课程访问由订阅周期和授权单独决定。续费失败按 Stripe Invoice ID 写入一笔 `Failed` 订单，金额为应付金额，支付日期留空。同一账单重试成功后更新原 Order ID，保存实付金额和实际支付日期。重复或迟到的失败通知不会重复建单，也不会覆盖 `Paid` 或 `Refunded`。
 
 确认以运营已经在 Stripe Dashboard 完成全额退款为前提。Portal 在现有聚合事务中保存订单状态、撤权和审计；重复请求返回相同的当前状态。无法唯一识别历史权限来源时返回 `409 access_unresolved`，订单和权限可在查明后重试。后续独立付款周期、其他订单授权与历史收据分别保留。集成契约见 `contracts/backoffice-orders.ts`。
+## Admin course video segments
+
+The optional Admin course projection field `mediaByLanguage` carries language-specific video segments, durations, and trial cutoffs. Portal authorizes segment media before proxying Range requests. The player applies the cutoff within the last permitted segment.
+
+For Admin-projected video, a segment timeline entry and its learning point may both reference the same timed exhibit ID. Both must carry the same segment identity, source media URL and exhibit fields (including asset and trigger time). Each entry can reference it once, in either order. Other duplicate IDs are invalid. Both references count towards the lesson node and byte limits and both assets must belong to the course.
