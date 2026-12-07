@@ -50,20 +50,6 @@ function HourglassIcon() {
   );
 }
 
-function LockedCard() {
-  return (
-    <div className={styles.locked} aria-hidden="true">
-      <span className={styles.lockedTitle} />
-      <span className={styles.lockedSub} />
-      <span className={styles.lockedFact1} />
-      <span className={styles.lockedFact2} />
-      <span className={styles.lockedFact3} />
-      <span className={styles.lockedFactBox} />
-      <span className={styles.lockedAvatars}><i /><i /><i /><i /><i /></span>
-    </div>
-  );
-}
-
 function localDateTime(startsAt: string) {
   const date = new Date(startsAt);
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -867,8 +853,6 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
               {pane.kind === "join-gate" ? (
                 <>
                   <p className={styles.joinBanner}>{copy.joinBanner}</p>
-                  <LockedCard />
-                  <LockedCard />
                   <p className={styles.joinNote}>{gate?.note === "courseAccessRequired" ? fill(copy.courseAccessRequired, { course: selected.courseTitle }) : gate ? copy[gate.note] : null}</p>
                   {gate?.action ? <div className={styles.joinAction}>{gate.action === "join" ? <button className={styles.primary} type="button" disabled={submitting} onClick={() => void joinGroup(selected)}>{copy.joinGroup}</button> : <a className={styles.primary} href={gate.action === "get-course" ? `/${locale}/portal/courses/${selected.courseSlug}` : signInHref}>{gate.action === "get-course" ? copy.getCourseAccess : copy.signIn}</a>}</div> : null}
                 </>
