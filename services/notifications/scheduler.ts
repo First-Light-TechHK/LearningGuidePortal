@@ -135,7 +135,7 @@ type RenewalClaim = {
   due: number;
   created: number;
   skipped: number;
-  jobs: Array<{ userId: string; notificationId: string; params: Record<string, unknown>; related: string }>;
+  jobs: Array<{ userId: string; notificationId: string; params: Record<string, unknown> }>;
 };
 
 /**
@@ -204,7 +204,7 @@ export async function runRenewalReminderJob(options: {
       }
       // Claim the email now: the dispatcher skips the row for its lease while this job sends it.
       notificationEmailRow(result.notification).emailClaimedAt = nowIso;
-      jobs.push({ userId: user.id, notificationId: result.notification.id, params, related: subscription.id });
+      jobs.push({ userId: user.id, notificationId: result.notification.id, params });
     }
     state.renewalReminderDay = day;
     return { ran: true, due, created: jobs.length, skipped, jobs };
@@ -223,8 +223,7 @@ export async function runRenewalReminderJob(options: {
       userId: job.userId,
       templateId: "SUB_RENEWAL_REMINDER",
       params: job.params,
-      notificationId: job.notificationId,
-      related: job.related,
+      claim: { notificationId: job.notificationId, claimedAt: nowIso },
       now: nowIso,
       appUrl: options.appUrl,
       send: options.send,

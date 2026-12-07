@@ -18,7 +18,16 @@ function logMail(event: string, detail: Record<string, unknown>) {
   console.info(JSON.stringify({ type: "mail", event, ...detail }));
 }
 
-async function sendViaSmtp(input: { to: string; subject: string; text: string; html: string; includeHtml?: boolean }) {
+type MailInput = {
+  to: string;
+  subject: string;
+  text: string;
+  html?: string;
+  includeHtml?: boolean;
+  notification?: boolean;
+};
+
+async function sendViaSmtp(input: MailInput) {
   const from = fromAddress();
   if (!from) throw new Error("SMTP_FROM or SMTP_USER is not configured.");
   const port = Number(process.env.SMTP_PORT || "465");
@@ -53,7 +62,7 @@ async function sendViaSmtp(input: { to: string; subject: string; text: string; h
     }) || {};
     const accepted = Array.isArray(info.accepted) ? info.accepted.length : 0;
     const rejected = Array.isArray(info.rejected) ? info.rejected.length : 0;
-    logMail("smtp_sent", {
+    if (!input.notification) logMail("smtp_sent", {
       toDomain: input.to.split("@")[1] || "",
       accepted,
       rejected,
@@ -63,7 +72,7 @@ async function sendViaSmtp(input: { to: string; subject: string; text: string; h
     if (accepted === 0 && rejected > 0) throw new Error("SMTP rejected every recipient.");
     return { messageId: typeof info.messageId === "string" ? info.messageId : null };
   } catch (error) {
-    logMail("smtp_failed", {
+    if (!input.notification) logMail("smtp_failed", {
       toDomain: input.to.split("@")[1] || "",
       code: error instanceof Error ? (error as { code?: string }).code || error.name : "Error",
       message: error instanceof Error ? error.message.slice(0, 160) : "unknown"
@@ -82,11 +91,11 @@ export class EmailDeliveryError extends Error {
   }
 }
 
-async function sendEmail(input: { to: string; subject: string; text: string; html: string; includeHtml?: boolean }) {
+async function sendEmail(input: MailInput) {
   // 163 SMTP is the only delivery path. SES stays out of the app because the
   // account is still in the sandbox and cannot reach learner mailboxes.
   if (!smtpConfigured()) {
-    logMail("smtp_not_configured", {
+    if (!input.notification) logMail("smtp_not_configured", {
       smtpHostSet: Boolean(process.env.SMTP_HOST?.trim()),
       smtpUserSet: Boolean(process.env.SMTP_USER?.trim()),
       smtpPassSet: Boolean(process.env.SMTP_PASS?.trim())
@@ -98,7 +107,11 @@ async function sendEmail(input: { to: string; subject: string; text: string; htm
 
 /** The shared delivery entry point for the notification email channel. */
 export function sendRenderedEmail(input: { to: string; subject: string; text: string; html: string }) {
-  return sendEmail({ ...input, includeHtml: true });
+  return sendEmail({ ...input, includeHtml: true, notification: true });
+}
+
+export function sendNotificationTestEmail(input: { to: string; subject: string; text: string }) {
+  return sendEmail({ ...input, notification: true });
 }
 
 export function sendVerificationEmail(input: { to: string; url: string; locale?: "en-GB" | "zh-CN" }) {
@@ -138,46 +151,11 @@ function absoluteEmailLink(link: string | null | undefined) {
   return `${origin.replace(/\/+$/, "")}${value.startsWith("/") ? "" : "/"}${value}`;
 }
 
-async function logStudyGroupReminderEmail(input: {
-  to: string;
-  subject: string;
-  status: "sent" | "failed";
-  failureReason?: string | null;
-  messageId?: string | null;
-  sessionId?: string | null;
-}) {
-  try {
-    const { recordStudyGroupReminderEmail } = await import("./notifications/emailLog");
-    await recordStudyGroupReminderEmail({
-      to: input.to,
-      subject: input.subject,
-      status: input.status,
-      failureReason: input.failureReason || null,
-      providerMessageId: input.messageId || null,
-      sessionId: input.sessionId || null,
-    });
-  } catch {
-    // Recording must never change whether the mail went out or the caller's
-    // result; the redacted SMTP log line already carries the send outcome.
-  }
-}
-
-function sessionIdFromLink(link: string | null | undefined): string | null {
-  const match = (link || "").match(/\/sessions\/([^/?#]+)/);
-  return match ? decodeURIComponent(match[1]) : null;
-}
-
-/**
- * Study Group mail for the existing T-10 reminder dispatch. The module owns
- * the trigger and the localized copy; this wrapper gives the message the one
- * fixed Notification P0 layout and records Sent/Failed against the in-app row
- * the same dispatch just wrote (design §6/§7).
- */
+/** Live Session reminders use the same notification transport as subscription emails. */
 export async function sendStudyGroupReminderEmail(input: { to: string; subject: string; text: string; link?: string | null; locale?: "en-GB" | "zh-CN" }) {
   const chinese = input.locale === "zh-CN";
   const label = chinese ? "进入直播课" : "Enter Live Session";
   const link = absoluteEmailLink(input.link);
-  const sessionId = sessionIdFromLink(input.link);
   const text = link ? `${input.text}\n\n${label}: ${link}` : input.text;
   const built = buildNotificationEmail({
     language: chinese ? "zh" : "en",
@@ -190,21 +168,7 @@ export async function sendStudyGroupReminderEmail(input: { to: string; subject: 
       : "You're receiving this email because you booked a Learning Guide Live Session.",
     appUrl: notificationAppOrigin(),
   });
-  try {
-    const sent = await sendEmail({ to: input.to, subject: input.subject, text, html: built.html, includeHtml: true });
-    await logStudyGroupReminderEmail({ to: input.to, subject: input.subject, status: "sent", messageId: sent.messageId, sessionId });
-    return sent;
-  } catch (error) {
-    const notConfigured = error instanceof EmailDeliveryError && error.code === "not_configured";
-    await logStudyGroupReminderEmail({
-      to: input.to,
-      subject: input.subject,
-      status: "failed",
-      failureReason: notConfigured ? "email not configured" : "provider error",
-      sessionId,
-    });
-    throw error;
-  }
+  return sendRenderedEmail({ to: input.to, subject: input.subject, text, html: built.html });
 }
 
 /** Helpdesk updates to the ticket's contact email (agent reply, "is it solved?"). Plain text; the HTML part is escaped text. */
