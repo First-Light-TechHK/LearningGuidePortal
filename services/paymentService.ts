@@ -66,6 +66,7 @@ export async function stripeOrderReceipt(order: Pick<ProductOrder, "id" | "userI
   const payment = await stripe.paymentIntents.retrieve(paymentIntentId, { expand: ["latest_charge"] });
   if (payment.id !== paymentIntentId || payment.status !== "succeeded" || payment.amount_received !== order.amountMinor || payment.currency !== order.currency || !matchesOrder(payment.metadata) || !payment.latest_charge) return null;
   const charge = typeof payment.latest_charge === "string" ? await stripe.charges.retrieve(payment.latest_charge) : payment.latest_charge;
+  if (typeof payment.latest_charge === "string" && charge.id !== payment.latest_charge) return null;
   const parentPaymentId = stripeIdentity(charge.payment_intent);
   if (parentPaymentId && parentPaymentId !== payment.id || !matchesOrder(charge.metadata)) return null;
   return charge.paid && (options?.includeRefunded || !charge.refunded) && charge.amount === order.amountMinor && charge.currency === order.currency ? hostedReceipt(charge.receipt_url, "charge") : null;

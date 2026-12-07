@@ -24,6 +24,10 @@ test('receipt resolution verifies original payment references even for identical
   t.mock.method(stripe.charges, 'retrieve', async () => charge);
   const read = () => stripeOrderReceipt({ ...order, stripePaymentIntentId: 'pi_original' });
   await t.test('matching original charge remains available', async () => assert.equal((await read())?.url, charge.receipt_url));
+  await t.test('a different charge with the same amount and parent is rejected', async () => {
+    charge.id = 'ch_other';
+    try { assert.equal(await read(), null); } finally { charge.id = intent.latest_charge; }
+  });
   await t.test('a charge attached to another payment is rejected', async () => {
     charge.payment_intent = 'pi_other';
     try { assert.equal(await read(), null); } finally { charge.payment_intent = intent.id; }
@@ -41,15 +45,45 @@ test('one-time upgrade requests its receipt for the account email and lets Check
   const input = { upgradePriceId: 'price_test', origin: 'https://example.test', locale: 'en-GB' as const, userEmail: 'learner@example.test', orderId: 'order_test', userId: 'user_test', quoteId: 'quote_test', planId: 'plan_test', sourceSubscriptionId: 'sub_test', planName: 'Paid upgrade', amountMinor: 1500, currency: 'usd' };
   await createHostedUpgradeCheckout(input);
   await createHostedUpgradeCheckout({ ...input, userEmail: null });
-  const [first, second] = calls.mock.calls.map(call => call.arguments[0] as import('stripe').Stripe.Checkout.SessionCreateParams);
+  await createHostedUpgradeCheckout({ ...input, userEmail: 'wechat-123@local.invalid' });
+  const [first, second, legacy] = calls.mock.calls.map(call => call.arguments[0] as import('stripe').Stripe.Checkout.SessionCreateParams);
   assert.equal(first.payment_intent_data?.receipt_email, input.userEmail);
   assert.equal(first.payment_intent_data?.metadata?.orderId, input.orderId);
   assert.equal(second.payment_intent_data?.receipt_email, undefined);
   assert.equal(second.customer_email, undefined);
+  assert.equal(legacy.customer_email, undefined);
+  assert.equal(legacy.payment_intent_data?.receipt_email, undefined);
   function getStripeForCheckout() {
     const previous = process.env.STRIPE_SECRET_KEY;
     process.env.STRIPE_SECRET_KEY = 'sk_test_receipt_fixture';
     t.after(() => { if (previous === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = previous; });
     return getStripe();
+  }
+});
+
+test('subscription Checkout supplies the billing email or lets Stripe collect it for legacy accounts', async (t) => {
+  const previous = process.env.STRIPE_SECRET_KEY;
+  process.env.STRIPE_SECRET_KEY = 'sk_test_subscription_receipt';
+  t.after(() => {
+    if (previous === undefined) delete process.env.STRIPE_SECRET_KEY;
+    else process.env.STRIPE_SECRET_KEY = previous;
+  });
+  const { createHostedCheckout, createHostedTrialCheckout } = await import('../../services/stripeClient');
+  const calls = t.mock.method(getStripe().checkout.sessions, 'create', async () => ({ id: 'cs_test', url: 'https://checkout.stripe.com/test' }));
+  const input = {
+    origin: 'https://example.test', locale: 'en-GB' as const,
+    orderId: 'order_test', userId: 'user_test', quoteId: 'quote_test', planId: 'plan_test', courseId: 'course_test',
+    planName: 'Subscription', amountMinor: 1500, currency: 'usd', termMonths: 6,
+    price: { stripePriceId: 'price_test', lookupKey: 'test', amountMinor: 1500, currency: 'usd' as const, termMonths: 6 as const },
+  };
+  for (const checkout of [createHostedCheckout, createHostedTrialCheckout]) {
+    for (const userEmail of ['learner@example.test', null, 'wechat-123@local.invalid', '  ']) {
+      await checkout({ ...input, userEmail });
+      const params = calls.mock.calls.at(-1)!.arguments[0] as import('stripe').Stripe.Checkout.SessionCreateParams;
+      assert.equal(params.mode, 'subscription');
+      assert.equal(params.customer_email, userEmail === 'learner@example.test' ? userEmail : undefined);
+      assert.equal(params.payment_intent_data, undefined);
+      assert.equal(params.subscription_data?.metadata?.userId, input.userId);
+    }
   }
 });

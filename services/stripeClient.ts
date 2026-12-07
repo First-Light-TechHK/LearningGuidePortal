@@ -47,6 +47,14 @@ export type SubscriptionCheckoutInput = {
   price: StripePriceSnapshot;
 };
 
+// Legacy WeChat users may still carry a placeholder. Omitting it lets Checkout
+// collect a real billing address for the first payment and future invoices.
+function checkoutEmail(value: string | null) {
+  const email = value?.trim();
+  if (!email || email.toLowerCase().endsWith("@local.invalid")) return undefined;
+  return email;
+}
+
 async function subscriptionCheckout(input: SubscriptionCheckoutInput, trial: boolean) {
   if (!input.price?.stripePriceId) throw new PaymentError("price_unavailable", 503);
   const scopeType = input.scopeType || (input.courseId === "*" ? "everything" : "course");
@@ -54,7 +62,7 @@ async function subscriptionCheckout(input: SubscriptionCheckoutInput, trial: boo
   const session = await getStripe().checkout.sessions.create({
     mode: "subscription", ...sandboxCheckoutOptions(),
     locale: input.locale === "zh-CN" ? "zh" : "en-GB",
-    customer_email: input.userEmail || undefined, client_reference_id: input.orderId,
+    customer_email: checkoutEmail(input.userEmail), client_reference_id: input.orderId,
     line_items: [{ price: input.price.stripePriceId, quantity: 1 }], metadata,
     ...(trial ? { payment_method_collection: "always" as const } : {}),
     subscription_data: { metadata, ...(trial ? { trial_period_days: 3 } : {}) },
@@ -81,13 +89,14 @@ export async function createHostedUpgradeCheckout(input: {
   amountMinor: number;
   currency: string;
 }) {
+  const email = checkoutEmail(input.userEmail);
   const metadata = { app: "learning_guide", kind: "upgrade", orderId: input.orderId, userId: input.userId, quoteId: input.quoteId, planId: input.planId, sourceSubscriptionId: input.sourceSubscriptionId };
   const session = await getStripe().checkout.sessions.create({
     mode: "payment", ...sandboxCheckoutOptions(),
-    customer_email: input.userEmail || undefined,
+    customer_email: email,
     line_items: [{ quantity: 1, price:input.upgradePriceId }],
     metadata,
-    payment_intent_data: { metadata, ...(input.userEmail ? { receipt_email: input.userEmail } : {}) },
+    payment_intent_data: { metadata, ...(email ? { receipt_email: email } : {}) },
     success_url: `${input.origin}/${input.locale}/account/my-learning/subscription?orderId=${encodeURIComponent(input.orderId)}`,
     cancel_url: `${input.origin}/${input.locale}/portal/subscription/confirmation?quoteId=${encodeURIComponent(input.quoteId)}`
   }, { idempotencyKey: "learning-guide-upgrade-" + input.orderId });
