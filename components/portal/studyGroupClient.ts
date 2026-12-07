@@ -102,6 +102,13 @@ export function studyGroupListHref(locale: string, groupId: string, enterSession
   return `/${locale}/portal/study-groups?${query.toString()}`;
 }
 
+// A course slug may be reused after a rename or withdrawal. A group always
+// links to its stored Portal identity, including on the session exit screen.
+export function studyGroupCourseHref(locale: string, target: Pick<StudyGroupDetail, "courseId"> | { id: string }) {
+  const id = "courseId" in target ? target.courseId : target.id;
+  return `/${locale}/portal/courses/${encodeURIComponent(id)}`;
+}
+
 // Get Course Access opens the purchase journey with the Course's category
 // preselected (PRD GS-ACCESS-004, Figma Deep Link 03).
 export function courseAccessHref(locale: string, courseId: string) {

@@ -265,12 +265,15 @@ function provideTitles(raw: unknown): string[] {
 }
 
 function baseCourse(adminCourseId: string, summary: AdminCourseSummary, now: string, previous?: ProductCourse): ProductCourse {
-  const slug = nonEmptyString(summary.slug) ?? adminCourseId;
+  // A published slug may change. Only the same upstream identity can retain this
+  // Portal key, which is also referenced by grants, study records and bookmarks.
+  const prior = previous?.origin === "admin" && previous.adminCourseId === adminCourseId ? previous : undefined;
+  const slug = nonEmptyString(summary.slug) ?? prior?.slug ?? adminCourseId;
   const shortDescription = nonEmptyString(summary.shortDescription);
   const description = nonEmptyString(summary.description);
   const subtitle = nonEmptyString(summary.subtitle) ?? shortDescription;
   return {
-    id: slug,
+    id: prior?.id ?? slug,
     slug,
     origin: "admin",
     adminCourseId,
@@ -291,7 +294,7 @@ function baseCourse(adminCourseId: string, summary: AdminCourseSummary, now: str
       : undefined,
     status: "published",
     sections: [],
-    createdAt: previous?.createdAt ?? now,
+    createdAt: prior?.createdAt ?? now,
     updatedAt: now,
     adminSyncedAt: now,
   };

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { afterEach, test } from "node:test";
 import { isolate } from "../io/harness";
 import { resetAdminCatalogueForTests } from "../../services/adminCatalogue";
@@ -175,6 +177,71 @@ test("Range and 404/401 are passed through or classified", async () => {
       proxyAdminCourseMedia(new Request("https://portal.test/x"), null, "cover", ADMIN_ID),
       error => error instanceof AdminMediaError && error.status === 502,
     );
+  });
+});
+
+test("a slow video range can keep streaming after the response header deadline", async () => {
+  await withAdminEnv(async () => {
+    await seedMirror();
+    globalThis.fetch = originalFetch;
+    const server = createServer((req, res) => {
+      if (req.headers.range !== "bytes=0-3") return res.writeHead(400).end();
+      res.writeHead(206, { "content-type": "video/mp4", "content-length": "4", "content-range": "bytes 0-3/10" });
+      res.write("ab");
+      const timer = setTimeout(() => res.end("cd"), 650);
+      res.once("close", () => clearTimeout(timer));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      assert.ok(address && typeof address !== "string");
+      process.env.ADMIN_PORTAL_BASE_URL = `http://127.0.0.1:${address.port}`;
+      process.env.ADMIN_PORTAL_TIMEOUT_MS = "400";
+      const request = new Request("https://portal.test/video", { headers: { range: "bytes=0-3" } });
+      const response = await proxyAdminCourseMedia(request, null, "asset", ADMIN_ID, "asset-public");
+      assert.equal(response.status, 206);
+      assert.equal(await response.text(), "abcd");
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+});
+
+test("media headers still time out and cancelling playback aborts the open range", async () => {
+  await withAdminEnv(async () => {
+    await seedMirror();
+    globalThis.fetch = originalFetch;
+    const server = createServer((req, res) => {
+      if (req.headers.range) {
+        res.writeHead(206, { "content-type": "video/mp4", "content-length": "4" });
+        res.write("ab");
+      }
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      assert.ok(address && typeof address !== "string");
+      process.env.ADMIN_PORTAL_BASE_URL = `http://127.0.0.1:${address.port}`;
+      process.env.ADMIN_PORTAL_TIMEOUT_MS = "400";
+      await assert.rejects(
+        proxyAdminCourseMedia(new Request("https://portal.test/video"), null, "asset", ADMIN_ID, "asset-public"),
+        error => error instanceof AdminMediaError && error.status === 502,
+      );
+      const controller = new AbortController();
+      const request = new Request("https://portal.test/video", {
+        signal: controller.signal, headers: { range: "bytes=0-3" },
+      });
+      const response = await proxyAdminCourseMedia(request, null, "asset", ADMIN_ID, "asset-public");
+      const pending = response.text();
+      controller.abort();
+      await assert.rejects(pending, { name: "AbortError" });
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 });
 

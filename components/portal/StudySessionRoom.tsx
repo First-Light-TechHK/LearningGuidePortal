@@ -13,7 +13,7 @@ import styles from "./study-groups.module.css";
 import { PortalDialog } from "./PortalDialog";
 import { TutorAnswer, TutorCopyButton } from "./TutorAnswer";
 import { useFloatDrag } from "./useFloatDrag";
-import { FINAL_ENTRY_CODES, fill, tutorOfflineReason, tutorPendingState, tutorWithdrawState, plannedMinutes, reconnectDelayMs, roomGateAction, roomSignInHref, screenShareCancelled, screenShareSupported, SEAT_HEARTBEAT_MS, seatReentryAction, sessionNotStarted, sessionScheduleLabel, studyGroupRequest, tutorAskAgain, tutorChatLines, tutorProgressLines, tutorClientEventId, tutorQueueBody, tutorRefusalReason, tutorStillWaiting, type StudyGroupDetail, type StudySession } from "./studyGroupClient";
+import { studyGroupCourseHref, FINAL_ENTRY_CODES, fill, tutorOfflineReason, tutorPendingState, tutorWithdrawState, plannedMinutes, reconnectDelayMs, roomGateAction, roomSignInHref, screenShareCancelled, screenShareSupported, SEAT_HEARTBEAT_MS, seatReentryAction, sessionNotStarted, sessionScheduleLabel, studyGroupRequest, tutorAskAgain, tutorChatLines, tutorProgressLines, tutorClientEventId, tutorQueueBody, tutorRefusalReason, tutorStillWaiting, type StudyGroupDetail, type StudySession } from "./studyGroupClient";
 
 function tileStatus(copy: { muted: string; speaking: string; micOn: string }, tile: { mic: boolean; speaking: boolean }) {
   const status = participantStatus(tile);
@@ -1087,7 +1087,7 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
           <p className={styles.endTitle}>{group?.title || session.title}</p>
           <p className={styles.meta}>{group?.courseTitle ? <>{group.courseTitle}<span className={styles.divider} aria-hidden="true" />{fill(roomCopy.groupStudy, { count: plannedMinutes(session) })}</> : fill(roomCopy.groupStudy, { count: plannedMinutes(session) })}</p>
           {ended ? endedParts(roomCopy.endedBody).map((line) => <p className={styles.endBody} key={line}>{line}</p>) : null}
-          <div className={styles.endActions}>{!ended && session.state === "live" ? <button className={styles.primary} type="button" onClick={rejoin}>{roomCopy.rejoin}</button> : null}<a className={styles.primary} href={group ? `/${locale}/portal/courses/${group.courseSlug}` : `/${locale}/portal/study-groups`}>{roomCopy.returnToCourse}</a></div>
+          <div className={styles.endActions}>{!ended && session.state === "live" ? <button className={styles.primary} type="button" onClick={rejoin}>{roomCopy.rejoin}</button> : null}<a className={styles.primary} href={group ? studyGroupCourseHref(locale, group) : `/${locale}/portal/study-groups`}>{roomCopy.returnToCourse}</a></div>
         </div>
       </section>
       </>
@@ -1097,7 +1097,7 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
   // own seat lapsed and was taken: the page offers to enter again (QA3 F7).
   const refusalOffer = seated ? null : seatRefusalOffer(errorCode);
   if (refusalOffer) {
-    return <>{path()}<section className={styles.empty} role="alert"><h1>{refusalOffer === "retry" ? copy.sessionFull : copy.errors.course_access_required}</h1><p>{session.title}</p>{refusalOffer === "course-access" && group ? <a className={styles.primary} href={`/${locale}/portal/courses/${group.courseSlug}`}>{copy.getCourseAccess}</a> : null}{refusalOffer === "retry" ? <button className={styles.primary} type="button" onClick={retryEntry}>{copy.retry}</button> : null}</section></>;
+    return <>{path()}<section className={styles.empty} role="alert"><h1>{refusalOffer === "retry" ? copy.sessionFull : copy.errors.course_access_required}</h1><p>{session.title}</p>{refusalOffer === "course-access" && group ? <a className={styles.primary} href={studyGroupCourseHref(locale, group)}>{copy.getCourseAccess}</a> : null}{refusalOffer === "retry" ? <button className={styles.primary} type="button" onClick={retryEntry}>{copy.retry}</button> : null}</section></>;
   }
   if (session.state === "live" && !seated && !entryDone) {
     return <p className={styles.panel} role="status">{copy.loading}</p>;

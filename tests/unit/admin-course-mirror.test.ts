@@ -56,7 +56,9 @@ test("mirrors Admin's online course, fetches detail on read and degrades without
     const catalogue = await store.listPublishedCourses();
     const mirrored = catalogue.find(course => course.adminCourseId === ADMIN_ID);
     assert.ok(mirrored, "the Admin course appears in the catalogue");
-    assert.equal(mirrored!.id, "modeling-life");
+    assert.equal(mirrored!.slug, "modeling-life", "the public alias stays available");
+    assert.notEqual(mirrored!.id, "modeling-life", "the local seeded course already owns this key");
+    assert.equal((await store.getProductCourse(mirrored!.id))?.adminCourseId, ADMIN_ID);
     assert.equal(mirrored!.origin, "admin");
 
     const course = await store.getProductCourse("modeling-life");

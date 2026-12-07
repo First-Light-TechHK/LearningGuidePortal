@@ -40,7 +40,7 @@ export async function getOverviewDisplay(userId: string, name: string, locale: L
     const progress = !points.length ? null : record.progress;
     const category = portal.categories.find(item => item.id === course.categoryId || item.id === course.category || Object.values(item.labels).includes(course.category || ""));
     let action: OverviewDisplayCourse["action"] = "detail";
-    let href = `/${locale}/portal/courses/${encodeURIComponent(course.slug)}`;
+    let href = `/${locale}/portal/courses/${encodeURIComponent(course.origin === "admin" ? course.id : course.slug)}`;
     if (progress !== null && lessonId && record.entitlement) {
       action = completed ? "review" : learningState === "in_progress" ? "resume" : "start";
       if (action === "start") {
@@ -53,7 +53,7 @@ export async function getOverviewDisplay(userId: string, name: string, locale: L
       const previewQuery = new URLSearchParams({ viewMode:mode });
       if (previewPoint?.contentId) previewQuery.set("contentId", previewPoint.contentId);
       action = "preview";
-      href = `/${locale}/portal/courses/${encodeURIComponent(course.slug)}/public-lesson?${previewQuery}`;
+      href = `/${locale}/portal/courses/${encodeURIComponent(course.origin === "admin" ? course.id : course.slug)}/public-lesson?${previewQuery}`;
     } else if (progress !== null && record.cta === "view_plans") {
       action = "plans";
       href = `/${locale}/subscription?courseId=${encodeURIComponent(course.id)}`;

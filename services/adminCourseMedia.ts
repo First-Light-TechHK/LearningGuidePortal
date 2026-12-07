@@ -94,16 +94,21 @@ export async function proxyAdminCourseMedia(
   const range = request.headers.get("range");
   if (range) headers.Range = range;
 
+  // Bound the wait for headers. A healthy video range may stream for much longer.
+  const headerDeadline = new AbortController();
+  const timer = setTimeout(() => headerDeadline.abort(), config.timeoutMs);
   let upstream: Response;
   try {
     upstream = await fetch(`${baseUrl}${upstreamPath(kind, adminCourseId, assetId)}`, {
       method: request.method === "HEAD" ? "HEAD" : "GET",
       headers,
       cache: "no-store",
-      signal: AbortSignal.timeout(config.timeoutMs),
+      signal: AbortSignal.any([request.signal, headerDeadline.signal]),
     });
   } catch {
     throw new AdminMediaError("Course media is temporarily unavailable.", 502);
+  } finally {
+    clearTimeout(timer);
   }
 
   if (upstream.status === 404) throw new AdminMediaError("Media not found.", 404);
