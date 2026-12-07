@@ -12,6 +12,7 @@ import { ControlledVideo } from './ControlledVideo';
 import { VideoExhibitBar } from './VideoExhibitBar';
 import { ExhibitDialog } from './ExhibitDialog';
 import { TextExhibitContent } from './TextExhibitContent';
+import { watchLessonVideo } from '@/lib/lessonVideoRecovery';
 import { dueVideoNodes } from '@/lib/videoExhibitPrompt';
 import { videoExhibitNodes } from '@/lib/videoExhibitSamples';
 import { playbackDuration } from '@/lib/videoLessonCompletion';
@@ -74,6 +75,12 @@ function ContentPlayer({ content, locale, trialGate, videoSeekTarget, videoPrese
     ? { ...trialGate, videoLimitSeconds: Math.max(0, (trialGate.videoLimitSeconds ?? 60) - content.videoSegment.offsetSeconds) }
     : content.type === 'video' ? trialGate : undefined;
   const startApplied = useRef(false);
+  const resumeOnReady = useRef(false);
+  const [retryVideo, setRetryVideo] = useState<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (video.current) return watchLessonVideo(video.current, action => setRetryVideo(() => action));
+  }, [content.url]);
 
   useEffect(() => {
     if (!exhibitPrompt) return;
@@ -103,7 +110,7 @@ function ContentPlayer({ content, locale, trialGate, videoSeekTarget, videoPrese
   useEffect(() => {
     const media = video.current;
     if (!media) return;
-    let shouldResume = Boolean(videoPresentation?.autoPlay) || videoSeekTarget?.request !== undefined || (!media.paused && !media.ended);
+    resumeOnReady.current = !activeRef.current && (Boolean(videoPresentation?.autoPlay) || videoSeekTarget?.request !== undefined || (!media.paused && !media.ended));
     const start = videoSeekTarget?.startSeconds ?? 0;
     startApplied.current = false;
     seen.current = new Set(nodes.filter(node => node.triggerTime < start).map(node => node.id));
@@ -111,11 +118,11 @@ function ContentPlayer({ content, locale, trialGate, videoSeekTarget, videoPrese
     setExhibitPrompt(null);
     let disposed = false;
     const resumePlayback = () => {
-      if (disposed || !shouldResume || activeRef.current || enforceVideoTrial()) return;
+      if (disposed || !resumeOnReady.current || activeRef.current || enforceVideoTrial()) return;
       const play = async () => {
         try { await media.play(); }
         catch (error) {
-          if (disposed || !videoPresentation?.autoPlay || !(error instanceof DOMException) || error.name !== "NotAllowedError") throw error;
+          if (disposed || !resumeOnReady.current || activeRef.current || !videoPresentation?.autoPlay || !(error instanceof DOMException) || error.name !== "NotAllowedError") throw error;
           // Browser autoplay policy may require muted playback after document navigation.
           media.muted = true;
           await media.play();
@@ -123,11 +130,13 @@ function ContentPlayer({ content, locale, trialGate, videoSeekTarget, videoPrese
       };
       void play().then(() => {
         if (disposed) return;
-        shouldResume = false;
+        resumeOnReady.current = false;
         if (!media.paused && !media.ended) { onVideoStart?.(content.id); reportProgress(); }
       }).catch(() => { /* Retry interrupted loads/seeks when the media becomes ready. */ });
     };
-    const resumed = () => { shouldResume = false; };
+    const resumed = () => { resumeOnReady.current = false; };
+    const paused = () => { if (media.paused) resumeOnReady.current = false; };
+    media.addEventListener("pause", paused);
     media.addEventListener("loadedmetadata", resumePlayback);
     media.addEventListener("seeked", resumePlayback);
     media.addEventListener("canplay", resumePlayback);
@@ -138,6 +147,7 @@ function ContentPlayer({ content, locale, trialGate, videoSeekTarget, videoPrese
     resumePlayback();
     return () => {
       disposed = true;
+      media.removeEventListener("pause", paused);
       media.removeEventListener("loadedmetadata", resumePlayback);
       media.removeEventListener("seeked", resumePlayback);
       media.removeEventListener("canplay", resumePlayback);
@@ -162,6 +172,7 @@ function ContentPlayer({ content, locale, trialGate, videoSeekTarget, videoPrese
     return false;
   }
   async function open(node: LessonNode) {
+    resumeOnReady.current = false;
     setExhibitPrompt(null);
     if (!activeRef.current) resume.current = !!video.current && !video.current.paused && !video.current.ended;
     video.current?.pause();
@@ -184,10 +195,11 @@ function ContentPlayer({ content, locale, trialGate, videoSeekTarget, videoPrese
     {active.type === 'text' ? <SafeLessonHtml html={active.html || ''} nodeTitles={titles} onNode={id => { const node = nodes.find(n => n.id === id); if (node) open(node); }}/ > : active.type === 'exercise' ? <Exercise key={active.id} node={active} locale={locale}/> : <CourseMediaPreview key={active.id} type={active.type} url={active.url} title={active.title} locale={locale}/>}
     <div className="la-actions"><button type="button" onClick={close}>{t.resume}</button></div>
   </LessonModal>);
+  const retryButton = retryVideo && <button type="button" className="la-video-retry" onClick={retryVideo}>{t.videoRetry}</button>;
   return <section className="la-content-player"><h3>{content.title}</h3>
     {content.type === 'text' && <TextExhibitContent html={content.html || ''} locale={locale} exhibitMode={content.exhibitMode} nodes={content.nodes}/>}
     {content.type === 'pdf' && <CourseMediaPreview type="pdf" url={content.url} title={content.title} locale={locale}/>}
-    {content.type === 'video' && (safeMediaUrl(content.url) ? <div className="la-video-stage"><ControlledVideo locale={locale} ref={video} onFullscreenChange={setVideoFullscreen} dialogOverlay={activeDialog} fullscreenOverlay={exhibitPrompt ? <VideoExhibitBar presentation="fullscreen" node={exhibitPrompt} locale={locale} onDismiss={() => setExhibitPrompt(null)} onView={() => void open(exhibitPrompt)}/> : undefined} className="la-lesson-video" data-bookmark-content-id={content.id} src={safeMediaUrl(content.url)} poster={videoPresentation?.poster ? safeMediaUrl(videoPresentation.poster) : undefined} playsInline preload={contentTrialGate ? "metadata" : "auto"} onLoadedMetadata={initialiseVideo} onDurationChange={() => reportProgress()} onTimeUpdate={() => { if (!enforceVideoTrial()) { reportProgress(true); tick(); } }} onPlay={() => { setStarted(true); if (enforceVideoTrial() || activeRef.current) video.current?.pause(); else { onVideoStart?.(content.id); reportProgress(true); tick(); } }} onSeeking={() => { seeking.current = true; }} onSeeked={() => {
+    {content.type === 'video' && (safeMediaUrl(content.url) ? <div className="la-video-stage"><ControlledVideo locale={locale} ref={video} onFullscreenChange={setVideoFullscreen} dialogOverlay={activeDialog || retryButton} fullscreenOverlay={exhibitPrompt ? <VideoExhibitBar presentation="fullscreen" node={exhibitPrompt} locale={locale} onDismiss={() => setExhibitPrompt(null)} onView={() => void open(exhibitPrompt)}/> : undefined} className="la-lesson-video" data-bookmark-content-id={content.id} src={safeMediaUrl(content.url)} poster={videoPresentation?.poster ? safeMediaUrl(videoPresentation.poster) : undefined} playsInline preload={contentTrialGate ? "metadata" : "auto"} onLoadedMetadata={initialiseVideo} onDurationChange={() => reportProgress()} onTimeUpdate={() => { if (!enforceVideoTrial()) { reportProgress(true); tick(); } }} onPlay={() => { setStarted(true); if (enforceVideoTrial() || activeRef.current) video.current?.pause(); else { onVideoStart?.(content.id); reportProgress(true); tick(); } }} onSeeking={() => { seeking.current = true; }} onSeeked={() => {
       const now = video.current?.currentTime || 0;
       if (enforceVideoTrial()) { seeking.current = false; return; }
       // A forward seek skips earlier instances; seeking backwards rearms later ones.
