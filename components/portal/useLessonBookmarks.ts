@@ -7,24 +7,36 @@ import type { LessonContent } from "@/contracts/lesson-content";
 import { bookmarkLessonRevision } from "@/lib/lessonBookmarkDisplay";
 import { createClientEventId } from "@/lib/clientEventId";
 import { readingTargetTop, readingViewportTop } from "@/lib/readingViewport";
+import { sameVideoSource } from "@/lib/videoLessonPoint";
+import { createLessonBookmarkSyncStorage } from "@/lib/lessonBookmarkSync";
 
 type Position = Pick<LessonBookmarkInput, "contentId" | "positionMs" | "paragraphId">;
 const blocks = "p,h1,h2,h3,h4,h5,h6,li,blockquote";
+const validVideoPosition = (value: Position | undefined, contents: LessonContent[]) => Boolean(value && value.contentId
+  && value.positionMs !== undefined && Number.isFinite(value.positionMs) && value.positionMs >= 0
+  && (!contents.length || contents.some(content => content.id === value.contentId && content.type === "video" && content.active !== false)));
 
 /** Reading position is independent of completion. Preview never activates this hook. */
-export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ownerId, initial, contents, language, onRestoreContent, restorePolicy = "position" }: {
+export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ownerId, initial, contents, language, onRestoreContent, restorePolicy = "position", initialContentId, selectedContentId }: {
   root: RefObject<HTMLDivElement | null>; courseId: string; lessonId: string; mode: "video" | "text";
   enabled: boolean; ownerId?: string; initial?: LessonBookmarkSnapshot; contents: LessonContent[];
   language: "en-GB" | "zh-CN";
   onRestoreContent: (id: string) => void;
   restorePolicy?: LessonBookmarkRestore;
+  initialContentId?: string | null; selectedContentId?: string | null;
 }) {
   const [bookmarks, setBookmarks] = useState(initial?.bookmarks || {});
   const [error, setError] = useState(false), [reloadRequired, setReloadRequired] = useState(false);
   const snapshot = useRef(initial), mounted = useRef(true);
   const flushRef = useRef<() => Promise<void>>(async () => {});
   const restoreContent = useRef(onRestoreContent);
+  const selectedContent = useRef(selectedContentId);
+  const initialEntryTarget = useRef(initialContentId);
+  const requestedRestoreTarget = useRef<string | null>(null);
+  const restoreWasCancelled = useRef(false);
   restoreContent.current = onRestoreContent;
+  selectedContent.current = selectedContentId;
+  if (requestedRestoreTarget.current && selectedContentId && selectedContentId !== requestedRestoreTarget.current) restoreWasCancelled.current = true;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   useEffect(() => {
@@ -32,29 +44,58 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     const surface = root.current;
     if (!enabled || !ownerId || !version || !surface) { flushRef.current = async () => {}; return; }
     const key = `learning-guide:bookmark:${ownerId}:${courseId}:${lessonId}:${mode}:${language}`;
+    const persistence = createLessonBookmarkSyncStorage(key);
     let active = true, blocked = false, dirty = false;
-    let latest: Position | undefined, inFlight: Promise<void> | undefined, pending: LessonBookmarkInput | undefined;
+    let latest: Position | undefined, inFlight: Promise<void> | undefined, pending: LessonBookmarkInput | undefined, lastRequestSucceeded = false;
     let restore: Position | undefined;
     const server = snapshot.current?.bookmarks[lessonId]?.[mode];
-    if (restorePolicy !== "start" && server?.contentVersion === version) restore = server;
+    if (restorePolicy !== "start" && server?.contentVersion === version && (mode !== "video" || validVideoPosition(server, contents))) restore = server;
     try {
-      const stored = JSON.parse(sessionStorage.getItem(key) || "null") as { request: LessonBookmarkInput; latest?: Position } | null;
+      const stored = persistence.read();
       const value = stored?.request;
-      if (restorePolicy !== "start" && stored && value?.courseId === courseId && value.lessonId === lessonId && value.mode === mode && value.contentVersion === version) {
+      if (stored && !value && stored.contentVersion === version && stored.language === language && stored.latest
+        && stored.latestRevision === (server?.revision || 0)
+        && stored.latestLessonRevision === bookmarkLessonRevision(snapshot.current!.bookmarks, lessonId)
+        && (mode !== "video" || validVideoPosition(stored.latest, contents))) {
+        latest = stored.latest;
+        restore = latest;
+        dirty = true;
+      } else if (stored && value?.courseId === courseId && value.lessonId === lessonId && value.mode === mode && value.language === language
+        && value.contentVersion === version && (mode !== "video" || validVideoPosition(value, contents))
+        && (!stored.latest || mode !== "video" || validVideoPosition(stored.latest, contents))) {
         const revision = bookmarkLessonRevision(snapshot.current!.bookmarks, lessonId);
         const newer = stored.latest && (stored.latest.contentId !== value.contentId || stored.latest.positionMs !== value.positionMs || stored.latest.paragraphId !== value.paragraphId);
         if (value.expectedRevision === (server?.revision || 0) && value.expectedLessonRevision === revision) {
           pending = value; latest = stored.latest || value; restore = latest; dirty = Boolean(newer);
         } else if (server?.clientEventId === value.clientEventId && newer && revision === value.expectedLessonRevision + 1) {
           latest = stored.latest; restore = latest; dirty = true;
-        } else sessionStorage.removeItem(key);
-      } else sessionStorage.removeItem(key);
+        } else persistence.clear();
+      } else if (stored) persistence.clear();
     } catch { /* Storage may be disabled; server checkpoints still work. */ }
     if (mode === "text" && !latest) latest = restore;
-    if (restore?.contentId) restoreContent.current(restore.contentId);
+    if (restore?.contentId) {
+      requestedRestoreTarget.current = restore.contentId;
+      restoreContent.current(restore.contentId);
+    } else if (!selectedContent.current && initialEntryTarget.current && contents.some(content => content.id === initialEntryTarget.current && content.active !== false)) {
+      restoreContent.current(initialEntryTarget.current);
+    }
     const same = (a: Position | undefined, b: Position | undefined) => a?.contentId === b?.contentId && a?.positionMs === b?.positionMs && a?.paragraphId === b?.paragraphId;
-    const remember = () => { if (pending) try { sessionStorage.setItem(key, JSON.stringify({ request: pending, latest })); } catch { /* Optional recovery cache. */ } };
-    const capture = (position: Position) => { if (!same(latest, position)) { latest = position; dirty = true; } };
+    let cacheTimer: ReturnType<typeof setTimeout> | undefined, lastCacheWrite = 0;
+    const remember = () => {
+      clearTimeout(cacheTimer); cacheTimer = undefined; lastCacheWrite = Date.now();
+      if (pending) persistence.rememberRequest(pending, latest, snapshot.current?.bookmarks[lessonId]?.[mode]?.revision || 0,
+        bookmarkLessonRevision(snapshot.current!.bookmarks, lessonId));
+      else if (latest) persistence.rememberLatest(latest, version, language, snapshot.current?.bookmarks[lessonId]?.[mode]?.revision || 0,
+        bookmarkLessonRevision(snapshot.current!.bookmarks, lessonId));
+    };
+    const clearRemembered = (request: LessonBookmarkInput) => { persistence.clearIfRequest(request); };
+    const persistSampleSoon = () => {
+      if (cacheTimer) return;
+      const delay = Math.max(0, 500 - (Date.now() - lastCacheWrite));
+      if (delay === 0) remember();
+      else cacheTimer = setTimeout(remember, delay);
+    };
+    const capture = (position: Position) => { if (!blocked && !same(latest, position)) { latest = position; dirty = true; persistSampleSoon(); } };
     const refreshRevision = async () => {
       const response = await fetch(`/api/study/bookmarks?courseId=${encodeURIComponent(courseId)}&language=${encodeURIComponent(language)}`, { cache: "no-store" });
       if (!active || !response.ok) return false;
@@ -68,8 +109,9 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       return true;
     };
     const flush = (): Promise<void> => {
-      if (inFlight) { remember(); return inFlight.then(() => { if (!blocked && dirty) return flush(); }); }
+      if (inFlight) { remember(); return inFlight.then(() => { if (lastRequestSucceeded && !blocked && !pending && dirty) return flush(); }); }
       if (blocked || !pending && (!dirty || !latest)) return Promise.resolve();
+      const retryingExisting = Boolean(pending);
       if (!pending) {
         const data = snapshot.current!;
         pending = { courseId, lessonId, mode, language, contentVersion: version, ...latest!, expectedRevision: data.bookmarks[lessonId]?.[mode]?.revision || 0,
@@ -78,15 +120,18 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       }
       remember();
       const request = pending;
+      lastRequestSucceeded = false;
       inFlight = (async () => {
         try {
           const response = await fetch("/api/study/bookmarks", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) });
           if (!response.ok) {
             if ([400, 401, 403, 409].includes(response.status)) {
               blocked = true;
+              clearTimeout(cacheTimer);
+              cacheTimer = undefined;
               pending = undefined;
               dirty = false;
-              try { sessionStorage.removeItem(key); } catch {}
+              clearRemembered(request);
               if (response.status === 409 && active) {
                 const failure = await response.json().catch(() => null) as { error?: string } | null;
                 // Discard the rejected position. Only new interaction may write after revalidation.
@@ -96,26 +141,31 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
                   return;
                 }
               }
-              if (mounted.current) setReloadRequired(true);
+              if (active && mounted.current) setReloadRequired(true);
             }
             throw new Error("bookmark-save");
           }
           const result = await response.json() as { ok: boolean; data: LessonBookmark };
           if (!result.ok || result.data?.clientEventId !== request.clientEventId) throw new Error("bookmark-response");
+          lastRequestSucceeded = true;
+          if (!active) {
+            if (!dirty) clearRemembered(request);
+            return;
+          }
           const next = { ...snapshot.current!.bookmarks, [lessonId]: { ...snapshot.current!.bookmarks[lessonId], [mode]: result.data } };
           snapshot.current = { ...snapshot.current!, bookmarks: next };
           pending = undefined;
-          try { sessionStorage.removeItem(key); } catch {}
+          if (!dirty) clearRemembered(request);
           if (mounted.current) { setBookmarks(next); setError(false); }
-        } catch { if (mounted.current) setError(true); }
+        } catch { if (active && mounted.current) setError(true); }
         finally { inFlight = undefined; }
       })();
-      return inFlight;
+      return inFlight.then(() => { if (retryingExisting && lastRequestSucceeded && !blocked && !pending && dirty) return flush(); });
     };
 
-    let media: HTMLVideoElement | null = null, detachMedia: (() => void) | undefined;
+    let media: HTMLVideoElement | null = null, detachMedia: (() => void) | undefined, applyVideoRestore: () => void = () => {};
     let sampleVideo: ((force?: boolean) => void) | undefined;
-    let restored = false, restoring = false, textTimer: ReturnType<typeof setTimeout> | undefined;
+    let restored = false, restoring = false, restoredVideoTarget: string | null = null, textTimer: ReturnType<typeof setTimeout> | undefined;
     let restoreFrame = 0, lastTextScroll: number | undefined;
     let restoredTextAnchor: { element: HTMLElement; top: number } | undefined;
     const textScrollOffset = (reader: HTMLElement) => getComputedStyle(reader).overflowY === "visible" ? window.scrollY : reader.scrollTop;
@@ -192,9 +242,10 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
         return;
       }
       const next = surface.querySelector<HTMLVideoElement>("video.la-lesson-video");
-      if (next === media) return;
+      if (next === media) { applyVideoRestore(); return; }
       if (media) { sampleVideo?.(); void flush(); detachMedia?.(); }
       media = next;
+      applyVideoRestore = () => {};
       if (!media) return;
       const element = media;
       let used = false, timer: ReturnType<typeof setInterval> | undefined;
@@ -211,24 +262,41 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       const save = () => { sample(); void flush(); };
       const pause = () => { stop(); save(); };
       const seeked = () => { if (restoring || !used) return; save(); };
-      const ready = () => {
-        if (restored || !Number.isFinite(element.duration) || element.duration <= 0) return;
-        restored = true;
-        if (restorePolicy === "start") element.currentTime = 0;
-        if (restore?.positionMs !== undefined) {
-          restoring = true;
-          element.currentTime = Math.min(restore.positionMs / 1000, element.duration);
-          latest = { contentId: element.dataset.bookmarkContentId || restore.contentId, positionMs: Math.round(element.currentTime * 1000) };
-          used = true;
-          requestAnimationFrame(() => { restoring = false; });
+      const tryRestoreVideo = () => {
+        const selectedId = selectedContent.current || element.dataset.bookmarkContentId || null;
+        if (restoredVideoTarget || restoreWasCancelled.current || !Number.isFinite(element.duration) || element.duration <= 0) return;
+        const mediaId = element.dataset.bookmarkContentId || null;
+        if (!restore && restorePolicy === "start" && !pending && !initialEntryTarget.current && selectedId && mediaId === selectedId) {
+          restoredVideoTarget = selectedId;
+          restored = true;
+          element.currentTime = 0;
+          return;
         }
+        if (!restore) return;
+        const target = restore.contentId;
+        const targetContent = contents.find(content => content.id === target && content.active !== false);
+        const mediaContent = contents.find(content => content.id === mediaId && content.active !== false);
+        const exact = mediaId === target && selectedId === target;
+        const matches = Boolean(selectedId === target && (exact && (!contents.length || targetContent?.type === "video")
+          || targetContent?.type === "video" && mediaContent?.type === "video" && sameVideoSource(targetContent, mediaContent)));
+        if (!matches || restore.positionMs === undefined || !Number.isFinite(restore.positionMs) || restore.positionMs < 0) return;
+        restoredVideoTarget = target;
+        restored = true;
+        restoring = true;
+        element.currentTime = Math.min(restore.positionMs / 1000, element.duration);
+        latest = { contentId: target, positionMs: Math.round(element.currentTime * 1000) };
+        used = true;
+        requestAnimationFrame(() => { restoring = false; });
       };
+      applyVideoRestore = tryRestoreVideo;
+      const ready = () => { tryRestoreVideo(); };
       element.addEventListener("loadedmetadata", ready);
       element.addEventListener("playing", play); element.addEventListener("waiting", stop);
       element.addEventListener("pause", pause); element.addEventListener("seeked", seeked);
       element.addEventListener("timeupdate", sample); element.addEventListener("ended", pause);
       if (element.readyState >= 1) ready();
       detachMedia = () => {
+        applyVideoRestore = () => {};
         stop(); surface.removeEventListener("pointerdown", interaction, true); surface.removeEventListener("keydown", interaction, true); element.removeEventListener("loadedmetadata", ready); element.removeEventListener("playing", play);
         element.removeEventListener("waiting", stop); element.removeEventListener("pause", pause);
         element.removeEventListener("seeked", seeked); element.removeEventListener("timeupdate", sample); element.removeEventListener("ended", pause);
@@ -253,13 +321,13 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       detail.setMode(mode); detail.waitUntil(sampleAndFlush(true));
     };
     const observer = new MutationObserver(scan);
-    observer.observe(surface, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bookmark-ready"] });
+    observer.observe(surface, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bookmark-ready", "data-bookmark-content-id"] });
     scan(); if (pending || dirty) void flush();
     window.addEventListener("scroll", scroll, true); window.addEventListener("pagehide", leave);
     window.addEventListener("online", online); document.addEventListener("visibilitychange", visibility);
     window.addEventListener(lessonLanguageSaveEvent, languageEvent);
     return () => {
-      void sampleAndFlush(); active = false; observer.disconnect(); detachMedia?.(); clearTimeout(textTimer); cancelAnimationFrame(restoreFrame);
+      void sampleAndFlush(); active = false; observer.disconnect(); detachMedia?.(); clearTimeout(textTimer); clearTimeout(cacheTimer); cancelAnimationFrame(restoreFrame);
       window.removeEventListener("scroll", scroll, true); window.removeEventListener("pagehide", leave);
       window.removeEventListener("online", online); document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener(lessonLanguageSaveEvent, languageEvent);
@@ -267,5 +335,8 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
   }, [courseId, lessonId, mode, enabled, ownerId, root, restorePolicy, language]);
 
   const flush = useCallback(() => flushRef.current(), []);
-  return { bookmarks, error, reloadRequired, flush };
+  // An explicit click can target the same id before metadata arrives.
+  // Its newer seek must win even when selection identity does not change.
+  const cancelRestore = useCallback(() => { restoreWasCancelled.current = true; }, []);
+  return { bookmarks, error, reloadRequired, flush, cancelRestore };
 }

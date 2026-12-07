@@ -1,4 +1,4 @@
-import { parseVideoSegmentIdentity } from "@/lib/lessonVideoSegments";
+import { lessonPreviewLimit, parseVideoSegmentIdentity } from "@/lib/lessonVideoSegments";
 import type { LessonContent, LessonNode } from "@/contracts/lesson-content";
 import type { ProductCourse, ProductLesson, ProductSection } from "@/services/productStore";
 import type {
@@ -167,7 +167,7 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number): ProductL
     ? {
         // Keep the existing ten-minute default when older or sparse projections
         // omit a video cutoff; preserve zero if present in a legacy projection.
-        videoLimitSeconds: nonNegativeInteger(trial.videoCutoffSeconds) ?? 600,
+        videoLimitSeconds: nonNegativeInteger(trial.videoCutoffSeconds) ?? lessonPreviewLimit(),
         // Older projections omit both optional text fields, which must retain
         // Portal's existing first-point behavior. Newer projections send null
         // explicitly when no text cutoff is configured.
@@ -194,7 +194,7 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number): ProductL
           textCutoffCode: variant.textCutoffCode ?? null,
         } : {}),
         preview: {
-          videoLimitSeconds: hasVideoCutoff ? nonNegativeInteger(variant.videoCutoffSeconds) ?? 600 : preview?.videoLimitSeconds ?? 600,
+          videoLimitSeconds: hasVideoCutoff ? nonNegativeInteger(variant.videoCutoffSeconds) ?? lessonPreviewLimit() : lessonPreviewLimit(preview),
           textPointCount: hasTextCutoffFields ? (hasTextCutoff ? 1 : 0) : preview?.textPointCount ?? 1,
         },
       } : {}),
@@ -231,7 +231,7 @@ export function lessonForLanguage<T extends ProductLesson>(lesson: T, language: 
     ...((variant.preview || lesson.preview) ? {
       preview: {
         ...(variant.preview || lesson.preview),
-        ...(hasVideoCutoff ? { videoLimitSeconds: nonNegativeInteger(variant.videoCutoffSeconds) ?? 600 } : {}),
+        ...(hasVideoCutoff ? { videoLimitSeconds: nonNegativeInteger(variant.videoCutoffSeconds) ?? lessonPreviewLimit() } : {}),
         ...(hasTextCutoff ? { textPointCount: variant.preview?.textPointCount ?? 0 } : {}),
       },
     } : {}),

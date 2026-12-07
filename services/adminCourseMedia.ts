@@ -1,4 +1,4 @@
-import { previewVideoAllowed } from "@/lib/lessonVideoSegments";
+import { lessonPreviewLimit, previewVideoAllowed } from "@/lib/lessonVideoSegments";
 import { adminCatalogueConfig } from "./adminCatalogue";
 import { checkEntitlement, publicFirstLesson, readProductData, type ProductCourse, type ProductLesson, type ProductUser } from "./productStore";
 import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
@@ -77,10 +77,10 @@ export async function proxyAdminCourseMedia(
     const localizedPreview = preview ? lessonForLanguage(preview, language, course.defaultContentLanguage) : null;
     const contents = localizedPreview?.contents || [];
     const policy = textLessonPreviewPolicy(contents, localizedPreview?.preview);
-    const cutoff = localizedPreview?.preview?.videoLimitSeconds ?? 600;
+    const cutoff = lessonPreviewLimit(localizedPreview?.preview);
     const previewable = contents.some(content => {
       if (content.active === false || policy.points[content.id] === "locked") return false;
-      if (content.videoSegment && (!user || !previewVideoAllowed(content, cutoff))) return false;
+      if ((content.videoSegment && !user) || !previewVideoAllowed(content, cutoff)) return false;
       return mediaAssetId(content.url) === assetId ||
         (content.nodes || []).some(node => mediaAssetId(node.url) === assetId && previewVideoAllowed(content, cutoff, node.triggerTime));
     });

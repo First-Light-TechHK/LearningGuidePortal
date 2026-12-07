@@ -4,18 +4,18 @@ import { availableCourseLearningModes } from "@/lib/courseLearningMode";
 import { courseKnowledgePoints } from "@/lib/knowledgeProgress";
 import { getLearningOverview, getPortalContent, getLessonBookmarks, listPublishedCourses, publicFirstLesson } from "./productStore";
 import { latestLessonBookmark, lessonModeBookmark } from "@/lib/lessonBookmarkDisplay";
-import { availableLessonMode, lessonLearningModes } from "@/lib/previewLessonPresentation";
+import { availableLessonMode, localizedLessonModes } from "@/lib/previewLessonPresentation";
 import { signCourseMediaUrl } from "./persistence/s3";
 import { localizedTitle } from "@/lib/courseTitles";
 
 export async function getOverviewDisplay(userId: string, name: string, locale: Locale): Promise<OverviewDisplay> {
-  const [overview, courses, portal] = await Promise.all([getLearningOverview(userId), listPublishedCourses(), getPortalContent()]);
+  const [overview, courses, portal] = await Promise.all([getLearningOverview(userId, locale), listPublishedCourses(), getPortalContent()]);
   const catalogue = new Map(courses.map(course => [course.id, course]));
   const cards = await Promise.all([...overview.courses].sort((a,b) => (b.updatedAt || "").localeCompare(a.updatedAt || "")).map(async (record): Promise<OverviewDisplayCourse | null> => {
     const course = catalogue.get(record.courseId);
     if (!course) return null;
     const lessons = course.sections.flatMap(section => section.lessons);
-    const bookmarks = record.entitlement ? await getLessonBookmarks(userId, course.id) : null;
+    const bookmarks = record.entitlement ? await getLessonBookmarks(userId, course.id, locale) : null;
     const latest = bookmarks ? lessons.map(lesson => ({ lessonId: lesson.id, bookmark: latestLessonBookmark(bookmarks.bookmarks, lesson.id, bookmarks.versions[lesson.id]) }))
       .filter(item => item.bookmark).sort((a, b) => b.bookmark!.updatedAt.localeCompare(a.bookmark!.updatedAt))[0] : undefined;
     const completedIds = new Set(record.completedLessonIds);
@@ -23,14 +23,14 @@ export async function getOverviewDisplay(userId: string, name: string, locale: L
     const completed = lessons.length > 0 && !firstUnfinished;
     const hasCompletedLesson = lessons.some(lesson => completedIds.has(lesson.id));
     const learningState = completed ? "completed" : latest || hasCompletedLesson ? "in_progress" : "not_started";
-    const modes = availableCourseLearningModes(course);
+    const modes = availableCourseLearningModes(course, locale);
     const target = record.entitlement ? (completed ? lessons[0] : lessons.find(lesson => lesson.id === latest?.lessonId) || firstUnfinished) : undefined;
     const preferredMode = record.entitlement && record.preferredMode;
-    const mode = preferredMode && target ? availableLessonMode(lessonLearningModes(target), preferredMode)
+    const mode = preferredMode && target ? availableLessonMode(localizedLessonModes(target, locale, course.defaultContentLanguage), preferredMode)
       : latest?.bookmark?.mode || (modes.includes(record.mode) ? record.mode : modes[0] || "text");
     const resume = completed ? undefined : preferredMode && bookmarks && target
       ? lessonModeBookmark(bookmarks.bookmarks, target.id, bookmarks.versions[target.id], mode) : latest?.bookmark;
-    const points = courseKnowledgePoints(course, mode);
+    const points = courseKnowledgePoints(course, mode, locale);
     const position = points.find(point => point.lessonId === record.currentLessonId && point.contentId === record.currentContentId)
       || points.find(point => point.lessonId === record.currentLessonId) || points[0];
     const lessonId = record.entitlement ? target?.id || null

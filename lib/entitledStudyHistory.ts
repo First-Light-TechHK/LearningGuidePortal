@@ -1,6 +1,13 @@
 import type { ProductCourse, ProductStudyEvent, ProductStudyRecord } from "@/services/productStore";
 import { courseKnowledgePoints } from "./knowledgeProgress";
 
+export function courseStudyDurationSeconds(course: ProductCourse) {
+  return course.sections.flatMap(section => section.lessons).reduce((sum, lesson) => sum + Math.max(
+    lesson.durationMinutes * 60,
+    ...Object.values(lesson.mediaByLanguage || {}).map(variant => variant.durationSeconds ?? 0),
+  ), 0);
+}
+
 /** Preview history never becomes entitled progress. Legacy rows are projected without deleting events. */
 export function entitledStudyHistory(course: ProductCourse, record: ProductStudyRecord | undefined, events: ProductStudyEvent[],
   evidence: { hasAccessHistory: boolean; firstAccessAt: number | null }) {
@@ -16,7 +23,7 @@ export function entitledStudyHistory(course: ProductCourse, record: ProductStudy
   const ordered = accepted.map((event, index) => ({ event, index })).sort((a, b) => Date.parse(a.event.createdAt) - Date.parse(b.event.createdAt) || a.index - b.index).map(item => item.event);
   const rebuilt: ProductStudyRecord = { id: record?.id || `study_recovered_${ordered[0].id}`, userId: ordered[0].userId, courseId: course.id,
     accessContext: "entitled", startedAt: ordered[0].createdAt, updatedAt: ordered[0].createdAt, currentLessonId: null,
-    totalSeconds: 0, progress: 0, completedAt: null, lessonBookmarks: record?.lessonBookmarks, ...(record?.selectedMode ? { selectedMode: record.selectedMode } : {}) };
+    totalSeconds: 0, progress: 0, completedAt: null, lessonBookmarks: record?.lessonBookmarks, lessonBookmarksByLanguage: record?.lessonBookmarksByLanguage, ...(record?.selectedMode ? { selectedMode: record.selectedMode } : {}) };
   const lessons = course.sections.flatMap(section => section.lessons), opened = new Set<string>();
   for (const event of ordered) {
     if (!lessons.some(lesson => lesson.id === event.lessonId)) continue;
@@ -30,6 +37,6 @@ export function entitledStudyHistory(course: ProductCourse, record: ProductStudy
     }
 
   }
-  rebuilt.totalSeconds = Math.min(rebuilt.totalSeconds, lessons.reduce((sum, lesson) => sum + lesson.durationMinutes * 60, 0));
+  rebuilt.totalSeconds = Math.min(rebuilt.totalSeconds, courseStudyDurationSeconds(course));
   return { record: rebuilt, events: accepted };
 }
