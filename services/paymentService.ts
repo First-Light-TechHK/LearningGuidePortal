@@ -4,6 +4,7 @@ import { createHostedCheckout, createHostedTrialCheckout, getStripe } from "./st
 import { validateSubscriptionPrice } from "./stripePriceService";
 import { PaymentError, type StripePriceSnapshot } from "@/contracts/payment";
 import { appEnvironment, isProductionEnvironment, paymentMode, publicAppOrigin, runtimeConfiguration } from "./runtimeConfig";
+import { invoiceSubscription, stripeIdentity } from "./stripeUpgradeProration";
 import { startStripeUpgradePayment } from "./stripeUpgradePayment";
 import { assertCreditUpgradeQuoteCurrent, createCreditUpgradeCheckout } from "./stripeCreditUpgradePayment";
 import { closeUpgradesAfterSecondCategory, resolvePendingStripePayment } from "./orderPaymentService";
@@ -32,13 +33,13 @@ export async function stripeOrderReceipt(order: Pick<ProductOrder, "id" | "userI
       return target.origin === origin && !target.username && !target.password ? { kind, url } : null;
     } catch { return null; }
   };
+  const matchesOrder = (metadata?: Record<string, string> | null) =>
+    (!metadata?.orderId || metadata.orderId === order.id) && (!metadata?.userId || metadata.userId === order.userId);
   const invoiceReceipt = (invoice: import("stripe").Stripe.Invoice) => {
-    const subscription = invoice.parent?.subscription_details?.subscription;
-    const subscriptionId = typeof subscription === "string" ? subscription : subscription?.id;
+    const subscriptionId = invoiceSubscription(invoice);
     if (invoice.status !== "paid" || invoice.currency !== order.currency || invoice.amount_paid !== order.amountMinor
       || order.stripeSubscriptionId && subscriptionId !== order.stripeSubscriptionId
-      || invoice.metadata?.orderId && invoice.metadata.orderId !== order.id
-      || invoice.metadata?.userId && invoice.metadata.userId !== order.userId) return null;
+      || !matchesOrder(invoice.metadata)) return null;
     return hostedReceipt(invoice.hosted_invoice_url, "invoice");
   };
   if (order.stripeInvoiceId) {
@@ -54,18 +55,19 @@ export async function stripeOrderReceipt(order: Pick<ProductOrder, "id" | "userI
     if (session.id !== order.stripeCheckoutSessionId || session.status !== "complete" || session.payment_status !== "paid"
       || session.amount_total !== order.amountMinor || session.currency !== order.currency
       || order.stripeSubscriptionId && subscriptionId !== order.stripeSubscriptionId
-      || session.metadata?.orderId && session.metadata.orderId !== order.id
-      || session.metadata?.userId && session.metadata.userId !== order.userId) return null;
+      || !matchesOrder(session.metadata)) return null;
     if (session.invoice) {
       const invoice = typeof session.invoice === "string" ? await stripe.invoices.retrieve(session.invoice) : session.invoice;
-      return invoiceReceipt(invoice);
+      return invoice.id === stripeIdentity(session.invoice) ? invoiceReceipt(invoice) : null;
     }
     paymentIntentId = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
   }
   if (!paymentIntentId) return null;
   const payment = await stripe.paymentIntents.retrieve(paymentIntentId, { expand: ["latest_charge"] });
-  if (payment.id !== paymentIntentId || payment.status !== "succeeded" || payment.amount_received !== order.amountMinor || payment.currency !== order.currency || !payment.latest_charge) return null;
+  if (payment.id !== paymentIntentId || payment.status !== "succeeded" || payment.amount_received !== order.amountMinor || payment.currency !== order.currency || !matchesOrder(payment.metadata) || !payment.latest_charge) return null;
   const charge = typeof payment.latest_charge === "string" ? await stripe.charges.retrieve(payment.latest_charge) : payment.latest_charge;
+  const parentPaymentId = stripeIdentity(charge.payment_intent);
+  if (parentPaymentId && parentPaymentId !== payment.id || !matchesOrder(charge.metadata)) return null;
   return charge.paid && (options?.includeRefunded || !charge.refunded) && charge.amount === order.amountMinor && charge.currency === order.currency ? hostedReceipt(charge.receipt_url, "charge") : null;
 }
 
