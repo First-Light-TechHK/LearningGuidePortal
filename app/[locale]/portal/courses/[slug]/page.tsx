@@ -26,10 +26,18 @@ const asset = (name: string) => `/portal/course-detail/${name}.svg`;
 
 export default async function CourseDetailPage({ params, searchParams }: {
   params: Promise<{ locale: string; slug: string }>;
-  searchParams?: Promise<{ lessonEntry?: string }>;
+  searchParams?: Promise<{ lessonEntry?: string; adminCourseId?: string | string[] }>;
 }) {
   const { locale: rawLocale, slug } = await params;
   const locale = localeFrom(rawLocale);
+  const query = await searchParams;
+  if (query?.adminCourseId !== undefined) {
+    const { courseNoticeTarget } = await import("@/services/adminCourseMirror");
+    const target = await courseNoticeTarget(query.adminCourseId);
+    if (target !== undefined) {
+      redirect(target ? `/${locale}/portal/courses/${encodeURIComponent(target)}` : `/${locale}/portal/courses`);
+    }
+  }
   const user = await currentProductUser();
   const [page, course] = await Promise.all([getCoursePage(slug, user?.id, locale), getProductCourse(slug)]);
   const savedMode = user && course ? await getCourseLearningMode(user.id, course.id) : null;
@@ -37,7 +45,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
   // unauthenticated lesson-entry redirect. Preview remains an explicit action.
   const courseDetailHref = `/${locale}/portal/courses/${encodeURIComponent(slug)}`;
   const signInHref = `/${locale}/portal/sign-in?returnTo=${encodeURIComponent(courseDetailHref)}`;
-  const entryLessonId = (await searchParams)?.lessonEntry;
+  const entryLessonId = query?.lessonEntry;
   const hasCourseAccess = page.cta === "continue_learning";
   const primaryLessonId = coursePrimaryLessonId(page);
   const needsMode = !savedMode && Boolean(course && availableCourseLearningModes(course).length > 1);

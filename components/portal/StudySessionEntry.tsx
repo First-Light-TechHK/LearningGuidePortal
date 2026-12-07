@@ -7,7 +7,7 @@ import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import styles from "./study-groups.module.css";
 import { StudySessionRoom } from "./StudySessionRoom";
-import { courseAccessHref, fill, plannedMinutes, roomSignInHref, sessionDateLabel, sessionEntryAccessGained, sessionEntryRecheckMs, sessionOpensAtLabel, sessionTimeLabel, studyGroupListHref, studyGroupRequest, type SessionEntry } from "./studyGroupClient";
+import { studyGroupCourseHref, courseAccessHref, fill, plannedMinutes, roomSignInHref, sessionDateLabel, sessionEntryAccessGained, sessionEntryRecheckMs, sessionOpensAtLabel, sessionTimeLabel, studyGroupListHref, studyGroupRequest, type SessionEntry } from "./studyGroupClient";
 
 type Tone = "red" | "amber" | "blue" | "gray";
 
@@ -161,7 +161,7 @@ export function StudySessionEntry({ locale, sessionId }: { locale: Locale; sessi
           <div className={styles.dlChips}><span className={styles.dlChip} data-tone={sessionTone}>{dl.liveSession}</span>{stateChip}</div>
           <h1>{session.title}</h1>
           {session.focus ? <p className={styles.dlFocus}>{session.focus}</p> : null}
-          {entry?.course ? <a className={styles.dlCourse} href={`/${locale}/portal/courses/${entry.course.slug}`}><BookOpen size={18} aria-hidden="true" />{entry.course.title}</a> : null}
+          {entry?.course ? <a className={styles.dlCourse} href={studyGroupCourseHref(locale, entry.course)}><BookOpen size={18} aria-hidden="true" />{entry.course.title}</a> : null}
         </div>
         <ul className={styles.dlFacts}>
           <li><Calendar size={18} aria-hidden="true" />{sessionDateLabel(locale, session.startsAt)}</li>
@@ -186,7 +186,7 @@ export function StudySessionEntry({ locale, sessionId }: { locale: Locale; sessi
       case "unavailable":
         return gate("gray", <Ban size={24} />, dl.unavailableHeading, dl.unavailableBody, <a className={styles.dlPrimary} href={listHref}>{dl.backToGroups}</a>);
       case "ended":
-        return gate("gray", <CircleCheck size={24} />, dl.endedTitle, session && session.state !== "completed" ? `${copy.notStartedBody} ${dl.endedBody}` : dl.endedBody, <><a className={styles.dlPrimary} href={groupHref}>{dl.openGroup}</a>{course ? <a className={styles.dlSecondary} href={`/${locale}/portal/courses/${course.slug}`}>{dl.returnToCourse}</a> : null}</>);
+        return gate("gray", <CircleCheck size={24} />, dl.endedTitle, session && session.state !== "completed" ? `${copy.notStartedBody} ${dl.endedBody}` : dl.endedBody, <><a className={styles.dlPrimary} href={groupHref}>{dl.openGroup}</a>{course ? <a className={styles.dlSecondary} href={studyGroupCourseHref(locale, course)}>{dl.returnToCourse}</a> : null}</>);
       case "course_unavailable":
         return gate("gray", <Ban size={24} />, dl.courseGoneTitle, dl.courseGoneBody, <a className={styles.dlSecondary} href={listHref}>{dl.backToGroups}</a>);
       case "course_access":

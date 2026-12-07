@@ -150,6 +150,8 @@ export type ProductCourse = CourseMetadata & {
   origin?: "admin";
   /** Admin UUID used to fetch the projection detail and media; never a Portal key. */
   adminCourseId?: string;
+  /** Retired ambiguous key. Never reassign its historical grants or progress. */
+  adminConflictedId?: string;
   /** Summary counts are available before the Admin detail request completes. */
   catalogueLessonCount?: number;
   catalogueDurationSeconds?: number;
@@ -793,7 +795,7 @@ function preferredCourseMode(user: ProductUser | undefined, courseId: string, co
 export async function getCourseLearningModeSelection(userId: string, courseId: string): Promise<CourseLearningModeSelection> {
   const data = await ensureProductData();
   const user = data.users.find(item => item.id === userId && item.status === "active");
-  const course = data.courses.find(item => item.id === courseId && item.status === "published");
+  const course = publishedCourseById(data, courseId);
   if (!user || !course) return { mode: null, preferredMode: null };
   const entitled = Boolean(activeEntitlement(data, userId, course.id));
   const record = entitled ? studyHistoryFor(data, userId, course).record : undefined;
@@ -813,7 +815,7 @@ export async function saveCourseLearningMode(userId: string, courseId: string, m
   return editData(data => {
     const user = data.users.find(item => item.id === userId && item.status === "active");
     if (!user) throw new CourseLearningModeError("unauthorised");
-    const course = data.courses.find(item => item.id === courseId && item.status === "published");
+    const course = publishedCourseById(data, courseId);
     if (!course) throw new CourseLearningModeError("notFound");
     const entitled = Boolean(activeEntitlement(data, userId, course.id));
     const accessContext = entitled ? "entitled" : "preview";
@@ -1470,16 +1472,40 @@ export async function deleteSession(token: string | undefined) {
  * reading only local rows, so `PORTAL_COURSE_SOURCE` unset is byte-for-byte today's
  * behaviour. Mirrored rows are never exposed when the source is `store`.
  */
-function courseVisibleInSource(course: ProductCourse, adminMode: boolean) {
-  return adminMode || course.origin !== "admin";
+function learnerCourses(courses: ProductCourse[], adminMode = adminCatalogueEnabled()) {
+  if (!adminMode) return courses.filter(course => course.origin !== "admin");
+  const shadowed = new Set<string>();
+  const ids = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const course of courses) {
+    if (ids.has(course.id)) ambiguous.add(course.id);
+    ids.add(course.id);
+    if (course.origin !== "admin") continue;
+    // Archived mirrors are tombstones too. A hidden local copy must never supply
+    // its syllabus, category or access policy in place of an Admin course.
+    shadowed.add(course.slug);
+    shadowed.add(course.id);
+    if (course.adminConflictedId) shadowed.add(course.adminConflictedId);
+  }
+  return courses.filter(course => !ambiguous.has(course.id) && (course.origin === "admin"
+    ? Boolean(course.adminCourseId)
+    : !shadowed.has(course.slug) && !shadowed.has(course.id)));
+}
+
+function publishedCourseById(data: ProductData, courseId: string) {
+  // Only route lookups accept a slug. Access, progress and bookmarks require a
+  // canonical ID, even when that slug points at a valid but different course.
+  return learnerCourses(data.courses).find(course => course.id === courseId && course.status === "published");
 }
 
 export function findVisibleCourse(courses: ProductCourse[], slugOrId: string, adminMode: boolean) {
-  const matches = courses.filter(course => (course.slug === slugOrId || course.id === slugOrId) && courseVisibleInSource(course, adminMode));
-  if (!adminMode) return matches[0] || null;
-  // Admin is the single writer, so a recorded mirror shadows a legacy local row
-  // that happens to share the slug (the seeded local aggregate keeps its own copy).
-  return matches.find(course => course.origin === "admin") || matches[0] || null;
+  const visible = learnerCourses(courses, adminMode);
+  const exact = visible.find(course => course.id === slugOrId);
+  if (exact) return exact;
+  const aliases = visible.filter(course => course.slug === slugOrId);
+  const published = aliases.filter(course => course.status === "published");
+  if (published.length > 1) return null;
+  return published[0] ?? aliases[0] ?? null;
 }
 
 async function ensureCourseSourceSynced() {
@@ -1498,24 +1524,7 @@ export async function listPublishedCourses() {
   const adminMode = adminCatalogueEnabled();
   if (adminMode) await ensureCourseSourceSynced();
   const data = await ensureProductData();
-  const adminCourseSlugs = adminMode
-    ? new Set(data.courses.filter(course => course.origin === "admin").map(course => course.slug || course.id))
-    : null;
-  const visible = data.courses.filter((course) => course.status === "published"
-    && courseVisibleInSource(course, adminMode)
-    // A retained archived Admin row is a tombstone: its old local same-slug copy
-    // must not make a deliberately withdrawn Admin course visible again.
-    && (course.origin === "admin" || !adminCourseSlugs?.has(course.slug || course.id)));
-  if (!adminMode) return visible;
-  // One card per slug. In admin mode the Admin mirror wins over a legacy local
-  // row with the same slug, because Admin is the single writer.
-  const bySlug = new Map<string, ProductCourse>();
-  for (const course of visible) {
-    const key = course.slug || course.id;
-    const existing = bySlug.get(key);
-    if (!existing || (existing.origin !== "admin" && course.origin === "admin")) bySlug.set(key, course);
-  }
-  return [...bySlug.values()];
+  return learnerCourses(data.courses, adminMode).filter(course => course.status === "published");
 }
 
 export async function listPreviewCourseRecommendations(course: Pick<ProductCourse, "id" | "categoryId" | "category">) {
@@ -1682,8 +1691,8 @@ export async function updatePaymentSettings(input: { name: string; publishableKe
   });
 }
 
-function liveEntitlement(data: ProductData, userId: string, courseId: string) {
-  const course = data.courses.find((item) => item.id === courseId);
+function activeEntitlement(data: ProductData, userId: string, courseId: string) {
+  const course = publishedCourseById(data, courseId);
   if (!course) return null;
   const currentTime = new Date();
   for (const entitlement of data.entitlements) {
@@ -1692,13 +1701,6 @@ function liveEntitlement(data: ProductData, userId: string, courseId: string) {
     entitlement.state = "expired";
   }
   return null;
-}
-
-function activeEntitlement(data: ProductData, userId: string, courseId: string) {
-  // D1 LEARN-04: unpublished courses cannot grant study/check access.
-  const course = data.courses.find((item) => item.id === courseId);
-  if (!course || course.status !== "published") return null;
-  return liveEntitlement(data, userId, courseId);
 }
 
 export async function checkEntitlement(userId: string, courseId: string) {
@@ -1710,7 +1712,7 @@ export async function checkEntitlement(userId: string, courseId: string) {
 
 function grantTrialAccess(data: ProductData, userId: string, plan: ProductPlan) {
   if (!plan.trialEligible || plan.device !== "pc") throw new Error("This plan does not include a trial.");
-  const course = data.courses.find((item) => item.status === "published" && planCoversCourse(plan, item));
+  const course = learnerCourses(data.courses).find((item) => item.status === "published" && planCoversCourse(plan, item));
   if (!course) throw new Error("Course is not available.");
   const existing = activeEntitlement(data, userId, course.id);
   const currentTrial = data.subscriptions.find((item) => item.userId === userId && item.planId === plan.id && item.source === "trial" && new Date(item.validTo) > new Date());
@@ -2044,7 +2046,7 @@ export async function completeStripeUpgradeOrder(userId: string, orderId: string
 
 function pendingTrialOrder(data: ProductData, userId: string, plan: ProductPlan, paymentMode: "demo" | "stripe", suppliedQuote?: ProductQuote) {
   if (!plan.trialEligible || plan.device !== "pc") throw new Error("This plan does not include a trial.");
-  const course = data.courses.find((item) => item.status === "published" && planCoversCourse(plan, item));
+  const course = learnerCourses(data.courses).find((item) => item.status === "published" && planCoversCourse(plan, item));
   if (!course) throw new Error("Course is not available.");
   const existing = data.orders.find((item) => item.userId === userId && item.planId === plan.id && item.paymentMode === paymentMode && item.kind === "trial_activation" && ["pending", "paid"].includes(item.status));
   if (existing) return { order: existing, plan };
@@ -2583,8 +2585,9 @@ export async function getLearningOverview(userId: string) {
     ]);
     const subscriptions = data.subscriptions.filter((item) => item.userId === userId).map((subscription) => ({ ...subscription, plan: data.plans.find((plan) => plan.id === subscription.planId) || null }));
     const accessState = accessStateFromSubscriptions(subscriptions);
+    const available = learnerCourses(data.courses);
     const courses = [...courseIds].flatMap((courseId) => {
-      const course = data.courses.find((item) => item.id === courseId);
+      const course = available.find((item) => item.id === courseId);
       if (!course) return [];
       // Recover authorised Study events even if the aggregate record is missing.
       const { record, events: courseEvents } = studyHistoryFor(data, userId, course);
@@ -2659,7 +2662,7 @@ export async function getLearningOverview(userId: string) {
     // D2 LEARN-04: the "Current access" list follows the same existence + published
     // requirement as activeEntitlement; an entitlement only covers an unpublished
     // course must not be presented as live access.
-    const entitlements = data.entitlements.filter((item) => item.userId === userId && item.state === "active" && new Date(item.validTo) > currentTime && data.courses.some((course) => course.status === "published" && entitlementCoversCourse(item, course)));
+    const entitlements = data.entitlements.filter((item) => item.userId === userId && item.state === "active" && new Date(item.validTo) > currentTime && available.some((course) => course.status === "published" && entitlementCoversCourse(item, course)));
     return {
       courses,
       subscriptions,
@@ -2886,8 +2889,8 @@ export async function recordStudyEvent(input: StudyProgressInput & { userId: str
     if (!input.clientEventId.trim()) throw new Error("A client event id is required.");
     if (input.contentLanguage !== undefined && !["en-GB", "zh-CN"].includes(input.contentLanguage)) throw new Error("Invalid content language.");
     if (!["open", "video_progress", "text_progress", "complete"].includes(input.event)) throw new Error("Invalid study event.");
-    const course = data.courses.find((item) => item.id === input.courseId);
-    if (!course || course.status !== "published") throw new Error("Course is not available.");
+    const course = publishedCourseById(data, input.courseId);
+    if (!course) throw new Error("Course is not available.");
     if (access === "paid" && !activeEntitlement(data, input.userId, input.courseId)) throw new Error("Course access is required.");
     if (access === "preview" && input.event === "complete") throw new Error("Preview lessons cannot be completed.");
     const lesson = course.sections.flatMap((section) => section.lessons).find((item) => item.id === input.lessonId);
@@ -3580,7 +3583,7 @@ export async function isSnapshotStripeCheckout(sessionId: string) {
 /** Read only: entering a Lesson cannot manufacture a watched/read position. */
 export async function getLessonBookmarks(userId: string, courseId: string, language?: "en-GB" | "zh-CN") {
   const data = await ensureProductData();
-  const course = data.courses.find(item => item.id === courseId && item.status === "published");
+  const course = publishedCourseById(data, courseId);
   if (!course || !activeEntitlement(data, userId, courseId)) throw new LessonBookmarkError("forbidden", 403);
   const record = data.studyRecords.find(item => item.userId === userId && item.courseId === courseId);
   const versions: Record<string, Partial<Record<"video" | "text", string>>> = {};
@@ -3608,7 +3611,7 @@ export async function saveLessonBookmark(userId: string, body: unknown) {
   if (!parsed.success) throw new LessonBookmarkError("invalid_request", 400);
   const input = parsed.data;
   return editData(data => {
-    const course = data.courses.find(item => item.id === input.courseId && item.status === "published");
+    const course = publishedCourseById(data, input.courseId);
     if (!course || !activeEntitlement(data, userId, input.courseId)) throw new LessonBookmarkError("forbidden", 403);
     const lpNumber = resolveBookmarkLp(course, input);
     const rawIndex = data.studyRecords.findIndex(item => item.userId === userId && item.courseId === input.courseId);

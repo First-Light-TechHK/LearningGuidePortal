@@ -155,7 +155,7 @@ export async function listCourses(): Promise<AdminCourseSummary[]> {
 export async function getCourse(id: string): Promise<AdminCourseDetail> {
   if (!id) throw new AdminCatalogueError("A course id is required.", "invalid");
   const data = await request(`/api/portal/v1/courses/${encodeURIComponent(id)}`);
-  if (!isObject(data) || typeof data.id !== "string") {
+  if (!isObject(data) || data.id !== id) {
     throw new AdminCatalogueError("Admin catalogue course is malformed.", "invalid");
   }
   return data as AdminCourseDetail;

@@ -293,6 +293,12 @@ function studyGroupPersistenceBackend(): "postgres" | "file" {
   return "file";
 }
 
+// Groups persist canonical keys. A route alias can belong to a different course.
+async function groupCourseById(courseId: string) {
+  const course = await getProductCourse(courseId);
+  return course?.id === courseId && course.status === "published" ? course : null;
+}
+
 export function studyGroupService() {
   const directory = path.join(systemRoot(), "learning_guide", "study-group");
   // The cache key is the backend, not the directory: one process serves one
@@ -312,11 +318,11 @@ export function studyGroupService() {
     now: () => new Date(),
     hasCourseAccess: async (userId, courseId) => (await checkEntitlement(userId, courseId)).allowed,
     courseSummary: async (courseId) => {
-      const course = await getProductCourse(courseId);
-      return course && course.status === "published" ? { id: course.id, title: course.title, slug: course.slug } : null;
+      const course = await groupCourseById(courseId);
+      return course ? { id: course.id, title: course.title, slug: course.slug } : null;
     },
     courseLessons: async (courseId) => {
-      const course = await getProductCourse(courseId);
+      const course = await groupCourseById(courseId);
       return (course?.sections ?? []).flatMap((section) => section.lessons).flatMap((lesson) => {
         const title = lesson.title.trim();
         return title ? [{ id: lesson.id, title }] : [];
@@ -373,7 +379,7 @@ export function studyGroupService() {
     // KS Lecture proxy (2026-10-23): the room Tutor uses KnowledgeSystem's
     // course AI Tutor (Lecture prompt/model/key); the welcome is not used.
     tutorKs: async ({ courseId, message, locale, history, deadline, onProgress }) => {
-      const course = await getProductCourse(courseId);
+      const course = await groupCourseById(courseId);
       if (!course || course.status !== "published") throw new Error("Course is not available.");
       let text = "";
       let progressPublishing = false;
@@ -403,7 +409,7 @@ export function studyGroupService() {
     // caches this read for 10 seconds). A course Portal no longer offers is
     // simply offline.
     tutorStatus: async (courseId) => {
-      const course = await getProductCourse(courseId);
+      const course = await groupCourseById(courseId);
       if (!course || course.status !== "published") return { available: false, reason: "offline" };
       return tutorAvailabilityFromKs(await getTutorAvailability(course.slug));
     },
