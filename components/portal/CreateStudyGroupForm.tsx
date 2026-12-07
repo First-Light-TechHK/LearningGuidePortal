@@ -30,9 +30,6 @@ export function CreateStudyGroupForm({ locale, courses, creating, error, classNa
       }} onFinishFailed={onInvalid}>
       <h2 id="study-group-dialog-title">{copy.create}</h2>
       <p className={styles.lead}>{copy.createLead}</p>
-      <Form.Item name="title" label={copy.groupTitle} normalize={(value: string) => value.slice(0, 50)} rules={[{ required: true, whitespace: true, message: copy.errors.validation }]}>
-        <Input name="title" maxLength={50} showCount placeholder={copy.enterTitle} autoComplete="off"/>
-      </Form.Item>
       <Form.Item name="courseId" label={copy.relatedCourse} rules={[{ required: true, message: copy.errors.validation }]}>
         <Select placeholder={copy.selectCourse} loading={courses === null} disabled={creating || noCourses || courses === null}
           open={courseOpen} onOpenChange={setCourseOpen} onInputKeyDown={event => {
@@ -44,6 +41,9 @@ export function CreateStudyGroupForm({ locale, courses, creating, error, classNa
           getPopupContainer={trigger => trigger.closest("dialog") || trigger.parentElement!}/>
       </Form.Item>
       {noCourses && <p className={styles.noCourses}>{copy.noCourseAccess} <a href={`/${locale}/portal/courses`}>{copy.viewCourses}</a></p>}
+      <Form.Item name="title" label={copy.groupTitle} normalize={(value: string) => value.slice(0, 50)} rules={[{ required: true, whitespace: true, message: copy.errors.validation }]}>
+        <Input name="title" maxLength={50} showCount placeholder={copy.enterTitle} autoComplete="off"/>
+      </Form.Item>
       <Form.Item name="about" label={copy.about} normalize={clampGroupAbout} rules={[{ required: true, whitespace: true, message: copy.errors.validation }]}>
         <Input.TextArea name="about" maxLength={GROUP_ABOUT_MAX} showCount placeholder={copy.enterDescription} autoSize={{ minRows: 4, maxRows: 7 }}/>
       </Form.Item>

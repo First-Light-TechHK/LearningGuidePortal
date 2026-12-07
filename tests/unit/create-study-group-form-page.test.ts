@@ -21,6 +21,11 @@ test("Ant Design create-group form validates, counts, selects inside the modal a
     await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('js'))!.text});
     const mount=(key:string,courses=[{id:'course-1',title:'Course One'},{id:'course-2',title:'Course Two'}])=>page.evaluate(props=>(window as unknown as {mount:(props:unknown)=>void}).mount(props),{key,locale,courses});
     await mount('start');const dialog=page.getByRole('dialog'),submit=dialog.getByRole('button',{name:copy.create,exact:true}),cancel=dialog.getByRole('button',{name:copy.cancel,exact:true});
+    assert.equal(await dialog.getByRole('combobox').evaluate(el => el === document.activeElement), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await dialog.locator('input[name="title"]').evaluate(el => el === document.activeElement), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await dialog.locator('textarea[name="about"]').evaluate(el => el === document.activeElement), true);
     await submit.click();await dialog.locator('.lg-ant-form-item-explain-error').first().waitFor();assert.equal(payloads.length,0);
     const title=dialog.locator('input[name="title"]'),about=dialog.locator('textarea[name="about"]');
     await title.fill('a'.repeat(60));assert.equal((await title.inputValue()).length,50);
