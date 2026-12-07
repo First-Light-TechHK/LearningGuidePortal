@@ -81,11 +81,13 @@ export async function createHostedUpgradeCheckout(input: {
   amountMinor: number;
   currency: string;
 }) {
+  const metadata = { app: "learning_guide", kind: "upgrade", orderId: input.orderId, userId: input.userId, quoteId: input.quoteId, planId: input.planId, sourceSubscriptionId: input.sourceSubscriptionId };
   const session = await getStripe().checkout.sessions.create({
     mode: "payment", ...sandboxCheckoutOptions(),
     customer_email: input.userEmail || undefined,
     line_items: [{ quantity: 1, price:input.upgradePriceId }],
-    metadata: { app: "learning_guide", kind: "upgrade", orderId: input.orderId, userId: input.userId, quoteId: input.quoteId, planId: input.planId, sourceSubscriptionId: input.sourceSubscriptionId },
+    metadata,
+    payment_intent_data: { metadata, ...(input.userEmail ? { receipt_email: input.userEmail } : {}) },
     success_url: `${input.origin}/${input.locale}/account/my-learning/subscription?orderId=${encodeURIComponent(input.orderId)}`,
     cancel_url: `${input.origin}/${input.locale}/portal/subscription/confirmation?quoteId=${encodeURIComponent(input.quoteId)}`
   }, { idempotencyKey: "learning-guide-upgrade-" + input.orderId });
