@@ -148,6 +148,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
   const [listRequests] = useState(latestOnly);
   const [groupRequests] = useState(latestOnly);
   const openGroupId = useRef<string | null>(null);
+  const initialGroupToReveal = useRef<string | null>(null);
   // The open group has been on screen: a not_found for it now means it was
   // cancelled, not that the link was wrong (QA3 groups #9).
   const shownGroupId = useRef<string | null>(null);
@@ -431,8 +432,18 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
       return;
     }
     const id = studyGroupIdFromQuery(window.location.search);
+    initialGroupToReveal.current = id;
     if (id) void openGroup(id);
   }, []);
+
+  // On phones the lists stack above the join panel. Wait for both requests to
+  // settle before revealing a direct link, and never scroll again on a poll.
+  useEffect(() => {
+    if (!listsLoaded || !selected || !initialGroupToReveal.current) return;
+    const requested = initialGroupToReveal.current;
+    initialGroupToReveal.current = null;
+    if (requested === selected.id && !selected.role) revealOnPhone(mainRef.current, window.matchMedia);
+  }, [listsLoaded, selected]);
 
   // A notice says what happened to the group or session that just closed; on a
   // phone it sits above the details, under the whole sidebar (QA3 groups #6).

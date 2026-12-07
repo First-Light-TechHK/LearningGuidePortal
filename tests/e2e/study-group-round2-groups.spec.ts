@@ -292,6 +292,11 @@ test("BUG-0409: an eligible learner can join from the first screen and access th
     await page.goto(groupPath(groupId));
     const join = page.getByRole("button", { name: "Join Now" });
     await expect(join).toBeInViewport({ ratio: 1 });
+    const phone = await learner.context.newPage();
+    await phone.setViewportSize({ width: 390, height: 844 });
+    await phone.goto(groupPath(groupId));
+    await expect(phone.getByRole("button", { name: "Join Now" })).toBeInViewport({ ratio: 1 });
+    await phone.close();
     await join.click();
     await expect(page.getByText("There are no Live Sessions yet.")).toBeVisible();
   } finally {
