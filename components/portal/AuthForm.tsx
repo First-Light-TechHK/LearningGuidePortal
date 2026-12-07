@@ -105,7 +105,9 @@ function AuthFormContent({ locale, mode, copy, returnTo, googleEnabled, wechatEn
     try {
       const response = await fetch(`/api/auth/${mode === "sign-in" ? "login" : "register"}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password, nickname, locale, rememberMe, ...(!signIn ? { termsAccepted, returnTo } : {}) }) });
       const data = await response.json() as { ok?: boolean; code?: string; data?: { verificationRequired?: boolean; existingActiveEmail?: boolean; email?: string } };
+      const checkEmailUrl = `/${locale}/portal/check-email?email=${encodeURIComponent(email.trim().toLowerCase())}&returnTo=${encodeURIComponent(returnTo)}`;
       if (!response.ok || !data.ok) {
+        if (!signIn && data.code === "EMAIL_DELIVERY_FAILED") return window.location.assign(checkEmailUrl + "&delivery=failed");
         const message = data.code === "REGISTRATION_CONSENT_REQUIRED" ? labels.registrationConsentRequired
           : data.code === "AUTHENTICATION_FAILED" ? labels.authenticationFailed
           : data.code === "EMAIL_DELIVERY_NOT_CONFIGURED" ? labels.emailDeliveryNotConfigured
@@ -121,7 +123,7 @@ function AuthFormContent({ locale, mode, copy, returnTo, googleEnabled, wechatEn
         setBusy(false);
         return;
       }
-      if (data.data?.verificationRequired) return window.location.assign(`/${locale}/portal/check-email?email=${encodeURIComponent(email.trim().toLowerCase())}&returnTo=${encodeURIComponent(returnTo)}`);
+      if (data.data?.verificationRequired) return window.location.assign(checkEmailUrl);
       window.location.replace(returnTo || `/${locale}/portal`);
     } catch (requestError) {
       submitting.current = false;
