@@ -1142,7 +1142,7 @@ async function issueToken(collection: "verificationTokens" | "passwordResetToken
 function verificationRetryAfter(data: ProductData, userId: string) {
   const latest = data.verificationTokens.find((item) => item.userId === userId);
   if (!latest) return 0;
-  return Math.max(0, 60 - Math.ceil((Date.now() - new Date(latest.createdAt).getTime()) / 1000));
+  return Math.max(0, Math.ceil((Date.parse(latest.createdAt) + 60_000 - Date.now()) / 1000));
 }
 
 function verificationDailyCount(data: ProductData, userId: string) {
@@ -1155,33 +1155,72 @@ export async function issuePasswordResetToken(userId: string) {
   return issueToken("passwordResetTokens", userId, true);
 }
 
-export async function issueEmailVerificationToken(userId: string, enforceCooldown = false) {
+// Reserve an attempt before SMTP so concurrent requests share the cooldown. A
+// reservation has no redeemable hash until the mail provider accepts the send.
+async function createVerificationAttempt(userId: string, enforceCooldown: boolean, recipient?: string) {
   const rawToken = randomBytes(32).toString("base64url");
-  await editData((data) => {
+  const tokenHash = hashToken(rawToken);
+  const reservationId = id("verify");
+  const previousIds = await editData(data => {
+    if (recipient !== undefined) {
+      const owner = data.users.find(user => user.id === userId);
+      if (!owner || owner.email !== recipient || owner.emailVerifiedAt || owner.deactivatedAt) {
+        throw new Error("Verification recipient changed.");
+      }
+    }
     const retryAfter = verificationRetryAfter(data, userId);
     if (enforceCooldown && retryAfter > 0) throw new Error(`VERIFICATION_COOLDOWN:${retryAfter}`);
     if (verificationDailyCount(data, userId) >= 10) throw new Error("VERIFICATION_DAILY_LIMIT");
     const issuedAt = now();
-    for (const item of data.verificationTokens) {
-      if (item.userId === userId && !item.usedAt) item.usedAt = issuedAt;
-    }
-    data.verificationTokens.unshift({ id: id("verify"), userId, tokenHash: hashToken(rawToken), expiresAt: tokenExpiry(24), usedAt: null, createdAt: issuedAt });
+    const previous = data.verificationTokens.filter(item => item.userId === userId && !item.usedAt);
+    if (recipient === undefined) for (const item of previous) item.usedAt = issuedAt;
+    data.verificationTokens.unshift({
+      id: reservationId, userId, tokenHash: recipient === undefined ? tokenHash : "pending:" + tokenHash,
+      expiresAt: tokenExpiry(24), usedAt: null, createdAt: issuedAt
+    });
+    return previous.map(item => item.id);
   });
-  return rawToken;
+  return { reservationId, rawToken, tokenHash, previousIds };
+}
+
+export async function issueEmailVerificationToken(userId: string, enforceCooldown = false) {
+  return (await createVerificationAttempt(userId, enforceCooldown)).rawToken;
+}
+
+export async function prepareVerificationEmail(userId: string, recipient: string, enforceCooldown = true) {
+  const attempt = await createVerificationAttempt(userId, enforceCooldown, recipient);
+  return async (send: (token: string) => Promise<unknown>) => {
+    await send(attempt.rawToken);
+    await editData(data => {
+      const reservation = data.verificationTokens.find(item => item.id === attempt.reservationId);
+      // An activation, email change, or newer accepted message may have won
+      // while SMTP was in flight. Never revive an invalidated reservation.
+      if (!reservation || reservation.usedAt) return;
+      reservation.tokenHash = attempt.tokenHash;
+      const previous = new Set(attempt.previousIds);
+      const acceptedAt = now();
+      for (const item of data.verificationTokens) {
+        if (!item.usedAt && previous.has(item.id)) item.usedAt = acceptedAt;
+      }
+    });
+  };
 }
 
 export async function requestEmailVerification(emailValue: string) {
   const email = emailValue.trim().toLowerCase();
   const data = await ensureProductData();
-  const user = data.users.find((item) => item.email === email && item.status === "pending");
-  if (!user?.email) return { accepted: true as const, user: null, token: null, retryAfter: 0, code: null };
+  const user = data.users.find(item => item.email === email && item.status === "pending");
+  if (!user?.email) return { accepted: true as const, delivery: null, retryAfter: 0 };
   try {
-    return { accepted: true as const, user: { ...user, email: user.email }, token: await issueEmailVerificationToken(user.id, true), retryAfter: 60, code: null };
+    const send = await prepareVerificationEmail(user.id, user.email);
+    return { accepted: true as const, delivery: { email: user.email, send }, retryAfter: 60 };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("VERIFICATION_COOLDOWN:")) {
-      return { accepted: false as const, user: null, token: null, retryAfter: Number(error.message.split(":")[1]) || 1, code: "cooldown" as const };
+      return { accepted: false as const, retryAfter: Number(error.message.split(":")[1]), code: "cooldown" as const };
     }
-    if (error instanceof Error && error.message === "VERIFICATION_DAILY_LIMIT") return { accepted: false as const, user: null, token: null, retryAfter: 0, code: "daily_limit" as const };
+    if (error instanceof Error && error.message === "VERIFICATION_DAILY_LIMIT") {
+      return { accepted: false as const, retryAfter: 0, code: "daily_limit" as const };
+    }
     throw error;
   }
 }
