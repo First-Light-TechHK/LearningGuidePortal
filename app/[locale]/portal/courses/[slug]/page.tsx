@@ -1,6 +1,6 @@
 import { getLessonBookmarks } from "@/services/productStore";
 import { latestLessonBookmark, lessonModeBookmark } from "@/lib/lessonBookmarkDisplay";
-import { availableLessonMode, lessonLearningModes } from "@/lib/previewLessonPresentation";
+import { availableLessonMode, localizedLessonModes } from "@/lib/previewLessonPresentation";
 import Image from "next/image";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -48,7 +48,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const entryLessonId = query?.lessonEntry;
   const hasCourseAccess = page.cta === "continue_learning";
   const primaryLessonId = coursePrimaryLessonId(page);
-  const needsMode = !savedMode && Boolean(course && availableCourseLearningModes(course).length > 1);
+  const needsMode = !savedMode && Boolean(course && availableCourseLearningModes(course, locale).length > 1);
   const entryLesson = page.pageState === "available" && entryLessonId
     ? page.syllabus.find(lesson => lesson.lessonId === entryLessonId && lesson.openable)
     : null;
@@ -62,7 +62,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const detail = messages.courseDetailDesign;
   const identity = page.identity;
   const catalogHref = `/${locale}/portal/courses`;
-  const bookmarkSnapshot = user && course && hasCourseAccess ? await getLessonBookmarks(user.id, course.id) : undefined;
+  const bookmarkSnapshot = user && course && hasCourseAccess ? await getLessonBookmarks(user.id, course.id, locale) : undefined;
   const plans = page.pageState === "available" && !hasCourseAccess ? await listPlans() : [];
   const plan = courseCategoryPlan(plans, identity?.track || "");
   const pricingHref = `/${locale}/subscription?courseId=${encodeURIComponent(course?.id || slug)}${plan ? `&planId=${encodeURIComponent(plan.id)}` : ""}`;
@@ -74,7 +74,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const lessonMetadata = new Map(course?.sections.flatMap(section => section.lessons.map(lesson => [lesson.id, {
     // Only public syllabus metadata, never protected lesson body/content.
     description: lesson.summary?.trim() || "",
-    modes: lessonLearningModes(lesson),
+    modes: localizedLessonModes(lesson, locale, course.defaultContentLanguage),
   }] as const)) || []);
 
   return (

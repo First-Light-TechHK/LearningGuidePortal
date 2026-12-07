@@ -1,4 +1,5 @@
-import type { ProductCourse } from "@/services/productStore";
+import { lessonForLanguage } from "@/lib/adminCourseAdapter";
+import type { ProductCourse, ProductLesson } from "@/services/productStore";
 import type { CourseLearningMode } from "@/contracts/course-learning-mode";
 import { localizedTitle } from "@/lib/courseTitles";
 
@@ -8,6 +9,10 @@ export function lessonLearningModes(lesson: Pick<ProductCourse["sections"][numbe
   if (active.some(content => content.type === "video")) modes.push("video");
   if (active.some(content => content.type === "text" || content.type === "pdf") || (!active.length && Boolean(lesson.body?.trim()))) modes.push("text");
   return modes;
+}
+
+export function localizedLessonModes(lesson: ProductLesson, language?: string, defaultLanguage?: string) {
+  return lessonLearningModes(lessonForLanguage(lesson, language || defaultLanguage || "", defaultLanguage));
 }
 
 export function availableLessonMode(modes: CourseLearningMode[] | undefined, preferred: CourseLearningMode) {
@@ -22,7 +27,7 @@ export function previewLessonOutline(course: ProductCourse, locale: string, enti
     id: lesson.id,
     title: localizedTitle(lesson.title, lesson.titlesByLanguage, locale),
     number: String(index + 1).padStart(2, "0"),
-    modes: lessonLearningModes(lesson),
+    modes: localizedLessonModes(lesson, locale, course.defaultContentLanguage),
     href: entitled ? `/${locale}/account/learn/${course.id}?lessonId=${encodeURIComponent(lesson.id)}` : lesson.id === previewLessonId
       ? `/${locale}/portal/courses/${course.id}/public-lesson?lessonId=${encodeURIComponent(lesson.id)}`
       : null,

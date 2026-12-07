@@ -1,4 +1,4 @@
-import { previewVideoAllowed } from "@/lib/lessonVideoSegments";
+import { lessonPreviewLimit, previewVideoAllowed } from "@/lib/lessonVideoSegments";
 import type { LessonContent } from "@/contracts/lesson-content";
 import type { TextLessonPreview } from "@/contracts/text-lesson-preview";
 import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
@@ -8,14 +8,14 @@ import type { LessonPreviewConfiguration } from "@/contracts/lesson-resources";
 export function buildTextLessonPreview(lesson: { contents?: LessonContent[]; body: string; preview?: LessonPreviewConfiguration }, courseId: string, entitled: boolean, mirror?: { origin?: string; adminCourseId?: string }): { contents: LessonContent[]; body: string; textPreview?: TextLessonPreview } {
   const contents = sanitiseLessonContents(lesson.contents || [], courseId, mirror);
   if (entitled) return { contents, body: lesson.body };
+  const cutoff = lessonPreviewLimit(lesson.preview);
   const textPreview = textLessonPreviewPolicy(contents, lesson.preview);
   return {
     textPreview,
     // Legacy bodies are not an alternative route to an authored Lesson's text.
     body: contents.length || lesson.preview ? "" : Array.from(lesson.body).slice(0, Math.ceil(Array.from(lesson.body).length / 2)).join(""),
     contents: contents.map(content => {
-      const cutoff = lesson.preview?.videoLimitSeconds ?? 600;
-      if (content.videoSegment) {
+      if (content.type === "video") {
         if (!previewVideoAllowed(content, cutoff)) {
           const { id, title, type, mode, videoSegment, startSeconds } = content;
           return { id, title, type, mode, videoSegment, startSeconds, nodes: [] };

@@ -1,3 +1,4 @@
+import { isLocale } from "@/lib/i18n/config";
 import { NextResponse } from "next/server";
 import { CourseLearningModeError, isCourseLearningMode, isCourseLearningModeContext } from "@/contracts/course-learning-mode";
 import { currentProductUserFromRequest } from "@/services/productAuth";
@@ -21,9 +22,11 @@ export async function PUT(request: Request, { params }: { params: Promise<{ cour
   }
   if ("intent" in body && (body.intent !== "entry" || !("lessonId" in body))) return NextResponse.json({ ok: false, code: "invalid", message: "Choose a lesson." }, { status: 400 });
   try {
+    const language = request.headers.get("Content-Language");
     const data = await saveCourseLearningMode(user.id, (await params).courseId, body.mode, "lessonId" in body ? body.lessonId as string : undefined,
       "accessContext" in body && isCourseLearningModeContext(body.accessContext) ? body.accessContext : undefined,
-      "intent" in body && body.intent === "entry" ? "entry" : undefined);
+      "intent" in body && body.intent === "entry" ? "entry" : undefined,
+      language && isLocale(language) ? language : undefined);
     return NextResponse.json({ ok: true, code: "saved", message: "Learning mode saved.", data });
   } catch (error) {
     if (error instanceof CourseLearningModeError) return NextResponse.json({ ok: false, code: error.code, message: error.message }, { status: { invalid: 400, notFound: 404, unauthorised: 401, access_changed: 409 }[error.code] });

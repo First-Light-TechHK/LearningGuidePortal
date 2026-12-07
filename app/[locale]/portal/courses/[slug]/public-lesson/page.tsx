@@ -1,3 +1,4 @@
+import { lessonPreviewLimit } from "@/lib/lessonVideoSegments";
 import { getLessonBookmarks } from "@/services/productStore";
 import { resolveLessonEntry } from "@/services/lessonEntryPolicy";
 import { nextLessonHref } from "@/lib/lessonContinuation";
@@ -44,9 +45,9 @@ export default async function PublicLessonPage({ params, searchParams }: { param
   }
   const access = await checkEntitlement(user.id, course.id);
   const { mode: courseMode, preferredMode: preferredCourseMode } = await getCourseLearningModeSelection(user.id, course.id);
-  if (access.allowed && !courseMode && availableCourseLearningModes(course).length > 1) redirect(`/${locale}/portal/courses/${encodeURIComponent(course.id)}?lessonEntry=${encodeURIComponent(lesson.id)}`);
+  if (access.allowed && !courseMode && availableCourseLearningModes(course, locale).length > 1) redirect(`/${locale}/portal/courses/${encodeURIComponent(course.id)}?lessonEntry=${encodeURIComponent(lesson.id)}`);
   const bookmarkSnapshot = access.allowed ? await getLessonBookmarks(user.id, course.id, locale) : undefined;
-  const overview = await getLearningOverview(user.id);
+  const overview = await getLearningOverview(user.id, locale);
   const record = overview?.courses.find(item => item.courseId === course.id);
   const entry = bookmarkSnapshot ? resolveLessonEntry({ lessonId: lesson.id, snapshot: bookmarkSnapshot, completed: Boolean(record?.completedLessonIds.includes(lesson.id)), courseMode, preferredCourseMode, availableModes: lessonLearningModes(lesson), languageContinuation: resume === "1", switchingMode: modeSwitch === "1", requestedMode: isCourseLearningMode(viewMode) ? viewMode : null }) : { preferredMode: preferredCourseMode || (isCourseLearningMode(viewMode) ? viewMode : courseMode), initialContentId: contentId || null, bookmarkRestore: "position" as const };
   const recommendationCourses = access.allowed ? [] : await listPreviewCourseRecommendations(course);
@@ -58,7 +59,7 @@ export default async function PublicLessonPage({ params, searchParams }: { param
   const trialGate: TrialGate | undefined = access.allowed ? undefined : {
     pricingHref: `/${locale}/subscription?courseId=${encodeURIComponent(course.id)}`,
     recommendations,
-    videoLimitSeconds: lesson.preview?.videoLimitSeconds ?? 600
+    videoLimitSeconds: lessonPreviewLimit(lesson.preview)
   };
   const preview = buildTextLessonPreview(lesson, course.id, access.allowed, course);
   const contents = preview.contents.length ? await signCourseMediaReferences(preview.contents) : undefined;

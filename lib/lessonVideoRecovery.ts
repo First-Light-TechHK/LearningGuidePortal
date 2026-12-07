@@ -1,109 +1,155 @@
-// Only auto-reload an interrupted playback. A slow first frame or terminal
-// media failure needs a user decision, never an automatic retry loop.
-const IDLE_MS = 5_000;
+import type { LessonVideoSession } from "./lessonVideoSession";
 
-export function watchLessonVideo(media: HTMLVideoElement, offerRetry: (action: (() => void) | null) => void) {
-  // A chapter or bookmark sets currentTime before the first frame is available.
-  let hasAdvanced = false;
-  let lastTime = media.currentTime;
-  let retryVisible = false;
+// Network and decoder events are hints. A playing video must advance its clock.
+const IDLE_MS = 5_000;
+const RECOVERY_PROGRESS_SECONDS = 2;
+
+/** A seek changes the origin of the measurement. Only uninterrupted playback
+ * earns another automatic recovery, regardless of where the user moved. */
+class PlaybackProgress {
+  private advanced = false;
+  private recovering = false;
+  private played = 0;
+
+  constructor(private position: number) {}
+
+  rebase(position: number) {
+    const moved = this.position !== position;
+    this.position = position;
+    this.played = 0;
+    return moved;
+  }
+
+  retry(position: number) {
+    this.recovering = true;
+    this.rebase(position);
+  }
+
+  observe(position: number, playing: boolean) {
+    const delta = position - this.position;
+    this.position = position;
+    if (!playing || delta < 0) this.played = 0;
+    if (!playing || delta <= 0) return false;
+    this.advanced = true;
+    this.played += delta;
+    if (this.played >= RECOVERY_PROGRESS_SECONDS) this.recovering = false;
+    return true;
+  }
+
+  canRecover() {
+    return this.advanced && !this.recovering && this.position > 0;
+  }
+}
+
+export function watchLessonVideo(
+  media: HTMLVideoElement,
+  offerRetry: (action: (() => void) | null) => void,
+  recover: (media: HTMLVideoElement) => void,
+  session?: Pick<LessonVideoSession, "watchIntent">,
+) {
+  const page = media.ownerDocument;
+  let disposed = false;
+  let requested = false;
+  const progress = new PlaybackProgress(media.currentTime);
+  let retry: (() => void) | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let retryAt: number | undefined;
+
+  function shouldPlay() {
+    return !disposed && media.isConnected && (requested || !media.paused) && !media.ended && !media.error
+      && media.playbackRate !== 0 && (!page.hidden || page.pictureInPictureElement === media);
+  }
+
   function cancel() {
-    if (retryVisible) {
-      retryVisible = false;
-      offerRetry(null);
-    }
     clearTimeout(timer);
     timer = undefined;
-  }
-  function needsWatch() {
-    return media.isConnected && !media.paused && !media.ended && !media.error
-      && (media.readyState < HTMLMediaElement.HAVE_FUTURE_DATA
-        || media.networkState === HTMLMediaElement.NETWORK_LOADING);
-  }
-  // An unfinished seek may never fire seeked. Start the clock at the latest
-  // destination, and let incoming bytes extend the wait even before it decodes.
-  function restart() {
-    lastTime = media.currentTime;
-    cancel();
-    waiting();
-  }
-  function progress() {
-    if (timer !== undefined) restart();
-  }
-  function showRetry() {
-    cancel();
-    retryVisible = true;
-    offerRetry(() => { if (retryVisible && media.isConnected) reload(); });
-  }
-  function failed() {
-    if (media.error && media.error.code !== MediaError.MEDIA_ERR_ABORTED) showRetry();
-  }
-  // Chromium can emit playing with HAVE_ENOUGH_DATA while a tail request
-  // prevents the first frame. Only moving media time confirms playback.
-  function timeUpdate() {
-    if (!media.seeking && !media.paused && media.currentTime > lastTime) {
-      hasAdvanced = true;
-      if (retryVisible || timer !== undefined) restart();
+    if (retry) {
+      retry = null;
+      offerRetry(null);
     }
-    lastTime = media.currentTime;
   }
-  function paused() {
-    // A terminal error is followed by a browser-generated pause. Keep its retry action.
-    if (!media.error) cancel();
-  }
+
   function reload() {
     cancel();
-    // Set the default start position synchronously so bookmarks, trial checks
-    // and chapter selection never observe a restart at 0.
-    retryAt = media.currentTime;
-    const rate = media.playbackRate;
-    media.load();
-    media.currentTime = retryAt;
-    media.playbackRate = rate;
-    void media.play().catch(() => { /* A pause or navigation can supersede this attempt. */ });
+    progress.retry(media.currentTime);
+    recover(media);
+    arm();
   }
-  function waiting() {
-    if (timer !== undefined || retryVisible || !needsWatch()) return;
+
+  function showRetry() {
+    if (retry || disposed) return;
+    cancel();
+    const action = () => {
+      if (retry === action && !disposed && media.isConnected && (media.error || shouldPlay())) reload();
+    };
+    retry = action;
+    offerRetry(action);
+  }
+
+  function arm() {
+    if (timer !== undefined || retry || !shouldPlay()) return;
     const position = media.currentTime;
     timer = setTimeout(() => {
       timer = undefined;
-      if (!needsWatch()) return;
-      if (media.currentTime !== position) return waiting();
-      // Do not keep reloading the same stalled interval. The learner can
-      // retry explicitly, or leave the current connection open to catch up.
-      if (!hasAdvanced || position === 0 || (retryAt !== undefined && Math.abs(position - retryAt) < 2)) {
-        showRetry();
-      } else {
-        reload();
+      if (!shouldPlay()) return;
+      // Timer delivery and native timeupdate can occur in either order.
+      if (media.currentTime !== position) {
+        observeTime();
+        arm();
+        return;
       }
+      if (media.paused || media.seeking || !progress.canRecover()) showRetry();
+      else reload();
     }, IDLE_MS);
   }
-  media.addEventListener("timeupdate", timeUpdate);
-  media.addEventListener("playing", restart);
-  media.addEventListener("pause", paused);
-  media.addEventListener("play", waiting);
-  media.addEventListener("error", failed);
+
+  function observeTime() {
+    if (progress.observe(media.currentTime, shouldPlay() && !media.paused && !media.seeking)) {
+      cancel();
+      arm();
+    }
+  }
+
+  function seek() {
+    if (progress.rebase(media.currentTime) && !media.error) cancel();
+    arm();
+  }
+
+  function pause() {
+    // A browser-generated pause after an error must not hide the retry action.
+    if (!requested && media.paused && !media.error) cancel();
+  }
+
+  function failed() {
+    if (media.error && media.error.code !== MediaError.MEDIA_ERR_ABORTED) showRetry();
+  }
+
+  function visibility() {
+    if (media.error) return;
+    if (!shouldPlay()) cancel();
+    else arm();
+  }
+
+  // Repeated playing/progress/stalled signals must never postpone an existing deadline.
+  const listeners = {
+    timeupdate: observeTime, play: arm, playing: arm, waiting: arm, stalled: arm,
+    seeking: seek, seeked: seek, pause, ended: cancel, emptied: visibility,
+    error: failed, ratechange: visibility, enterpictureinpicture: visibility, leavepictureinpicture: visibility,
+  };
+  for (const [name, listener] of Object.entries(listeners)) media.addEventListener(name, listener);
+  page.addEventListener("visibilitychange", visibility);
+  // A seek can interrupt play() while native playback is still paused. A missing
+  // seeked/canplay must not leave the user waiting without a retry action.
+  const unsubscribe = session?.watchIntent(playing => {
+    requested = playing;
+    visibility();
+  });
   if (media.error) failed();
-  else waiting();
-  media.addEventListener("seeking", restart);
-  media.addEventListener("progress", progress);
-  media.addEventListener("waiting", waiting);
-  media.addEventListener("stalled", waiting);
-  const stops = ["ended", "emptied"];
-  for (const event of stops) media.addEventListener(event, cancel);
+  else arm();
   return () => {
+    disposed = true;
+    unsubscribe?.();
     cancel();
-    media.removeEventListener("timeupdate", timeUpdate);
-    media.removeEventListener("playing", restart);
-    media.removeEventListener("pause", paused);
-    media.removeEventListener("play", waiting);
-    media.removeEventListener("error", failed);
-    media.removeEventListener("seeking", restart);
-    media.removeEventListener("progress", progress);
-    media.removeEventListener("waiting", waiting);
-    media.removeEventListener("stalled", waiting);
-    for (const event of stops) media.removeEventListener(event, cancel);
+    page.removeEventListener("visibilitychange", visibility);
+    for (const [name, listener] of Object.entries(listeners)) media.removeEventListener(name, listener);
   };
 }

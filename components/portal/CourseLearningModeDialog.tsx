@@ -46,7 +46,7 @@ function CourseLearningModeDialogContent({ courseId, locale, signedIn, pendingMo
     try {
       const destination = destinationHref ? new URL(destinationHref, window.location.origin) : null;
       const lessonId = destination?.searchParams.get("lessonId");
-      const response = await fetch(`/api/courses/${encodeURIComponent(courseId)}/learning-mode`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode, accessContext, ...(lessonId ? { lessonId, intent: "entry" } : {}) }) });
+      const response = await fetch(`/api/courses/${encodeURIComponent(courseId)}/learning-mode`, { method: "PUT", headers: { "Content-Type": "application/json", "Content-Language": locale }, body: JSON.stringify({ mode, accessContext, ...(lessonId ? { lessonId, intent: "entry" } : {}) }) });
       const result = await response.json() as { ok?: boolean; code?: string; data?: CourseLearningModeResult };
       if (response.status === 409 && result.code === "access_changed") { router.refresh(); return; }
       if (!response.ok || !result.ok) throw new Error("save");

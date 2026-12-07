@@ -1,0 +1,209 @@
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { build } from "esbuild";
+import { chromium } from "playwright";
+
+const contents = [
+  { id: "a", title: "Segment A", type: "video", mode: "lecture", url: "/a.webm", videoSegment: { id: "segment-a", index: 0, offsetSeconds: 0, durationSeconds: 10 }, nodes: [] },
+  { id: "b", title: "Segment B", type: "video", mode: "lecture", url: "/b.webm", videoSegment: { id: "segment-b", index: 1, offsetSeconds: 10, durationSeconds: 10 }, nodes: [] },
+];
+const snapshot = (bookmark?: Record<string, unknown>, lessonId = "lesson") => ({
+  versions: { [lessonId]: { video: "version-1" } },
+  bookmarks: bookmark ? { [lessonId]: { video: bookmark } } : {},
+});
+
+let bundle: string;
+let browser: Awaited<ReturnType<typeof chromium.launch>>;
+
+before(async () => {
+  const result = await build({
+    stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
+      import React, { useEffect, useRef, useState } from "react";
+      import { createRoot } from "react-dom/client";
+      import { flushSync } from "react-dom";
+      import { useLessonBookmarks } from "./components/portal/useLessonBookmarks";
+      function Harness(p) {
+        const root = useRef(null);
+        const [selected, setSelected] = useState(p.initialContentId || p.contents[0]?.id || "");
+        const resume = useLessonBookmarks({ root, courseId: p.courseId, lessonId: p.lessonId, mode: "video", enabled: true,
+          ownerId: "owner", initial: p.snapshot, contents: p.contents, language: "en-GB", restorePolicy: p.restorePolicy,
+          initialContentId: p.initialContentId, selectedContentId: selected, onRestoreContent: setSelected });
+        useEffect(() => { window.__flushBookmark = resume.flush; window.__hookMounted = true; }, [resume.flush]);
+        useEffect(() => { window.__bookmarkError = resume.error; });
+        useEffect(() => {
+          if (!p.readyIds.includes(selected)) return;
+          const video = root.current?.querySelector("video");
+          if (video) window.__markReady(selected);
+        }, [selected, p.readyIds.join(",")]);
+        return <><div ref={root}>
+          <button onClick={() => {
+            resume.cancelRestore();
+            Object.defineProperty(root.current.querySelector("video"), "currentTime", { configurable: true, writable: true, value: 4 });
+          }}>Jump to point</button>
+          <video key={p.reuseVideo ? "video" : selected} className="la-lesson-video la-controlled-video" data-bookmark-content-id={selected} /></div>{resume.error && <span role="alert">save failed</span>}</>;
+      }
+      const root = createRoot(document.getElementById("root"));
+      window.mount = props => flushSync(() => root.render(<Harness key={props.key} {...props} />));
+      window.markReady = window.__markReady = id => {
+        const video = [...document.querySelectorAll("video")].find(item => item.dataset.bookmarkContentId === id);
+        if (!video) return;
+        for (const [key, value] of Object.entries({ duration: 10, readyState: 4, currentTime: video.currentTime || 0, paused: true, seeking: false }))
+          Object.defineProperty(video, key, { configurable: true, writable: true, value });
+        video.dispatchEvent(new Event("loadedmetadata"));
+      };
+      window.setVideoTime = (id, seconds, event) => {
+        const video = [...document.querySelectorAll("video")].find(item => item.dataset.bookmarkContentId === id);
+        if (!video) throw new Error("video target missing");
+        Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: seconds });
+        video.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        video.dispatchEvent(new Event(event));
+      };
+    ` },
+    bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' },
+  });
+  bundle = result.outputFiles[0].text;
+  browser = await chromium.launch();
+});
+
+after(async () => { await browser.close(); });
+
+async function openCase() {
+  const page = await browser.newPage();
+  const requests: Record<string, unknown>[] = [];
+  const requestWaiters = new Set<{ count: number; resolve: () => void }>();
+  const responses: number[] = [];
+  let releaseBlocked: (() => void) | undefined;
+  let blockNextPost = false;
+  await page.route("http://bookmark-recovery.test/**", async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/study/bookmarks" && route.request().method() === "POST") {
+      const body = route.request().postDataJSON() as Record<string, any>;
+      requests.push(body);
+      for (const waiter of [...requestWaiters]) if (requests.length >= waiter.count) { requestWaiters.delete(waiter); waiter.resolve(); }
+      if (blockNextPost) {
+        blockNextPost = false;
+        await new Promise<void>(resolve => { releaseBlocked = resolve; });
+      }
+      const status = responses.shift() || 200;
+      if (status !== 200) return route.fulfill({ status, json: { ok: false, error: "temporary_failure" } });
+      const data: Record<string, any> = { ...body, revision: body.expectedRevision + 1, lpNumber: "01.1", updatedAt: new Date().toISOString() };
+      delete data.expectedRevision;
+      delete data.expectedLessonRevision;
+      return route.fulfill({ json: { ok: true, data } });
+    }
+    if (url.pathname === "/api/study/bookmarks" && route.request().method() === "GET") {
+      return route.fulfill({ json: { ok: true, data: snapshot() } });
+    }
+    return route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' });
+  });
+  await page.goto("http://bookmark-recovery.test");
+  await page.addScriptTag({ content: bundle });
+  const mount = (props: Record<string, unknown>) => page.evaluate(props => (window as any).mount(props), props);
+  const setPending = (lessonId: string, request: Record<string, unknown>, latest?: Record<string, unknown>) => page.evaluate(({ lessonId, request, latest }) => {
+    const key = `learning-guide:bookmark:owner:course:${lessonId}:video:en-GB`;
+    sessionStorage.setItem(key, JSON.stringify({ request, latest }));
+  }, { lessonId, request, latest });
+  const waitForRequests = (count: number) => requests.length >= count ? Promise.resolve() : new Promise<void>(resolve => requestWaiters.add({ count, resolve }));
+  return { page, requests, responses, mount, setPending, waitForRequests, releasePost: () => releaseBlocked?.(), blockPost: () => { blockNextPost = true; } };
+}
+
+function pending(contentId: string, positionMs: number, expectedRevision: number, expectedLessonRevision: number, clientEventId = "pending-local") {
+  return { courseId: "course", lessonId: "lesson", mode: "video", language: "en-GB", contentVersion: "version-1", contentId,
+    positionMs, expectedRevision, expectedLessonRevision, clientEventId };
+}
+
+test("a newer pending segment beats the server checkpoint and waits for its own media", async () => {
+  const { page, requests, mount, setPending } = await openCase();
+  try {
+    await setPending("lesson", pending("b", 3400, 1, 1), { contentId: "b", positionMs: 3400 });
+    await mount({ key: "lesson", courseId: "course", lessonId: "lesson", initialContentId: "a", restorePolicy: "position", contents,
+      snapshot: snapshot({ mode: "video", contentId: "a", positionMs: 2200, contentVersion: "version-1", revision: 1, clientEventId: "server" }), readyIds: ["a", "b"] });
+    await page.waitForFunction(() => (window as any).__hookMounted);
+    await page.waitForFunction(() => document.querySelector("video")?.dataset.bookmarkContentId === "b");
+    await page.waitForFunction(() => Math.abs((document.querySelector("video") as HTMLVideoElement).currentTime - 3.4) < 0.001);
+    assert.equal(await page.locator("video").getAttribute("data-bookmark-content-id"), "b");
+    assert.deepEqual(requests.map(request => [request.clientEventId, request.contentId, request.positionMs]), [["pending-local", "b", 3400]]);
+  } finally { await page.close(); }
+});
+
+test("an empty server checkpoint with start policy preserves a recoverable local position", async () => {
+  const { page, requests, mount, setPending } = await openCase();
+  try {
+    await setPending("lesson", pending("b", 3400, 0, 0));
+    await mount({ key: "lesson", courseId: "course", lessonId: "lesson", initialContentId: null, restorePolicy: "start", contents,
+      snapshot: snapshot(), readyIds: ["a", "b"] });
+    await page.waitForFunction(() => document.querySelector("video")?.dataset.bookmarkContentId === "b");
+    await page.waitForFunction(() => Math.abs((document.querySelector("video") as HTMLVideoElement).currentTime - 3.4) < 0.001);
+    assert.deepEqual(requests.map(request => [request.clientEventId, request.contentId, request.positionMs]), [["pending-local", "b", 3400]]);
+  } finally { await page.close(); }
+});
+
+test("a ready event from the old lesson cannot restore a pending target after a lesson switch", async () => {
+  const { page, requests, mount, setPending } = await openCase();
+  try {
+    await setPending("lesson", pending("b", 3400, 1, 1));
+    await mount({ key: "first", courseId: "course", lessonId: "lesson", initialContentId: "a", restorePolicy: "position", contents,
+      snapshot: snapshot({ mode: "video", contentId: "a", positionMs: 2200, contentVersion: "version-1", revision: 1, clientEventId: "server" }), readyIds: ["a"] });
+    await page.waitForFunction(() => document.querySelector("video")?.dataset.bookmarkContentId === "b");
+    assert.equal(await page.locator("video").evaluate(video => (video as HTMLVideoElement).currentTime), 0, "the unloaded B target must not consume A's metadata event");
+
+    const nextContents = [{ ...contents[0], id: "c", title: "Lesson Two", videoSegment: { ...contents[0].videoSegment, id: "segment-c" } }];
+    await mount({ key: "second", courseId: "course", lessonId: "lesson-2", initialContentId: "c", restorePolicy: "position", contents: nextContents,
+      snapshot: snapshot({ mode: "video", contentId: "c", positionMs: 800, contentVersion: "version-1", revision: 1, clientEventId: "server-two" }, "lesson-2"), readyIds: ["c"] });
+    await page.waitForFunction(() => Math.abs((document.querySelector("video") as HTMLVideoElement).currentTime - 0.8) < 0.001);
+    assert.equal(await page.locator("video").getAttribute("data-bookmark-content-id"), "c");
+    assert.equal(requests.some(request => request.lessonId === "lesson-2" && request.contentId === "b"), false);
+  } finally { await page.close(); }
+});
+
+test("the first failed save retries idempotently, then flushes the newest position", async () => {
+  const { page, requests, responses, mount, blockPost, releasePost, waitForRequests } = await openCase();
+  try {
+    responses.push(503);
+    blockPost();
+    await mount({ key: "lesson", courseId: "course", lessonId: "lesson", initialContentId: null, restorePolicy: "start", contents, snapshot: snapshot(), readyIds: ["a"] });
+    await page.waitForFunction(() => (window as any).__hookMounted);
+    const firstPost = page.waitForRequest(request => request.url().endsWith("/api/study/bookmarks") && request.method() === "POST");
+    await page.evaluate(() => (window as any).setVideoTime("a", 2.1, "playing"));
+    await page.evaluate(() => (window as any).setVideoTime("a", 2.1, "pause"));
+    await firstPost;
+    await waitForRequests(1);
+    assert.equal(requests.length, 1);
+    await page.evaluate(() => (window as any).setVideoTime("a", 3.2, "timeupdate"));
+    releasePost();
+    await page.waitForFunction(() => (window as any).__bookmarkError === true);
+    await page.evaluate(() => (window as any).__flushBookmark());
+    await waitForRequests(3);
+    assert.equal(requests[1].clientEventId, requests[0].clientEventId, "the retry must reuse its original idempotency key");
+    assert.deepEqual(requests.slice(0, 3).map(request => [request.contentId, request.positionMs]), [["a", 2100], ["a", 2100], ["a", 3200]]);
+    assert.notEqual(requests[2].clientEventId, requests[1].clientEventId, "the newer position is a new checkpoint after the retry is acknowledged");
+  } finally { await page.close(); }
+});
+
+test("an explicit point jump before metadata wins over both initial start and stored position", async () => {
+  const { page, mount } = await openCase();
+  try {
+    for (const policy of ["start", "position"]) {
+      const saved = { mode: "video", contentId: "a", positionMs: 2200, contentVersion: "version-1", revision: 1, clientEventId: "server" };
+      await mount({ key: policy, courseId: "course", lessonId: "lesson", initialContentId: null, restorePolicy: policy,
+        contents, snapshot: snapshot(policy === "position" ? saved : undefined), readyIds: [] });
+      await page.getByRole("button", { name: "Jump to point" }).click();
+      await page.evaluate(() => (window as any).markReady("a"));
+      assert.equal(await page.locator("video").evaluate(node => (node as HTMLVideoElement).currentTime), 4, policy);
+    }
+  } finally { await page.close(); }
+});
+
+test("a captured video position is cached before a network flush", async () => {
+  const { page, requests, mount } = await openCase();
+  try {
+    await mount({ key: "lesson", courseId: "course", lessonId: "lesson", initialContentId: null, restorePolicy: "start", contents, snapshot: snapshot(), readyIds: ["a"] });
+    await page.waitForFunction(() => (window as any).__hookMounted);
+    await page.evaluate(() => (window as any).setVideoTime("a", 1.75, "timeupdate"));
+    await page.waitForFunction(() => JSON.parse(sessionStorage.getItem("learning-guide:bookmark:owner:course:lesson:video:en-GB") || "null")?.latest?.positionMs === 1750);
+    const cached = await page.evaluate(() => JSON.parse(sessionStorage.getItem("learning-guide:bookmark:owner:course:lesson:video:en-GB") || "null"));
+    assert.deepEqual(cached.latest, { contentId: "a", positionMs: 1750 });
+    assert.equal(cached.request, undefined, "capture should persist before a request is created");
+    assert.equal(requests.length, 0);
+  } finally { await page.close(); }
+});
