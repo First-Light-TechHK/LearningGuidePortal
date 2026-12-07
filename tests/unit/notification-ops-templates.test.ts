@@ -317,5 +317,6 @@ test("test send rejects an email channel on an in-app-only template and reports 
   const body = await emailTemplate.json();
   assert.equal(body.code, "email_not_configured");
   const data = await store.ensureProductData();
-  assert.ok((data.notificationLog || []).some((item) => item.templateId === "SUB_RENEWAL_REMINDER" && item.channel === "email" && item.isTest && item.status === "failed"));
+  assert.equal("logId" in body, false);
+  assert.equal(data.notificationLog?.some((item) => item.channel === "email" && item.isTest), false);
 });

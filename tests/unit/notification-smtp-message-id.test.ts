@@ -1,18 +1,53 @@
-import assert from 'node:assert/strict';
-import {test} from 'node:test';
-import {mkdtemp,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import path from 'node:path';
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { isolate } from "../io/harness";
+import { verifiedUser } from "./helpers/my-learning";
 
-test('SMTP message id is persisted and repeated notification writes deduplicate', async()=>{
- const cwd=process.cwd(), dir=await mkdtemp(path.join(tmpdir(),'lg-receipts-')); process.chdir(dir); process.env.STORAGE_BACKEND='local';
- try {
-  const {recordEmailDelivery}=await import('../../services/notifications/emailLog');
-  const {readProductData}=await import('../../services/productStore');
-  const sent=await recordEmailDelivery({userId:'u1',notificationId:'n1',templateId:null,status:'sent',occurredAt:new Date().toISOString(),providerMessageId:' <smtp-123@example.test> '});
-  const duplicate=await recordEmailDelivery({userId:'u1',notificationId:'n1',templateId:null,status:'sent',occurredAt:new Date().toISOString(),providerMessageId:'<other@example.test>'});
-  assert.equal(duplicate.logId,sent.logId);
-  assert.equal((await readProductData()).notificationLog?.find(x=>x.id===sent.logId)?.providerMessageId,'<smtp-123@example.test>');
-
- } finally {process.chdir(cwd); await rm(dir,{recursive:true,force:true});}
+test("a processed notification drops pending data and never persists an SMTP identifier or sends twice", async () => {
+  const { restore } = await isolate("lg-notification-dedup-");
+  try {
+    process.env.SMTP_HOST = "smtp.example.test";
+    process.env.SMTP_USER = "test@example.test";
+    process.env.SMTP_PASS = "test-only";
+    const store = await import("../../services/productStore");
+    const { emitNotificationEvent } = await import("../../services/notifications/service");
+    const { dispatchPendingNotificationEmails } = await import("../../services/notifications/email");
+    const user = await verifiedUser(store, "email-replay@example.test");
+    const now = new Date();
+    const afterLease = new Date(now.getTime() + 11 * 60_000);
+    const templateId = "SUB_RENEWAL_FAILED";
+    const params = { plan_name: "Everything", scope_name: "Everything", renewal_amount: 1000, grace_end_date: now.toISOString() };
+    const emit = (eventKey: string) => emitNotificationEvent({ eventType: templateId, eventKey, userId: user.id, params });
+    await emitNotificationEvent({ eventType: templateId, eventKey: "renewal:test", userId: user.id, params, isTest: true });
+    const testRow = (await store.readProductData()).notifications.find((item) => item.eventKey === "renewal:test")!;
+    assert.equal(testRow.isTest, true);
+    assert.equal("params" in testRow, false);
+    await emit("renewal:old");
+    await store.editProductData((data) => {
+      const notification = data.notifications.find((item) => item.eventKey === "renewal:old")!;
+      data.notificationLog!.push({
+        id: "old-email", userId: user.id, notificationId: notification.id, templateId, channel: "email",
+        status: "sent", occurredAt: now.toISOString(), isTest: false,
+      });
+    });
+    await emit("renewal:new");
+    let sends = 0;
+    const send = async () => {
+      sends++;
+      return { messageId: "<no-log@example.test>" };
+    };
+    const options = { now, send, appUrl: "https://learningguide.test" };
+    await Promise.all([dispatchPendingNotificationEmails(options), dispatchPendingNotificationEmails(options)]);
+    assert.equal(sends, 1);
+    const data = await store.readProductData();
+    assert.deepEqual(data.notificationLog?.filter((item) => item.channel === "email").map((item) => item.id), ["old-email"]);
+    const notification = data.notifications.find((item) => item.eventKey === "renewal:new")!;
+    assert.equal("params" in notification, false);
+    assert.equal("emailClaimedAt" in notification, false);
+    assert.equal(JSON.stringify(data).includes("<no-log@example.test>"), false);
+    assert.equal((await dispatchPendingNotificationEmails({ ...options, now: afterLease })).attempted, 0);
+    assert.equal(sends, 1);
+  } finally {
+    await restore();
+  }
 });

@@ -271,7 +271,7 @@ test("the T-10 reminder follows its switch, renders operator copy, and only emai
   const unverifiedMailLog = (data.notificationLog || []).find(
     (item) => item.userId === unverified.id && item.channel === "email" && item.status === "failed",
   );
-  assert.equal(unverifiedMailLog?.failureReason, "email not verified");
+  assert.equal(unverifiedMailLog, undefined);
 });
 
 test("a switched-off reminder produces no in-app or email row on dispatch", async () => {
