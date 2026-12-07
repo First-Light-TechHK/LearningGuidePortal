@@ -1,4 +1,4 @@
-import { AMOUNT_VARIABLES, DATE_VARIABLES, SYSTEM_LINK_VARIABLES, TEMPLATE_CATEGORY_ORDER, templateVariables, TIME_VARIABLES } from "./templates";
+import { AMOUNT_VARIABLES, COURSE_CATALOGUE_PATH, DATE_VARIABLES, MANAGE_SUBSCRIPTION_PATH, SYSTEM_LINK_VARIABLES, TEMPLATE_CATEGORY_ORDER, templateVariables, TIME_VARIABLES } from "./templates";
 import { formatAmount, formatHktDate, formatHktDateTimeHkt, formatPoints } from "./format";
 import type { NotificationChannel, NotificationCopy, NotificationLanguage, NotificationTemplate } from "./types";
 
@@ -127,6 +127,26 @@ export function localiseLink(link: string | null, locale: string, appUrl?: strin
   return `${origin}/${target}${tail ? `/${tail}` : ""}${rest}`;
 }
 
+/** Resolve the fixed purchase CTA for both stored templates and already-delivered inbox rows. */
+export function subscriptionSuccessLink(
+  templateId: string | null | undefined,
+  buttonText: string | null | undefined,
+  link: string | null,
+  locale: string,
+): string | null {
+  if (templateId !== "SUB_SUCCESS" || !link) return link;
+  switch (buttonText?.trim().toLowerCase()) {
+    case "start learning":
+    case "开始学习":
+      return localiseLink(COURSE_CATALOGUE_PATH, locale);
+    case "manage subscription":
+    case "管理订阅":
+      return localiseLink(MANAGE_SUBSCRIPTION_PATH, locale);
+    default:
+      return link;
+  }
+}
+
 export function renderTemplate(template: NotificationTemplate, input: RenderInput): RenderedNotification {
   const language: NotificationLanguage = input.locale.toLowerCase().startsWith("zh") ? "zh" : "en";
   const copy = copyForLanguage(template, language, input.channel);
@@ -154,6 +174,7 @@ export function renderTemplate(template: NotificationTemplate, input: RenderInpu
   if (unknown.size) throw new UnknownTemplateVariableError([...unknown].sort());
   if (missing.size) throw new MissingNotificationDataError([...missing].sort());
 
+  const localisedLink = localiseLink(link, input.locale, isBlank(params.app_url) ? undefined : String(params.app_url));
   return {
     language: usedLanguage,
     title: title ?? "",
@@ -162,7 +183,7 @@ export function renderTemplate(template: NotificationTemplate, input: RenderInpu
     subject: isEmail ? title ?? "" : copy.subject ?? null,
     emailBody: isEmail ? body ?? "" : copy.emailBody ?? null,
     emailButtonText: isEmail ? buttonText : copy.emailButtonText ?? null,
-    link: localiseLink(link, input.locale, isBlank(params.app_url) ? undefined : String(params.app_url)),
+    link: subscriptionSuccessLink(template.id, buttonText, localisedLink, input.locale),
   };
 }
 

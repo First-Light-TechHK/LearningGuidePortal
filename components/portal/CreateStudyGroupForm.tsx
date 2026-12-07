@@ -1,7 +1,7 @@
 "use client";
 
 import { Form, Input, Select } from "antd";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import { clampGroupAbout, GROUP_ABOUT_MAX } from "./studyGroupClient";
@@ -9,7 +9,7 @@ import { PortalProvider } from "./ui/PortalProvider";
 import { PortalButton } from "./ui/PortalButton";
 import styles from "./create-study-group-form.module.css";
 
-type GroupFields = { title: string; courseId: string; about: string };
+type GroupFields = { title: string; courseId: string; about?: string };
 
 export function CreateStudyGroupForm({ locale, courses, creating, error, className, onCancel, onInvalid, onSubmit }: {
   locale: Locale; courses: Array<{ id: string; title: string }> | null;
@@ -18,14 +18,26 @@ export function CreateStudyGroupForm({ locale, courses, creating, error, classNa
 }) {
   const copy = getMessages(locale).studyGroupsPage;
   const [courseOpen, setCourseOpen] = useState(false);
+  const [form] = Form.useForm<GroupFields>();
+  const edited = useRef({ title: false, about: false });
   const noCourses = courses !== null && courses.length === 0;
   return <PortalProvider locale={locale}>
     <div className={`${className || ""} ${styles.panel}`} style={{ padding: "var(--create-group-padding, 30px)" }}>
-    <Form<GroupFields> className={styles.form} layout="vertical" requiredMark disabled={creating}
+    <Form<GroupFields> form={form} className={styles.form} layout="vertical" requiredMark disabled={creating}
+      onValuesChange={(changed: Partial<GroupFields>) => {
+        if ("title" in changed) edited.current.title = true;
+        if ("about" in changed) edited.current.about = true;
+        const course = courses?.find(item => item.id === changed.courseId);
+        if (!course) return;
+        if (!edited.current.title) form.setFieldValue("title", course.title.slice(0, 50));
+        if (!edited.current.about) {
+          form.setFieldValue("about", clampGroupAbout(copy.defaultGroupAbout.replace("{course}", () => course.title)));
+        }
+      }}
       onFinish={values => {
         if (creating || noCourses) return;
         const data = new FormData();
-        data.set("title", values.title); data.set("courseId", values.courseId); data.set("about", values.about);
+        data.set("title", values.title); data.set("courseId", values.courseId); data.set("about", values.about ?? "");
         void onSubmit(data);
       }} onFinishFailed={onInvalid}>
       <h2 id="study-group-dialog-title">{copy.create}</h2>
@@ -44,7 +56,7 @@ export function CreateStudyGroupForm({ locale, courses, creating, error, classNa
       <Form.Item name="title" label={copy.groupTitle} normalize={(value: string) => value.slice(0, 50)} rules={[{ required: true, whitespace: true, message: copy.errors.validation }]}>
         <Input name="title" maxLength={50} showCount placeholder={copy.enterTitle} autoComplete="off"/>
       </Form.Item>
-      <Form.Item name="about" label={copy.about} normalize={clampGroupAbout} rules={[{ required: true, whitespace: true, message: copy.errors.validation }]}>
+      <Form.Item name="about" label={copy.about} normalize={clampGroupAbout}>
         <Input.TextArea name="about" maxLength={GROUP_ABOUT_MAX} showCount placeholder={copy.enterDescription} autoSize={{ minRows: 4, maxRows: 7 }}/>
       </Form.Item>
       <div className={styles.actions}>

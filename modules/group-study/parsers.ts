@@ -53,7 +53,7 @@ export function parseCreateGroupBody(body: Body) {
 
 export function parseEditGroupBody(body: Body) {
   const courseId = optionalText(body, "courseId");
-  return { title: text(body, "title"), about: text(body, "about"), courseId: courseId ?? undefined };
+  return { title: text(body, "title"), about: optionalText(body, "about"), courseId: courseId ?? undefined };
 }
 
 export function parseScheduleSessionBody(body: Body) {

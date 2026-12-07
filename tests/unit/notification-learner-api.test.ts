@@ -89,14 +89,15 @@ test("GET learner notifications reports total for both filters and with a cursor
   assert.equal((await list("filter=all")).total, 2);
 });
 
-test("GET learner notifications honours locale=zh-CN for the label and time only", async () => {
+test("GET learner notifications renders the selected locale for the label, time and notification copy", async () => {
   const { token } = await signedInLearner("api-locale@example.test");
   const zh = await (await get(learnerRequest("/api/my-learning/notifications?locale=zh-CN", token))).json();
   const subscription = await (await get(learnerRequest("/api/my-learning/notifications?locale=en-GB", token))).json();
   assert.equal(zh.items.length, subscription.items.length);
   assert.equal(zh.items[0].categoryLabel, "新课程");
   assert.match(zh.items[0].displayTime, /[一-鿿]/);
-  assert.equal(zh.items[0].title, subscription.items[0].title, "title stays as stored");
+  assert.equal(zh.items[0].title, "新课程：The Renaissance in Florence");
+  assert.equal(subscription.items[0].title, "New course: The Renaissance in Florence");
   assert.equal(subscription.items[0].categoryLabel, "New course");
   const ignored = await (await get(learnerRequest("/api/my-learning/notifications?locale=fr-FR", token))).json();
   assert.equal(ignored.items[0].categoryLabel, "New course", "unknown locale falls back to the profile language");

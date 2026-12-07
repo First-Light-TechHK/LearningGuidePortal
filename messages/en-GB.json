@@ -1173,6 +1173,7 @@
   "studyGroupsPage": {
     "title": "Study Groups",
     "groupTitle": "Study Group Title",
+    "defaultGroupAbout": "Study {course} together and discuss what you learn.",
     "createLead": "Create a space for study together through Live Sessions",
     "noCourseAccess": "You need access to a Course before you can create a Study Group for it.",
     "viewCourses": "View Courses",

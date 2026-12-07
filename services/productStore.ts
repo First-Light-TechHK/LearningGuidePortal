@@ -333,10 +333,9 @@ export type ProductNotification = {
   // write time (hunt L1): "Live Session reminder" for en-GB, "直播课提醒"
   // for zh-CN.
   sessionId?: string;
-  // Both languages of a row a page shows later (the Study Group reminders
-  // strip). The page's language decides which one is read; title and body stay
-  // the recipient's language at write time, for mail and for older rows.
-  copies?: Partial<Record<Locale, { title: string; body: string }>>;
+  // Frozen inbox wording and actions by page locale. Older Study Group copies
+  // contain only title and body. Delivery logs keep the original row fields.
+  copies?: Partial<Record<Locale, { title: string; body: string; buttonText?: string | null; buttonLink?: string | null; language?: "en" | "zh" }>>;
 };
 export type ProductSession = { id: string; tokenHash: string; userId: string; expiresAt: string; createdAt: string };
 export type ProductToken = { id: string; userId: string; tokenHash: string; expiresAt: string; usedAt: string | null; createdAt: string };

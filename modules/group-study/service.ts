@@ -332,10 +332,15 @@ function clean(value: unknown) {
   return value.trim();
 }
 
-function requireText(value: unknown, label: string, max: number) {
+function boundedText(value: unknown, label: string, max: number) {
   const text = clean(value);
-  if (!text) throw new StudyGroupError("validation", `${label} is required.`);
   if (text.length > max) throw new StudyGroupError("validation", `${label} is too long.`);
+  return text;
+}
+
+function requireText(value: unknown, label: string, max: number) {
+  const text = boundedText(value, label, max);
+  if (!text) throw new StudyGroupError("validation", `${label} is required.`);
   return text;
 }
 
@@ -1237,9 +1242,9 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
   }
 
   return {
-    async createGroup(input: { actorUserId: string; title: string; courseId: string; about: string }) {
+    async createGroup(input: { actorUserId: string; title: string; courseId: string; about?: string }) {
       const title = requireText(input.title, "Study Group Title", 50);
-      const about = requireText(input.about, "About this Study Group", 200);
+      const about = boundedText(input.about, "About this Study Group", 200);
       const courseId = clean(input.courseId || "");
       if (!courseId) throw new StudyGroupError("validation", "Related Course is required.");
       if (!await deps.hasCourseAccess(input.actorUserId, courseId)) {
@@ -1439,9 +1444,9 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       return views;
     },
 
-    async editGroup(input: { actorUserId: string; groupId: string; title: string; about: string; courseId?: string }) {
+    async editGroup(input: { actorUserId: string; groupId: string; title: string; about?: string | null; courseId?: string }) {
       const title = requireText(input.title, "Study Group Title", 50);
-      const about = requireText(input.about, "About this Study Group", 200);
+      const about = input.about === undefined ? undefined : boundedText(input.about, "About this Study Group", 200);
       const now = deps.now().toISOString();
       const group = await deps.repository.update((store) => {
         const row = store.groups.find((item) => item.id === input.groupId && item.status === "active");
@@ -1450,7 +1455,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         if (membership?.role !== "host") throw new StudyGroupError("forbidden", "Only the Host can edit the Study Group.");
         if (input.courseId && input.courseId !== row.courseId) throw new StudyGroupError("conflict", "Related Course cannot be changed.");
         row.title = title;
-        row.about = about;
+        if (about !== undefined) row.about = about;
         row.updatedAt = now;
         return row;
       }, { group: input.groupId });

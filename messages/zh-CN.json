@@ -1174,6 +1174,7 @@
   "studyGroupsPage": {
     "title": "学习小组",
     "groupTitle": "学习小组标题",
+    "defaultGroupAbout": "一起学习《{course}》，交流学习心得。",
     "createLead": "创建一个通过直播课一起学习的空间",
     "noCourseAccess": "需要先获得课程的访问权限，才能为它创建学习小组。",
     "viewCourses": "查看课程",

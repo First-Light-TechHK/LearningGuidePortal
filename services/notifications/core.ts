@@ -5,12 +5,13 @@ import type {
   ProductNotification,
   ProductUser,
 } from "../productStore";
+import { historicalSubscriptionCopy, inboxCopies, renderInbox } from "./inboxCopy";
 import { formatRelativeTime } from "./format";
 import {
   FIELD_LABELS,
   localiseLink,
   MissingNotificationDataError,
-  renderTemplate,
+  subscriptionSuccessLink,
   templateFieldLimit,
   UnknownTemplateVariableError,
   validateTemplateCopy,
@@ -402,9 +403,10 @@ export function createNotificationInData(data: ProductData, input: CreateNotific
     return { created: false, reason: "disabled" };
   }
 
+  const primaryLanguage = user.locale.toLowerCase().startsWith("zh") ? "zh" : "en";
   let rendered;
   try {
-    rendered = renderTemplate(template, { locale: user.locale, channel: "in_app", params: input.params, now });
+    rendered = renderInbox(template, primaryLanguage, input.params);
   } catch (error) {
     if (error instanceof MissingNotificationDataError) {
       appendLog(data, {
@@ -481,6 +483,7 @@ export function createNotificationInData(data: ProductData, input: CreateNotific
     };
     data.notifications.unshift(notification);
   }
+  notification.copies = inboxCopies(template, primaryLanguage, rendered, input.params, Boolean(input.isTest));
   if (template.channels.includes("email") && input.freezeEmailParams !== false) {
     // Frozen variable values for the deferred email channel. Only the three
     // P0 email templates carry this; in-app-only rows stay as they are.
@@ -651,17 +654,22 @@ function learnerItems(data: ProductData, userId: string, language: NotificationL
     .map((item) => {
       const isTest = Boolean(item.isTest);
       const category = item.category || (item.broadcastId ? "announcement" : "subscription");
+      const snapshot = item.copies?.[language === "zh" ? "zh-CN" : "en-GB"];
+      const copy = snapshot || historicalSubscriptionCopy(item, language,
+        item.templateId === "SUB_SUCCESS" ? data.notificationTemplates?.find(row => row.id === item.templateId) : undefined);
+      const buttonText = copy?.buttonText === undefined ? item.buttonText || null : copy.buttonText;
+      const buttonLink = snapshot?.buttonLink === undefined ? item.buttonLink || null : snapshot.buttonLink;
       return {
         id: item.id,
         category,
         categoryLabel: categoryLabel(category, language),
         templateId: item.templateId || null,
         broadcastId: item.broadcastId || null,
-        title: item.title,
-        body: item.body,
-        buttonText: item.buttonText || null,
-        buttonLink: item.buttonLink || null,
-        language: item.language || language,
+        title: copy?.title ?? item.title,
+        body: copy?.body ?? item.body,
+        buttonText,
+        buttonLink: subscriptionSuccessLink(item.templateId, buttonText, buttonLink, language),
+        language: copy?.language ?? (snapshot ? language : item.language || language),
         // A test message is shown to its recipient but is never "unread".
         read: isTest || Boolean(item.readAt),
         unread: !isTest && !item.readAt,

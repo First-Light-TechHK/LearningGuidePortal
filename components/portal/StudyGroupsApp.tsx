@@ -844,7 +844,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
               {selected.role === "member" ? <span className={`${styles.hostChip} ${styles.joinedChip}`}>{copy.joined}</span> : null}
               <div className={styles.facts}>
                 <div><h3>{copy.relatedCourse}</h3><p>{groupCourseLabel(selected, copy.courseUnavailable)}</p></div>
-                <div><h3 className={styles.aboutLabel}>{copy.about}</h3><p className={styles.aboutBody}>{selected.about}</p></div>
+                {selected.about && <div><h3 className={styles.aboutLabel}>{copy.about}</h3><p className={styles.aboutBody}>{selected.about}</p></div>}
               </div>
               {/* QA M5: behind the join gate there is no count to show. */}
               <div className={styles.tabRow}><span className={styles.tab}>{copy.liveSessions}</span>{pane.kind === "sessions" ? <span className={styles.countBadge}>{(selected.sessions || []).length}</span> : null}</div>
@@ -924,7 +924,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
               <>
                 <label className={styles.field}><span>{copy.groupTitle} <span className={styles.req}>*</span></span><span className={styles.fieldBox}><input name="title" required maxLength={50} placeholder={copy.enterTitle} value={editTitle} onChange={(event) => setEditTitle(event.target.value.slice(0, 50))} /><span className={styles.counter}>{editTitle.length}/50</span></span></label>
                 <div className={styles.field}><span>{copy.relatedCourse}</span><span className={styles.readonlyValue}>{selected ? groupCourseLabel(selected, copy.courseUnavailable) : null}</span></div>
-                <label className={styles.field}><span>{copy.about} <span className={styles.req}>*</span></span><span className={styles.fieldBox}><textarea name="about" required maxLength={GROUP_ABOUT_MAX} placeholder={copy.enterDescription} value={editAbout} onChange={(event) => setEditAbout(clampGroupAbout(event.target.value))} /><span className={styles.counter}>{editAbout.length}/{GROUP_ABOUT_MAX}</span></span></label>
+                <label className={styles.field}><span>{copy.about}</span><span className={styles.fieldBox}><textarea name="about" maxLength={GROUP_ABOUT_MAX} placeholder={copy.enterDescription} value={editAbout} onChange={(event) => setEditAbout(clampGroupAbout(event.target.value))} /><span className={styles.counter}>{editAbout.length}/{GROUP_ABOUT_MAX}</span></span></label>
               </>
             ) : null}
             {dialog === "edit-session" ? (

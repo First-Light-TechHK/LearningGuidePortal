@@ -281,6 +281,25 @@ test("M4: without Course access, Create explains it, links to Courses and cannot
   }
 });
 
+test("BUG-0409: an eligible learner can join from the first screen and access the group's sessions", async ({ browser, baseURL }) => {
+  const origin = appOrigin(baseURL);
+  const host = await newMember(browser, origin, "0409-host", "Study Host");
+  const learner = await newMember(browser, origin, "0409-learner", "Study Guest");
+  try {
+    const groupId = await createGroup(host, unique("Join group"));
+    const page = await learner.context.newPage();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(groupPath(groupId));
+    const join = page.getByRole("button", { name: "Join Now" });
+    await expect(join).toBeInViewport({ ratio: 1 });
+    await join.click();
+    await expect(page.getByText("There are no Live Sessions yet.")).toBeVisible();
+  } finally {
+    await host.context.close();
+    await learner.context.close();
+  }
+});
+
 test("M5: a group's join gate shows no Live Sessions count; members see it", async ({ browser, baseURL }) => {
   const origin = appOrigin(baseURL);
   const host = await newMember(browser, origin, "m5-a", "Study Host");

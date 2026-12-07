@@ -770,7 +770,7 @@ test("editing a Study Group clamps About to the create form's 200 character limi
   assert.match(app, /const \[editAbout, setEditAbout\] = useState\(""\)/);
   assert.match(app, /function openEditGroup\(\) \{\s*setErrorCode\("idle"\);\s*setEditTitle\(\(selected\?\.title \|\| ""\)\.slice\(0, 50\)\);\s*setEditAbout\(clampGroupAbout\(selected\?\.about \|\| ""\)\);\s*setDialog\("edit"\);\s*\}/);
   assert.match(app, /onClick=\{openEditGroup\}>\{copy\.editGroup\}<\/button>/);
-  assert.match(app, /<textarea name="about" required maxLength=\{GROUP_ABOUT_MAX\} placeholder=\{copy\.enterDescription\} value=\{editAbout\} onChange=\{\(event\) => setEditAbout\(clampGroupAbout\(event\.target\.value\)\)\} \/>/);
+  assert.match(app, /<textarea name="about" maxLength=\{GROUP_ABOUT_MAX\} placeholder=\{copy\.enterDescription\} value=\{editAbout\} onChange=\{\(event\) => setEditAbout\(clampGroupAbout\(event\.target\.value\)\)\} \/>/);
   assert.match(app, /\{editAbout\.length\}\/\{GROUP_ABOUT_MAX\}/);
   assert.equal(/<textarea name="about"[^>]*defaultValue=/.test(app), false);
   // The create form keeps the same 200 boundary through the shared helper.

@@ -181,7 +181,14 @@ test("a Live Session that ended without anyone waiting cannot be entered or star
 
 test("create rejects missing fields and a learner without course access", async () => {
   await assert.rejects(() => service.createGroup({ actorUserId: "host", title: "  ", courseId: "course-1", about: "About" }), (error: unknown) => (error as { code: string }).code === "validation");
-  await assert.rejects(() => service.createGroup({ actorUserId: "host", title: "Title", courseId: "course-1", about: "" }), (error: unknown) => (error as { code: string }).code === "validation");
+  const created = await service.createGroup({ actorUserId: "host", title: "Title", courseId: "course-1", about: "" });
+  assert.equal(created.about, "");
+  const edited = await service.editGroup({ actorUserId: "host", groupId: created.id, title: "Renamed", about: "  " });
+  assert.equal(edited.about, "");
+  assert.equal(edited.title, "Renamed");
+  await service.editGroup({ actorUserId: "host", groupId: created.id, title: "Renamed", about: "Keep this description" });
+  const titleOnly = await service.editGroup({ actorUserId: "host", groupId: created.id, title: "New title" });
+  assert.equal(titleOnly.about, "Keep this description");
   await assert.rejects(() => service.createGroup({ actorUserId: "stranger", title: "Title", courseId: "course-1", about: "About" }), (error: unknown) => (error as { code: string }).code === "course_access_required");
   await assert.rejects(() => service.createGroup({ actorUserId: "host", title: "x".repeat(51), courseId: "course-1", about: "About" }), (error: unknown) => (error as { code: string }).code === "validation");
 });
