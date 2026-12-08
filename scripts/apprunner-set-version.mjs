@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { checkDevHead, attestDevRelease, devVersionUpdate, previousDevVersion, readDevBaseline, readDevIdentity } from "./release/dev-identity.mjs";
 import { releaseEnvironments } from "./release/environments.mjs";
-import { sourceDigest } from "./write-build-identity.mjs";
+import { sourceSnapshot } from "./write-build-identity.mjs";
 
 const arn = process.env.APP_RUNNER_SERVICE_ARN;
 const sha = process.env.APP_VERSION;
@@ -64,10 +64,11 @@ if (process.argv[2] === "--previous-dev") {
     appendFileSync(process.env.GITHUB_OUTPUT, "build_id=" + id + "\n");
   console.log(previousDevVersion(previous));
 } else if (devMode) {
-  const target = { sha, digest: sourceDigest() };
+  const { sourceDigest, sourceParts } = sourceSnapshot();
+  const target = { sha, digest: sourceDigest, sourceParts };
   const result = await attestDevRelease({ target, previousBuildId: process.env.PREVIOUS_BUILD_ID, readHealth: readDevIdentity, checkHead, stamp });
   appendFileSync(process.env.GITHUB_OUTPUT, "accepted_build_id=" + result.buildId + "\n");
-  console.log(JSON.stringify({ identityVerified: true, ready: result.ready, ...target }));
+  console.log(JSON.stringify({ identityVerified: true, ready: result.ready, sha, digest: sourceDigest, buildId: result.buildId }));
 } else {
   await stamp();
 }

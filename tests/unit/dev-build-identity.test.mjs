@@ -170,3 +170,28 @@ test("the pre-deployment check preserves an unready build id but never its rollb
   assert.equal(previousDevVersion(await read(legacy, 200)), "");
   await assert.rejects(readDevBaseline({ request: async () => { throw new Error("offline"); }, attempts: 1 }), /offline/);
 });
+
+test("record the source entering Next, even if the compiler rewrites its config", async () => {
+  const { sourceDigest, buildWithIdentity, sourceSnapshot, changedInputs } = await import("../../scripts/write-build-identity.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "lg-compiler-"));
+  try {
+    writeFileSync(join(dir, "tsconfig.json"), "original");
+    mkdirSync(join(dir, "app"));
+    writeFileSync(join(dir, "app/page.ts"), "v1");
+    const expected = sourceDigest(dir);
+    buildWithIdentity(dir, {}, () => {
+      mkdirSync(join(dir, ".next"));
+      writeFileSync(join(dir, ".next/BUILD_ID"), "next-123");
+      writeFileSync(join(dir, "tsconfig.json"), "generated");
+    });
+    const built = JSON.parse(readFileSync(join(dir, ".next/build-identity.json"), "utf8"));
+    assert.equal(built.sourceDigest, expected);
+    assert.equal(built.buildId, "next-123");
+    assert.notEqual(built.sourceDigest, sourceDigest(dir));
+    assert.deepEqual(changedInputs(built.sourceParts, sourceSnapshot(dir).sourceParts), ["tsconfig.json"]);
+    writeFileSync(join(dir, "app/page.ts"), "v2");
+    assert.deepEqual(changedInputs(built.sourceParts, sourceSnapshot(dir).sourceParts), ["tsconfig.json", "app"]);
+    assert.throws(() => buildWithIdentity(dir, {}, () => { throw new Error("compile failed"); }), /compile failed/);
+    assert.equal(JSON.parse(readFileSync(join(dir, ".next/build-identity.json"), "utf8")).sourceDigest, expected);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

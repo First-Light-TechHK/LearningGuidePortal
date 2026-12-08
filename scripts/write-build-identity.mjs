@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -20,11 +21,23 @@ const directories = [
 ];
 const files = ['package.json', 'package-lock.json', 'next.config.ts', 'tsconfig.json', 'middleware.ts', 'instrumentation.ts', 'apprunner.yaml', 'Dockerfile', '.dockerignore', 'eslint.config.mjs'];
 
-export function sourceDigest(root = process.cwd()) {
+const groups = [...files, ...directories];
+export function changedInputs(expected, actual) {
+  if (!Array.isArray(actual) || actual.length !== groups.length) return ['unknown'];
+  return groups.filter((_, i) => expected[i] !== actual[i]);
+}
+
+export function sourceDigest(root) {
+  return sourceSnapshot(root).sourceDigest;
+}
+
+export function sourceSnapshot(root = process.cwd()) {
+  const sourceParts = [];
+  let part;
   const hash = createHash('sha256').update('portal-source-v1\0');
   function add(name) {
     const content = readFileSync(join(root, name));
-    hash.update(name).update('\0').update(String(content.length)).update('\0').update(content);
+    for (const digest of [hash, part]) digest.update(name).update('\0').update(String(content.length)).update('\0').update(content);
   }
   function walk(dir) {
     const entries = readdirSync(join(root, dir), { withFileTypes: true });
@@ -35,26 +48,48 @@ export function sourceDigest(root = process.cwd()) {
       else throw new Error('Unsupported source entry: ' + name);
     }
   }
-  for (const file of files) if (existsSync(join(root, file))) add(file);
-  for (const dir of directories) if (existsSync(join(root, dir))) walk(dir);
-  return hash.digest('hex');
+  for (const name of groups) {
+    part = createHash('sha256');
+    if (existsSync(join(root, name))) {
+      if (files.includes(name)) add(name);
+      else walk(name);
+    }
+    // For mismatch diagnostics only. The complete SHA-256 above is authoritative.
+    sourceParts.push(part.digest('hex').slice(0, 16));
+  }
+  return { sourceDigest: hash.digest('hex'), sourceParts };
 }
 
-function main() {
+export function buildWithIdentity(root, env, compile) {
   let gitHead = null, dirty = false;
-  if (existsSync('.git')) {
-    const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  if (existsSync(join(root, '.git'))) {
+    const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     try {
       const head = git('rev-parse', 'HEAD');
       dirty = Boolean(git('status', '--porcelain', '--untracked-files=normal'));
       gitHead = head;
     } catch { /* Source builds may not have a Git binary. */ }
   }
-  const buildCommit = resolveBuildCommit({ requested: process.env.BUILD_COMMIT, gitHead, dirty });
-  const dist = resolve(process.env.NEXT_DIST_DIR || '.next');
+  const buildCommit = resolveBuildCommit({ requested: env.BUILD_COMMIT, gitHead, dirty });
+  // The checkout in Actions is pristine. Measure that same stage in App Runner,
+  // before Next can rewrite tsconfig or install optional compiler dependencies.
+  const snapshot = sourceSnapshot(root);
+  if (compile) {
+    compile();
+    const after = sourceSnapshot(root);
+    const changed = changedInputs(snapshot.sourceParts, after.sourceParts);
+    if (changed.length) console.warn('Inputs changed during Next build:', changed.join(', '));
+  }
+  const dist = resolve(root, env.NEXT_DIST_DIR || '.next');
   mkdirSync(dist, { recursive: true });
   const idFile = join(dist, 'BUILD_ID');
   const buildId = existsSync(idFile) ? readFileSync(idFile, 'utf8').trim() : null;
-  writeFileSync(join(dist, 'build-identity.json'), JSON.stringify({ buildCommit, buildId, sourceDigest: sourceDigest() }) + '\n');
+  writeFileSync(join(dist, 'build-identity.json'), JSON.stringify({ buildCommit, buildId, ...snapshot }) + '\n');
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const compile = process.argv[2] === '--build' ? () => {
+    const next = createRequire(import.meta.url).resolve('next/dist/bin/next');
+    execFileSync(process.execPath, [next, 'build', ...process.argv.slice(3)], { stdio: 'inherit' });
+  } : undefined;
+  buildWithIdentity(process.cwd(), process.env, compile);
+}

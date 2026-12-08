@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { changedInputs } from '../write-build-identity.mjs';
 import { releaseEnvironments } from './environments.mjs';
 import { mergeRuntimeConfiguration } from '../apprunner-env.mjs';
 
@@ -14,6 +15,10 @@ export function verifyDevBuild(health, target, { beforeStamp = false, identityOn
       (target.buildId !== undefined && target.buildId !== health.buildId) ||
       (target.previousBuildId && target.previousBuildId === health.buildId))
     throw new Error('Missing, stale or unexpected DEV build id');
+  if (health.sourceDigest !== target.digest && target.sourceParts) {
+    const changed = changedInputs(target.sourceParts, health.sourceParts);
+    throw new Error('DEV source digest mismatch. Check build inputs: ' + (changed.join(', ') || 'unknown'));
+  }
   if (health.sourceDigest !== target.digest || (health.buildCommit != null && health.buildCommit !== target.sha))
     throw new Error('DEV build does not match the checked-out source');
   if (!beforeStamp && health.version !== target.sha) throw new Error('DEV version does not match the release');
