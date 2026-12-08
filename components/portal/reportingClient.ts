@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef } from "react";
+import { isReportingUuid } from "@/modules/reporting/events";
 
 const preference = "learning-guide-cookie-preference";
 const visitor = "learning-guide-analytics-id";
@@ -19,7 +20,7 @@ export async function sendReportingEvent(id: string, kind: "visit" | "course" | 
   } catch { return; }
   if (!configured || localStorage.getItem(preference) !== "optional") return;
   let visitorId = localStorage.getItem(visitor);
-  if (!visitorId) { visitorId = crypto.randomUUID(); localStorage.setItem(visitor, visitorId); }
+  if (!isReportingUuid(visitorId)) { visitorId = crypto.randomUUID(); localStorage.setItem(visitor, visitorId); }
   document.cookie = `lg_analytics_consent=optional; Path=/; SameSite=Lax; Max-Age=31536000${location.protocol === "https:" ? "; Secure" : ""}`;
   void fetch("/api/reporting/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, visitorId, type: kind, ...(courseId ? { courseId } : {}), ...(lessonId ? { lessonId } : {}) }), keepalive: true }).catch(() => {});
 }
