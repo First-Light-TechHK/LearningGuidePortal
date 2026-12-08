@@ -41,6 +41,10 @@ before(async () => {
   process.chdir(directory);
   process.env.APP_ENV = "DEV";
   process.env.STORAGE_BACKEND = "local";
+  // This fixture writes product.json and resets the local group directory.
+  // The parent runner can also provide the DB for the separate PostgreSQL proofs.
+  delete process.env.DATABASE_URL;
+  delete process.env.STUDY_GROUP_STORE;
   process.env.SESSION_SECRET = "test-session-secret-with-at-least-32-characters";
   delete process.env.LIVEKIT_API_KEY;
   delete process.env.LIVEKIT_API_SECRET;

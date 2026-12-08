@@ -27,7 +27,7 @@ export const dynamic = "force-dynamic";
 export default async function PublicLessonPage({ params, searchParams }: { params: Promise<{ locale: string; slug: string }>; searchParams: Promise<{ lessonId?: string; viewMode?: string; contentId?: string; resume?: string; modeSwitch?: string; autoplay?: string }> }) {
   const { locale: rawLocale, slug } = await params;
   const locale = localeFrom(rawLocale);
-  const course = await getProductCourse(slug);
+  const course = await getProductCourse(slug, "public-lesson");
   const { lessonId: requestedLesson, viewMode, contentId, resume, modeSwitch, autoplay } = await searchParams;
   const previewLesson = course ? publicFirstLesson(course) : null;
   const localizedPreviewLesson = previewLesson && course ? lessonForLanguage(previewLesson, locale, course.defaultContentLanguage) : null;

@@ -1,0 +1,405 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { isolate, setCookie, SESSION_COOKIE } from "../io/harness";
+import { createRequire } from "node:module";
+import React from "react";
+import { verifiedUser } from "./helpers/my-learning";
+import * as store from "../../services/productStore";
+import { resetAdminCatalogueForTests } from "../../services/adminCatalogue";
+import { courseNoticeTarget, refreshCourseIfStale, resetAdminCourseMirrorForTests } from "../../services/adminCourseMirror";
+import { checkEntitlement, editProductData, getCoursePage, getProductCourse, listPublishedCourses, readProductData } from "../../services/productStore";
+import { GET } from "../../app/api/portal/courses/route";
+import { toProductCourseSummary } from "../../lib/adminCourseAdapter";
+
+const row = { id: "admin-424", slug: "course-424", title: "Withdrawn course", category: "Science" };
+const success = (data: unknown) => Response.json({ success: true, data });
+const visible = async () => (await listPublishedCourses()).some(course => course.adminCourseId === row.id);
+async function fixture(t: TestContext) {
+  const { restore } = await isolate("lg-withdrawal-");
+  const original = globalThis.fetch;
+  t.after(async () => {
+    globalThis.fetch = original;
+    resetAdminCatalogueForTests();
+    resetAdminCourseMirrorForTests();
+    await restore();
+  });
+  Object.assign(process.env, {
+    PORTAL_COURSE_SOURCE: "admin", ADMIN_PORTAL_BASE_URL: "https://projection.invalid",
+    ADMIN_PORTAL_API_TOKEN: "fixture", ADMIN_PORTAL_CACHE_TTL_SECONDS: "3600",
+  });
+  const upstream = {
+    list: async () => success([row]),
+    detail: async () => success({ ...row, sections: [] }),
+  };
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    assert.equal(url.hostname, "projection.invalid");
+    return url.pathname.endsWith("/courses") ? upstream.list() : upstream.detail();
+  };
+  assert.equal(await visible(), true);
+  return upstream;
+}
+
+test("a new catalogue request sees withdrawal inside the detail TTL, including active grants", async t => {
+  const upstream = await fixture(t);
+  await editProductData(data => {
+    data.entitlements.push({ id: "grant", userId: "reader", courseId: row.slug, state: "active",
+      source: "purchase", validTo: "2099-01-01T00:00:00Z", scope: "course", scopeId: row.slug });
+  });
+  assert.equal((await checkEntitlement("reader", row.slug)).allowed, true);
+  upstream.list = async () => success([]);
+  const response = await GET();
+  assert.equal((await response.json()).courses.some((item: { id: string }) => item.id === row.slug), false);
+  assert.equal((await checkEntitlement("reader", row.slug)).allowed, false);
+  assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, "archived");
+  upstream.list = async () => success([row]);
+  assert.equal(await visible(), true);
+  assert.equal((await checkEntitlement("reader", row.slug)).allowed, true);
+});
+
+test("direct course reads verify visibility even when the detail is cached", async t => {
+  const upstream = await fixture(t);
+  assert.equal((await getProductCourse(row.slug))?.id, row.slug);
+  upstream.list = async () => success([]);
+  assert.equal(await getProductCourse(row.slug), null);
+});
+
+test("a mismatched detail cannot replace the catalogue identity or grant access across categories", async t => {
+  const upstream = await fixture(t);
+  const summary = { ...row, category: "Unmapped category", coverUrl: null };
+  upstream.list = async () => success([summary]);
+  assert.equal(await visible(), true);
+  const revision = (await readProductData()).adminCatalogueSnapshot?.revision;
+  await editProductData(data => {
+    data.entitlements.push({ id: "category-grant", userId: "reader", courseId: "*", state: "active",
+      source: "purchase", validTo: "2099-01-01T00:00:00Z", scope: "category", scopeId: "European Humanities" });
+  });
+  const sections = [{ id: "all", title: "Syllabus", lessons: [] }];
+  upstream.detail = async () => success({ ...summary, category: "European Humanities", coverUrl: "/unexpected-cover", sections });
+
+  const verifiedDetail = await refreshCourseIfStale(row.slug);
+  assert.equal((await checkEntitlement("reader", row.slug)).allowed, false, "the detail cannot turn a display fallback into a grant");
+  assert.equal(verifiedDetail, false);
+  assert.equal((await readProductData()).adminCatalogueSnapshot?.revision, revision);
+  const course = (await readProductData()).courses.find(item => item.adminCourseId === row.id);
+  assert.deepEqual(course && [course.id, course.slug, course.category, course.categoryUnmapped, course.cover, course.sections],
+    [row.slug, row.slug, "European Humanities", true, null, []]);
+
+  upstream.detail = async () => success({ ...summary, slug: "different-alias", sections });
+  assert.equal(await refreshCourseIfStale(row.slug), false);
+  upstream.detail = async () => success({ ...summary, title: "Details title", coverUrl: "/unexpected-cover", sections });
+  assert.equal(await refreshCourseIfStale(row.slug), true);
+  const updated = await getProductCourse(row.slug);
+  assert.deepEqual(updated && [updated.title, updated.cover, updated.sections.map(section => section.title)],
+    [summary.title, null, ["Syllabus"]]);
+});
+
+test("an older list response cannot resurrect a withdrawal or undo a relaunch", async t => {
+  const upstream = await fixture(t);
+  process.env.ADMIN_PORTAL_CACHE_TTL_SECONDS = "0";
+  for (const live of [false, true]) {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    upstream.list = async () => {
+      started.resolve();
+      await release.promise;
+      return success(live ? [] : [row]);
+    };
+    const oldRead = visible();
+    await started.promise;
+    upstream.list = async () => success(live ? [row] : []);
+    const newer = visible();
+    try {
+      assert.equal(await Promise.race([newer, new Promise(resolve => {
+        const timer = setTimeout(() => resolve("stale read blocked fresh request"), 2000);
+        timer.unref();
+      })]), live);
+    } finally {
+      release.resolve();
+      await Promise.all([oldRead, newer]);
+    }
+    assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, live ? "published" : "archived");
+  }
+});
+
+test("timeouts, duplicate rows and incomplete pagination keep the last good mirror", async t => {
+  const upstream = await fixture(t);
+  process.env.ADMIN_PORTAL_CACHE_TTL_SECONDS = "0";
+  upstream.list = async () => { throw new Error("network"); };
+  assert.equal(await visible(), true);
+  upstream.list = async () => success([{ id: "other" }, { id: "other" }]);
+  assert.equal(await visible(), true);
+  let pages = 0;
+  upstream.list = async () => ++pages === 1 ? success(Array.from({ length: 200 }, (_, i) => ({ id: "other-" + i }))) : new Response("", { status: 503 });
+  assert.equal(await visible(), true);
+  assert.equal(pages, 2);
+  assert.equal((await readProductData()).courses.some(c => c.adminCourseId?.startsWith("other-")), false);
+});
+
+test("explicitly absent covers do not produce guaranteed 404s, legacy projections still use the proxy", () => {
+  assert.equal(toProductCourseSummary({ ...row, coverUrl: null }, "now").cover, null);
+  assert.equal(toProductCourseSummary(row, "now").cover, "/api/admin-course-media/admin-424/cover");
+});
+
+
+test("concurrent page and detail readers validate one projection and skip unchanged writes", async t => {
+  const upstream = await fixture(t);
+  let requests = 0;
+  upstream.list = async () => { requests++; return success([row]); };
+  const revision = (await readProductData()).adminCatalogueSnapshot?.revision;
+  await Promise.all([getCoursePage(row.slug), getProductCourse(row.slug)]);
+  assert.equal(requests, 1);
+  assert.equal((await readProductData()).adminCatalogueSnapshot?.revision, revision);
+  await visible();
+  assert.equal(requests, 2, "an independent request checks visibility again");
+});
+
+test("an independent entitlement lookup cannot use an old grant after withdrawal or failed verification", async t => {
+  const upstream = await fixture(t);
+  await editProductData(data => {
+    data.entitlements.push({ id: "grant", userId: "reader", courseId: row.slug, state: "active",
+      source: "purchase", validTo: "2099-01-01T00:00:00Z", scope: "course", scopeId: row.slug });
+  });
+  assert.equal((await checkEntitlement("reader", row.slug)).allowed, true);
+  upstream.list = async () => new Response("", { status: 503 });
+  assert.equal((await checkEntitlement("reader", row.slug)).allowed, false);
+  assert.equal(await visible(), true, "the outage does not delete the last known catalogue");
+  assert.equal((await getCoursePage(row.slug, "reader")).pageState, "failed");
+  assert.equal(await courseNoticeTarget(row.id), null);
+  upstream.list = async () => success([]);
+  assert.equal((await checkEntitlement("reader", row.slug)).allowed, false);
+  assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, "archived");
+});
+test("an unchanged upstream response rechecks the shared revision before declaring it fresh", async t => {
+  const upstream = await fixture(t);
+  upstream.list = async () => success([]);
+  assert.equal(await visible(), false);
+  let requests = 0;
+  upstream.list = async () => {
+    if (++requests === 1) {
+      // A different worker commits a stale relaunch while this list is being read.
+      await editProductData(data => {
+        data.adminCatalogueSnapshot = { revision: "other-worker", digest: "other" };
+        data.courses.find(course => course.adminCourseId === row.id)!.status = "published";
+      });
+    }
+    return success([]);
+  };
+  assert.equal(await visible(), false);
+  assert.equal(requests, 2);
+});
+
+test("group discovery and memberships use one current catalogue per list, with no per-course details", async t => {
+  const upstream = await fixture(t);
+  const { createStudyGroupRepository } = await import("../../modules/group-study/repository");
+  const { studyGroupService } = await import("../../modules/group-study/runtime");
+  const { systemRoot } = await import("../../services/fileStore");
+  const repo = createStudyGroupRepository(systemRoot() + "/learning_guide/study-group");
+  process.env.STUDY_GROUP_STORE = "file";
+  const now = "2026-12-08T00:00:00.000Z";
+  const other = { ...row, id: "admin-other", slug: "course-other" };
+  const rows = [row, other];
+  await repo.update(data => {
+    for (const course of rows) {
+      data.groups.push({ id: course.id, title: "Group", courseId: course.slug, about: "", hostUserId: "host",
+        status: "active", createdAt: now, updatedAt: now });
+      data.memberships.push({ id: "membership-" + course.id, groupId: course.id, userId: "host", role: "host", joinedAt: now, leftAt: null });
+    }
+  });
+  let lists = 0, details = 0;
+  upstream.list = async () => { lists++; return success(rows); };
+  upstream.detail = async () => { details++; return success(row); };
+  const groups = studyGroupService();
+  assert.equal((await groups.listDiscover({ actorUserId: null })).length, 2);
+  assert.deepEqual([lists, details], [1, 0]);
+  rows.pop();
+  const mine = await groups.listMine("host");
+  assert.deepEqual(mine.filter(group => group.courseAvailable).map(group => group.courseId), [row.slug]);
+  assert.deepEqual([lists, details], [2, 0]);
+  upstream.list = async () => new Response("", { status: 503 });
+  assert.equal((await groups.listDiscover({ actorUserId: null })).length, 0);
+});
+
+test("an old media URL cannot bypass withdrawal, and a range never requests a full catalogue", async t => {
+  const upstream = await fixture(t);
+  const store = await import("../../services/productStore");
+  const { verifiedUser } = await import("./helpers/my-learning");
+  const { signCourseMediaUrl } = await import("../../services/persistence/s3");
+  const { proxyAdminCourseMedia, AdminMediaError } = await import("../../services/adminCourseMedia");
+  const reader = await verifiedUser(store, "viewer424@example.test");
+  upstream.detail = async () => success({ ...row, sections: [{ id: "s", lessons: [{
+    id: "private", title: "Private", isPublic: false, contents: [{ id: "c", type: "video", url: "/api/portal/v1/media/admin-424/assets/clip" }],
+  }] }] });
+  await getProductCourse(row.slug);
+  await editProductData(data => {
+    data.entitlements.push({ id: "grant", userId: reader.id, courseId: row.slug, state: "active",
+      source: "purchase", validTo: "2099-01-01T00:00:00Z", scope: "course", scopeId: row.slug });
+  });
+  const url = "/api/admin-course-media/admin-424/assets/clip";
+  assert.equal(await signCourseMediaUrl(url), url, "the proxy URL must never become a direct object link");
+  const request = new Request("https://portal.invalid" + url, { headers: { range: "bytes=0-0" } });
+  const previous = globalThis.fetch;
+  const paths: string[] = [];
+  let live = true;
+  globalThis.fetch = async input => {
+    paths.push(new URL(String(input)).pathname);
+    return live ? new Response(new Uint8Array([1]), { status: 206 }) : new Response(null, { status: 404 });
+  };
+  const read = () => proxyAdminCourseMedia(request, reader, "asset", row.id, "clip");
+  const denied = (error: unknown) => error instanceof AdminMediaError && error.status === 404;
+  assert.equal((await read()).status, 206);
+  live = false;
+  await assert.rejects(read(), denied);
+  assert.deepEqual(paths, Array(2).fill("/api/portal/v1/media/admin-424/assets/clip"));
+  globalThis.fetch = previous;
+  upstream.list = async () => success([]);
+  assert.equal(await visible(), false);
+  await assert.rejects(read(), denied);
+});
+
+test("an unknown Admin category cannot confer access through the display fallback", async t => {
+  const upstream = await fixture(t);
+  await editProductData(data => {
+    data.entitlements.push({ id: "category-grant", userId: "reader", courseId: "*", state: "active",
+      source: "purchase", validTo: "2099-01-01T00:00:00Z", scope: "category", scopeId: "European Humanities" });
+  });
+  for (const [category, allowed] of [["European Humanities", true], ["Unmapped code", false], ["Science", false], ["European Humanities", true]] as const) {
+    upstream.list = async () => success([{ ...row, category }]);
+    assert.equal((await checkEntitlement("reader", row.slug)).allowed, allowed, category);
+  }
+});
+
+async function previewReader(t: TestContext) {
+  const upstream = await fixture(t);
+  const user = await verifiedUser(store, "preview-reader@example.test");
+  setCookie(SESSION_COOKIE, (await store.createSession(user.id)).token);
+  delete process.env.KS_TUTOR_BASE_URL;
+  // Use the real page, session, projection client, store and preview policy.
+  // Only the stylesheet loader and JSX runtime normally provided by Next need shims.
+  const load = createRequire(import.meta.url);
+  const css = load.extensions[".css"];
+  const react = (globalThis as typeof globalThis & { React?: typeof React }).React;
+  Object.assign(globalThis, { React });
+  load.extensions[".css"] = mod => { mod.exports = {}; };
+  t.after(() => {
+    if (css) load.extensions[".css"] = css;
+    else delete load.extensions[".css"];
+    Object.assign(globalThis, { React: react });
+  });
+  const { default: page } = load("../../app/[locale]/portal/courses/[slug]/public-lesson/page.tsx") as typeof import("../../app/[locale]/portal/courses/[slug]/public-lesson/page");
+  const open = () => page({ params: Promise.resolve({ locale: "en-GB", slug: row.slug }), searchParams: Promise.resolve({ lessonId: "lesson", viewMode: "text" }) });
+  const detail = {
+    ...row, trial: { enabled: true, lessonIds: ["lesson"] },
+    sections: [{ id: "all", title: "All", lessons: [{
+      id: "lesson", title: "Preview", isPublic: true, durationSeconds: 120,
+      contents: ["READABLE", "PRIVATE"].map((id, index) => ({ id: "point-" + index, type: "text", mode: "lecture", html: "<p>" + id + "</p>", nodes: [] })),
+    }] }],
+  };
+  upstream.detail = async () => success(detail);
+  await getProductCourse(row.slug);
+  const first = JSON.stringify((await open()).props.children[1].props.lesson);
+  assert.match(first, /READABLE/);
+  assert.doesNotMatch(first, /PRIVATE/);
+  return { upstream, open, detail, user };
+}
+
+const notFound = (error: unknown) => /NEXT_HTTP_ERROR_FALLBACK;404|NEXT_NOT_FOUND/.test(String((error as { digest?: string }).digest));
+
+test("a cached public text URL stops serving HTML when trial is revoked or its lesson is deselected", async t => {
+  const { upstream, open, detail } = await previewReader(t);
+  for (const trial of [{ enabled: false, lessonIds: ["lesson"] }, { enabled: true, lessonIds: [] }]) {
+    upstream.detail = async () => success({ ...detail, trial });
+    await assert.rejects(open(), notFound);
+  }
+  upstream.detail = async () => success(detail);
+  assert.match(JSON.stringify((await open()).props.children[1].props.lesson), /READABLE/);
+});
+
+test("failed or mismatched live detail never authorizes cached text, while the catalogue survives", async t => {
+  const { upstream, open, detail } = await previewReader(t);
+  for (const response of [() => new Response("", { status: 503 }), () => success({ ...detail, id: "other" }),
+    () => success({ ...detail, slug: "other" }), () => success({ ...detail, category: "Society" })]) {
+    upstream.detail = async () => response();
+    await assert.rejects(open(), notFound);
+  }
+  upstream.detail = async () => success(detail);
+  upstream.list = async () => new Response("", { status: 503 });
+  await assert.rejects(open(), notFound);
+  assert.equal(await visible(), true);
+});
+
+test("an earlier in-flight detail cannot authorize a new preview or survive a catalogue revision", async t => {
+  const { upstream, open, detail } = await previewReader(t);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  upstream.detail = async () => {
+    started.resolve();
+    await release.promise;
+    return success(detail);
+  };
+  const delayed = open();
+  const waiting = await Promise.race([started.promise.then(() => true), delayed.then(() => false)]);
+  assert.equal(waiting, true, "the cached preview must make a new detail request");
+  const pending = assert.rejects(delayed, notFound);
+  try {
+    upstream.detail = async () => success({ ...detail, trial: { enabled: false, lessonIds: [] } });
+    await Promise.race([assert.rejects(open(), notFound), new Promise((_, reject) => {
+      setTimeout(() => reject(new Error("preview joined an older in-flight read")), 3000).unref();
+    })]);
+    upstream.list = async () => success([]);
+    assert.equal(await visible(), false);
+  } finally {
+    release.resolve();
+    await pending;
+  }
+});
+
+test("public text is rendered from current detail without changing the ordinary cache or hiding entitled content", async t => {
+  const { upstream, open, detail, user } = await previewReader(t);
+  const updated = structuredClone(detail);
+  updated.sections[0].lessons[0].contents[0].html = "<p>REPLACEMENT</p>";
+  upstream.detail = async () => success(updated);
+  const preview = JSON.stringify((await open()).props.children[1].props.lesson);
+  assert.match(preview, /REPLACEMENT/);
+  assert.doesNotMatch(preview, /READABLE|PRIVATE/);
+  assert.match(JSON.stringify((await getProductCourse(row.slug))?.sections), /READABLE/);
+  await editProductData(data => {
+    data.entitlements.push({ id: "paid", userId: user.id, courseId: row.slug, state: "active",
+      source: "purchase", validTo: "2099-01-01T00:00:00Z", scope: "course", scopeId: row.slug });
+  });
+  const paid = (await open()).props.children[1].props;
+  assert.equal(paid.entitled, true);
+  assert.match(JSON.stringify(paid.lesson), /PRIVATE/);
+});
+
+test("BUG-0422: an online course without its own price follows the current category for old and new subscribers", async t => {
+  const upstream = await fixture(t);
+  const grant = async (userId: string, scopeId: string) => editProductData(data => {
+    data.entitlements.push({ id: "category-" + userId, userId, courseId: "*", state: "active",
+      source: "purchase", validTo: "2099-01-01T00:00:00Z", scope: "category", scopeId });
+  });
+  const access = async (user: string) => (await checkEntitlement(user, row.slug)).allowed;
+  upstream.list = async () => success([]);
+  await grant("existing", "Science");
+  await grant("other", "Chinese Humanities");
+  assert.equal(await access("existing"), false);
+  upstream.list = async () => success([row]);
+  assert.equal(await visible(), true);
+  assert.equal((await readProductData()).plans.some(plan => plan.courseId === row.slug), false);
+  assert.equal(await access("existing"), true);
+  assert.equal(await access("other"), false);
+  assert.equal(await access("visitor"), false);
+  await grant("new", "Science");
+  assert.equal(await access("new"), true);
+
+  upstream.list = async () => success([{ ...row, category: "Chinese Humanities" }]);
+  assert.equal(await access("existing"), false);
+  assert.equal(await access("new"), false);
+  assert.equal(await access("other"), true);
+  upstream.list = async () => success([]);
+  assert.equal(await access("other"), false);
+  upstream.list = async () => success([row]);
+  assert.equal(await access("existing"), true);
+  assert.equal(await access("new"), true);
+  assert.equal(await access("other"), false);
+});

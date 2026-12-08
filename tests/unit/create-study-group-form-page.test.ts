@@ -50,6 +50,32 @@ test("Ant Design create-group form validates, counts, selects inside the modal a
     assert.deepEqual(payloads,[{title:'Shared learning',courseId:'course-1',about:'Read and discuss together.'},{title:'Shared learning',courseId:'course-1',about:'Read and discuss together.'}]);
     await mount('empty',[]);assert.equal(await submit.isDisabled(),true);assert.equal(await dialog.getByRole('link',{name:copy.viewCourses}).getAttribute('href'),`/${locale}/portal/courses`);await cancel.click();await page.getByText('Closed',{exact:true}).waitFor();
     await mount('reopen');assert.equal(await title.inputValue(),'');assert.equal(await about.inputValue(),'');
+    // BUG-0423: picking the course may suggest an introduction, never a group name.
+    const selectCourse = async (label: string) => {
+      await dialog.getByRole('combobox').click();
+      await dialog.locator('.lg-ant-select-item-option').filter({hasText: label}).click();
+      await dialog.locator('.lg-ant-select-dropdown').waitFor({state: 'hidden'});
+    };
+    await selectCourse('Course One');
+    assert.equal(await title.inputValue(), '', 'the learner names the group even when they pick a course first');
+    assert.equal(await about.inputValue(), copy.defaultGroupAbout.replace('{course}', 'Course One'));
+    await page.screenshot({path: `test-results/create-study-group-antd/${locale}-course-selected.png`});
+    await selectCourse('Course Two');
+    assert.equal(await title.inputValue(), '');
+    assert.equal(await about.inputValue(), copy.defaultGroupAbout.replace('{course}', 'Course Two'));
+    await title.fill('My own group');
+    await about.fill('My own introduction');
+    await selectCourse('Course One');
+    assert.equal(await title.inputValue(), 'My own group');
+    assert.equal(await about.inputValue(), 'My own introduction');
+    await title.clear();
+    await about.clear();
+    await selectCourse('Course Two');
+    assert.equal(await title.inputValue(), '');
+    assert.equal(await about.inputValue(), '');
+    await submit.click();
+    await dialog.locator('.lg-ant-form-item-explain-error').first().waitFor();
+    assert.equal(payloads.length, 2, 'no new submission without a user-supplied group name');
     await page.close();
   }} finally {await browser.close();}
 });

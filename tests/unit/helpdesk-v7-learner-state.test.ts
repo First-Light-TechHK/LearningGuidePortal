@@ -90,6 +90,29 @@ test("v7 learner state: courses studied (status, progress, minutes, last studied
   assert.equal(value.notStartedWithAccess, 2);
 });
 
+test("withdrawal keeps learning history but suspends access for every plan until the course returns", () => {
+  for (const grant of [
+    entitlement("c1"),
+    entitlement("*", { scope: "category", scopeId: "Science" }),
+    entitlement("*", { scope: "everything", scopeId: "*" }),
+  ]) {
+    for (const status of ["published", "archived", "draft", "published"] as const) {
+      const value = state({
+        courses: [course("c1", { status })],
+        studyRecords: [record("c1", { progress: 42, totalSeconds: 180 })],
+        entitlements: [grant]
+      });
+      assert.deepEqual(value.courses, [{
+        courseId: "c1", title: "Course c1", status: "in_progress", progress: 42,
+        minutes: 3, lastStudiedDaysAgo: 1, hasAccess: status === "published"
+      }], grant.scope + " / " + status);
+      const unopened = state({ courses: [course("c1", { status })], entitlements: [grant] });
+      assert.equal(unopened.notStartedWithAccess, status === "published" ? 1 : 0);
+      if (status !== "published") assert.deepEqual(unopened.courses, []);
+    }
+  }
+});
+
 test("v7 learner state: at most coursesMax courses; studied ones win the places", () => {
   const ids = Array.from({ length: 14 }, (_, i) => `c${i}`);
   const value = state({

@@ -85,6 +85,7 @@ export type StudyGroupDeps = {
   now: () => Date;
   hasCourseAccess: (userId: string, courseId: string) => Promise<boolean>;
   courseSummary: (courseId: string) => Promise<CourseSummary | null>;
+  listCourseSummaries?: () => Promise<CourseSummary[]>;
   courseLessons?: (courseId: string) => Promise<Array<{ id: string; title: string }>>;
   accessibleCourses: (userId: string) => Promise<CourseSummary[]>;
   userProfile: (userId: string) => Promise<UserProfile | null>;
@@ -681,9 +682,17 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     return store.sessions.some((session) => session.groupId === groupId && effectiveSessionState(session, deps.now()) === "live");
   }
 
-  // One course lookup per course for a whole list, not one per group: a list
-  // of many groups on few courses stays as fast as the store read.
+  // A list shares one lazy snapshot, indexed by canonical course ID. Single
+  // lookups remain available for adapters that do not expose a bulk read.
   function courseSummaries() {
+    const load = deps.listCourseSummaries;
+    if (load) {
+      let courses: Promise<Map<string, CourseSummary>> | undefined;
+      return async (courseId: string) => {
+        courses ??= load().then(rows => new Map(rows.map(row => [row.id, row])));
+        return (await courses).get(courseId) ?? null;
+      };
+    }
     const cache = new Map<string, ReturnType<StudyGroupDeps["courseSummary"]>>();
     return (courseId: string) => {
       let summary = cache.get(courseId);

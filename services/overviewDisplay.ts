@@ -2,20 +2,21 @@ import type { OverviewDisplay, OverviewDisplayCourse } from "@/contracts/overvie
 import type { Locale } from "@/lib/i18n/config";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
 import { courseKnowledgePoints } from "@/lib/knowledgeProgress";
-import { getLearningOverview, getPortalContent, getLessonBookmarks, listPublishedCourses, publicFirstLesson } from "./productStore";
+import { getLearningDashboard, getPortalContent, publicFirstLesson } from "./productStore";
+import { lessonBookmarkSnapshot } from "./lessonBookmarkPolicy";
 import { latestLessonBookmark, lessonModeBookmark } from "@/lib/lessonBookmarkDisplay";
 import { availableLessonMode, localizedLessonModes } from "@/lib/previewLessonPresentation";
 import { signCourseMediaUrl } from "./persistence/s3";
 import { localizedTitle } from "@/lib/courseTitles";
 
 export async function getOverviewDisplay(userId: string, name: string, locale: Locale): Promise<OverviewDisplay> {
-  const [overview, courses, portal] = await Promise.all([getLearningOverview(userId, locale), listPublishedCourses(), getPortalContent()]);
+  const [{ overview, courses, cardRecords }, portal] = await Promise.all([getLearningDashboard(userId, locale), getPortalContent()]);
   const catalogue = new Map(courses.map(course => [course.id, course]));
   const cards = await Promise.all([...overview.courses].sort((a,b) => (b.updatedAt || "").localeCompare(a.updatedAt || "")).map(async (record): Promise<OverviewDisplayCourse | null> => {
     const course = catalogue.get(record.courseId);
     if (!course) return null;
     const lessons = course.sections.flatMap(section => section.lessons);
-    const bookmarks = record.entitlement ? await getLessonBookmarks(userId, course.id, locale) : null;
+    const bookmarks = record.entitlement ? lessonBookmarkSnapshot(course, cardRecords.get(course.id), locale) : null;
     const latest = bookmarks ? lessons.map(lesson => ({ lessonId: lesson.id, bookmark: latestLessonBookmark(bookmarks.bookmarks, lesson.id, bookmarks.versions[lesson.id]) }))
       .filter(item => item.bookmark).sort((a, b) => b.bookmark!.updatedAt.localeCompare(a.bookmark!.updatedAt))[0] : undefined;
     const completedIds = new Set(record.completedLessonIds);

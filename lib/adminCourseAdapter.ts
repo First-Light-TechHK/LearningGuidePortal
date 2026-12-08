@@ -1,3 +1,4 @@
+import { localeFrom } from "@/lib/i18n/config";
 import { lessonPreviewLimit, parseVideoSegmentIdentity } from "@/lib/lessonVideoSegments";
 import type { LessonContent, LessonNode } from "@/contracts/lesson-content";
 import type { ProductCourse, ProductLesson, ProductSection } from "@/services/productStore";
@@ -69,6 +70,11 @@ let warnedCategory: string | null = null;
  * once, so a typo in Admin is visible without flooding the log.
  */
 export function mapAdminCategory(raw: unknown): AdminCourseCategory {
+  return adminAccessCategory(raw) ?? FALLBACK_CATEGORY;
+}
+
+/** Display fallbacks must never double as a subscription permission. */
+export function adminAccessCategory(raw: unknown): AdminCourseCategory | null {
   const text = nonEmptyString(raw);
   if (text) {
     if (text.toLowerCase() === "社会") return "Society";
@@ -79,7 +85,7 @@ export function mapAdminCategory(raw: unknown): AdminCourseCategory {
       console.warn(JSON.stringify({ type: "admin-course-adapter", event: "unknown-category", category: text }));
     }
   }
-  return FALLBACK_CATEGORY;
+  return null;
 }
 
 /**
@@ -152,10 +158,11 @@ function mapContent(adminCourseId: string, raw: unknown, index: number, lessonTi
   return base;
 }
 
-function mapLesson(adminCourseId: string, raw: unknown, index: number): ProductLesson | null {
+function mapLesson(adminCourseId: string, raw: unknown, index: number, selected?: ReadonlySet<string>): ProductLesson | null {
   if (!isObject(raw)) return null;
   const payload = raw as AdminProjectionLesson;
-  const trial = payload.isPublic === true && isObject(payload.trial) ? payload.trial : null;
+  const isPublic = payload.isPublic === true && (!selected || selected.has(nonEmptyString(payload.id) ?? ""));
+  const trial = isPublic && isObject(payload.trial) ? payload.trial : null;
   const hasTextCutoffFields = trial && (
     Object.prototype.hasOwnProperty.call(trial, "textCutoffLearningPointId") ||
     Object.prototype.hasOwnProperty.call(trial, "textCutoffCode")
@@ -187,7 +194,7 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number): ProductL
     return [language, {
       contents: mapContents(variant.contents, language),
       durationSeconds: variantDuration,
-      ...(payload.isPublic === true && (hasVideoCutoff || hasTextCutoffFields) ? {
+      ...(isPublic && (hasVideoCutoff || hasTextCutoffFields) ? {
         ...(hasVideoCutoff ? { videoCutoffSeconds: variant.videoCutoffSeconds ?? null } : {}),
         ...(hasTextCutoffFields ? {
           textCutoffLearningPointId: variant.textCutoffLearningPointId ?? null,
@@ -209,11 +216,16 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number): ProductL
     summary: stringValue(payload.summary) ?? undefined,
     durationMinutes: durationSeconds === null ? 0 : Math.max(0, Math.ceil(durationSeconds / 60)),
     videoDurationSeconds: durationSeconds,
-    isPublic: payload.isPublic === true,
+    isPublic,
     ...(preview ? { preview } : {}),
     contents: mapContents(payload.contents),
     ...(Object.keys(mediaByLanguage).length ? { mediaByLanguage } : {}),
   };
+}
+
+/** Interface languages that fall back to the same authored media share its checkpoints. */
+export function lessonEditionLanguage(lesson: ProductLesson | undefined, defaultLanguage?: string, requestedLanguage?: string) {
+  return localeFrom(requestedLanguage && lesson?.mediaByLanguage?.[requestedLanguage] ? requestedLanguage : defaultLanguage);
 }
 
 /** Selects a language variant while retaining old default-only projections. */
@@ -238,14 +250,14 @@ export function lessonForLanguage<T extends ProductLesson>(lesson: T, language: 
   };
 }
 
-function mapSection(adminCourseId: string, raw: unknown, index: number): ProductSection | null {
+function mapSection(adminCourseId: string, raw: unknown, index: number, selected?: ReadonlySet<string>): ProductSection | null {
   if (!isObject(raw)) return null;
   const payload = raw as AdminProjectionSection;
   return {
     id: nonEmptyString(payload.id) ?? `section-${index}`,
     title: stringValue(payload.title) ?? "",
     lessons: list(payload.lessons)
-      .map((lesson, lessonIndex) => mapLesson(adminCourseId, lesson, lessonIndex))
+      .map((lesson, lessonIndex) => mapLesson(adminCourseId, lesson, lessonIndex, selected))
       .filter((lesson): lesson is ProductLesson => Boolean(lesson)),
   };
 }
@@ -272,6 +284,7 @@ function baseCourse(adminCourseId: string, summary: AdminCourseSummary, now: str
   const shortDescription = nonEmptyString(summary.shortDescription);
   const description = nonEmptyString(summary.description);
   const subtitle = nonEmptyString(summary.subtitle) ?? shortDescription;
+  const category = adminAccessCategory(summary.category);
   return {
     id: prior?.id ?? slug,
     slug,
@@ -281,8 +294,11 @@ function baseCourse(adminCourseId: string, summary: AdminCourseSummary, now: str
     titlesByLanguage: titleMap(summary.titlesByLanguage),
     description: shortDescription ?? description ?? "",
     subtitle,
-    category: mapAdminCategory(summary.category),
-    cover: `${MEDIA_PROXY_BASE}/${encodeURIComponent(adminCourseId)}/cover`,
+    category: category ?? FALLBACK_CATEGORY,
+    categoryUnmapped: category === null,
+    // Older projections omitted coverUrl completely but still served the proxy.
+    cover: summary.coverUrl !== undefined && !nonEmptyString(summary.coverUrl)
+      ? null : `${MEDIA_PROXY_BASE}/${encodeURIComponent(adminCourseId)}/cover`,
     thumbnailPath: null,
     level: mapLevel(summary.level),
     tags: stringList(summary.tags),
@@ -310,8 +326,12 @@ export function toProductCourseDetail(detail: AdminCourseDetail, now: string, pr
   const course = baseCourse(detail.id, detail, now, previous);
   course.outcomes = stringList(detail.whatYouLearn);
   course.features = provideTitles(detail.provides);
+  // Only old projections without a course-level policy rely on isPublic alone.
+  // An explicitly disabled, empty or malformed selection cannot grant a preview.
+  const selected = detail.trial === undefined ? undefined
+    : new Set(detail.trial?.enabled === true ? stringList(detail.trial.lessonIds) : []);
   course.sections = list(detail.sections)
-    .map((section, index) => mapSection(detail.id, section, index))
+    .map((section, index) => mapSection(detail.id, section, index, selected))
     .filter((section): section is ProductSection => Boolean(section));
   course.defaultContentLanguage = nonEmptyString(detail.defaultContentLanguage);
   course.adminDetailSyncedAt = now;
