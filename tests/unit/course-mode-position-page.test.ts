@@ -84,9 +84,10 @@ test("mode switching resumes the last visited point after backward review, with 
       await page.screenshot({ path: `test-results/course-mode-position/${locale}-select-initial.png` });
       await modeSwitch.click();
       const popup = page.locator('.lg-ant-select-dropdown:visible');
-      await popup.evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => undefined))));
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const assertOptionsFit = async () => {
+        // Opening can briefly scale a mounted menu to zero before its animation starts.
+        // Wait for an actionable option on each open without selecting it.
+        await popup.getByRole('option').first().click({ trial: true });
         const labels = popup.locator('.lg-ant-select-item-option-content');
         assert.equal(await labels.count(), 2);
         assert.ok(await labels.evaluateAll(items => items.every(item => item.scrollWidth <= item.clientWidth)), 'mode labels fit without an ellipsis');
