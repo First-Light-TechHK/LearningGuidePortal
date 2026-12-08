@@ -249,6 +249,22 @@ Authorised Lesson access includes all active `LessonContent` knowledge points be
 
 ## AI Tutor
 
+### Interactive courseware
+
+- Opening an owned historical card checks the version against its original course release. Withdrawal and deletion return HTTP 410 with `COURSEWARE_WITHDRAWN` or `COURSEWARE_DELETED`. Previously issued file tickets also stop serving the affected version. Archiving a published courseware version retains access for existing references.
+
+- The learner route requests `Accept: application/x-ndjson` for `POST /api/ai-tutor`. It receives newline-delimited `delta`, `courseware`, `coursewareSuggestion` and `done` objects. The original text stream is available to callers that omit this media type.
+- Before the Portal starts streaming, an upstream transport failure returns HTTP `502` with `AI_TUTOR_UPSTREAM_UNAVAILABLE`. A recognized upstream timeout returns HTTP `504` with `AI_TUTOR_UPSTREAM_TIMEOUT`. Both codes use the localized temporary-unavailability notice.
+- Regenerating a saved reply uses `action: "retry"` and the saved question's `lastUserAt`. A stale target returns `409 AI_TUTOR_CONVERSATION_CHANGED`. A failed question that was never saved is sent again as a new message in the same conversation.
+- A successful NDJSON `done` event carries `userCreatedAt`, the stored time of that turn's question, for the next Retry request.
+- `DELETE /api/ai-tutor?reset=1` replaces the caller's lesson conversation with an empty conversation and returns `{ ok: true, conversationId }`. The replacement is reserved before the response so a late first reply from the previous chat cannot be saved.
+- `POST /api/ai-tutor` accepts an optional `courseware` object with `referenceId`, optional `instanceId` and `state`. The server resolves the published lesson reference or the learner's saved card, validates the state against its manifest, and keeps the accepted snapshot with the question. Retry uses that saved snapshot.
+- `GET /api/ai-tutor` returns card references, parameter suggestions and `coursewareStates` indexed by instance ID. Existing text messages use their existing shape. A suggestion is applied after the learner clicks the button.
+- `GET /api/courseware` takes `courseId` and `lessonId` with either `referenceId` and `releaseId`, or `conversationId` and `instanceId`. It issues a five-minute asset URL after checking learner access. `PUT /api/courseware` saves the latest validated state for an owned card. The asset endpoint checks the signed URL and current entitlement again.
+- The Portal server reads `/api/portal/v1/courseware/:courseSlug/:lessonId` on the Admin host. In a split deployment it reuses the existing `TUTOR_FEEDBACK_BACKOFFICE_URL` for Admin and `KS_TUTOR_BASE_URL` for Agent. Admin validates `KS_TUTOR_API_KEY` against its existing `AUTH_TOKEN`. Local Admin can accept a loopback request without a service key when no token is configured. Portal signs asset URLs with `SESSION_SECRET`, falling back to the service key.
+
+### Chat and history
+
 ```ts
 // GET /api/ai-tutor?courseId=&lessonId=&mode=&locale=zh-CN|en-GB
 // 返回当前模式的历史对话 + KS 配置的欢迎语（按 locale 取默认 welcome；为空字符串时不展示欢迎气泡）
@@ -273,7 +289,9 @@ type TutorRequest = {
 type TutorNewChatResponse = { ok: true };
 ```
 
-服务端顺序（2026-10-22 起为 KnowledgeSystem BFF）：session → `checkEntitlement` → 已发布 Course/Lesson 校验 → 实时读取 KS Online 状态（无缓存）→ 取最近 10 条 conversation → 以 `course.slug` 作为 `externalCourseId` 调用 `POST {KS}/api/user/ai/chat-stream` → 将 KS SSE `{delta}` 转为纯文本流 → 结束后写回 Portal conversation。KS 不可达或该课程 offline 时不展示入口，也不回退本地假回答。浏览器不得上传 `knowledgePack`、`sources`、`systemPrompt` 或 `releaseId` 作为可信输入。
+服务端顺序为 session → `checkEntitlement` → 已发布 Course/Lesson 校验 → 实时读取 KS Online 状态 → 将问答转发给 `POST {KS}/api/user/ai/chat-stream` → 转发生效的流式回复 → 完成后写回 Portal conversation。
+
+Portal 根据已授权的课程记录生成服务间的 `courseRef`。课程管理同步课程使用 `{ source: "commerce", key: adminCourseId }`，旧课程使用 `{ source: "legacy", key: slug }`。旧别名对应多条有效知识库时，Portal 课程记录可用 `tutorKnowledgeCourseId` 指定正确的知识库 UUID，KS 同时验证 UUID、别名和课程来源。状态查询、欢迎语、聊天和图片代理使用同一课程标识。旧的仅传 `externalCourseId` 的调用继续兼容。浏览器不得提供可信的课程来源、知识库 ID、`knowledgePack`、`sources`、`systemPrompt` 或 `releaseId`。
 
 ## Portal → KS catalogue
 
@@ -439,6 +457,14 @@ Evaluator compatibility: when the Course Release lookup route is absent, answers
 
 Application evaluation release binding: Portal claims the submission before calling Backoffice, stores the current release ID with the attempt, and reuses that ID on retry. The request uses a shared request ID for tracing. A failed or expired evaluation can be retried using the saved attempt.
 
+## Ask AI Tutor Feedback
+
+`GET /api/ai-tutor/feedback` 返回 `{ enabled }`，仅在当前会话用户已保存开启偏好且环境可用时为 true。`PATCH /api/ai-tutor/feedback` 要求同源请求、有效 Portal 会话及 `{ enabled: boolean }`，只更新当前用户的偏好。开启需要环境可用，关闭可随时保存。
+
+`POST /api/ai-tutor/feedback` 接受 courseId、lessonId、conversationId、startId、endId、scope（answer / range）、reason 和 note，并从学员自己的持久化会话读取原文。成功返回 `{ ok: true, id }`，相同用户、会话、范围和对象复用案例。超长或已变化的范围应重新选择。提交权限沿用 Portal 登录、课程权益和对话归属。
+
+Feedback 使用显式配置的 `TUTOR_FEEDBACK_BACKOFFICE_URL`。该地址留空时，`APP_ENV=DEV` 的本地运行可复用回环 `KS_TUTOR_BASE_URL`。两种方式均要求显式开启 `TUTOR_FEEDBACK_ENABLED`，并使用专用服务令牌。
+
 ## BackOffice Order Management V1.6
 
 BackOffice 员工会话访问 `GET /api/orders`、`GET /api/orders/:id`、`GET /api/orders/:id/receipt` 和 `POST /api/orders/:id/confirm-refund`。读取要求 Order 的 VIEW 权限，确认要求 EDIT_EXISTING。服务器从员工会话取得操作者，向 Portal 的 `/api/integration/orders` 同名路径转发。列表查询参数为 `search`、`status`、`product`、UTC 支付日 `from/to`、`page/pageSize`。成功收据请求从 BackOffice 重定向到经校验的 Stripe 托管 URL。
@@ -447,7 +473,10 @@ BackOffice 员工会话访问 `GET /api/orders`、`GET /api/orders/:id`、`GET /
 
 `Paid` 表示付款成功。订阅到期后订单仍保留此状态，课程访问由订阅周期和授权单独决定。续费失败按 Stripe Invoice ID 写入一笔 `Failed` 订单，金额为应付金额，支付日期留空。同一账单重试成功后更新原 Order ID，保存实付金额和实际支付日期。重复或迟到的失败通知不会重复建单，也不会覆盖 `Paid` 或 `Refunded`。
 
+本地旧订单缺少 `paidAt` 时，可从 Portal 根目录运行 `node --env-file=.env.local --require ./scripts/register-tsconfig-paths.cjs --import tsx scripts/backfill-local-stripe-paid-at.ts` 预览。核对后加 `--apply` 写入。脚本仅接受本地 DEV Stripe Sandbox，按已关联的测试 Invoice 核对订阅、币种、金额和实际支付时间，写入前备份受影响记录。
+
 确认以运营已经在 Stripe Dashboard 完成全额退款为前提。Portal 在现有聚合事务中保存订单状态、撤权和审计；重复请求返回相同的当前状态。无法唯一识别历史权限来源时返回 `409 access_unresolved`，订单和权限可在查明后重试。后续独立付款周期、其他订单授权与历史收据分别保留。集成契约见 `contracts/backoffice-orders.ts`。
+
 ## Admin course video segments
 
 The optional Admin course projection field `mediaByLanguage` carries language-specific video segments, durations, and trial cutoffs. Portal authorizes segment media before proxying Range requests. The player applies the cutoff within the last permitted segment.

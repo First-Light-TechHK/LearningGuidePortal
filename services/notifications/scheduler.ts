@@ -3,6 +3,7 @@ import { createNotificationInData, notificationEmailRow, purgeExpiredNotificatio
 import { dispatchPendingNotificationEmails, sendNotificationEmailForUser, type SendEmail } from "./email";
 import { editProductData, planDisplayName, planScopeName, readProductData } from "../productStore";
 import type { ProductData, ProductPlan, ProductSubscription, ProductUser } from "../productStore";
+import { isLocalRenewalSubscription } from "@/contracts/subscription-records";
 
 /**
  * Notification P0 schedulers (design §7).
@@ -88,6 +89,7 @@ export function isRenewalReminderDue(validTo: string, now: Date | string, daysBe
 
 /** Auto-renewal on, still active, and not superseded by an upgrade. */
 export function renewalReminderEligible(subscription: ProductSubscription): boolean {
+  if (isLocalRenewalSubscription(subscription.id)) return false;
   if (subscription.source !== "purchase") return false;
   if (subscription.supersededBy) return false;
   if (subscription.state !== "active") return false;

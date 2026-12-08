@@ -1,4 +1,5 @@
 import type { Locale } from "@/lib/i18n/config";
+import type { ProductCourse, TutorRunMetadata } from "./productStore";
 import { parseApplicationFeedback, type ApplicationAssessmentRequest, type ApplicationAssessmentResult } from "@/contracts/application-assessment";
 
 export async function resolveApplicationRelease(externalCourseId: string, requestId: string, signal: AbortSignal): Promise<string | undefined> {
@@ -48,6 +49,26 @@ export async function evaluateApplication(input: ApplicationAssessmentRequest, r
 }
 
 /** KS 学员侧可见的 AI Tutor 状态（无缓存，保证 Online 开关立即生效） */
+export type TutorCourseRef = { source: "commerce" | "legacy"; key: string; knowledgeCourseId?: string };
+
+export function tutorCourseRef(course: Pick<ProductCourse, "origin" | "adminCourseId" | "slug" | "tutorKnowledgeCourseId">): TutorCourseRef {
+  return course.origin === "admin"
+    ? { source: "commerce", key: course.adminCourseId ?? "" }
+    : {
+        source: "legacy",
+        key: course.slug,
+        ...(course.tutorKnowledgeCourseId ? { knowledgeCourseId: course.tutorKnowledgeCourseId } : {}),
+      };
+}
+
+function tutorScopeParams(course: string | TutorCourseRef): URLSearchParams {
+  const params = new URLSearchParams();
+  if (typeof course === "string") return params;
+  params.set("source", course.source);
+  if (course.knowledgeCourseId) params.set("knowledgeCourseId", course.knowledgeCourseId);
+  return params;
+}
+
 export type TutorAvailability = {
   /** 有效可用性：KS 返回 available = online && 有上线 Release */
   online: boolean;
@@ -101,9 +122,11 @@ export function tutorClientDiagnostics() {
  * 四种完全不同的原因，界面上无法区分。现在返回 `reason` 并写结构化日志。
  */
 export async function getTutorAvailability(
-  externalCourseId: string,
+  course: string | TutorCourseRef,
   signal?: AbortSignal,
 ): Promise<TutorAvailability> {
+  const externalCourseId = typeof course === "string" ? course : course.key;
+  if (!externalCourseId) return { online: false, reachable: true, reason: "not-in-ks" };
   const { baseUrl, apiKey } = config();
   if (!baseUrl) {
     logTutor("unavailable", { course: externalCourseId, reason: "not-configured", missing: "KS_TUTOR_BASE_URL" });
@@ -112,7 +135,10 @@ export async function getTutorAvailability(
 
   const timeout = signalWithTimeout(signal, STATUS_TIMEOUT_MS);
   try {
-    const response = await fetch(`${baseUrl}/api/user/ai-tutors`, {
+    const params = tutorScopeParams(course);
+    if (typeof course !== "string") params.set("courseKey", course.key);
+    const query = params.size ? `?${params}` : "";
+    const response = await fetch(`${baseUrl}/api/user/ai-tutors${query}`, {
       headers: apiKey ? { "X-API-Key": apiKey } : undefined,
       cache: "no-store",
       signal: timeout.signal,
@@ -128,9 +154,14 @@ export async function getTutorAvailability(
       return { online: false, reachable: false, reason: "http-error", status: response.status };
     }
     const payload = (await response.json()) as {
-      data?: Array<{ externalId?: string; available?: boolean; online?: boolean }>;
+      data?: Array<{ externalId?: string; available?: boolean; online?: boolean; courseRef?: TutorCourseRef }>;
     };
-    const tutor = payload.data?.find((item) => item.externalId === externalCourseId);
+    const tutor = payload.data?.find((item) => {
+      if (item.externalId !== externalCourseId) return false;
+      if (typeof course === "string") return true;
+      return item.courseRef?.source === course.source && item.courseRef.key === course.key &&
+        item.courseRef.knowledgeCourseId === course.knowledgeCourseId;
+    });
     if (!tutor) {
       // Portal 有这门课、KS 没有：需在 Admin 的 Knowledge 里从 Portal 同步该课程。
       logTutor("unavailable", { course: externalCourseId, reason: "not-in-ks" });
@@ -156,13 +187,16 @@ export async function getTutorAvailability(
   }
 }
 
-export type TutorHistoryMessage = { role: "user" | "assistant"; content: string };
+export type TutorHistoryMessage = { role: "user" | "assistant"; content: string; lectureTrace?: string; socraticTrace?: string };
 
 /** Read only a KS learner image; the caller checks the Portal user's entitlement. */
-export async function getTutorImage(externalCourseId: string, assetId: string): Promise<Response> {
+export async function getTutorImage(course: string | TutorCourseRef, assetId: string): Promise<Response> {
   const { baseUrl, apiKey } = config();
   if (!baseUrl) throw new KsTutorError("AI Tutor service is not configured.", 503, "KS_TUTOR_NOT_CONFIGURED");
-  return fetch(`${baseUrl}/api/user/courses/${encodeURIComponent(externalCourseId)}/images/${assetId}`, {
+  const key = typeof course === "string" ? course : course.key;
+  const params = tutorScopeParams(course);
+  const query = params.size ? `?${params}` : "";
+  return fetch(`${baseUrl}/api/user/courses/${encodeURIComponent(key)}/images/${assetId}${query}`, {
     headers: apiKey ? { "X-API-Key": apiKey } : undefined, cache: "no-store", signal: AbortSignal.timeout(10_000),
   });
 }
@@ -220,7 +254,7 @@ function ksMode(mode: "lecture" | "socratic") {
  * KS 不可达/未配置时返回空字符串，前端据此不展示欢迎气泡（不编造本地文案）。
  */
 export async function getTutorWelcome(
-  externalCourseId: string,
+  course: string | TutorCourseRef,
   locale: Locale,
   signal?: AbortSignal,
 ): Promise<TutorWelcome> {
@@ -230,7 +264,10 @@ export async function getTutorWelcome(
 
   const timeout = signalWithTimeout(signal, STATUS_TIMEOUT_MS);
   try {
-    const response = await fetch(`${baseUrl}/api/user/ai-tutors/${encodeURIComponent(externalCourseId)}/welcome?locale=${encodeURIComponent(locale)}`, {
+    const query = new URLSearchParams({ locale });
+    for (const [name, value] of tutorScopeParams(course)) query.set(name, value);
+    const key = typeof course === "string" ? course : course.key;
+    const response = await fetch(`${baseUrl}/api/user/ai-tutors/${encodeURIComponent(key)}/welcome?${query}`, {
       headers: apiKey ? { "X-API-Key": apiKey } : undefined,
       cache: "no-store",
       signal: timeout.signal,
@@ -255,10 +292,12 @@ export async function getTutorWelcome(
  */
 export async function* streamTutorText(input: {
   externalCourseId: string;
+  courseRef?: TutorCourseRef;
   message: string;
   mode: "lecture" | "socratic";
   locale: Locale;
   history: TutorHistoryMessage[];
+  coursewareContext?: string;
   signal?: AbortSignal;
   // KS quota bucket: the learning page's 1:1 Tutor ("portal", the default)
   // and the Live Session room ("study-group") never spend each other's budget.
@@ -266,6 +305,8 @@ export async function* streamTutorText(input: {
   requireCompletion?: boolean;
   // Portal 学员 userId：用于 KS 侧日志审计和用户级限流分桶（2026-10-28）
   userId?: string;
+  conversationId?: string;
+  onComplete?: (runtime?: TutorRunMetadata) => void;
 }): AsyncGenerator<string> {
   const { baseUrl, apiKey, timeoutMs } = config();
   if (!baseUrl) {
@@ -286,12 +327,17 @@ export async function* streamTutorText(input: {
       signal: timeout.signal,
       body: JSON.stringify({
         externalCourseId: input.externalCourseId,
+        ...(input.courseRef ? { courseRef: input.courseRef } : {}),
         message: input.message,
         mode: ksMode(input.mode),
         locale: input.locale,
-        history: input.history.slice(-10),
+        history: input.history.slice(-20).map((item) => item.role === "assistant"
+          ? { ...item, content: item.content.slice(0, 48000) }
+          : item),
+        ...(input.coursewareContext ? { coursewareContext: input.coursewareContext } : {}),
         channel: input.channel ?? "portal",
         ...(input.userId ? { userId: input.userId } : {}),
+        ...(input.conversationId ? { conversationId: input.conversationId } : {}),
       }),
     });
   } catch (error) {
@@ -330,12 +376,13 @@ export async function* streamTutorText(input: {
           if (!line.startsWith("data:")) continue;
           const raw = line.slice(5).trim();
           if (!raw) continue;
-          const event = JSON.parse(raw) as { delta?: unknown; done?: unknown; error?: unknown };
+          const event = JSON.parse(raw) as { delta?: unknown; done?: unknown; error?: unknown; runtime?: TutorRunMetadata };
           if (typeof event.error === "string" && event.error) {
             throw new KsTutorError(event.error, 502, "KS_TUTOR_STREAM_ERROR");
           }
           if (typeof event.delta === "string" && event.delta) yield event.delta;
           if (event.done === true) {
+            input.onComplete?.(event.runtime);
             done = true;
             break;
           }
@@ -344,7 +391,7 @@ export async function* streamTutorText(input: {
         boundary = buffer.indexOf("\n\n");
       }
     }
-    if (!done && input.requireCompletion) throw new KsTutorError("AI Tutor stream ended early.", 502, "KS_TUTOR_STREAM_ERROR");
+    if (!done && (input.requireCompletion || input.onComplete)) throw new KsTutorError("AI Tutor stream ended early.", 502, "KS_TUTOR_STREAM_ERROR");
   } finally {
     timeout.dispose();
     await reader.cancel().catch(() => undefined);

@@ -1,0 +1,38 @@
+.player {
+  border: 1px solid #dce7ed;
+  border-radius: 12px;
+  background: #f9fcfd;
+  margin-block: 12px;
+  min-width: 0;
+  overflow: hidden;
+}
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+}
+.header strong { color: #163342; overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.player button {
+  background: #fff;
+  color: #164985;
+  border: 1px solid #c5d6df;
+  border-radius: 6px;
+  padding: 6px 9px;
+  cursor: pointer;
+}
+.player button:focus-visible { outline: 2px solid #005cff; outline-offset: 2px; }
+.player .guide, .player .error, .player [role="status"] { margin: 0; padding: 0 12px 10px; }
+.error { color: #9b2d24; }
+.frame { display: block; border: 0; background: #f2f7fa; width: 100%; height: min(530px, 72dvh); }
+.expanded .frame { height: min(860px, 83dvh); }
+@media (min-width: 761px) {
+  :global(.tutor-panel):has(.expanded) { width: min(80vw, 960px); }
+}
+@media (max-width: 520px) {
+  .frame { height: 390px; }
+  .expanded .frame { height: 72dvh; }
+}

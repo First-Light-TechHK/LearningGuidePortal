@@ -50,6 +50,7 @@ import type { LessonResources } from "@/contracts/lesson-resources";
 import type { HighestCourseProgress, KnowledgePositions } from "@/contracts/knowledge-progress";
 import { knowledgeProgress, courseKnowledgePoints } from "@/lib/knowledgeProgress";
 import type { StudyProgressInput } from "@/contracts/knowledge-progress";
+import type { CoursewareCard, CoursewareReference, CoursewareState, CoursewareSuggestion } from "@/contracts/courseware";
 import { canAuthorCourses, canManageCourse, canOperateBackoffice } from "./backofficeAccess";
 import { AuthoringError, applyCourseDraft, validateCourseMetadata, selectAuthorCourses } from "./courseAuthoring";
 import { applyDataMigrations } from "./dataMigrations";
@@ -58,6 +59,7 @@ import { CourseLearningModeError, isCourseLearningMode, isCourseLearningModeCont
 import { availableLessonMode, localizedLessonModes } from "@/lib/previewLessonPresentation";
 import { createNotificationInData, ensureNotificationTemplatesInData, recordLegacyNotificationInData } from "./notifications/core";
 import type { NotificationBroadcast, NotificationLogEntry, NotificationTemplate } from "./notifications/types";
+import { isLocalRenewalSubscription } from "@/contracts/subscription-records";
 
 /** A notification that cannot be written must never undo or fail a payment step. */
 function notifySafely(data: ProductData, input: Parameters<typeof createNotificationInData>[1]) {
@@ -78,6 +80,7 @@ const TRIAL_DAYS = 3;
 export type Locale = "en-GB" | "zh-CN";
 export type ProductUser = {
   courseLearningModePreferences?: Record<string, CourseLearningModePreferences>;
+  tutorFeedbackEnabled?: boolean;
   /** Historical unscoped choices are retained, but cannot establish a formal-learning preference. */
   courseLearningModes?: Record<string, CourseLearningMode>;
   id: string;
@@ -152,6 +155,8 @@ export type ProductCourse = CourseMetadata & {
   adminCourseId?: string;
   /** Retired ambiguous key. Never reassign its historical grants or progress. */
   adminConflictedId?: string;
+  /** Explicit knowledge library for a legacy course whose alias is shared. */
+  tutorKnowledgeCourseId?: string;
   /** Summary counts are available before the Admin detail request completes. */
   catalogueLessonCount?: number;
   catalogueDurationSeconds?: number;
@@ -301,7 +306,8 @@ export type ProductStudyEvent = {
   clientEventId: string;
   createdAt: string;
 };
-export type ProductConversationMessage = { id?: string; role: "user" | "assistant"; content: string; createdAt: string };
+export type TutorRunMetadata = { releaseId?: string; requestId?: string; model?: string; promptHash?: string; lectureTrace?: string; socraticTrace?: string };
+export type ProductConversationMessage = { id?: string; mode?: "lecture" | "socratic"; runtime?: TutorRunMetadata; role: "user" | "assistant"; content: string; createdAt: string; courseware?: CoursewareCard; coursewareSuggestion?: CoursewareSuggestion; coursewareQuestion?: { reference: CoursewareReference; state: CoursewareState; instanceId?: string } };
 export type ProductConversation = {
   id: string;
   userId: string;
@@ -309,6 +315,7 @@ export type ProductConversation = {
   lessonId: string | null;
   mode: "lecture" | "socratic";
   messages: ProductConversationMessage[];
+  coursewareStates?: Record<string, CoursewareState>;
   updatedAt: string;
 };
 export type ProductNotification = {
@@ -938,6 +945,15 @@ export function isOperator(user: ProductUser) {
 export async function getUserById(userId: string) {
   const data = await ensureProductData();
   return data.users.find((user) => user.id === userId) || null;
+}
+
+export async function saveTutorFeedbackPreference(userId: string, enabled: boolean) {
+  return editData(data => {
+    const user = data.users.find(item => item.id === userId && item.status === "active" && !item.deactivatedAt);
+    if (!user) return false;
+    user.tutorFeedbackEnabled = enabled;
+    return true;
+  });
 }
 
 export async function getActiveUserByEmail(emailValue: string) {
@@ -2972,13 +2988,16 @@ export async function getConversation(userId: string, conversationId: string | u
     // 2026-10-27：对话不再按 mode 隔离，Lecture / Socratic 切换复用同一会话
     : data.conversations.find((item) => item.userId === userId && item.courseId === courseId && item.lessonId === (lessonId || null));
   if (existing) return existing;
-  return { id: id("conversation"), userId, courseId, lessonId: lessonId || null, mode, messages: [], updatedAt: now() } satisfies ProductConversation;
+  return emptyTutorConversation(userId, courseId, lessonId, mode);
 }
 
+function emptyTutorConversation(userId: string, courseId: string, lessonId: string | undefined, mode: "lecture" | "socratic"): ProductConversation {
+  return { id: id("conversation"), userId, courseId, lessonId: lessonId || null, mode, messages: [], updatedAt: now() };
+}
 export async function saveConversation(conversation: ProductConversation) {
   return editData((data) => {
     const existingIndex = data.conversations.findIndex((item) => item.id === conversation.id && item.userId === conversation.userId);
-    const next = { ...conversation, messages: conversation.messages.slice(-12), updatedAt: now() };
+    const next = { ...conversation, messages: conversation.messages.slice(-40), updatedAt: now() };
     if (existingIndex >= 0) data.conversations[existingIndex] = next;
     else data.conversations.unshift(next);
     return next;
@@ -2993,9 +3012,26 @@ export async function saveTutorReplyIfUnchanged(conversation: ProductConversatio
     if (expectExisting && !current) return false;
     if (current && JSON.stringify(current.messages) !== JSON.stringify(expectedHistory)) return false;
     if (!current && data.conversations.some((item) => item.userId === conversation.userId && item.courseId === conversation.courseId && item.lessonId === conversation.lessonId)) return false;
-    const next = { ...conversation, messages: conversation.messages.slice(-40), updatedAt: now() };
+    const messages = conversation.messages.slice(-40);
+    const states = keepCoursewareStates(messages, current?.coursewareStates);
+    const next = { ...conversation, messages, coursewareStates: states, updatedAt: now() };
     if (index >= 0) data.conversations[index] = next;
     else data.conversations.unshift(next);
+    return true;
+  });
+}
+
+function keepCoursewareStates(messages: ProductConversationMessage[], states?: Record<string, CoursewareState>) {
+  if (!states) return undefined;
+  const ids = new Set(messages.flatMap((message) => message.courseware ? [message.courseware.instanceId] : []));
+  return Object.fromEntries(Object.entries(states).filter(([key]) => ids.has(key)));
+}
+
+export async function saveCoursewareState(userId: string, courseId: string, lessonId: string, conversationId: string, instanceId: string, state: CoursewareState) {
+  return editData((data) => {
+    const conversation = data.conversations.find((item) => item.userId === userId && item.courseId === courseId && item.lessonId === lessonId && item.id === conversationId);
+    if (!conversation?.messages.some((message) => message.courseware?.instanceId === instanceId)) return false;
+    conversation.coursewareStates = { ...conversation.coursewareStates, [instanceId]: state };
     return true;
   });
 }
@@ -3008,6 +3044,7 @@ export async function trimLastTutorTurn(userId: string, conversationId: string, 
     if (index < 0 || item.messages[index].createdAt !== lastUserAt) return null;
     const question = item.messages[index].content;
     item.messages = item.messages.slice(0, index);
+    item.coursewareStates = keepCoursewareStates(item.messages, item.coursewareStates);
     item.updatedAt = now();
     return { question, history: item.messages };
   });
@@ -3015,10 +3052,22 @@ export async function trimLastTutorTurn(userId: string, conversationId: string, 
 
 /** New chat：清除当前用户在该课程/课时下的对话记录（2026-10-27：不再按 mode 隔离，幂等）。 */
 export async function deleteConversation(userId: string, courseId: string, lessonId: string | undefined, mode: "lecture" | "socratic") {
+  return editData((data) => removeTutorConversations(data, userId, courseId, lessonId));
+}
+
+function removeTutorConversations(data: ProductData, userId: string, courseId: string, lessonId: string | undefined) {
+  const before = data.conversations.length;
+  data.conversations = data.conversations.filter((item) => !(item.userId === userId && item.courseId === courseId && item.lessonId === (lessonId || null)));
+  return before - data.conversations.length;
+}
+
+export async function resetTutorConversation(userId: string, courseId: string, lessonId: string | undefined, mode: "lecture" | "socratic") {
   return editData((data) => {
-    const before = data.conversations.length;
-    data.conversations = data.conversations.filter((item) => !(item.userId === userId && item.courseId === courseId && item.lessonId === (lessonId || null)));
-    return before - data.conversations.length;
+    removeTutorConversations(data, userId, courseId, lessonId);
+    // A reserved conversation also blocks a late reply from an empty, unsaved chat.
+    const conversation = emptyTutorConversation(userId, courseId, lessonId, mode);
+    data.conversations.unshift(conversation);
+    return conversation.id;
   });
 }
 
@@ -3306,7 +3355,7 @@ export async function setCourseStatus(courseId: string, status: ProductCourse["s
   });
 }
 
-function reconcileStripeInvoiceInData(data: ProductData, event: VerifiedStripeEvent, subscription: ProductSubscription) {
+function reconcileStripeInvoiceInData(data: ProductData, event: VerifiedStripeEvent, subscription: ProductSubscription, sendNotifications = true) {
   if (!event.invoiceId) throw new Error("Subscription cannot be reconciled yet.");
   const invoiceOrder = stripeInvoiceOrder(data, subscription, event.invoiceId);
   if (event.type === "invoice.payment_failed" && event.status === "open" && event.billingReason === "subscription_cycle") {
@@ -3352,14 +3401,14 @@ function reconcileStripeInvoiceInData(data: ProductData, event: VerifiedStripeEv
         entitlement.validTo = event.periodEnd;
         entitlement.sourceOrderId = paid.id;
       }
-      if (wasTrial) {
+      if (sendNotifications && wasTrial) {
         notifySafely(data, {
           userId: subscription.userId,
           templateId: "SUB_SUCCESS",
           eventKey: `${paid.id}:SUB_SUCCESS`,
           params: { plan_name: planDisplayName(plan), scope_name: planScopeName(plan, data), valid_to: event.periodEnd!, ai_points: plan.aiPoints },
         });
-      } else if (event.billingReason !== "subscription_create") {
+      } else if (sendNotifications && event.billingReason !== "subscription_create") {
         notifySafely(data, {
           userId: subscription.userId,
           templateId: "SUB_RENEWAL_SUCCESS",
@@ -3376,7 +3425,7 @@ function reconcileStripeInvoiceInData(data: ProductData, event: VerifiedStripeEv
     subscription.graceEndsAt = end;
     subscription.validTo = end;
     data.entitlements.filter(item => entitlementMatchesSubscription(item, subscription)).forEach(item => { item.validTo = end; });
-    if (subscription.source === "purchase") {
+    if (sendNotifications && subscription.source === "purchase") {
       const plan = data.plans.find(item => item.id === subscription.planId);
       notifySafely(data, {
         userId: subscription.userId,
@@ -3386,6 +3435,43 @@ function reconcileStripeInvoiceInData(data: ProductData, event: VerifiedStripeEv
       });
     }
   }
+}
+
+export function simulateLocalRenewalInData(data: ProductData, subscription: ProductSubscription, input: {
+  paid: boolean; amountMinor: number; periodStart: string; periodEnd: string; paidAt: string;
+}) {
+  if (process.env.APP_ENV !== "DEV" || process.env.STORAGE_BACKEND !== "local" || process.env.STRIPE_SANDBOX !== "1"
+    || !isLocalRenewalSubscription(subscription.id) || !data.subscriptions.includes(subscription)
+    || subscription.stripeSubscriptionId || subscription.stripeCustomerId) {
+    throw new Error("Renewal simulation requires an isolated local Sandbox subscription.");
+  }
+  const key = subscription.id;
+  const plan = data.plans.find(item => item.id === subscription.planId);
+  if (!plan) throw new Error("Plan not found.");
+  const previous = data.orders.find(order => order.sourceSubscriptionId === key);
+  // The shared reducer matches by invoice and subscription. These synthetic references never leave the transaction.
+  subscription.stripeSubscriptionId = key;
+  if (previous) {
+    previous.stripeSubscriptionId = key;
+    previous.stripeInvoiceId = key;
+  }
+  reconcileStripeInvoiceInData(data, {
+    id: key, type: input.paid ? "invoice.paid" : "invoice.payment_failed", action: "invoice",
+    subscriptionId: key, invoiceId: key, currency: plan.currency, billingReason: "subscription_cycle",
+    status: input.paid ? "paid" : "open", amountMinor: input.paid ? input.amountMinor : 0,
+    amountDueMinor: input.amountMinor, paidAt: input.paid ? input.paidAt : undefined,
+    periodStart: input.periodStart, periodEnd: input.periodEnd,
+  }, subscription, false);
+  const order = data.orders.find(item => item.stripeInvoiceId === key);
+  if (!order) throw new Error("The simulator did not produce a renewal order.");
+  subscription.stripeSubscriptionId = null;
+  order.sourceSubscriptionId = key;
+  order.stripeSubscriptionId = null;
+  order.stripeInvoiceId = null;
+  order.servicePeriodStart = input.periodStart;
+  order.servicePeriodEnd = input.periodEnd;
+  order.planSnapshot = { ...plan, name: `Local simulation · ${plan.name}` };
+  return order;
 }
 
 // All state changes and the event marker are saved together. An exception saves neither.

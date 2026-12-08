@@ -454,6 +454,8 @@ WeChat website login is implemented in `contracts/wechat.ts`, `services/wechatOA
 
 ## 2. Business Function 与依赖顺序
 
+AI Tutor 课时入口和 `/api/ai-tutor` 通过 `services/ksTutorClient.ts` 按课程来源查询 Tutor 状态、欢迎语、聊天和图片。课程管理课程使用商品 UUID，旧知识库课程保持原别名。回归见 `ks-tutor-client.test.ts` 和 `ai-tutor-new-chat.test.ts`。
+
 ```text
 Course Management
   -> Portal / Public First Lesson
@@ -698,3 +700,17 @@ Application Test submission and recovery: `PersistedAssessmentDialog` and `appli
 ## Multi-video Admin course lessons
 
 Choose the authored video list for the current learning language. The outline exposes video segments and their learning points, plays the next permitted segment at the end of a video, and completes the video lesson on its final segment.
+
+## Interactive Courseware
+
+已撤回或删除版本的 Tutor 历史卡片保留标题和历史对话，打开时展示对应状态。归档版本的现有课程引用继续可用。
+
+正式学习页和已获访问权限的公开课时页读取 Backoffice 已发布课件引用。课程正文上方或下方可启动实验，Tutor 对话中的课件卡可直接操作、展开、恢复。Tutor 按指定实例读取发问时的参数和操作，学生确认后可应用建议参数。实现入口为 `PreviewLessonView`、`CoursewarePlayer`、`TutorChat`、`/api/courseware` 和 `/api/ai-tutor`。
+
+## Ask AI Tutor Feedback 联调
+
+Portal 的 TutorChat 在测试环境通过输入指令开启反馈入口，TutorFeedbackDialog 负责选择和预览问答范围。`/api/ai-tutor/feedback` 负责提交并返回 Backoffice 案例编号。
+
+开启、关闭和不可用提示沿用 Ask AI Tutor 的 PortalDialog，支持中英文、关闭按钮和 Escape。`tutor-chat-error.test.ts` 覆盖三种提示。测试环境仍由服务端配置启用。
+
+`[feedback:on]` 和 `[feedback:off]` 按 Portal 用户持久化。默认关闭，重新登录或换浏览器会恢复该账号的偏好。开启后，支持反馈的 Tutor 回答在复制图标右侧显示可键盘操作的反馈图标。

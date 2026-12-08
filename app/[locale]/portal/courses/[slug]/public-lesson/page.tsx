@@ -16,10 +16,11 @@ import { signCourseMediaReferences } from "@/services/courseMediaSigning";
 import { signCourseMediaUrl } from "@/services/persistence/s3";
 import { isCourseLearningMode } from "@/contracts/course-learning-mode";
 import { courseExploration, lessonAssessmentAvailability } from "@/lib/lessonResources";
-import { getTutorAvailability } from "@/services/ksTutorClient";
+import { getTutorAvailability, tutorCourseRef } from "@/services/ksTutorClient";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
 import { lessonForLanguage } from "@/lib/adminCourseAdapter";
 import { localizedTitle } from "@/lib/courseTitles";
+import { publishedCourseware } from "@/services/courseware";
 
 export const dynamic = "force-dynamic";
 
@@ -64,9 +65,12 @@ export default async function PublicLessonPage({ params, searchParams }: { param
   const preview = buildTextLessonPreview(lesson, course.id, access.allowed, course);
   const contents = preview.contents.length ? await signCourseMediaReferences(preview.contents) : undefined;
   const poster = await signCourseMediaUrl(course.cover || course.thumbnailPath || courseImageFor(course.slug));
-  const tutorAvailability = await getTutorAvailability(course.slug);
+  const [tutorAvailability, courseware] = await Promise.all([
+    getTutorAvailability(tutorCourseRef(course)),
+    access.allowed ? publishedCourseware(course.slug, lesson.id).catch(() => []) : [],
+  ]);
   return <main className="portal-page portal-public-lesson-page">
     <PortalHeader locale={locale} active="courses" signedIn={Boolean(user)} displayName={user?.nickname} avatarUrl={user?.avatarPath ? "/api/my-learning/avatar" : undefined} />
-    <PreviewLessonView {...entry} preferredCourseMode={preferredCourseMode} autoPlayVideo={autoplay === "1" && entry.preferredMode === "video"} bookmarkSnapshot={bookmarkSnapshot} bookmarkOwnerId={access.allowed ? user.id : undefined} explorationData={access.allowed ? courseExploration(course) : undefined} assessmentAvailability={lessonAssessmentAvailability(lesson)} textPreview={preview.textPreview} completedContentIds={record?.completedContentIds || []} key={`${locale}:${lesson.id}`} locale={locale} courseId={course.id} courseTitle={localizedTitle(course.title, course.titlesByLanguage, locale)} category={course.category || ""} description={lesson.summary?.trim() || ""} lesson={{ id: lesson.id, title: lesson.title, body: preview.body, durationMinutes: lesson.durationMinutes, contents, preview: lesson.preview }} outline={previewLessonOutline(course, locale, access.allowed)} poster={poster} trialGate={trialGate} initialCompleted={Boolean(record?.completedLessonIds.includes(lesson.id))} entitled={access.allowed} tutorOnline={tutorAvailability.online} nextHref={access.allowed ? nextLessonHref(locale, course.id, course.sections.flatMap(section => section.lessons), lesson.id) : null} />
+    <PreviewLessonView {...entry} preferredCourseMode={preferredCourseMode} autoPlayVideo={autoplay === "1" && entry.preferredMode === "video"} bookmarkSnapshot={bookmarkSnapshot} bookmarkOwnerId={access.allowed ? user.id : undefined} explorationData={access.allowed ? courseExploration(course) : undefined} assessmentAvailability={lessonAssessmentAvailability(lesson)} textPreview={preview.textPreview} completedContentIds={record?.completedContentIds || []} key={`${locale}:${lesson.id}`} locale={locale} courseId={course.id} courseTitle={localizedTitle(course.title, course.titlesByLanguage, locale)} category={course.category || ""} description={lesson.summary?.trim() || ""} lesson={{ id: lesson.id, title: lesson.title, body: preview.body, durationMinutes: lesson.durationMinutes, contents, preview: lesson.preview }} outline={previewLessonOutline(course, locale, access.allowed)} poster={poster} trialGate={trialGate} initialCompleted={Boolean(record?.completedLessonIds.includes(lesson.id))} entitled={access.allowed} tutorOnline={tutorAvailability.online} courseware={courseware} nextHref={access.allowed ? nextLessonHref(locale, course.id, course.sections.flatMap(section => section.lessons), lesson.id) : null} />
   </main>;
 }

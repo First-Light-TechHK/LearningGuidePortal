@@ -787,6 +787,20 @@
     "oauthStateExpired": "Your sign-in request has expired or is invalid. Please start again.",
     "oauthError": "The provider sign-in could not be completed. Please try again or use email and password."
   },
+  "courseware": {
+    "deleted": "This courseware version was deleted.",
+    "withdrawn": "This courseware version was withdrawn.",
+    "open": "Open experiment",
+    "expand": "Expand experiment",
+    "collapse": "Collapse experiment",
+    "ask": "Ask about this experiment",
+    "asking": "Discussing",
+      "clear": "Clear",
+      "apply": "Apply suggested values",
+    "loading": "Loading experiment…",
+    "unavailable": "The experiment could not load or its state is unavailable.",
+    "retry": "Retry"
+  },
   "learning": {
     "textLessonEnd": {
       "title": "You’ve reached the end of this lesson",
@@ -900,6 +914,7 @@
       "notFound": "This course or lesson is not available.",
       "tooLong": "Enter a question of up to 4,000 characters.",
       "busy": "AI Tutor is still answering your previous question. Please wait a moment.",
+      "changed": "The conversation has changed. Reopen AI Tutor and try again.",
       "rateLimited": "You are asking questions too quickly. Please wait a moment and try again.",
       "generic": "AI Tutor could not answer just now. Please try again."
     },
@@ -1719,6 +1734,7 @@
     "viewReceipt": "View receipt",
     "noHistory": "No payment history yet.",
     "noSubscriptions": "You have not subscribed to any products yet.",
+    "localSimulation": " (Local simulation)",
     "imageUnavailable": "Product image unavailable",
     "updateFailed": "Subscription update failed.",
     "billingFailed": "Billing could not be opened.",

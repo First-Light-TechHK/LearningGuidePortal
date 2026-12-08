@@ -9,6 +9,8 @@ import { PortalProvider } from "./ui/PortalProvider";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { TutorChat } from "./TutorChat";
+import { CoursewarePlayer } from "./CoursewarePlayer";
+import type { CoursewareQuestion, CoursewareReference, CoursewareState } from "@/contracts/courseware";
 import { TutorDrawer } from "./TutorDrawer";
 import { ExplorationDialog } from "./ExplorationDialog";
 import { useEffect, useLayoutEffect, useId, useRef, useState, type MouseEvent } from "react";
@@ -37,6 +39,7 @@ type PreviewLessonProps = {
   locale: Locale; courseId: string; courseTitle: string; category: string; description: string;
   lesson: { id: string; title: string; body: string; durationMinutes: number; contents?: LessonContent[]; preview?: LessonPreviewConfiguration };
   explorationData?: ExplorationDisplay; assessmentAvailability?: AssessmentAvailability;
+  courseware?: CoursewareReference[];
   outline: ReturnType<typeof previewLessonOutline>; poster: string; trialGate?: TrialGate;
   textPreview?: TextLessonPreview;
   initialCompleted: boolean; completedContentIds?: string[]; nextHref: string | null; entitled: boolean;
@@ -61,13 +64,15 @@ export function PreviewLessonView(props: PreviewLessonProps) {
   return <LessonSession key={key} {...props} />;
 }
 
-function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapshot, bookmarkOwnerId, locale, courseId, courseTitle, category, description, lesson, outline, poster, trialGate, textPreview, initialCompleted, completedContentIds, nextHref, entitled, tutorOnline = true, preferredMode = null, preferredCourseMode = null, initialContentId = null, studyEndpoint = "/api/study/preview", explorationData, assessmentAvailability }: PreviewLessonProps) {
+function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapshot, bookmarkOwnerId, locale, courseId, courseTitle, category, description, lesson, outline, poster, trialGate, textPreview, initialCompleted, completedContentIds, nextHref, entitled, tutorOnline = true, preferredMode = null, preferredCourseMode = null, initialContentId = null, studyEndpoint = "/api/study/preview", explorationData, assessmentAvailability, courseware = [] }: PreviewLessonProps) {
   const [lessonCompleted, setLessonCompleted] = useState(initialCompleted);
   const pageRef = useRef<HTMLDivElement>(null);
   const toolId = useId();
   const router = useRouter();
   const [exploreOpen, setExploreOpen] = useState(false);
   const [tutorOpen, setTutorOpen] = useState(false);
+  const experiments = useRef<Record<string, CoursewareState>>({});
+  const currentExperiment = useRef<CoursewareQuestion>(null);
   const [accessPlanOpen, setAccessPlanOpen] = useState(false);
   const [exhibitContainer, setExhibitContainer] = useState<HTMLDivElement | null>(null);
   function openExploration() { playback.pauseAll(); setExploreOpen(true); }
@@ -232,6 +237,18 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
             {!entitled && <span id={toolId} className={styles.toolTooltip} role="tooltip">{copy.includedWithFullAccess}</span>}
             <div ref={setExhibitContainer} className={styles.exhibitSlot}/>
           </aside>);
+  const renderCourseware = (position: 'before' | 'after') => entitled && courseware.filter((reference) => (reference.position ?? 'after') === position).map((reference) => <CoursewarePlayer
+    key={reference.id} locale={locale} courseId={courseId} lessonId={lesson.id} reference={reference}
+    onState={(state) => {
+      experiments.current[reference.id] = state;
+      if (!currentExperiment.current || currentExperiment.current.referenceId === reference.id) currentExperiment.current = { referenceId: reference.id, state };
+    }}
+    onAsk={tutorOnline ? () => {
+      const state = experiments.current[reference.id];
+      if (state) currentExperiment.current = { referenceId: reference.id, state };
+      setTutorOpen(true);
+    } : undefined}
+  />);
   return <div ref={pageRef} className={`${styles.page} ${mode === "text" ? styles.textPage : ""}`} data-course-id={courseId} data-lesson-id={lesson.id}>
     {mode === "text" && <ReadingNavigation root={pageRef} locale={locale} courseHref={courseHref} beforeNavigate={entitled ? resume.flush : undefined}/>}
     <nav className={styles.breadcrumb} aria-label={messages.courseDetailDesign.breadcrumb} data-lesson-breadcrumb>
@@ -276,12 +293,14 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
       {textPolicy && toolsPanel}
       <article className={styles.main}>
         <header className={styles.heading}><p>{current?.number}</p><h1>{lesson.title}</h1>{!entitled && <button type="button" className={styles.chooseAccess} aria-haspopup="dialog" aria-expanded={accessPlanOpen} onClick={() => void chooseAccessPlan()}>{messages.previewAccess.choosePlan}</button>}{selected?.type === "video" && entitled && timeline.finalClip && <LessonCompletionBar actionOnly onCompleted={() => setLessonCompleted(true)} nextLesson={nextLesson} assessmentAvailability={assessmentAvailability} lessonTitle={lesson.title} key={`${lesson.id}:${selected.id}`} contentId={selected.id} endedRequest={timeline.endedRequest} locale={locale} courseId={courseId} lessonId={lesson.id} lessonNumber={current?.number || "01"} percentage={timeline.percentage} seconds={timeline.seconds} initialCompleted={lessonCompleted || initialCompleted} nextHref={continuationHref} endpoint={studyEndpoint}/>}<div className={styles.introduction}>{description}</div><Image className={styles.headingDivider} src="/portal/study/divider.svg" alt="" width={940} height={1}/></header>
+        {renderCourseware("before")}
         <div className={styles.mediaRow} data-text-row>
           {mode === "text" ? <div className={styles.textSurface}><TextLessonReader key={`${lesson.id}:text`} className={`${styles.player} ${styles.textPlayer}`} label={copy.textMode} contents={contents} body={lesson.body} locale={locale} lessonNumber={current?.number || "01"} initialContentId={presentation.mode === "text" ? presentation.contentId : textContent?.id || ""} navigationRequest={textNavigation} onContentChange={setContentId} preview={textPolicy} ending={entitled ? <div className={styles.endingSpace}><span data-text-completion-trigger/></div> : undefined} previewEnd={textPolicy ? <div className={styles.previewEnd} data-text-preview-end><div className={styles.lockedText} aria-hidden="true">{Array.from({ length: 7 }, (_, index) => <span key={index}/>)}</div><div className={styles.previewFade}/><section className={styles.previewNotice} aria-label={messages.previewAccess.previewEnds}><h2><Image src="/portal/text-preview/lock.svg" alt="" width={16} height={16}/>{messages.previewAccess.previewEnds}</h2><button type="button" className={styles.chooseAccess} aria-haspopup="dialog" aria-expanded={accessPlanOpen} onClick={() => void chooseAccessPlan()}>{messages.previewAccess.choosePlan}</button></section></div> : undefined}/>{entitled && <TextLessonCompletion onCompleted={() => setLessonCompleted(true)} initialCompleted={lessonCompleted || initialCompleted} nextLesson={nextLesson} variant="card" assessmentAvailability={assessmentAvailability} key={lesson.id} visible={mode === "text"} locale={locale} courseId={courseId} lessonId={lesson.id} lessonNumber={current?.number || "01"} lessonTitle={lesson.title} nextHref={continuationHref} endpoint={studyEndpoint}/>}</div> : <div className={styles.player} key={`${lesson.id}:video`}>
             <LessonContentPlayer boundary={playback} videoNavigationRequest={videoNavigation} exhibitContainer={exhibitContainer} contents={contents} locale={locale} fallbackImageUrl="/portal/exh.jpg" trialGate={entitled ? undefined : trialGate} onPreviewAccess={!entitled ? () => void chooseAccessPlan() : undefined} selectedContentId={contentId} onContentChange={setContentId} hideNavigation nodeRequest={nodeRequest} onVideoStart={setPlayingId} onVideoProgress={timeline.report} onVideoEnded={timeline.finish} startAtAuthoredOffset={Boolean(initialPoint && presentation.contentId === initialPoint)} videoPresentation={{ poster, playLabel: copy.play, autoPlay: autoPlayVideo && contentId === presentation.contentId }} />
           </div>}
         </div>
-        {tutorOpen && entitled && tutorOnline && <TutorDrawer onClose={() => setTutorOpen(false)}><TutorChat locale={locale} courseId={courseId} lessonId={lesson.id} copy={messages.learning} onClose={() => setTutorOpen(false)}/></TutorDrawer>}
+        {renderCourseware("after")}
+        {tutorOpen && entitled && tutorOnline && <TutorDrawer onClose={() => setTutorOpen(false)}><TutorChat locale={locale} courseId={courseId} lessonId={lesson.id} copy={messages.learning} getLessonCourseware={() => currentExperiment.current} onClose={() => setTutorOpen(false)}/></TutorDrawer>}
         {!textPolicy && <div className={styles.progress}>
           <PreviewProgress enabled={entitled && (mode !== "video" || playingId === selected?.id)} showError={false} endpoint={studyEndpoint} courseId={courseId} lessonId={lesson.id} contentId={selected?.id || null} learningMode={selected ? selected.type === "video" ? "video" : "text" : !contents.length && lesson.body?.trim() ? "text" : undefined} contentLanguage={locale} seconds={lesson.durationMinutes * 60} initialCompleted={lessonCompleted || initialCompleted} canComplete={false} copy={{ ...messages.learning, saveError: messages.overviewDesign.previewSaveError }} />
         </div>}

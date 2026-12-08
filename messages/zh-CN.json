@@ -788,6 +788,20 @@
     "oauthIdentityConflict": "微信身份关联存在冲突，请联系支持团队处理。",
     "oauthError": "第三方登录没有完成，请重试或使用邮箱和密码。"
   },
+  "courseware": {
+    "deleted": "该课件版本已删除。",
+    "withdrawn": "该课件版本已撤回。",
+    "open": "打开实验",
+    "expand": "展开实验",
+    "collapse": "收起实验",
+    "ask": "针对这个实验提问",
+    "asking": "正在讨论",
+      "clear": "取消关联",
+      "apply": "应用建议参数",
+    "loading": "正在加载实验…",
+    "unavailable": "实验加载失败或状态暂时不可用。",
+    "retry": "重试"
+  },
   "learning": {
     "textLessonEnd": {
       "title": "本课时内容已结束",
@@ -901,6 +915,7 @@
       "notFound": "找不到这门课程或这节课。",
       "tooLong": "请输入 4,000 字以内的问题。",
       "busy": "AI Tutor 还在回答上一个问题，请稍候。",
+      "changed": "对话已更新，请重新打开 AI Tutor 后再试。",
       "rateLimited": "提问太频繁了，请稍等片刻再试。",
       "generic": "AI Tutor 这次没能回答，请再试一次。"
     },
@@ -1721,6 +1736,7 @@
     "viewReceipt": "查看收据",
     "noHistory": "暂无付款记录。",
     "noSubscriptions": "您尚未订阅任何产品。",
+    "localSimulation": "（本地模拟）",
     "imageUnavailable": "暂无产品图片",
     "updateFailed": "订阅更新失败。",
     "billingFailed": "无法打开账单管理。",
