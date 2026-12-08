@@ -13,12 +13,13 @@ test("DEV health reports the actual build or a digest-matched release, never an 
     Object.assign(process.env, { APP_ENV: "DEV", APP_VERSION: stale, NEXT_DIST_DIR: dir, DEV_SOURCE_SHA256: "e".repeat(64) });
     delete process.env.DATABASE_URL;
     const read = async () => (await GET()).json();
-    const write = (buildCommit: string | null) => writeFileSync(join(dir, "build-identity.json"), JSON.stringify({ buildCommit, sourceDigest: digest, buildId: "actual-build" }));
+    const write = (buildCommit: string | null) => writeFileSync(join(dir, "build-identity.json"), JSON.stringify({ buildCommit, sourceDigest: "f".repeat(64), managedSourceDigest: digest, buildId: "actual-build" }));
     write(sha);
     const health = await read();
     assert.equal(health.version, sha);
     assert.equal(health.buildCommit, sha);
     assert.equal(health.sourceDigest, digest);
+    assert.equal(health.archiveDigest, "f".repeat(64));
     write(null);
     assert.equal((await read()).version, "unknown");
     Object.assign(process.env, { APP_VERSION: sha, DEV_SOURCE_SHA256: digest });
@@ -28,6 +29,8 @@ test("DEV health reports the actual build or a digest-matched release, never an 
     assert.equal((await read()).version, "unknown");
     process.env.DEV_PREVIOUS_BUILD_ID = "another-build";
     assert.equal((await read()).version, sha);
+    writeFileSync(join(dir, "build-identity.json"), JSON.stringify({ buildId: "actual-build", sourceDigest: digest }));
+    assert.equal((await read()).version, "unknown");
     writeFileSync(join(dir, "build-identity.json"), "not json");
     assert.equal((await read()).version, "unknown");
     process.env.APP_ENV = "SANDBOX";

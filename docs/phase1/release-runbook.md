@@ -2,7 +2,7 @@
 
 ### DEV 版本核对
 
-使用公司 Portal 的 Deploy DEV，从 dev 分支发布或重试。在 Next.js 编译前计算源码摘要，编译期间若有输入变化，构建日志会列出对应的文件或目录。DEV 显示 unknown 时可用 sourceParts 比较各组输入，校验仍使用完整 SHA-256。有干净 Git 信息时，健康接口优先显示构建提交。无 Git 时，工作流先核对分支最新提交和已部署源码摘要，再在同一次配置更新中写入 APP_VERSION、DEV_SOURCE_SHA256 以及可用的上次构建编号 DEV_PREVIOUS_BUILD_ID。更新可能触发第二次滚动部署。禁止单独修改 APP_VERSION。旧的 Deploy to App Runner 只负责触发拉取，不能用于版本验收。
+使用公司 Portal 的 Deploy DEV，从 dev 分支发布或重试。发布前确认公司 dev 使用仓库根目录、API 托管的 Node 22 和 npm 构建启动命令。在 Next.js 编译前对同一批文件分别计算两份完整 SHA-256。DEV 的 sourceDigest 仅排除平台构建时不同的根 Dockerfile，archiveDigest 仍包含该文件。不得对应用代码、依赖锁、嵌套 Dockerfile 或其他输入放宽校验。编译期间若有输入变化，构建日志会列出对应的文件或目录。DEV 显示 unknown 时可用 sourceParts 比较各组输入，校验仍使用完整 SHA-256。有干净 Git 信息时，健康接口优先显示构建提交。无 Git 时，工作流先核对分支最新提交和已部署源码摘要，再在同一次配置更新中写入 APP_VERSION、DEV_SOURCE_SHA256 以及可用的上次构建编号 DEV_PREVIOUS_BUILD_ID。更新可能触发第二次滚动部署。禁止单独修改 APP_VERSION。旧的 Deploy to App Runner 只负责触发拉取，不能用于版本验收。
 
 验收时检查 /api/health 返回 HTTP 200、ready 为 true、environment 为 DEV、version 等于发布提交且 sourceDigest 和最终 buildId 与工作流一致。源码包中缺少 Git 时 buildCommit 可以为空。切换过程中 unknown 表示版本尚未核实。分支已前移、摘要不符或无法识别构建时停止，检查分支和部署操作后从最新 dev 重试。能确认版本但返回 503 的实例仍须通过现有健康检查和浏览器验收。
 

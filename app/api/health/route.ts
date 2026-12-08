@@ -11,6 +11,7 @@ export async function GET() {
   let buildCommit: string | null = null;
   let buildId: string | null = null;
   let sourceParts: string[] | undefined;
+  let archiveDigest: string | null = null;
   let sourceDigest: string | null = null;
   try {
     const parsed = JSON.parse(await readFile(path.resolve(process.env.NEXT_DIST_DIR || '.next', 'build-identity.json'), 'utf8'));
@@ -19,7 +20,9 @@ export async function GET() {
     if (Array.isArray(parsed.sourceParts) && parsed.sourceParts.length <= 64 &&
         parsed.sourceParts.every((item: unknown) => typeof item === 'string' && /^[a-f0-9]{16}$/.test(item)))
       sourceParts = parsed.sourceParts;
-    if (typeof parsed.sourceDigest === 'string' && /^[a-f0-9]{64}$/.test(parsed.sourceDigest)) sourceDigest = parsed.sourceDigest;
+    if (typeof parsed.sourceDigest === 'string' && /^[a-f0-9]{64}$/.test(parsed.sourceDigest)) archiveDigest = parsed.sourceDigest;
+    if (typeof parsed.managedSourceDigest === 'string' && /^[a-f0-9]{64}$/.test(parsed.managedSourceDigest))
+      sourceDigest = parsed.managedSourceDigest;
   } catch { /* Missing or invalid build identity is never inferred from runtime env. */ }
   const configured = process.env.APP_VERSION || "local";
   const dev = configuration.environment === "DEV";
@@ -31,7 +34,7 @@ export async function GET() {
     service: "learning-guide",
     environment: configuration.environment,
     version,
-    ...(dev ? { sourceDigest, buildId } : {}),
+    ...(dev ? { sourceDigest, archiveDigest, buildId } : {}),
     ...(dev && version === "unknown" ? { sourceParts } : {}),
     buildCommit,
     ready: readiness.ready,

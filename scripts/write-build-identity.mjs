@@ -31,13 +31,21 @@ export function sourceDigest(root) {
   return sourceSnapshot(root).sourceDigest;
 }
 
+export function managedSourceDigest(root) {
+  return sourceSnapshot(root).managedSourceDigest;
+}
+
 export function sourceSnapshot(root = process.cwd()) {
   const sourceParts = [];
   let part;
   const hash = createHash('sha256').update('portal-source-v1\0');
+  // Managed Node builds use the service build command. App Runner supplies its
+  // own root Dockerfile. Preserve the full archive hash for Docker builds.
+  const managed = createHash('sha256').update('portal-managed-node-v1\0');
   function add(name) {
     const content = readFileSync(join(root, name));
-    for (const digest of [hash, part]) digest.update(name).update('\0').update(String(content.length)).update('\0').update(content);
+    const hashes = name === 'Dockerfile' ? [hash, part] : [hash, part, managed];
+    for (const digest of hashes) digest.update(name).update('\0').update(String(content.length)).update('\0').update(content);
   }
   function walk(dir) {
     const entries = readdirSync(join(root, dir), { withFileTypes: true });
@@ -57,7 +65,7 @@ export function sourceSnapshot(root = process.cwd()) {
     // For mismatch diagnostics only. The complete SHA-256 above is authoritative.
     sourceParts.push(part.digest('hex').slice(0, 16));
   }
-  return { sourceDigest: hash.digest('hex'), sourceParts };
+  return { sourceDigest: hash.digest('hex'), managedSourceDigest: managed.digest('hex'), sourceParts };
 }
 
 export function buildWithIdentity(root, env, compile) {

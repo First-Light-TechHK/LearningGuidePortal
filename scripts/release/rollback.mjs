@@ -3,8 +3,8 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { AWS_ACCOUNT, AWS_REGION, releaseEnvironments } from "./environments.mjs";
-import { attestDevRollback, checkDevHead, devVersionUpdate, readDevIdentity } from "./dev-identity.mjs";
-import { sourceDigest } from "../write-build-identity.mjs";
+import { assertManagedDevSource, attestDevRollback, checkDevHead, devVersionUpdate, readDevIdentity } from "./dev-identity.mjs";
+import { managedSourceDigest } from "../write-build-identity.mjs";
 
 const SHA = /^[0-9a-f]{40}$/i;
 
@@ -59,28 +59,31 @@ export async function rollbackRelease({ serviceArn, branch, sha, failedSha, roll
   const verifiedDev = serviceArn === releaseEnvironments.DEV.serviceArn;
   if (verifiedDev && (branch !== "dev" || rollbackMode !== "revert-commit"))
     throw new Error("DEV rollback requires a revert commit on dev");
+  const readDevSource = () => {
+    const service = aws("apprunner", "describe-service", { ServiceArn: serviceArn }).Service;
+    if (service.Status !== "RUNNING" || service.ServiceArn !== serviceArn)
+      throw new Error("Unexpected DEV service or status");
+    assertManagedDevSource(service.SourceConfiguration);
+    return service.SourceConfiguration;
+  };
   let previousBuildId;
   let restored = sha;
   if (rollbackMode === "force-branch") gitPushForce(sha, branch);
   else if (rollbackMode === "revert-commit") {
     if (!isRollbackSha(failedSha)) throw new Error("No failed git SHA available to revert");
     if (verifiedDev) {
-      const failed = await readDevIdentity({ sha: failedSha, digest: sourceDigest() });
+      const failed = await readDevIdentity({ sha: failedSha, digest: managedSourceDigest() });
       previousBuildId = failed.buildId;
+      readDevSource(); // Validate before gitRevert can push to dev.
     }
     gitRevert(failedSha, branch, verifiedDev, sha);
     restored = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   } else throw new Error(`Unsupported rollback mode: ${rollbackMode}`);
 
   if (verifiedDev) {
-    const target = { sha: restored, digest: sourceDigest(), previousBuildId };
+    const target = { sha: restored, digest: managedSourceDigest(), previousBuildId };
     const checkHead = () => checkDevHead(restored);
-    const config = () => {
-      const service = aws("apprunner", "describe-service", { ServiceArn: serviceArn }).Service;
-      if (service.Status !== "RUNNING" || service.ServiceArn !== serviceArn)
-        throw new Error("Unexpected DEV service or status");
-      return devVersionUpdate(service.SourceConfiguration, target);
-    };
+    const config = () => devVersionUpdate(readDevSource(), target);
     const operationId = await attestDevRollback({
       target, previousBuildId, checkHead, readHealth: readDevIdentity,
       deploy: async () => {

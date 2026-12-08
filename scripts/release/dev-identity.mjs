@@ -16,7 +16,7 @@ export function verifyDevBuild(health, target, { beforeStamp = false, identityOn
       (target.previousBuildId && target.previousBuildId === health.buildId))
     throw new Error('Missing, stale or unexpected DEV build id');
   if (health.sourceDigest !== target.digest && target.sourceParts) {
-    const changed = changedInputs(target.sourceParts, health.sourceParts);
+    const changed = changedInputs(target.sourceParts, health.sourceParts).filter(name => name !== 'Dockerfile');
     throw new Error('DEV source digest mismatch. Check build inputs: ' + (changed.join(', ') || 'unknown'));
   }
   if (health.sourceDigest !== target.digest || (health.buildCommit != null && health.buildCommit !== target.sha))
@@ -63,12 +63,25 @@ export function readDevIdentity(target, { beforeStamp = false, ...options } = {}
   return readSnapshot(health => verifyDevBuild(health, target, { beforeStamp, identityOnly: true }), options);
 }
 
-export function devVersionUpdate(source, target) {
-  validateTarget(target);
+export function assertManagedDevSource(source) {
   const repo = source?.CodeRepository;
   if (repo?.SourceCodeVersion?.Type !== 'BRANCH' || repo.SourceCodeVersion.Value !== 'dev' ||
       repo.CodeConfiguration?.ConfigurationSource !== 'API' || !repo.CodeConfiguration.CodeConfigurationValues)
     throw new Error('Expected the DEV source branch and API-managed configuration');
+  if (!/^https:\/\/github\.com\/First-Light-TechHK\/LearningGuidePortal(?:\.git)?\/?$/i.test(repo.RepositoryUrl) ||
+      !['', '.', '/', './'].includes(repo.SourceDirectory ?? ''))
+    throw new Error('Expected Portal repository root on company DEV');
+  const { Runtime, BuildCommand, StartCommand } = repo.CodeConfiguration.CodeConfigurationValues;
+  const build = String(BuildCommand ?? '').trim().replace(/\s+/g, ' ');
+  const start = String(StartCommand ?? '').trim().replace(/\s+/g, ' ');
+  if (Runtime !== 'NODEJS_22' || !/^(?:npm (?:ci|install)(?: --(?:no-audit|no-fund|legacy-peer-deps|include=dev|omit=optional))* && )?npm run build$/.test(build) ||
+      !/^npm (?:run )?start(?: --)?(?: (?:-p |--port[= ])?(?:8080|\$PORT))?$/.test(start))
+    throw new Error('DEV requires the managed Node 22 npm build and start commands');
+}
+
+export function devVersionUpdate(source, target) {
+  validateTarget(target);
+  assertManagedDevSource(source);
   const variables = { APP_VERSION: target.sha, DEV_SOURCE_SHA256: target.digest };
   if (target.previousBuildId) variables.DEV_PREVIOUS_BUILD_ID = target.previousBuildId;
   return mergeRuntimeConfiguration(source, { variables });

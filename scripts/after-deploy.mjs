@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { resolveReleaseEnvironment } from "./release/environments.mjs";
-import { sourceDigest } from "./write-build-identity.mjs";
+import { managedSourceDigest } from "./write-build-identity.mjs";
 import { runLiveSmoke } from "./release/liveSmoke.mjs";
 import { notifyRelease } from "./release/notify.mjs";
 import { isRollbackSha, rollbackRelease } from "./release/rollback.mjs";
@@ -62,7 +62,7 @@ if (environment.name === "UAT") {
 }
 
 async function smokeWithRetry() {
-  const expectedSourceDigest = environment.name === "DEV" ? sourceDigest() : undefined;
+  const expectedSourceDigest = environment.name === "DEV" ? managedSourceDigest() : undefined;
   let result;
   for (let attempt = 0; attempt < 12; attempt++) {
     result = await runLiveSmoke({

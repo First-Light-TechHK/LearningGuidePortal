@@ -49,10 +49,11 @@ test("DEV checks the actual build before stamping and rejects a stale label, bra
     assert.throws(() => verifyDevBuild({ ...service, ...change }, target));
   }
   const source = { CodeRepository: {
+    RepositoryUrl: "https://github.com/First-Light-TechHK/LearningGuidePortal", SourceDirectory: "/",
     SourceCodeVersion: { Type: "BRANCH", Value: "dev" },
     CodeConfiguration: { ConfigurationSource: "API", CodeConfigurationValues: {
       RuntimeEnvironmentVariables: { APP_VERSION: old, OTHER: "keep" },
-      RuntimeEnvironmentSecrets: { PRIVATE: "ref" }, BuildCommand: "npm run build"
+      RuntimeEnvironmentSecrets: { PRIVATE: "ref" }, Runtime: "NODEJS_22", BuildCommand: "npm run build", StartCommand: "npm run start -- -p 8080"
     } }
   } };
   const before = structuredClone(source);
@@ -65,6 +66,16 @@ test("DEV checks the actual build before stamping and rejects a stale label, bra
   assert.equal(guarded.sourceConfiguration.CodeRepository.CodeConfiguration.CodeConfigurationValues.RuntimeEnvironmentVariables.DEV_PREVIOUS_BUILD_ID, "old-build");
   assert.equal(values.BuildCommand, "npm run build");
   assert.equal(devVersionUpdate(update.sourceConfiguration, target).changed, false);
+  for (const invalid of [{ BuildCommand: "npm ci --prefix=elsewhere && npm run build" }, { Runtime: "PYTHON_3" }, { BuildCommand: "docker build ." }, { BuildCommand: "npm run build && docker build ." }, { StartCommand: "docker run app" }]) {
+    const bad = structuredClone(source);
+    Object.assign(bad.CodeRepository.CodeConfiguration.CodeConfigurationValues, invalid);
+    assert.throws(() => devVersionUpdate(bad, target));
+  }
+  for (const invalid of [{ RepositoryUrl: "https://github.com/other/repo" }, { SourceDirectory: "subproject" }]) {
+    const bad = structuredClone(source);
+    Object.assign(bad.CodeRepository, invalid);
+    assert.throws(() => devVersionUpdate(bad, target));
+  }
   source.CodeRepository.SourceCodeVersion.Value = "sit";
   assert.throws(() => devVersionUpdate(source, target));
 });
@@ -193,5 +204,26 @@ test("record the source entering Next, even if the compiler rewrites its config"
     assert.deepEqual(changedInputs(built.sourceParts, sourceSnapshot(dir).sourceParts), ["tsconfig.json", "app"]);
     assert.throws(() => buildWithIdentity(dir, {}, () => { throw new Error("compile failed"); }), /compile failed/);
     assert.equal(JSON.parse(readFileSync(join(dir, ".next/build-identity.json"), "utf8")).sourceDigest, expected);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("managed Node inputs differ from Docker builds only for the root Dockerfile", async () => {
+  const { sourceSnapshot } = await import("../../scripts/write-build-identity.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "lg-managed-source-"));
+  try {
+    mkdirSync(join(dir, "app"));
+    for (const name of ["Dockerfile", "app/Dockerfile", ".dockerignore", "app/page.ts", "package-lock.json", "tsconfig.json"])
+      writeFileSync(join(dir, name), "initial");
+    const before = sourceSnapshot(dir);
+    assert.match(before.managedSourceDigest, /^[a-f0-9]{64}$/);
+    writeFileSync(join(dir, "Dockerfile"), "managed build recipe");
+    const managed = sourceSnapshot(dir);
+    assert.notEqual(managed.sourceDigest, before.sourceDigest);
+    assert.equal(managed.managedSourceDigest, before.managedSourceDigest);
+    for (const name of ["app/Dockerfile", ".dockerignore", "app/page.ts", "package-lock.json", "tsconfig.json"]) {
+      writeFileSync(join(dir, name), "changed");
+      assert.notEqual(sourceSnapshot(dir).managedSourceDigest, managed.managedSourceDigest, name);
+      writeFileSync(join(dir, name), "initial");
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
