@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { resolveReleaseEnvironment } from "./release/environments.mjs";
+import { sourceDigest } from "./write-build-identity.mjs";
 import { runLiveSmoke } from "./release/liveSmoke.mjs";
 import { notifyRelease } from "./release/notify.mjs";
 import { isRollbackSha, rollbackRelease } from "./release/rollback.mjs";
@@ -61,6 +62,7 @@ if (environment.name === "UAT") {
 }
 
 async function smokeWithRetry() {
+  const expectedSourceDigest = environment.name === "DEV" ? sourceDigest() : undefined;
   let result;
   for (let attempt = 0; attempt < 12; attempt++) {
     result = await runLiveSmoke({
@@ -69,7 +71,9 @@ async function smokeWithRetry() {
       appEnv: environment.appEnv,
       sha,
       requireDependencyChecks: environment.requireDependencyChecks,
-      requireVersionMatch: environment.requireVersionMatch && isRollbackSha(sha),
+      expectedSourceDigest,
+      expectedBuildId: process.env.RELEASE_BUILD_ID || "",
+      requireVersionMatch: environment.requireVersionMatch && (environment.name === "DEV" || isRollbackSha(sha)),
       testEmail
     });
     if (result.ok) return result;

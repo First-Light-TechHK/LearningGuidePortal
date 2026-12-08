@@ -1,5 +1,13 @@
 # Phase 1：发布和上线运行手册
 
+### DEV 版本核对
+
+使用公司 Portal 的 Deploy DEV，从 dev 分支发布或重试。构建以实际源码计算摘要。有干净 Git 信息时，健康接口优先显示构建提交。无 Git 时，工作流先核对分支最新提交和已部署源码摘要，再在同一次配置更新中写入 APP_VERSION、DEV_SOURCE_SHA256 以及可用的上次构建编号 DEV_PREVIOUS_BUILD_ID。更新可能触发第二次滚动部署。禁止单独修改 APP_VERSION。旧的 Deploy to App Runner 只负责触发拉取，不能用于版本验收。
+
+验收时检查 /api/health 返回 HTTP 200、ready 为 true、environment 为 DEV、version 等于发布提交且 sourceDigest 和最终 buildId 与工作流一致。源码包中缺少 Git 时 buildCommit 可以为空。切换过程中 unknown 表示版本尚未核实。分支已前移、摘要不符或无法识别构建时停止，检查分支和部署操作后从最新 dev 重试。能确认版本但返回 503 的实例仍须通过现有健康检查和浏览器验收。
+
+首次迁移时旧版本缺少可信摘要，不能作为自动回滚依据，验收失败需人工处理。后续回滚继续采用反向提交，只撤销失败的提交，重新计算并核对实际回滚提交的版本和摘要。自动回滚要求失败提交的唯一父提交是已确认的上一版本，否则停止并交由运维核对。无 Git 的不同提交若运行源码摘要相同，必须确认 Next.js 构建编号已变化，才能重新绑定版本。
+
 Timed Video Exhibit prompt smoke (2026-12-02): play an accessible Lesson with a configured Exhibit. Confirm the prompt disappears 15 seconds after appearing while the Lesson keeps playing. Enter fullscreen with a prompt already visible and confirm its original deadline. Trigger a second Exhibit before the first prompt expires and wait 15 seconds from the second prompt. Open the Exhibit viewer explicitly and verify it stays open until dismissed.
 
 Text 1.1 preview smoke (2026-11-30): on a published Course with at least two text points, sign in without Course access and select Text in the public first Lesson. In both locales and desktop/mobile layouts, read 1.1, use the wheel, touch and keyboard to reach the blurred preview-end card, then verify the page stops there and can scroll back up. Check that 1.2 onward are grey, disabled and skipped by Tab, including after reloading a link with a locked content ID. Open and close Choose access plan explicitly. Check locked text and managed media are withheld and access is restored for a covering live Entitlement. Run text-preview-page/route, text-lesson-preview, course-media and admin-course-media-proxy. No migration is required.

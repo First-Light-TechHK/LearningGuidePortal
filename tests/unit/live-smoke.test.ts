@@ -293,5 +293,20 @@ test("UAT is provisioned; PPE stays blocked until its ARN exists", () => {
   assert.match(resolveReleaseEnvironment("UAT").serviceArn, /learning-guide-uat/);
   assert.equal(resolveReleaseEnvironment("PPE").provisioned, false);
   assert.equal(resolveReleaseEnvironment("DEV").provisioned, true);
-  assert.equal(resolveReleaseEnvironment("DEV").requireVersionMatch, false);
+  assert.equal(resolveReleaseEnvironment("DEV").requireVersionMatch, true);
+});
+
+test("DEV live acceptance checks the build even when the displayed version matches", async () => {
+  const digest = "c".repeat(64);
+  const health = { environment: "DEV", service: "learning-guide", ready: true, version: sha, buildCommit: null, sourceDigest: digest, buildId: "verified-build" };
+  const run = (change) => runLiveSmoke({
+    origin: "https://sit.example.test", appEnv: "DEV", sha, expectedSourceDigest: digest, expectedBuildId: "verified-build", requireVersionMatch: true, checkMail: false
+  }, stub({ "/api/health": () => json(200, { ...health, ...change }) }));
+  const result = await run({});
+  assert.equal(result.ok, true, result.failures.join("; "));
+  for (const change of [{ buildId: "old-build" }, { buildId: null }, { sourceDigest: undefined }, { sourceDigest: "b".repeat(64) }, { buildCommit: "a".repeat(40) }]) {
+    const rejected = await run(change);
+    assert.equal(rejected.ok, false);
+    assert.ok(rejected.failures.some(reason => reason.startsWith("health.identity")));
+  }
 });

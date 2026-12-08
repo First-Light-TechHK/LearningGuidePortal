@@ -1,5 +1,7 @@
 # Phase 1：API contract
 
+DEV `GET /api/health` returns the build's Git SHA when available. For source archives, `buildCommit` stays null and `version` is the release SHA verified against the built `sourceDigest`, or `unknown` for an unverified deployment. DEV also exposes the Next.js `buildId` to distinguish separate builds of identical source. Readiness still controls HTTP 200/503.
+
 Text Lesson preview limit (2026-11-30): the server projection exposes text 1.1 only and keeps later points as identity/title/type/mode metadata with empty nodes. An explicit zero-point configuration or PDF 1.1 exposes no numbered body. Unnumbered legacy bodies keep the existing half-body fallback. Study validation and native and Admin-proxied Course media enforce the same numbered limit. The page ends at a blurred placeholder and access-plan prompt, with disabled outline buttons after 1.1. This supersedes the earlier two-point and single-numbered-point half-text rules below. No endpoint or migration changes.
 
 Persistent Course learning mode (2026-11-19): the existing learning-mode PUT saves the user's explicit preference, and ordinary Lesson navigation does not call it. The private Course detail and My Learning API projections add optional `preferredMode` for cache reconciliation. The Lesson routes use the saved preference before entry query hints and restore only the bookmark for the mode actually opened. An unsupported preference falls back within the requested Lesson. Bookmark writes preserve the saved Course preference.

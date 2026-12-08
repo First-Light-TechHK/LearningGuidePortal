@@ -24,7 +24,7 @@ jobs:
     name: Ensure AI Tutor runtime configuration
     runs-on: ubuntu-latest
     timeout-minutes: 70
-    if: github.repository == 'First-Light-TechHK/LearningGuidePortal'
+    if: github.repository == 'First-Light-TechHK/LearningGuidePortal' && github.ref == 'refs/heads/dev'
     steps:
       - uses: actions/checkout@v4
 
@@ -51,11 +51,12 @@ jobs:
   deploy:
     name: Start DEV App Runner deployment
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    if: github.repository == 'First-Light-TechHK/LearningGuidePortal'
+    timeout-minutes: 90
+    if: github.repository == 'First-Light-TechHK/LearningGuidePortal' && github.ref == 'refs/heads/dev'
     needs: configure
     outputs:
       previous_sha: ${{ steps.prev.outputs.sha }}
+      accepted_build_id: ${{ steps.identity.outputs.accepted_build_id }}
     steps:
       - uses: actions/checkout@v4
 
@@ -69,9 +70,10 @@ jobs:
       - name: Build and deploy the dev branch
         id: prev
         env:
+          APP_VERSION: ${{ github.sha }}
           APP_RUNNER_SERVICE_ARN: arn:aws:apprunner:ap-southeast-1:851987565851:service/learning-guide-portal/73f7ec76f1884c5f936544916a2607ad
         run: |
-          set -u
+          set -eu
           echo "DEV target: learning-guide-portal (www + admin)"
           deadline=$((SECONDS + 1500))
           sleep_s=15
@@ -107,10 +109,7 @@ jobs:
             exit 1
           fi
 
-          previous="$(aws apprunner describe-service \
-            --service-arn "$APP_RUNNER_SERVICE_ARN" \
-            --query 'Service.SourceConfiguration.CodeRepository.CodeConfiguration.CodeConfigurationValues.RuntimeEnvironmentVariables.APP_VERSION' \
-            --output text)"
+          previous="$(node scripts/apprunner-set-version.mjs --previous-dev)"
           echo "previous_sha=${previous}"
           echo "sha=${previous}" >> "$GITHUB_OUTPUT"
 
@@ -169,6 +168,16 @@ jobs:
             exit 1
           fi
 
+      # A mismatched source or a superseded branch must stop here, outside
+      # the smoke job's automatic rollback path.
+      - name: Verify DEV source and record the matching version
+        id: identity
+        env:
+          APP_RUNNER_SERVICE_ARN: arn:aws:apprunner:ap-southeast-1:851987565851:service/learning-guide-portal/73f7ec76f1884c5f936544916a2607ad
+          APP_VERSION: ${{ github.sha }}
+          PREVIOUS_BUILD_ID: ${{ steps.prev.outputs.build_id }}
+        run: node scripts/apprunner-set-version.mjs --verify-dev
+
   verify:
     name: Live e2e / fallback / notify
     needs: deploy
@@ -180,6 +189,7 @@ jobs:
       admin_origin: https://admin.ilovelearningguide.com
       service_arn: arn:aws:apprunner:ap-southeast-1:851987565851:service/learning-guide-portal/73f7ec76f1884c5f936544916a2607ad
       previous_sha: ${{ needs.deploy.outputs.previous_sha }}
+      accepted_build_id: ${{ needs.deploy.outputs.accepted_build_id }}
       # Never rewrite dev history: a force-branch rollback deleted the very fix
       # that would have made this gate pass (2026-10-25). Revert commits keep
       # every change visible and re-appliable.
