@@ -244,7 +244,7 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
       <aside className={styles.sidebar} data-reading-outline>
         <h2>{courseTitle}</h2>
         <div className={styles.modeControl}>{hasMultipleModes ? <PortalProvider locale={locale}>
-          <Select<CourseLearningMode> className={styles.modeSelect} size="small" variant="borderless" aria-label={copy.learningMode} aria-busy={modeSaving} value={mode} loading={modeSaving} disabled={modeSaving} popupMatchSelectWidth virtual={false} styles={{ root: { paddingInline: 4, columnGap: 4 }, content: { flex: "0 0 auto", marginInlineEnd: 0 }, suffix: { marginInlineStart: 2 }, popup: { root: { padding: 3 }, listItem: { minHeight: 24, padding: "3px 8px", fontSize: 12, lineHeight: "18px" } } }}
+          <Select<CourseLearningMode> className={styles.modeSelect} size="small" variant="borderless" aria-label={copy.learningMode} aria-busy={modeSaving} value={mode} loading={modeSaving} disabled={modeSaving} popupMatchSelectWidth={false} virtual={false} styles={{ root: { paddingInline: 4, columnGap: 4 }, content: { flex: "0 0 auto", marginInlineEnd: 0 }, suffix: { marginInlineStart: 2 }, popup: { root: { padding: 3 }, listItem: { minHeight: 24, padding: "3px 8px", fontSize: 12, lineHeight: "18px" } } }}
             options={[
               { value: "video", label: copy.videoMode, disabled: !modeLessonDestination(outline, lesson.id, "video", Boolean(videoContent)) },
               { value: "text", label: copy.textMode, disabled: !modeLessonDestination(outline, lesson.id, "text", Boolean(textContent) || (!contents.length && Boolean(lesson.body?.trim()))) },

@@ -86,7 +86,12 @@ test("mode switching resumes the last visited point after backward review, with 
       const popup = page.locator('.lg-ant-select-dropdown:visible');
       await popup.evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => undefined))));
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      assert.ok(Math.abs((await popup.boundingBox())!.width - (await modeControl.boundingBox())!.width) <= 1, 'popup matches the compact select width');
+      const assertOptionsFit = async () => {
+        const labels = popup.locator('.lg-ant-select-item-option-content');
+        assert.equal(await labels.count(), 2);
+        assert.ok(await labels.evaluateAll(items => items.every(item => item.scrollWidth <= item.clientWidth)), 'mode labels fit without an ellipsis');
+      };
+      await assertOptionsFit();
       for (const option of await popup.locator('.lg-ant-select-item-option').all()) {
         assert.equal(await option.evaluate(element => getComputedStyle(element).fontSize), '12px');
         assert.ok((await option.boundingBox())!.height <= 25, 'options use compact rows');
@@ -105,7 +110,10 @@ test("mode switching resumes the last visited point after backward review, with 
       assert.equal(await page.locator("[data-text-reader]").evaluate(element => element.scrollTop), 0, "desktop reading also uses page scrolling");
       assert.deepEqual(modeRequests[1], { mode: "text", lessonId: "a", accessContext: "entitled" });
       await page.screenshot({ path: `test-results/course-mode-position/${locale}-text-last-position.png` });
-      await setMode("video");
+      await modeSwitch.click();
+      await popup.waitFor();
+      await assertOptionsFit();
+      await page.getByRole('option', { name: getMessages(locale).previewVideoDesign.videoMode, exact: true }).click();
       await page.locator('[data-lesson-id="a"] video').waitFor();
       await page.waitForFunction(() => { const media = document.querySelector<HTMLVideoElement>("video.la-lesson-video"); return media && media.readyState >= 2 && Math.abs(media.currentTime - .5) < .03; });
       assert.equal(await video.evaluate(element => (element as HTMLVideoElement).paused), true, "switching locates the chapter without autoplay");
