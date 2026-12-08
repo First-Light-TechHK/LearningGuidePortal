@@ -27,13 +27,13 @@ export function courseSourceDiagnostics(): { courseSource: CourseSourceMode; adm
 }
 
 /** Best-effort catalogue refresh; no-op unless the admin source is active. */
-export async function syncCourseSource(): Promise<void> {
-  if (courseSourceMode() !== "admin") return;
-  await syncCatalogueIfStale();
+export async function syncCourseSource(): Promise<boolean> {
+  if (courseSourceMode() !== "admin") return true;
+  return syncCatalogueIfStale();
 }
 
 /** Best-effort detail refresh for one course; no-op unless the admin source is active. */
-export async function refreshCourseSource(slugOrId: string): Promise<void> {
-  if (courseSourceMode() !== "admin") return;
-  await refreshCourseIfStale(slugOrId);
+export async function refreshCourseSource(slugOrId: string): Promise<boolean> {
+  if (courseSourceMode() !== "admin") return true;
+  return refreshCourseIfStale(slugOrId);
 }

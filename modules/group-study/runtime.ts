@@ -2,7 +2,7 @@ import path from "node:path";
 import { systemRoot } from "@/services/fileStore";
 import { isManagedEnvironment, publicAppOrigin } from "@/services/runtimeConfig";
 import { sendStudyGroupReminderEmail } from "@/services/emailService";
-import { checkEntitlement, getProductCourse, getUserById, listPublishedCourses, listStudyGroupReminders, recordUserNotification, withdrawStudyGroupReminders } from "@/services/productStore";
+import { checkEntitlement, getProductCourse, getUserById, listStudyGroupCourses, listStudyGroupReminders, recordUserNotification, withdrawStudyGroupReminders } from "@/services/productStore";
 import { createPostgresStudyGroupRepository } from "@/repositories/studyGroupRepository";
 import { STARTING_SOON_MS, type StudyGroupStore } from "./domain";
 import { createStudyGroupRepository } from "./repository";
@@ -328,14 +328,8 @@ export function studyGroupService() {
         return title ? [{ id: lesson.id, title }] : [];
       });
     },
-    accessibleCourses: async (userId) => {
-      const courses = await listPublishedCourses();
-      const allowed = [];
-      for (const course of courses) {
-        if ((await checkEntitlement(userId, course.id)).allowed) allowed.push({ id: course.id, title: course.title, slug: course.slug });
-      }
-      return allowed;
-    },
+    listCourseSummaries: () => listStudyGroupCourses(),
+    accessibleCourses: userId => listStudyGroupCourses(userId),
     userProfile: async (userId) => {
       const user = await getUserById(userId);
       return user ? studyGroupProfile(user) : null;

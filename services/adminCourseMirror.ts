@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from "node:crypto";
+import { cache } from "react";
 import { AdminCatalogueError, adminCatalogueEnabled, getCourse, listCourses } from "./adminCatalogue";
 import { toProductCourseDetail, toProductCourseSummary } from "@/lib/adminCourseAdapter";
 import { editProductData, findVisibleCourse, readProductData, type ProductCourse, type ProductData } from "./productStore";
@@ -14,10 +16,10 @@ import { editProductData, findVisibleCourse, readProductData, type ProductCourse
  */
 
 const DEFAULT_TTL_SECONDS = 60;
-let lastCatalogueSyncAt = 0;
-let lastNoticeRefreshAt = 0;
-let catalogueInFlight: Promise<void> | null = null;
-const detailInFlight = new Map<string, Promise<void>>();
+let nextRead = 0;
+let lastSuccessfulRead = 0;
+let preparingRead: Promise<boolean> | null = null;
+const detailInFlight = new Map<string, Promise<boolean>>();
 
 function ttlMs() {
   const seconds = Number(process.env.ADMIN_PORTAL_CACHE_TTL_SECONDS);
@@ -39,9 +41,8 @@ function errorKind(error: unknown) {
 
 /** Test seam: forget TTL/in-flight state between cases. */
 export function resetAdminCourseMirrorForTests() {
-  lastCatalogueSyncAt = 0;
-  lastNoticeRefreshAt = 0;
-  catalogueInFlight = null;
+  nextRead = lastSuccessfulRead = 0;
+  preparingRead = null;
   detailInFlight.clear();
 }
 
@@ -100,20 +101,48 @@ function mirrorKeys(data: ProductData, incomingSlugs: string[]) {
   return allocate;
 }
 
-/**
- * Refresh the catalogue mirror at most once per TTL. Concurrent callers share one
- * request. Never throws: a degraded Admin is logged and the previous mirror survives.
- */
-export async function syncCatalogueIfStale(force = false): Promise<void> {
-  if (!adminCatalogueEnabled()) return;
-  if (!force && isFresh(lastCatalogueSyncAt)) return;
-  if (catalogueInFlight) return catalogueInFlight;
+function sameCourseIdentity(left: ProductCourse, right: ProductCourse) {
+  return left.id === right.id && left.adminCourseId === right.adminCourseId && left.slug === right.slug
+    && left.category === right.category && Boolean(left.categoryUnmapped) === Boolean(right.categoryUnmapped);
+}
 
-  catalogueInFlight = (async () => {
-    try {
+function syllabusFields(detail: ProductCourse) {
+  const { outcomes, features, sections, defaultContentLanguage, adminDetailSyncedAt } = detail;
+  return { outcomes, features, sections, defaultContentLanguage, adminDetailSyncedAt };
+}
+
+/**
+ * The detail TTL is never evidence that a course is still on sale or available.
+ * Fetch a complete, validated projection outside the product lock on each read.
+ * An unchanged list costs no product write. If another worker committed while we
+ * were fetching, re-read Admin instead of overwriting it with an older response.
+ */
+async function reconcileCatalogue(force: boolean): Promise<boolean> {
+  const read = ++nextRead;
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      // Readers can join until the upstream request actually begins. A later
+      // reader must not inherit a snapshot that predates its own request.
+      const before = await readProductData().finally(() => {
+        if (!force && attempt === 0) preparingRead = null;
+      });
+      const revision = before.adminCatalogueSnapshot?.revision;
       const summaries = await listCourses();
-      const nowIso = new Date().toISOString();
-      await editProductData(data => {
+      if (read < lastSuccessfulRead) return true;
+      const digest = createHash("sha256").update(JSON.stringify(summaries)).digest("hex");
+      if (!force && before.adminCatalogueSnapshot?.digest === digest) {
+        const current = await readProductData();
+        if (current.adminCatalogueSnapshot?.revision !== revision) continue;
+        // Imported legacy data may have ambiguous IDs even when Admin did not change.
+        if (new Set(current.courses.map(course => course.id)).size === current.courses.length) {
+          lastSuccessfulRead = Math.max(lastSuccessfulRead, read);
+          return true;
+        }
+      }
+      const committed = await editProductData(data => {
+        if (read < lastSuccessfulRead) return true;
+        if (data.adminCatalogueSnapshot?.revision !== revision) return false;
+        const nowIso = new Date().toISOString();
         const seen = new Set<string>();
         const allocate = mirrorKeys(data, summaries.map(row => typeof row.slug === "string" && row.slug.trim() || row.id));
         for (const summary of summaries) {
@@ -124,12 +153,11 @@ export async function syncCatalogueIfStale(force = false): Promise<void> {
           const mapped = toProductCourseSummary(summary, nowIso, existing);
           if (existing) {
             const index = data.courses.indexOf(existing);
-            // Keep the last detail payload until the detail refresh replaces it.
-            data.courses[index] = {
-              ...existing, ...mapped, archivedAt: null, sections: existing.sections,
-              adminDetailSyncedAt: existing.status === "published" && existing.slug === mapped.slug
-                ? existing.adminDetailSyncedAt : undefined,
-            };
+            // A relaunch must not expose the old syllabus while its new detail is loading.
+            data.courses[index] = existing.status === "published"
+              ? { ...existing, ...mapped, archivedAt: null, sections: existing.sections,
+                adminDetailSyncedAt: sameCourseIdentity(existing, mapped) ? existing.adminDetailSyncedAt : undefined }
+              : { ...mapped, adminConflictedId: existing.adminConflictedId, archivedAt: null };
           } else {
             mapped.id = allocate(adminCourseId, mapped.id);
             data.courses.push(mapped);
@@ -143,15 +171,27 @@ export async function syncCatalogueIfStale(force = false): Promise<void> {
             course.updatedAt = nowIso;
           }
         }
+        data.adminCatalogueSnapshot = { revision: randomUUID(), digest };
+        return true;
       });
-      lastCatalogueSyncAt = Date.now();
-    } catch (error) {
-      log("degraded", { kind: errorKind(error) });
-    } finally {
-      catalogueInFlight = null;
+      if (committed) {
+        lastSuccessfulRead = Math.max(lastSuccessfulRead, read);
+        return true;
+      }
     }
-  })();
-  return catalogueInFlight;
+  } catch (error) {
+    log("degraded", { kind: errorKind(error) });
+  }
+  return false;
+}
+
+// React scopes this memo to one server render. Route handlers and other
+// callers outside a render can still share the pre-fetch work above.
+const validateForRender = cache(() => preparingRead ??= reconcileCatalogue(false));
+
+export async function syncCatalogueIfStale(force = false): Promise<boolean> {
+  if (!adminCatalogueEnabled()) return true;
+  return force ? reconcileCatalogue(true) : validateForRender();
 }
 
 /**
@@ -162,60 +202,82 @@ export async function syncCatalogueIfStale(force = false): Promise<void> {
 export async function courseNoticeTarget(adminId: string | string[]) {
   if (!adminCatalogueEnabled()) return undefined;
   if (typeof adminId !== "string" || !adminId.trim() || adminId.length > 128) return null;
-  const cached = isFresh(lastCatalogueSyncAt);
-  await syncCatalogueIfStale();
-  async function lookup() {
-    const { courses } = await readProductData();
-    const matches = courses.filter(course => course.origin === "admin" && course.adminCourseId === adminId);
-    const [course] = matches;
-    return matches.length === 1 && course.status === "published"
-      && findVisibleCourse(courses, course.id, true) === course ? course.id : null;
+  if (!await syncCatalogueIfStale()) return null;
+  const { courses } = await readProductData();
+  const matches = courses.filter(course => course.origin === "admin" && course.adminCourseId === adminId);
+  const [course] = matches;
+  return matches.length === 1 && course.status === "published"
+    && findVisibleCourse(courses, course.id, true) === course ? course.id : null;
+}
+
+/**
+ * A public Lesson embeds readable text directly in the server response. Trial
+ * changes are absent from list summaries and may leave the revision unchanged,
+ * so neither the detail TTL nor an earlier in-flight request can grant access.
+ * Return only this request's projection, never a fallback or a cache write.
+ */
+export async function readPublicLessonCourse(slugOrId: string): Promise<ProductCourse | null> {
+  const verified = await syncCatalogueIfStale();
+  const before = await readProductData();
+  const course = findVisibleCourse(before.courses, slugOrId, true);
+  if (!course || course.status !== "published") return null;
+  if (course.origin !== "admin") return course;
+  if (!verified || !course.adminCourseId) return null;
+  try {
+    const detail = await getCourse(course.adminCourseId);
+    const projected = toProductCourseDetail(detail, new Date().toISOString(), course);
+    if (!sameCourseIdentity(projected, course)) return null;
+    const after = await readProductData();
+    const current = findVisibleCourse(after.courses, slugOrId, true);
+    if (after.adminCatalogueSnapshot?.revision !== before.adminCatalogueSnapshot?.revision
+      || current?.status !== "published" || !sameCourseIdentity(current, course)) return null;
+    return { ...current, ...syllabusFields(projected) };
+  } catch (error) {
+    log("preview-degraded", { kind: errorKind(error) });
+    return null;
   }
-  const target = await lookup();
-  // Bound the extra refresh even if a caller sends many unknown IDs.
-  if (target || !cached || Date.now() - lastNoticeRefreshAt < 5_000) return target;
-  lastNoticeRefreshAt = Date.now();
-  await syncCatalogueIfStale(true);
-  return lookup();
 }
 
 /**
  * Refresh one mirrored course's detail at most once per TTL. Returns quietly when the
  * slug is not an Admin-mirrored course, so local store courses are untouched.
  */
-export async function refreshCourseIfStale(slugOrId: string, force = false): Promise<void> {
-  if (!adminCatalogueEnabled()) return;
-  await syncCatalogueIfStale();
+export async function refreshCourseIfStale(slugOrId: string, force = false): Promise<boolean> {
+  if (!adminCatalogueEnabled()) return true;
+  if (!await syncCatalogueIfStale()) return false;
 
   const data = await readProductData();
   const course = findVisibleCourse(data.courses, slugOrId, true);
-  if (course?.origin !== "admin" || course.status !== "published" || !course.adminCourseId) return;
+  if (course?.origin !== "admin" || course.status !== "published" || !course.adminCourseId) return true;
   const adminCourseId = course.adminCourseId;
   const detailSyncedAt = course.adminDetailSyncedAt ? Date.parse(course.adminDetailSyncedAt) : 0;
-  if (!force && isFresh(detailSyncedAt)) return;
-  const inFlight = detailInFlight.get(adminCourseId);
+  if (!force && isFresh(detailSyncedAt)) return true;
+  const revision = data.adminCatalogueSnapshot?.revision;
+  const detailKey = JSON.stringify([adminCourseId, revision]);
+  const inFlight = detailInFlight.get(detailKey);
   if (inFlight) return inFlight;
 
   const task = (async () => {
     try {
       const detail = await getCourse(adminCourseId);
-      const nowIso = new Date().toISOString();
-      await editProductData(aggregate => {
+      const projected = toProductCourseDetail(detail, new Date().toISOString(), course);
+      if (!sameCourseIdentity(projected, course)) return false;
+      return await editProductData(aggregate => {
         const row = aggregate.courses.find(item => item.origin === "admin" && item.adminCourseId === adminCourseId);
-        // The list owns availability and routing. An in-flight detail must not undo
-        // a withdrawal, key repair or rename made while waiting for Admin.
-        if (!row || row.status !== "published" || row.id !== course.id || row.slug !== course.slug) return;
-        if (detail.slug && detail.slug !== row.slug) return;
-        const mapped = toProductCourseDetail(detail, nowIso, row);
-        Object.assign(row, mapped, { adminDetailSyncedAt: nowIso });
+        if (aggregate.adminCatalogueSnapshot?.revision !== revision
+          || row?.status !== "published" || !sameCourseIdentity(row, course)) return false;
+        // Availability, category and card fields come from the catalogue list.
+        Object.assign(row, syllabusFields(projected));
+        return true;
       });
     } catch (error) {
       log("detail-degraded", { kind: errorKind(error) });
+      return false;
     } finally {
-      detailInFlight.delete(adminCourseId);
+      detailInFlight.delete(detailKey);
     }
   })();
-  detailInFlight.set(adminCourseId, task);
+  detailInFlight.set(detailKey, task);
   return task;
 }
 

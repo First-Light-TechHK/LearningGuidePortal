@@ -4,10 +4,9 @@ import type { LessonBookmark, LessonBookmarkInput, LessonBookmarksByLanguage, Le
 import type { LessonContent } from "@/contracts/lesson-content";
 import type { KnowledgePosition } from "@/contracts/knowledge-progress";
 import { courseKnowledgePoints } from "@/lib/knowledgeProgress";
-import { localeFrom } from "@/lib/i18n/config";
 import { sameVideoSource, sourceKey, videoLessonPoint } from "@/lib/videoLessonPoint";
 import { LessonBookmarkError } from "@/contracts/lesson-bookmark";
-import { lessonForLanguage } from "@/lib/adminCourseAdapter";
+import { lessonEditionLanguage as bookmarkLanguage, lessonForLanguage } from "@/lib/adminCourseAdapter";
 
 export function lessonBookmarkContext(course: ProductCourse, lessonId: string, mode: "video" | "text", language?: string) {
   const lessons = course.sections.flatMap(section => section.lessons);
@@ -39,11 +38,6 @@ function bookmarkVersion(mode: LessonBookmarkInput["mode"], body: string, points
       segmentId: mediaIdentity ? point.videoSegment?.id : undefined,
     })),
   });
-}
-
-/** Interface languages that fall back to the same authored media share its checkpoints. */
-export function bookmarkLanguage(lesson: ProductLesson | undefined, defaultLanguage?: string, requestedLanguage?: string) {
-  return localeFrom(requestedLanguage && lesson?.mediaByLanguage?.[requestedLanguage] ? requestedLanguage : defaultLanguage);
 }
 
 /** Read old single-slot checkpoints in the language they were written for. */

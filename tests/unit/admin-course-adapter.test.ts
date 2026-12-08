@@ -295,3 +295,23 @@ test("video learning points preserve startSeconds and unique nodes across playba
   assert.equal(sanitized[1]!.startSeconds, 180);
   assert.equal(sanitized[2]!.startSeconds, undefined);
 });
+
+test("a course-level preview switch and selection take precedence over old per-lesson preview flags", () => {
+  const sections = [{ lessons: [{
+    id: "trial-lesson", isPublic: true, trial: { videoCutoffSeconds: 9, textCutoffCode: "T1" },
+    mediaByLanguage: { "en-GB": { videoCutoffSeconds: 9, textCutoffCode: "T1", contents: [] } },
+  }] }];
+  for (const trial of [null, { enabled: false, lessonIds: ["trial-lesson"] }, { enabled: true, lessonIds: [] },
+    { enabled: true, lessonIds: ["different"] }, { enabled: true, lessonIds: "trial-lesson" }]) {
+    const lesson = toProductCourseDetail({ ...detail, trial, sections }, NOW).sections[0].lessons[0];
+    assert.equal(lesson.isPublic, false);
+    assert.equal(lesson.preview, undefined);
+    assert.equal(lesson.mediaByLanguage?.["en-GB"].preview, undefined);
+  }
+  for (const trial of [undefined, { enabled: true, lessonIds: ["trial-lesson"] }]) {
+    const lesson = toProductCourseDetail({ ...detail, trial, sections }, NOW).sections[0].lessons[0];
+    assert.equal(lesson.isPublic, true);
+    assert.equal(lesson.preview?.videoLimitSeconds, 9);
+    assert.equal(lesson.mediaByLanguage?.["en-GB"].preview?.videoLimitSeconds, 9);
+  }
+});

@@ -19,18 +19,16 @@ export function CreateStudyGroupForm({ locale, courses, creating, error, classNa
   const copy = getMessages(locale).studyGroupsPage;
   const [courseOpen, setCourseOpen] = useState(false);
   const [form] = Form.useForm<GroupFields>();
-  const edited = useRef({ title: false, about: false });
+  const aboutEdited = useRef(false);
   const noCourses = courses !== null && courses.length === 0;
   return <PortalProvider locale={locale}>
     <div className={`${className || ""} ${styles.panel}`} style={{ padding: "var(--create-group-padding, 30px)" }}>
     <Form<GroupFields> form={form} className={styles.form} layout="vertical" requiredMark disabled={creating}
       onValuesChange={(changed: Partial<GroupFields>) => {
-        if ("title" in changed) edited.current.title = true;
-        if ("about" in changed) edited.current.about = true;
+        if ("about" in changed) aboutEdited.current = true;
+        if (!changed.courseId || aboutEdited.current) return;
         const course = courses?.find(item => item.id === changed.courseId);
-        if (!course) return;
-        if (!edited.current.title) form.setFieldValue("title", course.title.slice(0, 50));
-        if (!edited.current.about) {
+        if (course) {
           form.setFieldValue("about", clampGroupAbout(copy.defaultGroupAbout.replace("{course}", () => course.title)));
         }
       }}

@@ -1,8 +1,8 @@
 import { lessonPreviewLimit, previewVideoAllowed } from "@/lib/lessonVideoSegments";
-import { adminCatalogueConfig } from "./adminCatalogue";
-import { checkEntitlement, publicFirstLesson, readProductData, type ProductCourse, type ProductLesson, type ProductUser } from "./productStore";
+import { AdminCatalogueError, adminCatalogueConfig, getCourse } from "./adminCatalogue";
+import { hasMirroredMediaGrant, publicFirstLesson, readProductData, type ProductCourse, type ProductLesson, type ProductUser } from "./productStore";
 import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
-import { lessonForLanguage } from "@/lib/adminCourseAdapter";
+import { adminAccessCategory, lessonForLanguage, toProductCourseDetail } from "@/lib/adminCourseAdapter";
 
 /**
  * Server-side proxy for Admin-projected course media.
@@ -43,11 +43,25 @@ function courseReferencesAsset(course: ProductCourse, assetId: string) {
     || Object.values(lesson.mediaByLanguage || {}).some(variant => contentsReferenceAsset(variant.contents, assetId))));
 }
 
-async function findMirroredCourse(adminCourseId: string) {
-  const data = await readProductData();
-  return data.courses.find(course => course.origin === "admin"
-    && course.adminCourseId === adminCourseId
-    && course.status === "published") || null;
+function allowsPreview(
+  request: Request,
+  user: ProductUser | null,
+  course: ProductCourse,
+  assetId: string,
+) {
+  const preview = publicFirstLesson(course);
+  if (!preview) return false;
+  const language = new URL(request.url).searchParams.get("language") || course.defaultContentLanguage || "";
+  const localizedPreview = lessonForLanguage(preview, language, course.defaultContentLanguage);
+  const contents = localizedPreview.contents || [];
+  const policy = textLessonPreviewPolicy(contents, localizedPreview.preview);
+  const cutoff = lessonPreviewLimit(localizedPreview.preview);
+  return contents.some(content => {
+    if (content.active === false || policy.points[content.id] === "locked") return false;
+    if ((content.videoSegment && !user) || !previewVideoAllowed(content, cutoff)) return false;
+    return mediaAssetId(content.url) === assetId ||
+      (content.nodes || []).some(node => mediaAssetId(node.url) === assetId && previewVideoAllowed(content, cutoff, node.triggerTime));
+  });
 }
 
 function upstreamPath(kind: AdminMediaKind, adminCourseId: string, assetId?: string) {
@@ -67,25 +81,28 @@ export async function proxyAdminCourseMedia(
   const config = adminCatalogueConfig();
   if (config.mode !== "admin") throw new AdminMediaError("Media not found.", 404);
 
-  const course = await findMirroredCourse(adminCourseId);
+  const data = await readProductData();
+  const course = data.courses.find(item => item.origin === "admin"
+    && item.adminCourseId === adminCourseId && item.status === "published");
   if (!course) throw new AdminMediaError("Media not found.", 404);
 
   if (kind === "asset") {
-    if (!assetId || !courseReferencesAsset(course, assetId)) throw new AdminMediaError("Media not found.", 404);
-    const preview = publicFirstLesson(course);
-    const language = new URL(request.url).searchParams.get("language") || course.defaultContentLanguage || "";
-    const localizedPreview = preview ? lessonForLanguage(preview, language, course.defaultContentLanguage) : null;
-    const contents = localizedPreview?.contents || [];
-    const policy = textLessonPreviewPolicy(contents, localizedPreview?.preview);
-    const cutoff = lessonPreviewLimit(localizedPreview?.preview);
-    const previewable = contents.some(content => {
-      if (content.active === false || policy.points[content.id] === "locked") return false;
-      if ((content.videoSegment && !user) || !previewVideoAllowed(content, cutoff)) return false;
-      return mediaAssetId(content.url) === assetId ||
-        (content.nodes || []).some(node => mediaAssetId(node.url) === assetId && previewVideoAllowed(content, cutoff, node.triggerTime));
-    });
-    const entitled = user ? (await checkEntitlement(user.id, course.id)).allowed : false;
-    if (!previewable && !entitled) throw new AdminMediaError("This media requires course access.", 403);
+    if (!assetId) throw new AdminMediaError("Media not found.", 404);
+    // Direct previews can reference new assets before the ordinary detail cache
+    // catches up. Only known assets with a category-independent grant may skip
+    // the detail read. Admin still checks publication and membership on each Range.
+    if (!user || !hasMirroredMediaGrant(data, user.id, { ...course, category: null }) || !courseReferencesAsset(course, assetId)) {
+      const detail = await getCourse(adminCourseId).catch((error: unknown) => {
+        if (error instanceof AdminCatalogueError && error.status === 404) throw new AdminMediaError("Media not found.", 404);
+        throw new AdminMediaError("Could not verify current course access.", 502);
+      });
+      const current = toProductCourseDetail(detail, new Date().toISOString(), course);
+      if (!courseReferencesAsset(current, assetId)) throw new AdminMediaError("Media not found.", 404);
+      const entitled = user && hasMirroredMediaGrant(data, user.id, { ...current, category: adminAccessCategory(detail.category) });
+      if (!entitled && !allowsPreview(request, user, current, assetId)) {
+        throw new AdminMediaError("This media requires course access.", 403);
+      }
+    }
   }
 
   const baseUrl = process.env.ADMIN_PORTAL_BASE_URL?.trim().replace(/\/+$/, "") || "";

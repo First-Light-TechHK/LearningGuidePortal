@@ -77,6 +77,7 @@ async function seedMirror() {
 function mediaFetch(handler: (url: string, init?: RequestInit) => Response) {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url.endsWith(`/api/portal/v1/courses/${ADMIN_ID}`)) return json({ success: true, data: DETAIL });
     if (!url.includes("/api/portal/v1/media/")) throw new Error(`unexpected fetch ${url}`);
     return handler(url, init);
   }) as typeof fetch;
@@ -185,6 +186,9 @@ test("a slow video range can keep streaming after the response header deadline",
     await seedMirror();
     globalThis.fetch = originalFetch;
     const server = createServer((req, res) => {
+      if (req.url === `/api/portal/v1/courses/${ADMIN_ID}`) {
+        return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ success: true, data: DETAIL }));
+      }
       if (req.headers.range !== "bytes=0-3") return res.writeHead(400).end();
       res.writeHead(206, { "content-type": "video/mp4", "content-length": "4", "content-range": "bytes 0-3/10" });
       res.write("ab");
@@ -214,6 +218,9 @@ test("media headers still time out and cancelling playback aborts the open range
     await seedMirror();
     globalThis.fetch = originalFetch;
     const server = createServer((req, res) => {
+      if (req.url === `/api/portal/v1/courses/${ADMIN_ID}`) {
+        return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ success: true, data: DETAIL }));
+      }
       if (req.headers.range) {
         res.writeHead(206, { "content-type": "video/mp4", "content-length": "4" });
         res.write("ab");
@@ -252,5 +259,116 @@ test("the proxy is disabled when the projection switch is off", async () => {
       proxyAdminCourseMedia(new Request("https://portal.test/x"), null, "cover", ADMIN_ID),
       error => error instanceof AdminMediaError && error.status === 404,
     );
+  });
+});
+
+async function currentPolicyFixture() {
+  const store = await seedMirror();
+  const { verifiedUser } = await import("./helpers/my-learning");
+  const reader = await verifiedUser(store, "media-revalidation@example.test");
+  const mirror = (await store.readProductData()).courses.find(course => course.adminCourseId === ADMIN_ID);
+  assert.ok(mirror);
+  const paths: string[] = [];
+  const upstream = { detail: () => json({ success: true, data: DETAIL }) };
+  globalThis.fetch = async input => {
+    const { pathname } = new URL(String(input));
+    paths.push(pathname);
+    if (pathname === `/api/portal/v1/courses/${ADMIN_ID}`) return upstream.detail();
+    if (pathname.startsWith(`/api/portal/v1/media/${ADMIN_ID}/assets/`)) return new Response("v", { status: 206 });
+    throw new Error("unexpected request " + pathname);
+  };
+  const grant = async (scope: "course" | "category" | "everything", scopeId: string) => {
+    await store.editProductData(data => {
+      data.entitlements.push({ id: "media-" + scopeId, userId: reader.id, courseId: scope === "course" ? mirror.id : "*",
+        scope, scopeId, state: "active", validTo: "2099-01-01T00:00:00Z", source: "purchase" });
+    });
+  };
+  const read = (asset: string, anonymous = false) => proxyAdminCourseMedia(
+    new Request(`https://portal.test/api/admin-course-media/${ADMIN_ID}/assets/${asset}`, { headers: { range: "bytes=0-0" } }),
+    anonymous ? null : reader, "asset", ADMIN_ID, asset,
+  );
+  return { grant, read, paths, upstream, store, mirror };
+}
+
+const mediaDenied = (status: number) => (error: unknown) => error instanceof AdminMediaError && error.status === status;
+
+test("an old Range URL follows the live category, not the cached lesson or display fallback", async () => {
+  await withAdminEnv(async () => {
+    const { grant, read, paths, upstream, store } = await currentPolicyFixture();
+    await grant("category", "Science");
+    const before = (await store.readProductData()).adminCatalogueSnapshot;
+    assert.equal((await read("asset-private")).status, 206);
+    paths.length = 0;
+    upstream.detail = () => json({ success: true, data: { ...DETAIL, category: "Society" } });
+    await assert.rejects(read("asset-private"), mediaDenied(403));
+    assert.deepEqual(paths, [`/api/portal/v1/courses/${ADMIN_ID}`]);
+    await grant("category", "Society");
+    assert.equal((await read("asset-private")).status, 206);
+    await grant("category", "European Humanities");
+    for (const category of ["unknown", null]) {
+      upstream.detail = () => json({ success: true, data: { ...DETAIL, category } });
+      await assert.rejects(read("asset-private"), mediaDenied(403));
+    }
+    assert.deepEqual((await store.readProductData()).adminCatalogueSnapshot, before);
+    assert.equal(paths.filter(path => path.endsWith("/courses")).length, 0);
+  });
+});
+
+test("turning preview off revokes old anonymous and signed-in video and exhibit URLs", async () => {
+  await withAdminEnv(async () => {
+    const { read, paths, upstream } = await currentPolicyFixture();
+    for (const trial of [{ enabled: false, lessonIds: ["public-lesson"] }, { enabled: true, lessonIds: [] }]) {
+      upstream.detail = () => json({ success: true, data: { ...DETAIL, trial } });
+      await assert.rejects(read("asset-public", true), mediaDenied(403));
+      await assert.rejects(read("asset-node"), mediaDenied(403));
+    }
+    upstream.detail = () => json({ success: true, data: { ...DETAIL, sections: [{ lessons: [{ ...DETAIL.sections[0].lessons[0], isPublic: false }] }] } });
+    await assert.rejects(read("asset-public"), mediaDenied(403));
+    assert.ok(paths.every(path => path === `/api/portal/v1/courses/${ADMIN_ID}`));
+  });
+});
+
+test("stale media grants fail closed on missing, mismatched or unavailable live detail before any bytes", async () => {
+  await withAdminEnv(async () => {
+    const { grant, read, paths, upstream } = await currentPolicyFixture();
+    await grant("category", "Science");
+    for (const [response, status] of [
+      [() => json({ success: true, data: { ...DETAIL, id: "another" } }), 502],
+      [() => new Response(null, { status: 503 }), 502],
+      [() => new Response(null, { status: 404 }), 404],
+      [() => json({ success: true, data: { ...DETAIL, sections: [] } }), 404],
+    ] as const) {
+      upstream.detail = response;
+      await assert.rejects(read("asset-private"), mediaDenied(status));
+      await assert.rejects(read("asset-public", true), mediaDenied(status));
+    }
+    assert.ok(paths.every(path => path === `/api/portal/v1/courses/${ADMIN_ID}`));
+  });
+});
+
+for (const scope of ["course", "everything"] as const) {
+  test(`a valid ${scope} grant needs only the upstream media request, even alongside a category grant`, async () => {
+    await withAdminEnv(async () => {
+      const { grant, read, paths, mirror } = await currentPolicyFixture();
+      await grant("category", "Science");
+      await grant(scope, scope === "course" ? mirror.id : "*");
+      assert.equal((await read("asset-private")).status, 206);
+      assert.deepEqual(paths, [`/api/portal/v1/media/${ADMIN_ID}/assets/asset-private`]);
+    });
+  });
+}
+
+test("a direct preview can stream a newly published asset before the ordinary detail cache catches up", async () => {
+  await withAdminEnv(async () => {
+    const { read, paths, upstream } = await currentPolicyFixture();
+    const updated = structuredClone(DETAIL);
+    updated.sections[0].lessons[0].contents[0].url = `/api/portal/v1/media/${ADMIN_ID}/assets/replacement`;
+    upstream.detail = () => json({ success: true, data: updated });
+    assert.equal((await read("replacement")).status, 206);
+    await assert.rejects(read("unrelated"), mediaDenied(404));
+    await assert.rejects(read("asset-public"), mediaDenied(404));
+    upstream.detail = () => json({ success: true, data: { ...updated, trial: { enabled: false, lessonIds: [] } } });
+    await assert.rejects(read("replacement"), mediaDenied(403));
+    assert.deepEqual(paths.filter(path => path.includes("/media/")), [`/api/portal/v1/media/${ADMIN_ID}/assets/replacement`]);
   });
 });

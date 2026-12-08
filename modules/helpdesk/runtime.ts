@@ -9,7 +9,7 @@ import type { HelpdeskLocale, OrderProjection } from "@/contracts/helpdesk";
 import { helpdeskRepository } from "@/repositories/helpdeskRepository";
 import { sendHelpdeskUpdateEmail } from "@/services/emailService";
 import { readBinary, removeDir, systemRoot, writeBinary } from "@/services/fileStore";
-import { ensureProductData, recordUserNotification } from "@/services/productStore";
+import { ensureProductData, getLearnerCatalogue, recordUserNotification } from "@/services/productStore";
 import { publicAppOrigin } from "@/services/runtimeConfig";
 import { studyGroupService } from "@/modules/group-study/runtime";
 import { createAdminHelpdeskClient } from "./adminClient";
@@ -120,12 +120,12 @@ export function helpdeskAssistant(request?: Request): AssistantService {
     },
     // v7: read-only, the learner's own records and Study Group schedule; only the coarse learner state goes to Admin.
     learnerStateSources: async (learnerId) => {
-      const [data, studyGroups] = await Promise.all([ensureProductData(), studyGroupService().learnerSchedule(learnerId)]);
+      const [{ data, courses }, studyGroups] = await Promise.all([getLearnerCatalogue(), studyGroupService().learnerSchedule(learnerId)]);
       return {
         user: data.users.find((user) => user.id === learnerId) ?? null,
         subscriptions: data.subscriptions.filter((item) => item.userId === learnerId),
         entitlements: data.entitlements.filter((item) => item.userId === learnerId),
-        courses: data.courses,
+        courses,
         studyRecords: data.studyRecords.filter((item) => item.userId === learnerId),
         orders: data.orders.filter((order) => order.userId === learnerId),
         studyGroups

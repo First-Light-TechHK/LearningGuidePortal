@@ -1,6 +1,6 @@
 import type { LearningOverviewDisplay, OverviewCourseIdentity } from "@/contracts/learning-overview-display";
 import type { ProductCourse } from "@/services/productStore";
-import { listPublishedCourses, getLearningOverview } from "@/services/productStore";
+import { getLearningDashboard } from "@/services/productStore";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
 import { signCourseMediaUrl } from "@/services/persistence/s3";
 
@@ -27,7 +27,7 @@ export function sampleLearningOverview(courses: ProductCourse[]): LearningOvervi
 }
 
 export async function getLearningOverviewDisplay(userId: string): Promise<LearningOverviewDisplay> {
-  const [courses, overview] = await Promise.all([listPublishedCourses(), getLearningOverview(userId)]);
+  const { courses, overview } = await getLearningDashboard(userId);
   const display: LearningOverviewDisplay = {
     learning: courses.map(course => {
       const record = overview.courses.find(item => item.courseId === course.id);
