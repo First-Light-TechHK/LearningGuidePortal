@@ -33,7 +33,7 @@ function tutorBundle() {
 
 function startTutorServer() {
   const postBodies: Array<{ conversationId?: string; message?: string }> = [];
-  const deletes: Array<{ lessonId: string | null; mode: string | null }> = [];
+  const deletes: Array<{ lessonId: string | null; mode: string | null; reset: string | null }> = [];
   let releaseHeaders: () => void = () => {};
   const headersGate = new Promise<void>((resolve) => { releaseHeaders = resolve; });
   let releaseTail: () => void = () => {};
@@ -66,9 +66,9 @@ function startTutorServer() {
       return;
     }
     if (url.pathname === "/api/ai-tutor" && request.method === "DELETE") {
-      deletes.push({ lessonId: url.searchParams.get("lessonId"), mode: url.searchParams.get("mode") });
+      deletes.push({ lessonId: url.searchParams.get("lessonId"), mode: url.searchParams.get("mode"), reset: url.searchParams.get("reset") });
       response.writeHead(200, { "Content-Type": "application/json" });
-      response.end(JSON.stringify({ ok: true }));
+      response.end(JSON.stringify({ ok: true, conversationId: "conversation-after-reset" }));
       return;
     }
     if (url.pathname === "/api/ai-tutor" && request.method === "POST") {
@@ -105,7 +105,7 @@ function startTutorServer() {
   return new Promise<{
     origin: string;
     postBodies: Array<{ conversationId?: string; message?: string }>;
-    deletes: Array<{ lessonId: string | null; mode: string | null }>;
+    deletes: Array<{ lessonId: string | null; mode: string | null; reset: string | null }>;
     releaseHeaders: () => void;
     releaseTail: () => void;
     firstStreamDone: Promise<void>;
@@ -243,14 +243,14 @@ test("welcome comes from KS, timestamps sit in the bubble corner, and New chat c
 
     await page.getByRole("button", { name: "New chat" }).click();
     await until(() => harness.deletes.length === 1, "New chat never deleted the stored conversation");
-    assert.deepEqual(harness.deletes[0], { lessonId: "lesson-empty", mode: "lecture" });
+    assert.deepEqual(harness.deletes[0], { lessonId: "lesson-empty", mode: "lecture", reset: "1" });
     await page.waitForFunction(() => !document.querySelector(".tutor-messages")?.textContent?.includes("Stale"));
     await page.waitForFunction(() => document.querySelector(".tutor-messages")?.textContent?.includes("Welcome from KS."));
 
     await page.locator(".tutor-composer textarea").fill("Start again");
     await page.locator(".tutor-composer button").click();
     await until(() => harness.postBodies.length === 2, "the follow-up request was never sent");
-    assert.ok(String(harness.postBodies[1].conversationId).startsWith("tutor-new-"), "a new chat must not reuse the deleted conversation id");
+    assert.equal(harness.postBodies[1].conversationId, "conversation-after-reset", "a new chat uses the server-reserved conversation id");
 
     await mount("lesson-no-welcome");
     await page.waitForFunction(() => document.querySelector(".tutor-empty")?.textContent?.includes("Ask the tutor"));
