@@ -6,6 +6,7 @@ export type BackofficeOrder = {
   studentEmail: string | null;
   product: string;
   productScope: string | null;
+  purchaseScope?: { kind: "category"; name: string } | { kind: "everything" } | null;
   paymentDate: string | null;
   amountMinor: number;
   currency: string;

@@ -1,4 +1,5 @@
 import { BackofficeOrderProblem, type BackofficeOrder, type BackofficeOrderDetail, type BackofficeOrderQuery, type BackofficeOrdersPage } from "@/contracts/backoffice-orders";
+import { ADMIN_COURSE_CATEGORIES } from "@/lib/adminCourseAdapter";
 import { stripeOrderReceipt } from "@/services/paymentService";
 import { confirmBackofficeOrderRefund, readProductData, type ProductOrder, type ProductPlan } from "@/services/productStore";
 
@@ -21,21 +22,40 @@ function project(order: ProductOrder, status: BackofficeOrder["status"], email: 
   };
 }
 
+function purchaseScope(plan: ProductPlan | undefined, courseCategories: ReadonlyMap<string, string | undefined>): BackofficeOrder["purchaseScope"] {
+  if (!plan) return null;
+  const scopeId = plan.scopeId === "*" ? null : plan.scopeId;
+  const allCourses = !plan.scope && plan.courseId === "*";
+  if (plan.scope === "everything" || (allCourses && !scopeId && !plan.category)) return { kind: "everything" };
+  const raw = plan.scope === "category" || allCourses
+    ? scopeId || plan.category
+    : plan.category || courseCategories.get(plan.scopeId || plan.courseId);
+  const name = ADMIN_COURSE_CATEGORIES.find(category => category.toLowerCase() === raw?.trim().toLowerCase());
+  return name ? { kind: "category", name } : null;
+}
+
 export async function listBackofficeOrderRecords(query: BackofficeOrderQuery): Promise<BackofficeOrdersPage> {
-  const data = await readProductData();
+  const data = await readProductData({ defaultMissingCategories: false });
   const users = new Map(data.users.map(user => [user.id, user.email]));
   const plans = new Map(data.plans.map(plan => [plan.id, plan]));
+  const courseCategories = new Map(data.courses.map(course => [course.id, course.categoryUnmapped ? undefined : course.category]));
   const products = new Map<string, BackofficeOrdersPage["products"][number]>();
   const matches: BackofficeOrder[] = [];
   for (const order of data.orders) {
     const status = paymentStatus(order);
     if (!status) continue;
-    const row = project(order, status, users.get(order.userId) || null, order.planSnapshot ?? plans.get(order.planId));
+    const plan = order.planSnapshot ?? plans.get(order.planId);
+    const row = project(order, status, users.get(order.userId) || null, plan);
+    row.purchaseScope = purchaseScope(plan, courseCategories);
     products.set(order.planId, { id: order.planId, name: row.product });
     const categoryId = row.productScope ? `category:${row.productScope}` : null;
     if (categoryId && row.productScope) products.set(categoryId, { id: categoryId, name: row.productScope, category: true });
     if (query.search && !order.id.toLowerCase().includes(query.search) && !row.studentEmail?.toLowerCase().includes(query.search)) continue;
-    if (query.status && status !== query.status || query.product && order.planId !== query.product && categoryId !== query.product) continue;
+    const purchaseCategoryId = row.purchaseScope?.kind === "category" ? `category:${row.purchaseScope.name}` : null;
+    const matchesProduct = query.product === "scope:everything"
+      ? row.purchaseScope?.kind === "everything"
+      : !query.product || order.planId === query.product || categoryId === query.product || purchaseCategoryId === query.product;
+    if ((query.status && status !== query.status) || !matchesProduct) continue;
     const day = row.paymentDate?.slice(0, 10);
     if ((query.from || query.to) && (!day || query.from && day < query.from || query.to && day > query.to)) continue;
     matches.push(row);

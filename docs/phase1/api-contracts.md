@@ -471,6 +471,8 @@ Feedback 使用显式配置的 `TUTOR_FEEDBACK_BACKOFFICE_URL`。该地址留空
 
 BackOffice 员工会话访问 `GET /api/orders`、`GET /api/orders/:id`、`GET /api/orders/:id/receipt` 和 `POST /api/orders/:id/confirm-refund`。读取要求 Order 的 VIEW 权限，确认要求 EDIT_EXISTING。服务器从员工会话取得操作者，向 Portal 的 `/api/integration/orders` 同名路径转发。列表查询参数为 `search`、`status`、`product`、UTC 支付日 `from/to`、`page/pageSize`。成功收据请求从 BackOffice 重定向到经校验的 Stripe 托管 URL。
 
+订单列表项的 `purchaseScope` 为所购分类、全站包或无法确认范围的 `null`。Portal 使用订单快照，缺少快照时回查方案。`product=category:<分类规范名称>` 在分页前匹配所购分类，`product=scope:everything` 匹配所有全站包方案，同时支持既有套餐 ID。BackOffice 从课程目录为订单列表附加四个已确认的一级分类选项，目录读取失败时返回 `categories: null`，订单列表和全站包筛选仍可使用。
+
 双方进程使用同一专用 `PORTAL_ORDERS_TOKEN`。BackOffice 使用 `PORTAL_ORDERS_BASE_URL` 或现有的 Student/HelpDesk Portal 地址访问 Portal。Portal 配置此令牌后，Stripe 退款 webhook 由人工确认流程接管本地状态，旧操作员接口也停止代发 Stripe 退款。切换时应在同一环境配置两端并验收读写。未启用集成的环境使用既有退款流程。
 
 `Paid` 表示付款成功。订阅到期后订单仍保留此状态，课程访问由订阅周期和授权单独决定。续费失败按 Stripe Invoice ID 写入一笔 `Failed` 订单，金额为应付金额，支付日期留空。同一账单重试成功后更新原 Order ID，保存实付金额和实际支付日期。重复或迟到的失败通知不会重复建单，也不会覆盖 `Paid` 或 `Refunded`。

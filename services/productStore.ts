@@ -534,6 +534,7 @@ function defaultPaymentSettings(): ProductPaymentSettings {
 }
 
 type NormalisedPlanScope = { scope: "course" | "category" | "everything"; scopeId: string | null };
+type ProductReadOptions = { defaultMissingCategories?: boolean };
 
 function planScope(plan: ProductPlan): NormalisedPlanScope {
   if (plan.scope === "category") return { scope: "category", scopeId: plan.scopeId || plan.category || null };
@@ -743,7 +744,7 @@ export async function readPersistedProductSnapshot(): Promise<ProductData> {
   return data;
 }
 
-export async function readProductAggregate() {
+export async function readProductAggregate({ defaultMissingCategories = true }: ProductReadOptions = {}) {
   const current = await readJson<ProductData | null>(productFile(), null);
   if (current?.version === 1) {
     if (!current.stripeEvents) current.stripeEvents = [];
@@ -760,19 +761,25 @@ export async function readProductAggregate() {
     current.notificationLog ||= [];
     ensureNotificationTemplatesInData(current);
     current.users.forEach((user) => { user.areasOfInterest ||= []; });
-    current.courses.forEach((course) => { course.category ||= "European Humanities"; course.thumbnailPath ??= null; });
+    current.courses.forEach((course) => {
+      if (defaultMissingCategories) course.category ||= "European Humanities";
+      course.thumbnailPath ??= null;
+    });
     current.plans.forEach((plan) => {
       if (plan.id.startsWith("epicureanism-pc-")) {
         plan.scope = "course";
         plan.scopeId = plan.courseId;
       } else if (plan.courseId === "*") {
-        plan.scope ||= "everything";
-        plan.scopeId ||= "*";
+        const hasCategory = Boolean(plan.category || (plan.scopeId && plan.scopeId !== "*"));
+        plan.scope ||= !defaultMissingCategories && hasCategory ? "category" : "everything";
+        if (defaultMissingCategories || plan.scope !== "category") plan.scopeId ||= "*";
       } else {
         plan.scope ||= "course";
         plan.scopeId ||= plan.courseId;
       }
-      if (plan.scope === "category") plan.scopeId ||= plan.category || "European Humanities";
+      if (plan.scope === "category") {
+        plan.scopeId ||= plan.category || (defaultMissingCategories ? "European Humanities" : null);
+      }
       plan.category ??= plan.scope === "category" ? plan.scopeId : null;
       plan.trialEligible ??= plan.device === "pc";
       plan.aiPoints ??= plan.device === "mobile" ? 0 : plan.scope === "everything" ? 10000 : 1000;
@@ -793,8 +800,8 @@ export async function readProductAggregate() {
   return seeded;
 }
 
-export async function ensureProductData() {
-  const current = await readProductAggregate();
+export async function ensureProductData(options?: ProductReadOptions) {
+  const current = await readProductAggregate(options);
   await applyDataMigrations(current);
   ensureNotificationTemplatesInData(current);
   bindLegacyEntitlements(current);
@@ -909,8 +916,8 @@ async function withProductFileLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /** Student Management reads the whole aggregate (list, counts, access) and writes through the same queue and lock. */
-export async function readProductData() {
-  return ensureProductData();
+export async function readProductData(options?: ProductReadOptions) {
+  return ensureProductData(options);
 }
 
 export async function editProductData<T>(mutator: (data: ProductData) => Promise<T> | T) {

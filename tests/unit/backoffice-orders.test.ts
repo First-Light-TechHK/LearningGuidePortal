@@ -109,6 +109,62 @@ test("only the orders token can list payments; composed filters use actual payme
   assert.equal(all.items[0].status, "processing");
 });
 
+test("order category filters group different plans and prefer the purchase snapshot", async () => {
+  const data = await store.ensureProductData();
+  const plan = data.plans.find(item => item.id === PLAN_ID)!;
+  const historical = {
+    ...order("historical"),
+    planSnapshot: { ...plan, category: "Science" },
+  };
+  const shorter = { ...order("six-month"), planId: "science-pc-6" };
+  const longer = { ...order("twelve-month"), planId: "science-pc-12" };
+  const legacyCategory = {
+    ...order("legacy-category"),
+    planSnapshot: { ...plan, scope: undefined, courseId: "*", scopeId: "Science", category: undefined },
+  };
+  const everything = { ...order("all-courses"), planId: "everything-pc-6" };
+  const everythingMobile = { ...order("all-courses-mobile"), planId: "everything-mobile-12" };
+  const unknown = { ...order("unknown"), planId: "missing-plan" };
+  const courseWithoutCategory = { ...data.courses[0], id: "legacy-course-without-category", category: "European Humanities" as const, categoryUnmapped: true };
+  const ambiguous = {
+    ...order("ambiguous"),
+    planSnapshot: { ...plan, scopeId: courseWithoutCategory.id, category: undefined },
+  };
+  await seed([historical, shorter, longer, legacyCategory, everything, everythingMobile, unknown, ambiguous]);
+  const seeded = await store.ensureProductData();
+  seeded.courses.push(courseWithoutCategory);
+  await writeProductData(seeded);
+
+  const findOrders = async (query: Record<string, string> = {}) => {
+    const result = await list.GET(request(`?${new URLSearchParams(query)}`, token));
+    assert.equal(result.status, 200);
+    return result.json() as Promise<import("../../contracts/backoffice-orders").BackofficeOrdersPage>;
+  };
+  const all = await findOrders();
+  const scopes = new Map(all.items.map(row => [row.id, row.purchaseScope]));
+  assert.deepEqual(scopes.get(everything.id), { kind: "everything" });
+  assert.equal(scopes.get(unknown.id), null);
+  assert.equal(scopes.get(ambiguous.id), null);
+  assert.deepEqual(scopes.get(historical.id), { kind: "category", name: "Science" });
+  assert.deepEqual(scopes.get(legacyCategory.id), { kind: "category", name: "Science" });
+
+  const page = await findOrders({ product: "category:Science", search: "LEARNER", status: "paid", page: "2", pageSize: "2" });
+  assert.equal(page.total, 4);
+  assert.equal(page.page, 2);
+  assert.equal(page.items.length, 2);
+  assert.deepEqual(page.items[0].purchaseScope, { kind: "category", name: "Science" });
+  const legacy = await findOrders({ product: shorter.planId });
+  assert.deepEqual(legacy.items.map(row => row.id), [shorter.id]);
+  assert.equal((await findOrders({ product: "category:Society" })).total, 0);
+
+  const allCourses = await findOrders({ product: "scope:everything", status: "paid", search: "LEARNER" });
+  assert.deepEqual(allCourses.items.map(row => row.id).sort(), [everything.id, everythingMobile.id]);
+  const everythingPage = await findOrders({ product: "scope:everything", pageSize: "1", page: "2" });
+  assert.equal(everythingPage.total, 2);
+  assert.equal(everythingPage.page, 2);
+  assert.deepEqual(everythingPage.items[0].purchaseScope, { kind: "everything" });
+});
+
 test("a signed Stripe refund leaves the order paid until staff confirmation; retry revokes only the selected grant", async () => {
   const paid = order("selected");
   const other = order("other", "sub_other");
