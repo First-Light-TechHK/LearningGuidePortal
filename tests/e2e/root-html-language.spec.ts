@@ -26,7 +26,7 @@ test("soft language switching updates the root html language to match the destin
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
 
-  await page.getByRole("link", { name: "Switch to English (UK)" }).click();
+  await page.getByRole("link", { name: "Switch to English" }).click();
   await page.waitForURL(/\/en-GB\/privacy-policy$/, { timeout: 60_000 });
   await expect(page.locator("html")).toHaveAttribute("lang", "en-GB");
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);

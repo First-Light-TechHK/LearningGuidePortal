@@ -61,6 +61,10 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const copy = messages.portal;
   const detail = messages.courseDetailDesign;
   const identity = page.identity;
+  const licensor = course?.professor?.trim() || course?.teacherName?.trim() || "-";
+  const features = (course?.features?.length ? course.features : detail.features)
+    .filter(feature => !/^(?:AI-guided deep comprehension|AI\s*引导的深度理解)$/i.test(feature.trim()));
+  const featureIcons = ["video", "exhibits", "assistant", "readings", "bilingual"];
   const catalogHref = `/${locale}/portal/courses`;
   const bookmarkSnapshot = user && course && hasCourseAccess ? await getLessonBookmarks(user.id, course.id, locale) : undefined;
   const plans = page.pageState === "available" && !hasCourseAccess ? await listPlans() : [];
@@ -101,10 +105,10 @@ export default async function CourseDetailPage({ params, searchParams }: {
             <p className={styles.tag} data-course-track={identity.track}>{identity.track}</p>
             <h1 data-course-title={identity.title}>{identity.title}</h1>
             <p className={styles.summary}>{course?.subtitle || course?.description || ""}</p>
-            <div className={styles.stats} data-preview-available={identity.previewAvailable ? "true" : "false"}>
-              <span data-lesson-count={identity.lessonCount}>{identity.lessonCount} {detail.lessons}</span>
-              <span data-total-minutes={identity.totalMinutes}>{durationLabel}</span>
-            </div>
+            <p className={styles.heroCredit} data-preview-available={identity.previewAvailable ? "true" : "false"}>
+              <Image src={asset("book")} alt="" width={18} height={18} />
+              <span>{detail.inCollaborationWith} <strong>{licensor}</strong></span>
+            </p>
           </div>
         </section>
         {page.pageState === "withdrawn" ? (
@@ -159,7 +163,10 @@ export default async function CourseDetailPage({ params, searchParams }: {
             <aside className={styles.aside}>
               <section className={`${styles.card} ${styles.provides}`}>
                 <h2>{detail.provides}</h2>
-                <ul>{(course?.features?.length ? course.features : detail.features).map((feature, index) => <li key={feature}><Image src={asset(["video", "exhibits", "assistant", "comprehension", "readings", "bilingual"][index % 6])} alt="" width={20} height={20} />{feature}</li>)}</ul>
+                <ul>
+                  <li className={styles.licensor}><Image src={asset("professor")} alt="" width={20} height={20} /><div><span>{detail.licensedFrom}</span>{licensor}</div></li>
+                  {features.map((feature, index) => <li key={feature}><Image src={asset(featureIcons[index % featureIcons.length])} alt="" width={20} height={20} />{feature}</li>)}
+                </ul>
               </section>
               {!hasCourseAccess && <section className={styles.subscription} data-course-plan-status="purchase">
                 <h2>{detail.included}</h2>

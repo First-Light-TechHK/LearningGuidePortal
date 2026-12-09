@@ -26,6 +26,15 @@ test("personal settings edits profile fields and offers no password change", asy
     assert.equal(await page.locator(".settings-password").count(), 0);
     assert.equal(await page.getByRole("heading", { name: getMessages("en-GB").settingsPage.newPassword as string, exact: true }).count(), 0);
 
+    const interests = page.locator(".settings-interest-field");
+    await interests.locator(".lg-ant-select").click();
+    assert.equal(await interests.getByRole("combobox").isEditable(), false);
+    const science = page.locator(".lg-ant-select-item-option").filter({ hasText: /^Science$/ });
+    await science.click();
+    await interests.getByText("Science", { exact: true }).waitFor();
+    await science.click();
+    assert.equal(await interests.getByText("Science", { exact: true }).count(), 0);
+
     await name.fill("test001");
     await page.locator(".settings-save-row button").click();
     await page.getByRole("status").waitFor();

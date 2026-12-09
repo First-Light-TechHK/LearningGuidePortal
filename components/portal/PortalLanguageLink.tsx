@@ -26,5 +26,5 @@ export function PortalLanguageLink({ locale, label }: { locale: Locale; label: s
       if (mode) target.searchParams.set("viewMode", mode);
       window.location.assign(target.pathname + target.search + target.hash);
     });
-  }} aria-label={locale === "en-GB" ? "切换到简体中文" : "Switch to English (UK)"}><Globe className="portal-language-globe" size={14} strokeWidth={1.8} aria-hidden="true" /><span>{label}</span><span className="portal-language-caret" aria-hidden="true" /></Link>;
+  }} aria-label={locale === "en-GB" ? "切换到简体中文" : "Switch to English"}><Globe className="portal-language-globe" size={14} strokeWidth={1.8} aria-hidden="true" /><span>{label}</span><span className="portal-language-caret" aria-hidden="true" /></Link>;
 }

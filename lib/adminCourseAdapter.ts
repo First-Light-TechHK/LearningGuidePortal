@@ -326,6 +326,8 @@ export function toProductCourseDetail(detail: AdminCourseDetail, now: string, pr
   const course = baseCourse(detail.id, detail, now, previous);
   course.outcomes = stringList(detail.whatYouLearn);
   course.features = provideTitles(detail.provides);
+  course.professor = nonEmptyString(detail.professor);
+  course.teacherName = nonEmptyString(detail.teacherName);
   // Only old projections without a course-level policy rely on isPublic alone.
   // An explicitly disabled, empty or malformed selection cannot grant a preview.
   const selected = detail.trial === undefined ? undefined

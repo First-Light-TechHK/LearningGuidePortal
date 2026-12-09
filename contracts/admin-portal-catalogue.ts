@@ -90,6 +90,8 @@ export type AdminCourseDetail = AdminCourseSummary & {
   defaultContentLanguage?: string;
   whatYouLearn?: unknown;
   provides?: unknown;
+  professor?: string | null;
+  teacherName?: string | null;
   trial?: { enabled?: boolean; lessonIds?: unknown } | null;
   plans?: unknown;
   sections?: unknown;

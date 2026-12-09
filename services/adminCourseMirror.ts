@@ -107,8 +107,8 @@ function sameCourseIdentity(left: ProductCourse, right: ProductCourse) {
 }
 
 function syllabusFields(detail: ProductCourse) {
-  const { outcomes, features, sections, defaultContentLanguage, adminDetailSyncedAt } = detail;
-  return { outcomes, features, sections, defaultContentLanguage, adminDetailSyncedAt };
+  const { outcomes, features, professor, teacherName, sections, defaultContentLanguage, adminDetailSyncedAt } = detail;
+  return { outcomes, features, professor, teacherName, sections, defaultContentLanguage, adminDetailSyncedAt };
 }
 
 /**

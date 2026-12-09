@@ -56,6 +56,11 @@ test("course detail hides the plan card for entitled learners and retains purcha
     await writeProductData(snapshot);
     const fixtures = [{ name: "visitor", user: null, included: false }, { name: "course", user: owner, included: true }, { name: "category", user: category, included: true }, { name: "everything", user: everything, included: true }, { name: "trial", user: trial, included: true }, { name: "unrelated", user: unrelated, included: false }, { name: "expired", user: expired, included: false }];
     for (const locale of ["en-GB", "zh-CN"] as const) {
+      const creditData = await readProductData();
+      const creditCourse = creditData.courses.find((item: { id: string }) => item.id === COURSE_ID);
+      creditCourse.professor = locale === "en-GB" ? "Professor Example" : " ";
+      creditCourse.teacherName = "Teacher Example";
+      await writeProductData(creditData);
       const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } }), copy = getMessages(locale).courseDetailDesign;
       await page.route("http://course-card.test/**", async route => {
         const pathname = new URL(route.request().url()).pathname;
@@ -71,6 +76,12 @@ test("course detail hides the plan card for entitled learners and retains purcha
         context.user = fixture.user;
         const html = renderToStaticMarkup(await render({ params: Promise.resolve({ locale, slug: COURSE_ID }) }));
         await page.locator("#root").evaluate((element, html) => { element.innerHTML = html; }, html);
+        const expectedName = locale === "en-GB" ? "Professor Example" : "Teacher Example";
+        const heroCredit = page.locator('[data-preview-available]');
+        assert.equal(await heroCredit.textContent(), copy.inCollaborationWith + ' ' + expectedName);
+        assert.equal(await heroCredit.locator('img').getAttribute('src'), '/portal/course-detail/book.svg');
+        assert.equal(await page.locator('li').filter({ hasText: copy.licensedFrom }).textContent(),
+          copy.licensedFrom + expectedName);
         assert.equal(await page.locator('[data-course-plan-status="included"]').count(), 0, `${locale}/${fixture.name}: included-plan card is hidden`);
         assert.equal(await page.locator('[data-course-plan-status="purchase"]').count(), fixture.included ? 0 : 1);
         const syllabus = page.locator('[data-syllabus]');
@@ -174,7 +185,7 @@ test("course detail hides the plan card for entitled learners and retains purcha
       await page.getByRole("heading",{name:"Modeling life",exact:true}).waitFor();
       const homeCopy = getMessages(locale).homeDesign;
       const durationLabel = `0${homeCopy.hourShort}51${homeCopy.minuteShort}`;
-      assert.equal(await page.locator('[data-total-minutes="51"]').textContent(), durationLabel);
+      assert.equal(await page.locator('[data-preview-available] strong').textContent(), '-');
       for (const variant of ["catalogue", "home"]) {
         const card = renderToStaticMarkup(createElement(Card, { course: modeling, category: modeling.category || "", locale, variant }));
         await page.evaluate(html => document.body.insertAdjacentHTML("beforeend", `<div id="duration-card">${html}</div>`), card);
@@ -184,7 +195,12 @@ test("course detail hides the plan card for entitled learners and retains purcha
       }
       assert.equal(await page.getByText(modeling.description,{exact:true}).count(),1);
       for(const outcome of modeling.outcomes!)assert.equal(await page.getByText(outcome,{exact:true}).count(),1);
-      for(const feature of modeling.features!)assert.equal(await page.getByText(feature,{exact:true}).count(),1);
+      const credit = page.locator('li').filter({ hasText: copy.licensedFrom });
+      assert.equal(await credit.locator('img').getAttribute('src'), '/portal/course-detail/professor.svg');
+      assert.equal(await credit.textContent(), copy.licensedFrom + '-');
+      for (const feature of modeling.features!) {
+        assert.equal(await page.getByText(feature, { exact: true }).count(), feature === 'AI-guided deep comprehension' ? 0 : 1);
+      }
       assert.equal(await page.locator("[data-syllabus] article").count(),2);
       for(const lesson of modeling.sections[0].lessons)assert.equal(await page.getByText(lesson.summary!,{exact:true}).count(),1);
       await page.locator('img[src="/courses/modeling-life/cover.png"]').evaluate(image=>(image as HTMLImageElement).decode());

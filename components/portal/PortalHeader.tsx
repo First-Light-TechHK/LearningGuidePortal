@@ -53,7 +53,7 @@ export function PortalHeader({ locale, active, signedIn: initialSignedIn = false
     <header className={`${styles.header} portal-header ${signedIn ? "portal-header--signed-in" : "portal-header--visitor"}`}>
       <div className="portal-header-inner">
         <Link prefetch={false} className="portal-brand" href={`/${locale}/portal`}>
-          <span className="portal-brand-mark" aria-hidden="true"><Image src="/portal/figma-logo.svg" width={24} height={24} alt="" /></span>
+          <span className="portal-brand-mark" aria-hidden="true"><Image src="/portal/logo.png" width={24} height={24} alt="" /></span>
           <span>{messages.brand}</span>
         </Link>
         <nav className="portal-nav" aria-label={copy.navigation.primaryLabel}>

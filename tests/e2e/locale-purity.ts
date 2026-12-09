@@ -8,7 +8,7 @@ import { expect, type Page } from "playwright/test";
 // values a test passes (course titles and other data, not UI copy).
 const ZH_ALLOWED = ["Learning Guide", "AI Tutor", "AI", "Stripe", "Google", "EN", "FAQ", "Cookie", "PDF", "MB"];
 // The language switch names the other language in that language, on purpose.
-const SWITCH_LABELS = ["切换到简体中文", "Switch to English (UK)", "中"];
+const SWITCH_LABELS = ["切换到简体中文", "Switch to English", "中"];
 
 export async function renderedText(page: Page, within?: string): Promise<string[]> {
   return page.evaluate((selector) => {

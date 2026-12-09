@@ -31,7 +31,10 @@ for (const { name, plan, entitled } of scenarios) {
     for (const locale of ["en-GB", "zh-CN"] as const) {
       const copy = getMessages(locale);
       await page.goto(`/${locale}/portal/courses`);
-      await page.getByRole("link", { name: entitled ? copy.courseDetailDesign.startLearning : copy.portal.startPreview, exact: true }).click();
+      const bannerLink = page.locator(".courses-design-hero").getByRole("link");
+      await expect(bannerLink).toHaveText(locale === "en-GB" ? "Take a look" : entitled ? copy.portal.featuredLearningCta : copy.portal.startPreview);
+      await expect(bannerLink).toHaveAttribute("href", entitled ? `/${locale}/account/learn/${course}` : `/${locale}/portal/courses/${course}/public-lesson`);
+      await bannerLink.click();
       if (!plan) {
         await page.waitForURL(new RegExp(`/${locale}/portal/sign-in\\?`));
         expect(new URL(page.url()).searchParams.get("returnTo")).toContain(`/${locale}/portal/courses/${course}/public-lesson`);
