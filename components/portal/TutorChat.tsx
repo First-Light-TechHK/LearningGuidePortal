@@ -12,8 +12,9 @@ import { feedbackCommand } from "@/modules/tutor-feedback/feedback";
 import { CoursewarePlayer } from "./CoursewarePlayer";
 import type { CoursewareCard, CoursewareQuestion, CoursewareState, CoursewareSuggestion, TutorCoursewareEvent } from "@/contracts/courseware";
 
-type Message = { id?: string; role: "user" | "assistant"; content: string; createdAt?: string; courseware?: CoursewareCard; coursewareSuggestion?: CoursewareSuggestion; pendingRetry?: { courseware?: CoursewareQuestion | null; answerId?: string } };
-type History = { id: string; messages: Message[]; coursewareStates?: Record<string, CoursewareState> };
+type TutorMode = "lecture" | "socratic";
+type Message = { id?: string; role: "user" | "assistant"; content: string; createdAt?: string; courseware?: CoursewareCard; coursewareSuggestion?: CoursewareSuggestion; pendingRetry?: { mode: TutorMode; courseware?: CoursewareQuestion | null; answerId?: string } };
+type History = { id: string; mode?: TutorMode; messages: Message[]; coursewareStates?: Record<string, CoursewareState> };
 
 type Copy = {
   tutor: string;
@@ -48,7 +49,9 @@ const MAX_TEXTAREA_HEIGHT = 196;
 export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLessonCourseware }: { locale: "en-GB" | "zh-CN"; courseId: string; lessonId: string; copy: Copy; onClose?: () => void; getLessonCourseware?: () => CoursewareQuestion | null }) {
   const actions = getMessages(locale).learning;
   const coursewareCopy = getMessages(locale).courseware;
-  const [mode, setMode] = useState<"lecture" | "socratic">("lecture");
+  const [mode, setMode] = useState<TutorMode>("lecture");
+  const [loadingHistory, setLoadingHistory] = useState(true);
+  const modeSelection = useRef(0);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [conversationId, setConversationId] = useState("");
@@ -63,9 +66,7 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
   const notice = error || feedbackNotice;
   const closeNotice = () => error ? setError("") : setFeedbackNotice("");
   const [openedAt] = useState(() => new Date().toISOString());
-  // L3: every mode or lesson switch starts a new conversation generation. A stream that
-  // began under an older generation must not write into the new conversation — neither its
-  // late chunks nor its X-Conversation-Id — so it is aborted and its callbacks are dropped.
+  // A stream started in a previous lesson or chat must never restore its history after a reset.
   const generationRef = useRef(0);
   const requestRef = useRef<AbortController | null>(null);
   const initialHistoryRef = useRef<AbortController | null>(null);
@@ -90,8 +91,10 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
 
   useEffect(() => {
     const generation = ++generationRef.current;
+    const selectedBeforeLoad = modeSelection.current;
     const history = new AbortController();
     initialHistoryRef.current = history;
+    setLoadingHistory(true);
     setBusy(false);
     setResetting(false);
     setError("");
@@ -110,6 +113,10 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
       .then((data) => {
         if (!history.signal.aborted && generationRef.current === generation && data) {
           setConversationId(data.conversation?.id || "");
+          const storedMode = data.conversation?.mode;
+          if (modeSelection.current === selectedBeforeLoad && (storedMode === "lecture" || storedMode === "socratic")) {
+            setMode(storedMode);
+          }
           snapshots.current = data.conversation?.coursewareStates ?? {};
           setMessages(data.conversation?.messages || []);
           setWelcome(typeof data.welcome === "string" ? data.welcome : "");
@@ -117,7 +124,10 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
       })
       .catch(() => undefined)
       .finally(() => {
-        if (initialHistoryRef.current === history) initialHistoryRef.current = null;
+        if (initialHistoryRef.current === history) {
+          initialHistoryRef.current = null;
+          if (generationRef.current === generation) setLoadingHistory(false);
+        }
       });
     return () => {
       generationRef.current += 1;
@@ -150,9 +160,9 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
   }, []);
 
   async function sendMessage(message: string, retry?: Message) {
-    if (!message.trim() || busy || requestRef.current || resetRef.current) return;
-    initialHistoryRef.current?.abort();
+    if (!message.trim() || busy || initialHistoryRef.current || requestRef.current || resetRef.current) return;
     const pendingRetry = retry?.pendingRetry;
+    const requestMode = pendingRetry?.mode ?? mode;
     const retryAt = pendingRetry ? undefined : retry?.createdAt;
     const generation = generationRef.current;
     const controller = new AbortController();
@@ -193,7 +203,7 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
           ? { referenceId: active.reference.id, instanceId: active.instanceId, state }
           : active || selectedExperiment === "none" ? undefined : lessonExperiment;
       }
-      const response = await fetch("/api/ai-tutor", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/x-ndjson" }, body: JSON.stringify({ courseId, lessonId, mode, message, conversationId, locale, ...(retryAt ? { action: "retry", lastUserAt: retryAt } : { courseware }) }), signal: controller.signal });
+      const response = await fetch("/api/ai-tutor", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/x-ndjson" }, body: JSON.stringify({ courseId, lessonId, mode: requestMode, message, conversationId, locale, ...(retryAt ? { action: "retry", lastUserAt: retryAt } : { courseware }) }), signal: controller.signal });
       if (generationRef.current !== generation) return;
       if (!response.ok) throw new TutorRequestError(response.status, await response.text().catch(() => ""));
       setConversationId(response.headers.get("X-Conversation-Id") || conversationId);
@@ -250,7 +260,7 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
       if (generationRef.current !== generation) return;
       // REQ-0140: never show the API body (JSON) to the learner, only a fixed localised line.
       setError(requestError instanceof TutorRequestError ? tutorErrorMessage(locale, requestError.status, requestError.body) : tutorErrorMessage(locale, null, ""));
-      setMessages(retryAt ? messages : [...prior, { ...question, pendingRetry: { courseware, answerId } }]);
+      setMessages(retryAt ? messages : [...prior, { ...question, pendingRetry: { mode: requestMode, courseware, answerId } }]);
     } finally {
       if (generationRef.current === generation && requestRef.current === controller) {
         setBusy(false);
@@ -323,6 +333,8 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
     const generation = ++generationRef.current;
     setResetting(true);
     initialHistoryRef.current?.abort();
+    initialHistoryRef.current = null;
+    setLoadingHistory(false);
     requestRef.current?.abort();
     requestRef.current = null;
     if (beforeSendRef.current) {
@@ -361,8 +373,8 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
         <h2 id="tutor-panel-title">{copy.tutor}</h2>
       </div>
       <div className="mode-switch" role="group" aria-label={copy.tutor}>
-        <button className={mode === "lecture" ? "selected" : ""} onClick={() => setMode("lecture")} type="button" disabled={busy || resetting}>{copy.lecture}</button>
-        <button className={mode === "socratic" ? "selected" : ""} onClick={() => setMode("socratic")} type="button" disabled={busy || resetting}>{copy.socratic}</button>
+        <button className={mode === "lecture" ? "selected" : ""} onClick={() => { modeSelection.current++; setMode("lecture"); }} type="button" disabled={busy || resetting}>{copy.lecture}</button>
+        <button className={mode === "socratic" ? "selected" : ""} onClick={() => { modeSelection.current++; setMode("socratic"); }} type="button" disabled={busy || resetting}>{copy.socratic}</button>
       </div>
       <button type="button" className="tutor-new-chat" onClick={() => void newChat()} disabled={resetting}>
         <span className="tutor-new-chat-plus" aria-hidden="true">+</span>{copy.newChat}
@@ -429,7 +441,7 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
     <form className="tutor-composer" onSubmit={send}>
       {selectedCard && <p className="tutor-courseware-focus">{coursewareCopy.asking} {selectedCard.reference.manifest.title} <button type="button" onClick={() => setSelectedExperiment("none")}>{coursewareCopy.clear}</button></p>}
       <textarea ref={textareaRef} value={input} disabled={resetting} onChange={(event) => setInput(event.target.value)} placeholder={copy.askTutorPlaceholder} maxLength={4000} rows={2} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!resetRef.current) event.currentTarget.form?.requestSubmit(); } }}/>
-      <button className="portal-button portal-button-primary" disabled={busy || resetting || !input.trim()}>{copy.send}</button>
+      <button className="portal-button portal-button-primary" disabled={loadingHistory || busy || resetting || !input.trim()}>{copy.send}</button>
     </form>
     {feedbackTarget && <TutorFeedbackDialog locale={locale} courseId={courseId} lessonId={lessonId} conversationId={conversationId}
       messages={feedbackTarget.messages} endId={feedbackTarget.id} onClose={() => setFeedbackTarget(null)} />}

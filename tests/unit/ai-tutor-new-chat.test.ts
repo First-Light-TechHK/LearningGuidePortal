@@ -197,7 +197,17 @@ test("Tutor keeps a legacy turn on interrupted Retry and saves only complete rep
   assert.equal(await (await send({ mode: "socratic", message: "My answer" })).text(), "New answer");
   assert.equal(tutorRequests.at(-1)?.conversationId, conversation.id);
   assert.deepEqual(tutorRequests.at(-1)?.history.at(-1), { role: "assistant", content: "New answer", socraticTrace: "signed-socratic-state" });
+  const socraticUserAt = (await read()).at(-2)?.createdAt;
+  assert.ok(socraticUserAt);
+  const regenerated = await send({ mode: "lecture", action: "retry", lastUserAt: socraticUserAt });
+  assert.equal(await regenerated.text(), "New answer");
+  assert.equal(tutorRequests.at(-1)?.mode, "SOCRATIC");
+  assert.equal(tutorRequests.at(-1)?.conversationId, conversation.id);
+  assert.deepEqual(tutorRequests.at(-1)?.history.at(-1), { role: "assistant", content: "New answer", socraticTrace: "signed-socratic-state" });
+  assert.equal(await (await send({ message: "Continue this conversation" })).text(), "New answer");
+  assert.equal(tutorRequests.at(-1)?.mode, "SOCRATIC");
   assert.equal(await (await send({ mode: "lecture", message: "A Lecture question" })).text(), "New answer");
+  assert.equal(tutorRequests.at(-1)?.mode, "LECTURE");
   assert.equal(tutorRequests.at(-1)?.conversationId, undefined);
   assert.deepEqual(tutorRequests.at(-1)?.history.at(-1), { role: "assistant", content: "New answer" });
 

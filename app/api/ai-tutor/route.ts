@@ -118,12 +118,16 @@ export async function POST(request: Request) {
 
     const lesson = course.sections.flatMap((section) => section.lessons).find((item) => item.id === body.lessonId) || course.sections[0]?.lessons[0];
     if (!lesson) return jsonError("Lesson not found.", 404);
-    const mode = body.mode === "socratic" ? "socratic" : "lecture";
-    const conversation = await getConversation(user.id, body.conversationId, course.id, lesson.id, mode);
+    const requestedMode = body.mode === "socratic" || body.mode === "lecture" ? body.mode : undefined;
+    const conversation = await getConversation(user.id, body.conversationId, course.id, lesson.id, requestedMode ?? "lecture");
     const lastUser = conversation.messages.findLastIndex((item) => item.role === "user");
     if (body.action === "retry" && (conversation.id !== body.conversationId || lastUser < 0 || conversation.messages[lastUser].createdAt !== body.lastUserAt)) {
       return jsonError("Conversation changed.", 409, "AI_TUTOR_CONVERSATION_CHANGED");
     }
+    const previousReply = body.action === "retry" ? conversation.messages[lastUser + 1] : undefined;
+    const mode = body.action === "retry"
+      ? (previousReply?.role === "assistant" ? previousReply.mode : undefined) ?? conversation.mode
+      : requestedMode ?? conversation.mode;
     const message = (body.action === "retry" ? conversation.messages[lastUser].content : body.message)?.trim();
     if (!message || message.length > 4000) {
       return jsonError("Enter a message of up to 4,000 characters.", 400);

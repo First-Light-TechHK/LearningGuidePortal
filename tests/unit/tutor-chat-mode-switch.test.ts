@@ -11,6 +11,7 @@ import { chromium } from "playwright";
 
 const copy = { tutor: "AI Tutor", lecture: "Lecture", socratic: "Socratic", send: "Send", askTutor: "Ask the tutor", you: "You", newChat: "New chat", closeTutor: "Close AI Tutor", askTutorPlaceholder: "Ask about this lesson..." } as const;
 type MountProps = { locale: "en-GB" | "zh-CN"; courseId: string; lessonId: string; copy: typeof copy };
+type TutorPost = { conversationId?: string; message?: string; mode?: string };
 
 function tutorBundle() {
   return build({
@@ -32,7 +33,7 @@ function tutorBundle() {
 }
 
 function startTutorServer() {
-  const postBodies: Array<{ conversationId?: string; message?: string }> = [];
+  const postBodies: TutorPost[] = [];
   const deletes: Array<{ lessonId: string | null; mode: string | null; reset: string | null }> = [];
   let releaseHeaders: () => void = () => {};
   const headersGate = new Promise<void>((resolve) => { releaseHeaders = resolve; });
@@ -47,6 +48,16 @@ function startTutorServer() {
     if (url.pathname === "/api/ai-tutor" && request.method === "GET") {
       const lessonId = url.searchParams.get("lessonId");
       const mode = url.searchParams.get("mode");
+      if (lessonId === "lesson-saved-socratic") {
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ conversation: {
+          id: "conversation-saved", mode: "socratic", messages: [
+            { role: "user", content: "Renaming it makes it a JPEG." },
+            { role: "assistant", content: "Did the picture encoding change?" },
+          ],
+        } }));
+        return;
+      }
       if (lessonId === "lesson-no-welcome") {
         response.writeHead(200, { "Content-Type": "application/json" });
         response.end(JSON.stringify({ conversation: { id: "conversation-empty", messages: [] }, welcome: "" }));
@@ -104,7 +115,7 @@ function startTutorServer() {
 
   return new Promise<{
     origin: string;
-    postBodies: Array<{ conversationId?: string; message?: string }>;
+    postBodies: TutorPost[];
     deletes: Array<{ lessonId: string | null; mode: string | null; reset: string | null }>;
     releaseHeaders: () => void;
     releaseTail: () => void;
@@ -134,6 +145,30 @@ function mountTutorChat(page: import("playwright").Page) {
     (window as unknown as { mount: (value: MountProps) => void }).mount(props);
   }, { locale: "en-GB", courseId: "course", lessonId, copy } as MountProps);
 }
+
+test("reopening a Socratic chat restores its mode before sending a follow-up", async () => {
+  const harness = await startTutorServer();
+  const bundle = await tutorBundle();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(harness.origin);
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await mountTutorChat(page)("lesson-saved-socratic");
+    await page.locator(".tutor-message.assistant").filter({ hasText: "Did the picture encoding change?" }).waitFor();
+    await page.locator(".mode-switch .selected").filter({ hasText: "Socratic" }).waitFor();
+    await page.locator(".tutor-composer textarea").fill("It did not change.");
+    await page.getByRole("button", { name: "Send" }).click();
+    await until(() => harness.postBodies.length === 1, "the follow-up request was never sent");
+    assert.equal(harness.postBodies[0].mode, "socratic");
+    assert.equal(harness.postBodies[0].conversationId, "conversation-saved");
+  } finally {
+    harness.releaseHeaders();
+    harness.releaseTail();
+    await browser.close();
+    await harness.close();
+  }
+});
 
 test("mode switching is disabled while an answer is streaming", async () => {
   const harness = await startTutorServer();
