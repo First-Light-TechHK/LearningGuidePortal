@@ -1,5 +1,7 @@
 # Phase 1：七份 PRD 实施地图
 
+Personal Settings Device management (BUG-0428): the account settings server page renders the signed-in account’s active sessions through `getSettingsAccountBySessionToken` and `components/portal/LoginDevices.tsx`. Existing sessions without metadata remain visible as Unknown. The other login policy proposal awaits product evaluation. Coverage lives in `settings-login-devices.test.ts` and `settings-login-devices.spec.ts`.
+
 Personal Settings dropdowns (2026-12-10): Country in Personal details uses a non-searchable dropdown like Age. `components/portal/settings-form-controls.module.css` removes the focus shadow from Settings dropdowns. The `settings-password-page` browser test checks Country selection and focus styling for single and multiple selects.
 
 Course access and Study Groups (BUG-0422–0424, 2026-12-08). Published courses without an individual price still belong to their mapped category. Category access requires a valid matching grant. Changing the selected course leaves the learner's group name intact. The Admin catalogue controls availability and category, while current detail controls the syllabus and public preview. My Learning builds cards and progress from one catalogue revision. Open study tabs revalidate the selected course before reading or writing positions. See `services/adminCourseMirror.ts`, `services/productStore.ts`, `components/portal/CreateStudyGroupForm.tsx` and the `admin-catalogue-withdrawal`, `admin-study-withdrawal`, `admin-overview-visibility` and `create-study-group-form-page` unit suites.

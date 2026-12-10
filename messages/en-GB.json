@@ -1841,6 +1841,17 @@
     "profileIntro": "Your email is your primary account ID.",
     "personalDetails": "Personal details",
     "detailsIntro": "Country/Region is required. Age range and education level are optional.",
+    "loginDevices": {
+      "intro": "Devices currently signed in to your account.",
+      "type": "Device type",
+      "device": "Device",
+      "location": "Location",
+      "pc": "PC",
+      "mobile": "Mobile",
+      "none": "None",
+      "unknown": "Unknown",
+      "hongKong": "Hong Kong SAR"
+    },
     "avatarRules": "JPG / PNG · 5 MB · 1:1",
     "interestLabels": [
       "Humanities",

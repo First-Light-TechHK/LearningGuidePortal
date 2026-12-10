@@ -1825,6 +1825,17 @@
     "profileIntro": "邮箱是您的主要账户标识。",
     "personalDetails": "个人信息",
     "detailsIntro": "国家或地区为必填项，年龄段和教育程度为选填项。",
+    "loginDevices": {
+      "intro": "当前登录此账号的设备。",
+      "type": "设备类型",
+      "device": "设备",
+      "location": "登录地点",
+      "pc": "电脑",
+      "mobile": "移动设备",
+      "none": "无",
+      "unknown": "未知",
+      "hongKong": "中国香港特别行政区"
+    },
     "avatarRules": "JPG / PNG · 最大 5 MB · 比例 1:1",
     "interestLabels": [
       "人文",

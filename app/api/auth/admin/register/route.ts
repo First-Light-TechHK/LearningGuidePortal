@@ -1,3 +1,4 @@
+import { loginDeviceFromRequest } from "@/services/loginDevice";
 import { secureAuthCookie } from "@/services/runtimeConfig";
 import { randomUUID } from "crypto";
 import { NextResponse } from "next/server";
@@ -28,7 +29,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, data: { user: publicUser(user), verificationRequired: true }, requestId });
     }
     const activatedUser = await verifyEmailToken(await issueEmailVerificationToken(user.id, true));
-    const session = await createSession(user.id);
+    const session = await createSession(user.id, { device: loginDeviceFromRequest(request) });
     const response = NextResponse.json({ ok: true, data: { user: publicUser(activatedUser), verificationRequired: false }, requestId });
     response.cookies.set(ADMIN_SESSION_COOKIE, session.token, { httpOnly: true, sameSite: "lax", secure: secureAuthCookie(request), path: "/", maxAge: SESSION_MAX_AGE });
     return response;

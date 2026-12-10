@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { NextResponse } from "next/server";
 import type { Locale } from "@/lib/i18n/config";
 import { adminHosts, isAdminHost, isKnowledgeAdminPath, requestOriginMatches } from "./adminHost";
-import { getUserBySessionToken, isOperator, type ProductData, type ProductUser } from "./productStore";
+import { getSettingsAccountBySessionToken, getUserBySessionToken, isOperator, type ProductData, type ProductUser } from "./productStore";
 import { canAuthorCourses } from "./backofficeAccess";
 
 export const SESSION_COOKIE = "learning_guide_session";
@@ -20,6 +20,11 @@ async function headerHostname() {
 export async function currentProductUser(): Promise<ProductUser | null> {
   const cookieStore = await cookies();
   return getUserBySessionToken(cookieStore.get(SESSION_COOKIE)?.value);
+}
+
+export async function currentSettingsAccount() {
+  const cookieStore = await cookies();
+  return getSettingsAccountBySessionToken(cookieStore.get(SESSION_COOKIE)?.value);
 }
 
 export async function currentOperatorUser(): Promise<ProductUser | null> {
