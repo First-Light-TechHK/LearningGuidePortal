@@ -320,3 +320,64 @@ test("test send rejects an email channel on an in-app-only template and reports 
   assert.equal("logId" in body, false);
   assert.equal(data.notificationLog?.some((item) => item.channel === "email" && item.isTest), false);
 });
+
+test("enabled notification templates require their English default and preserve optional Chinese fallback", async () => {
+  const id = "LIVE_SESSION_REMINDER";
+  const endpoint = `/api/integration/notifications/templates/${id}`;
+  const initial = structuredClone(await templateById(id));
+  const put = (body: unknown) => templateRoute.PUT(request(endpoint, TOKEN, body, "PUT"), params(id));
+
+  for (const english of [{}, { title: " ", message: "\t", subject: " ", emailBody: "\n" }]) {
+    const invalid = await put({ operator: "ops@example.test", en: english });
+    assert.equal(invalid.status, 400);
+    const body = await invalid.json();
+    assert.equal(body.code, "validation_failed");
+    assert.deepEqual(body.issues.map((issue: { language: string; channel: string; field: string; code: string }) =>
+      [issue.language, issue.channel, issue.field, issue.code]), [
+      ["en", "in_app", "title", "missing_required"],
+      ["en", "in_app", "message", "missing_required"],
+      ["en", "email", "subject", "missing_required"],
+      ["en", "email", "emailBody", "missing_required"],
+    ]);
+    assert.deepEqual(await templateById(id), initial);
+  }
+  assert.equal((await put({ operator: "ops@example.test", zh: {} })).status, 200);
+  assert.deepEqual((await templateById(id)).zh, {});
+  assert.deepEqual((await templateById(id)).en, initial.en);
+
+  assert.equal((await put({ operator: "ops@example.test", enabled: false, en: {} })).status, 200);
+  assert.equal((await put({ operator: "ops@example.test", enabled: true })).status, 400);
+  assert.equal((await templateById(id)).enabled, false);
+  assert.equal((await put({ operator: "ops@example.test", enabled: true, en: initial.en, zh: initial.zh })).status, 200);
+
+  const inAppOnly = "LIVE_SESSION_CANCELLED";
+  const updated = await templateRoute.PUT(request(`/api/integration/notifications/templates/${inAppOnly}`, TOKEN, {
+    operator: "ops@example.test",
+    en: { title: "Session cancelled", message: "Check the schedule for another session." },
+  }, "PUT"), params(inAppOnly));
+  assert.equal(updated.status, 200);
+  assert.deepEqual((await updated.json()).template.channels, ["in_app"]);
+});
+
+test("an English test send rejects the operator's empty unsaved draft", async () => {
+  const id = "LIVE_SESSION_REMINDER";
+  const user = await verifiedUser(store, "empty-template-draft@example.test");
+  const before = await store.ensureProductData();
+  const inbox = before.notifications.filter(item => item.userId === user.id);
+  const log = before.notificationLog;
+  const result = await testRoute.POST(request(`/api/integration/notifications/templates/${id}/test`, TOKEN, {
+    channel: "in_app", language: "en", operatorEmail: user.email, operator: "ops@example.test", copy: { en: {} },
+  }), params(id));
+  assert.equal(result.status, 400);
+  assert.equal((await result.json()).code, "validation_failed");
+  const after = await store.ensureProductData();
+  assert.deepEqual(after.notifications.filter(item => item.userId === user.id), inbox);
+  assert.deepEqual(after.notificationLog, log);
+
+  const chinese = await testRoute.POST(request(`/api/integration/notifications/templates/${id}/test`, TOKEN, {
+    channel: "in_app", language: "zh", operatorEmail: user.email, operator: "ops@example.test",
+    copy: { en: {}, zh: { title: "学习提醒", message: "课程即将开始。" } },
+  }), params(id));
+  assert.equal(chinese.status, 200);
+  assert.equal((await chinese.json()).language, "zh");
+});

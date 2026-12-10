@@ -1,4 +1,4 @@
-import { AMOUNT_VARIABLES, COURSE_CATALOGUE_PATH, DATE_VARIABLES, MANAGE_SUBSCRIPTION_PATH, SYSTEM_LINK_VARIABLES, TEMPLATE_CATEGORY_ORDER, templateVariables, TIME_VARIABLES } from "./templates";
+import { AMOUNT_VARIABLES, COURSE_CATALOGUE_PATH, DATE_VARIABLES, MANAGE_SUBSCRIPTION_PATH, SYSTEM_LINK_VARIABLES, TEMPLATE_CATEGORY_ORDER, notificationTemplate, templateVariables, TIME_VARIABLES } from "./templates";
 import { formatAmount, formatHktDate, formatHktDateTimeHkt, formatPoints } from "./format";
 import type { NotificationChannel, NotificationCopy, NotificationLanguage, NotificationTemplate } from "./types";
 
@@ -92,7 +92,10 @@ function copyComplete(copy: TemplateCopy, channel: NotificationChannel) {
 
 export function copyForLanguage(template: NotificationTemplate, language: NotificationLanguage, channel: NotificationChannel): TemplateCopy {
   if (language === "zh" && copyComplete(template.zh, channel)) return template.zh;
-  return template.en;
+  if (copyComplete(template.en, channel)) return template.en;
+  // Rows written before English validation can contain a blank channel. Use
+  // the catalogue default for future deliveries without rewriting that row.
+  return notificationTemplate(template.id).en;
 }
 
 /**
@@ -239,13 +242,13 @@ const REQUIRED: Record<NotificationChannel, Array<keyof TemplateCopy>> = {
 
 /**
  * Operator-save validation for one channel/language copy: unknown variables,
- * lengths and (for Chinese) all-or-nothing required fields.
+ * lengths, a required English default and optional all-or-nothing Chinese.
  */
 export function validateTemplateCopy(
   templateId: string,
   channel: NotificationChannel,
   copy: TemplateCopy,
-  options: { language?: NotificationLanguage; requireChinese?: boolean } = {},
+  options: { language?: NotificationLanguage; requireEnglish?: boolean; requireChinese?: boolean } = {},
 ): TemplateValidationIssue[] {
   const language = options.language || "en";
   const allowed = allowedVariables(templateId);
@@ -263,14 +266,13 @@ export function validateTemplateCopy(
     if (typeof value === "string" && value.length > max) issues.push({ code: "too_long", field });
   }
   const hasAny = Object.values(copy).some((value) => typeof value === "string" && value.trim());
-  if (hasAny && (language === "en" || options.requireChinese)) {
+  if (language === "en" ? options.requireEnglish !== false : hasAny && options.requireChinese) {
     for (const field of REQUIRED[channel]) {
       if (!String(copy[field] || "").trim()) issues.push({ code: "missing_required", field });
     }
   }
-  if (language === "zh" && options.requireChinese) {
-    const filled = Object.values(copy).some((value) => typeof value === "string" && value.trim());
-    if (filled && !copyComplete(copy, channel)) issues.push({ code: "zh_incomplete", field: REQUIRED[channel][0] });
+  if (language === "zh" && options.requireChinese && hasAny && !copyComplete(copy, channel)) {
+    issues.push({ code: "zh_incomplete", field: REQUIRED[channel][0] });
   }
   return issues;
 }

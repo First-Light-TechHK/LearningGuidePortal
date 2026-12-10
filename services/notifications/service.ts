@@ -29,7 +29,7 @@ import {
   type TemplateUpdateInput,
 } from "./core";
 import { NOTIFICATION_TEMPLATES, sampleTemplateParams, TEMPLATE_CATEGORY_ORDER, TEMPLATE_NAMES } from "./templates";
-import { MissingNotificationDataError, renderTemplate, UnknownTemplateVariableError } from "./render";
+import { FIELD_LABELS, MissingNotificationDataError, renderTemplate, UnknownTemplateVariableError, validateTemplateCopy } from "./render";
 import type { LearnerListOptions, LearnerListResult } from "./core";
 import type { NotificationChannel, NotificationCopy, NotificationLanguage, NotificationLogEntry, NotificationTemplate } from "./types";
 import { EmailDeliveryError, emailDeliveryConfigured, sendNotificationTestEmail } from "../emailService";
@@ -119,6 +119,14 @@ export async function sendTemplateTest(input: TemplateTestInput): Promise<Templa
   if (!template) return { ok: false, code: "not_found", message: "Notification template not found." };
   if (!template.channels.includes(input.channel)) {
     return { ok: false, code: "invalid_channel", message: `This notification does not send ${input.channel === "email" ? "email" : "in-app"} messages.` };
+  }
+  if (input.language === "en" && input.copy?.en) {
+    const required = validateTemplateCopy(template.id, input.channel, input.copy.en, { language: "en" })
+      .find((issue) => issue.code === "missing_required");
+    if (required) {
+      const label = FIELD_LABELS[required.field as keyof NotificationCopy];
+      return { ok: false, code: "validation_failed", message: `English ${label.toLowerCase()} is required.` };
+    }
   }
   const email = input.operatorEmail.trim().toLowerCase();
   const now = input.now || new Date().toISOString();

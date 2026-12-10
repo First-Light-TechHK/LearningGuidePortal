@@ -131,7 +131,7 @@ function normaliseCopy(value: NotificationCopy | undefined | null): Notification
   return copy;
 }
 
-function issueMessage(issue: TemplateValidationIssue, channel: NotificationChannel): string {
+function issueMessage(issue: TemplateValidationIssue, channel: NotificationChannel, language: NotificationLanguage): string {
   const label = FIELD_LABELS[issue.field as keyof NotificationCopy] || issue.field;
   if (issue.code === "unknown_variable") {
     const base = `Unknown variable {{${issue.variable}}}.`;
@@ -141,18 +141,19 @@ function issueMessage(issue: TemplateValidationIssue, channel: NotificationChann
     const max = templateFieldLimit(channel, issue.field as keyof NotificationCopy);
     return max ? `${label} must be ${max} characters or fewer.` : `${label} is too long.`;
   }
+  if (issue.code === "missing_required" && language === "en") return `English ${label.toLowerCase()} is required.`;
   if (issue.code === "zh_incomplete" || issue.code === "missing_required") {
     return `${label} is required. Fill in every required Chinese field, or clear the Chinese copy.`;
   }
   return `${label} is invalid.`;
 }
 
-function validateLanguageCopy(template: NotificationTemplate, language: NotificationLanguage, copy: NotificationCopy): TemplateIssue[] {
+function validateLanguageCopy(template: NotificationTemplate, language: NotificationLanguage, copy: NotificationCopy, enabled: boolean): TemplateIssue[] {
   const issues: TemplateIssue[] = [];
   for (const channel of template.channels) {
     const channelIssues = validateTemplateCopy(template.id, channel, copy, language === "zh"
       ? { language: "zh", requireChinese: true }
-      : { language: "en" });
+      : { language: "en", requireEnglish: enabled });
     for (const issue of channelIssues) {
       issues.push({
         code: issue.code,
@@ -162,7 +163,7 @@ function validateLanguageCopy(template: NotificationTemplate, language: Notifica
         ...(issue.variable ? { variable: issue.variable } : {}),
         ...(issue.suggestion ? { suggestion: issue.suggestion } : {}),
         ...(issue.code === "too_long" ? { maxLength: templateFieldLimit(channel, issue.field as keyof NotificationCopy) || undefined } : {}),
-        message: issueMessage(issue, channel),
+        message: issueMessage(issue, channel, language),
       });
     }
   }
@@ -213,9 +214,11 @@ export function updateTemplateInData(data: ProductData, input: TemplateUpdateInp
 
   const en = input.en === undefined ? undefined : normaliseCopy(input.en);
   const zh = input.zh === undefined ? undefined : normaliseCopy(input.zh);
+  const enabled = input.enabled ?? template.enabled;
+  const englishToValidate = en ?? (enabled && !template.enabled ? template.en : undefined);
   const issues = [
-    ...(en ? validateLanguageCopy(template, "en", en) : []),
-    ...(zh ? validateLanguageCopy(template, "zh", zh) : []),
+    ...(englishToValidate ? validateLanguageCopy(template, "en", englishToValidate, enabled) : []),
+    ...(zh ? validateLanguageCopy(template, "zh", zh, enabled) : []),
   ];
   if (issues.length) {
     return { ok: false, code: "validation_failed", message: issues[0].message, issues };
