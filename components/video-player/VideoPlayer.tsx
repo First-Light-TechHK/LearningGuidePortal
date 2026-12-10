@@ -44,6 +44,7 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
   const source = useRef({ key: mediaKey, initial: src });
   if (source.current.key !== mediaKey) source.current = { key: mediaKey, initial: src };
   const latest = useRef({ src, allowPlayback, onPlaybackError });
+  const [controlsReady, setControlsReady] = useState(false);
   const [playRequested, setPlayRequested] = useState(false);
   const [buffering, setBuffering] = useState(false);
   const [retryReady, setRetryReady] = useState(false);
@@ -415,6 +416,8 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
     update();document.addEventListener('fullscreenchange',update);
     return () => document.removeEventListener('fullscreenchange',update);
   }, [expanded,onFullscreenChange]);
+  // Keep server-rendered controls disabled until the player can handle the first activation.
+  useLayoutEffect(() => { setControlsReady(true); }, []);
   return <div ref={container} className={`la-controlled-video${expanded ? ' la-video-expanded' : ''}`} data-playing={playing}>
     <video key={mediaKey} {...props} src={source.current.initial} ref={attachMedia} controls={false} playsInline aria-busy={buffering || props["aria-busy"]} onContextMenu={event => event.preventDefault()}
       onPlay={event => {
@@ -475,7 +478,7 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
       onEmptied={event => { if (session.owns(event.currentTarget)) { surfaceAction.current += 1; setFeedback(null); resetTimeline(); onEmptied?.(event); } }}
       onVolumeChange={event => { if (session.owns(event.currentTarget)) { updateVolume(event.currentTarget); onVolumeChange?.(event); } }}
       onRateChange={event => { if (session.owns(event.currentTarget)) { setRate(event.currentTarget.playbackRate); onRateChange?.(event); } }}/>
-    <button type="button" className="la-video-surface" aria-label={playing ? t.videoSurfacePause : t.videoSurfacePlay} onClick={() => void toggle(true)}>
+    <button type="button" className="la-video-surface" disabled={!controlsReady} aria-label={playing ? t.videoSurfacePause : t.videoSurfacePlay} onClick={() => void toggle(true)}>
       {buffering ? <span className="la-video-buffering" aria-hidden="true"><LoaderCircle size={30}/></span> : feedback && <span key={feedback.id} className="la-video-action-feedback" data-video-action={feedback.kind} aria-hidden="true">
         {feedback.kind === 'pause' ? <Pause size={36} fill="currentColor"/> : <Play size={36} fill="currentColor"/>}
       </span>}
@@ -483,11 +486,11 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
     {fullscreenOverlay && <div className="la-video-fullscreen-exhibit">{fullscreenOverlay}</div>}
     {dialogOverlay}
     <div ref={toolbar} className="la-video-controls">
-      <button type="button" aria-label={playing ? t.videoPause : t.videoPlay} onClick={() => void toggle()}>{playing ? <Pause size={18}/> : <Play size={18}/>}</button>
+      <button type="button" disabled={!controlsReady} aria-label={playing ? t.videoPause : t.videoPlay} onClick={() => void toggle()}>{playing ? <Pause size={18}/> : <Play size={18}/>}</button>
       <div className="la-video-seek-container" data-dragging={dragging} style={{ '--video-progress': `${progress}%` } as CSSProperties}
         onMouseEnter={() => setSeekHovered(true)} onMouseLeave={() => setSeekHovered(false)}>
         {(dragging || seekFocused || seekHovered) && duration > 0 && <output className="la-video-seek-preview" aria-hidden="true" style={{left:`clamp(28px, ${progress}%, calc(100% - 28px))`}}>{preciseClock(time)}</output>}
-        <input className="la-video-seek" type="range" aria-label={t.videoSeek} aria-valuetext={`${preciseClock(time)} / ${preciseClock(duration)}`} min={0} max={duration || 0} step={0.01} value={Math.min(time, duration)} disabled={!duration}
+        <input className="la-video-seek" type="range" aria-label={t.videoSeek} aria-valuetext={`${preciseClock(time)} / ${preciseClock(duration)}`} min={0} max={duration || 0} step={0.01} value={Math.min(time, duration)} disabled={!controlsReady || !duration}
           onFocus={() => setSeekFocused(true)}
           onPointerDown={event => {
             scrubbing.current = true;
@@ -518,7 +521,7 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
         }}
         onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setVolumeOpen(false); }}
         onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setVolumeOpen(false); volumeButton.current?.focus(); } }}>
-        <button ref={volumeButton} type="button" aria-label={muted ? t.videoUnmute : t.videoMute} title={muted ? t.videoUnmute : t.videoMute} aria-expanded={volumeOpen} aria-controls={volumeOpen ? volumeId : undefined}
+        <button ref={volumeButton} type="button" disabled={!controlsReady} aria-label={muted ? t.videoUnmute : t.videoMute} title={muted ? t.videoUnmute : t.videoMute} aria-expanded={volumeOpen} aria-controls={volumeOpen ? volumeId : undefined}
           onClick={toggleMute}>{muted ? <VolumeX size={18}/> : <Volume2 size={18}/>}</button>
         {volumeOpen && <div id={volumeId} className="la-video-volume-panel">
           <span aria-hidden="true">{volume}</span>
@@ -540,12 +543,12 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
       </div>
       <span className="la-video-speed">
         <span aria-hidden="true">{rate === 1 ? t.videoSpeedDefault : `${rate}×`}</span><ChevronDown size={12} aria-hidden="true" />
-        <select aria-label={t.videoSpeed} title={t.videoSpeed} value={rate} onChange={event => { if (media.current) { media.current.defaultPlaybackRate = Number(event.target.value); media.current.playbackRate = media.current.defaultPlaybackRate; setRate(media.current.playbackRate); } }}>
+        <select disabled={!controlsReady} aria-label={t.videoSpeed} title={t.videoSpeed} value={rate} onChange={event => { if (media.current) { media.current.defaultPlaybackRate = Number(event.target.value); media.current.playbackRate = media.current.defaultPlaybackRate; setRate(media.current.playbackRate); } }}>
           {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(speed => <option key={speed} value={speed}>{speed === 1 ? t.videoNormalSpeed : `${speed}×`}</option>)}
         </select>
       </span>
       <button type="button" aria-label={pipActive ? t.videoPipExit : t.videoPipEnter} title={!pipSupported ? t.videoPipUnsupported : pipActive ? t.videoPipExit : t.videoPipEnter} aria-pressed={pipActive} disabled={!pipSupported || !duration} onClick={() => void pictureInPicture()}><PictureInPicture2 size={18}/></button>
-      {!hideFullscreen && <button type="button" aria-label={t.videoFullscreen} onClick={() => void fullscreen()}><Maximize size={18}/></button>}
+      {!hideFullscreen && <button type="button" disabled={!controlsReady} aria-label={t.videoFullscreen} onClick={() => void fullscreen()}><Maximize size={18}/></button>}
     </div>
   </div>;
 });

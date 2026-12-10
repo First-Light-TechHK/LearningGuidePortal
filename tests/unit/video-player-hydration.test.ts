@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { test } from "node:test";
+import { build } from "esbuild";
+import { chromium } from "playwright";
+
+test("the first enabled play control starts video after delayed hydration", { timeout: 20000 }, async () => {
+  const pageComponent = `
+    import React from "react";
+    import {VideoPlayer} from "./components/video-player/VideoPlayer";
+    const player = <VideoPlayer src="/clip.webm" muted/>;
+  `;
+  const [serverBundle, browserBundle, clip] = await Promise.all([
+    build({
+      stdin: { resolveDir: process.cwd(), loader: "tsx", contents: pageComponent + `
+        import {renderToString} from "react-dom/server";
+        export const html = renderToString(player);
+      ` },
+      bundle: true, write: false, platform: "node", packages: "external",
+      jsx: "automatic", outfile: "player.cjs", loader: { ".css": "empty" },
+    }),
+    build({
+      stdin: { resolveDir: process.cwd(), loader: "tsx", contents: pageComponent + `
+        import {hydrateRoot} from "react-dom/client";
+        hydrateRoot(document.querySelector("main"), player);
+      ` },
+      bundle: true, write: false, platform: "browser", jsx: "automatic", outfile: "player.js",
+      define: { "process.env.NODE_ENV": '"production"' },
+    }),
+    readFile("tests/fixtures/media/flower.webm"),
+  ]);
+  const compiled = { exports: {} as { html: string } };
+  new Function("require", "module", "exports", serverBundle.outputFiles[0].text)(
+    createRequire(import.meta.url), compiled, compiled.exports,
+  );
+
+  const script = browserBundle.outputFiles.find(file => file.path.endsWith(".js"))!;
+  const style = browserBundle.outputFiles.find(file => file.path.endsWith(".css"))!;
+  const server = createServer((request, response) => {
+    if (request.url === "/hydrate.js") {
+      return response.writeHead(200, { "Content-Type": "text/javascript" }).end(script.text);
+    }
+    if (request.url === "/clip.webm") {
+      return response.writeHead(200, { "Content-Type": "video/webm", "Content-Length": clip.length }).end(clip);
+    }
+    response.writeHead(200, { "Content-Type": "text/html" }).end(
+      `<!doctype html><style>${style.text}</style><main>${compiled.exports.html}</main><script async src="/hydrate.js"></script>`,
+    );
+  });
+  const browser = await chromium.launch();
+  let releaseScript!: () => void;
+  const holdScript = new Promise<void>(resolve => { releaseScript = resolve; });
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const page = await browser.newPage();
+    page.setDefaultTimeout(6000);
+    await page.route("**/hydrate.js", async route => {
+      await holdScript;
+      await route.continue();
+    });
+    await page.goto(`http://127.0.0.1:${address.port}/`, { waitUntil: "domcontentloaded" });
+    const play = page.getByRole("button", { name: "Play", exact: true });
+    const surface = page.locator(".la-video-surface");
+    assert.equal(await play.isDisabled(), true, "the visible server-rendered Play is disabled");
+    assert.equal(await surface.isDisabled(), true, "the server-rendered video surface is disabled");
+    const box = await surface.boundingBox();
+    assert.ok(box);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    assert.equal(await page.locator("video").evaluate(video => video instanceof HTMLVideoElement && video.paused), true);
+
+    // Browser actionability waits for the real HTML disabled state to clear.
+    const firstEnabledClick = play.click();
+    releaseScript();
+    await firstEnabledClick;
+    await page.waitForFunction(() => {
+      const media = document.querySelector("video")!;
+      return !media.paused && media.currentTime > 0.3 && media.getVideoPlaybackQuality().totalVideoFrames > 0;
+    });
+  } finally {
+    releaseScript();
+    await browser.close();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});

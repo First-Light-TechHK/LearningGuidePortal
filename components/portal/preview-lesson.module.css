@@ -141,4 +141,4 @@
   :global(.portal-public-lesson-page):has(.textPage) { min-width:1400px; }
 }
 
-.player :global(.la-video-stage:has(video[aria-busy="true"]) .la-video-play) { visibility:hidden; }
+.player :global(.la-video-stage:has(video[aria-busy="true"], .la-video-surface:disabled) .la-video-play) { visibility:hidden; }
