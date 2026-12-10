@@ -166,6 +166,8 @@ export type ProductCourse = CourseMetadata & {
   origin?: "admin";
   /** Admin UUID used to fetch the projection detail and media; never a Portal key. */
   adminCourseId?: string;
+  /** Admin kept this publication open for enrolled learners and removed it from discovery. */
+  adminHidden?: boolean;
   /** Opaque identity of the Admin publication represented by this row. */
   adminPublishedVersionId?: string;
   /** A display fallback is never evidence of membership in a paid category. */
@@ -839,7 +841,7 @@ function preferredCourseMode(user: ProductUser | undefined, courseId: string, co
 }
 
 export async function getCourseLearningModeSelection(userId: string, courseId: string): Promise<CourseLearningModeSelection> {
-  const verified = await verifyStudyCourseForRender(courseId);
+  const verified = await verifyStudyCourseForRender(courseId, userId);
   const data = await ensureProductData();
   const user = data.users.find(item => item.id === userId && item.status === "active");
   const course = studyCourseById(data, courseId, verified);
@@ -859,7 +861,7 @@ export async function saveCourseLearningMode(userId: string, courseId: string, m
   if (intent !== undefined && (intent !== "entry" || !lessonId)) throw new CourseLearningModeError("invalid");
   if (expectedContext !== undefined && !isCourseLearningModeContext(expectedContext)) throw new CourseLearningModeError("invalid");
   if (lessonId !== undefined && (typeof lessonId !== "string" || !lessonId.trim() || lessonId.length > 200)) throw new CourseLearningModeError("invalid");
-  const verified = await verifyStudyCourse(courseId);
+  const verified = await verifyStudyCourse(courseId, userId);
   return editData(data => {
     const user = data.users.find(item => item.id === userId && item.status === "active");
     if (!user) throw new CourseLearningModeError("unauthorised");
@@ -1586,7 +1588,7 @@ export async function deleteSession(token: string | undefined) {
  * reading only local rows, so `PORTAL_COURSE_SOURCE` unset is byte-for-byte today's
  * behaviour. Mirrored rows are never exposed when the source is `store`.
  */
-export function learnerCourses(courses: ProductCourse[], adminMode = adminCatalogueEnabled()) {
+export function learnerCourses(courses: ProductCourse[], adminMode = adminCatalogueEnabled(), includeHidden = false) {
   if (!adminMode) return courses.filter(course => course.origin !== "admin");
   const shadowed = new Set<string>();
   const ids = new Set<string>();
@@ -1602,27 +1604,27 @@ export function learnerCourses(courses: ProductCourse[], adminMode = adminCatalo
     if (course.adminConflictedId) shadowed.add(course.adminConflictedId);
   }
   return courses.filter(course => !ambiguous.has(course.id) && (course.origin === "admin"
-    ? Boolean(course.adminCourseId)
+    ? Boolean(course.adminCourseId) && (includeHidden || !course.adminHidden)
     : !shadowed.has(course.slug) && !shadowed.has(course.id)));
 }
 
-function publishedCourseById(data: ProductData, courseId: string) {
+function publishedCourseById(data: ProductData, courseId: string, includeHidden = false) {
   // Only route lookups accept a slug. Access, progress and bookmarks require a
   // canonical ID, even when that slug points at a valid but different course.
-  return learnerCourses(data.courses).find(course => course.id === courseId && course.status === "published");
+  return learnerCourses(data.courses, adminCatalogueEnabled(), includeHidden).find(course => course.id === courseId && course.status === "published");
 }
 
 // An open tab can outlive a publication or trial. Check only its Admin UUID
 // outside the write lock, then recheck the mirror in the caller's snapshot.
-async function verifyStudyCourse(courseId: string) {
+async function verifyStudyCourse(courseId: string, userId: string) {
   if (!adminCatalogueEnabled()) return "local" as const;
   const before = await ensureProductData();
-  const course = publishedCourseById(before, courseId);
+  const course = publishedCourseById(before, courseId, true);
   if (!course) return null;
   if (course.origin !== "admin") return "local" as const;
-  if (!course.adminCourseId) return null;
+  if (!course.adminCourseId || course.adminHidden && !canAccessHiddenCourse(before, userId, course)) return null;
   try {
-    const detail = await getAdminCourse(course.adminCourseId);
+    const detail = await getAdminCourse(course.adminCourseId, Boolean(course.adminHidden));
     if (!Array.isArray(detail.sections)) return null;
     return { course: toProductCourseDetail(detail, now(), course), revision: before.adminCatalogueSnapshot?.revision };
   } catch {
@@ -1634,18 +1636,19 @@ async function verifyStudyCourse(courseId: string) {
 const verifyStudyCourseForRender = cache(verifyStudyCourse);
 
 function studyCourseById(data: ProductData, courseId: string, verified: Awaited<ReturnType<typeof verifyStudyCourse>>) {
-  const current = publishedCourseById(data, courseId);
+  const current = publishedCourseById(data, courseId, true);
   if (!current || !verified) return undefined;
   if (verified === "local") return current.origin === "admin" ? undefined : current;
   const live = verified.course;
   if (current.origin !== "admin" || current.adminCourseId !== live.adminCourseId || current.id !== live.id
+    || Boolean(current.adminHidden) !== Boolean(live.adminHidden)
     || data.adminCatalogueSnapshot?.revision !== verified.revision || current.slug !== live.slug
     || current.category !== live.category || Boolean(current.categoryUnmapped) !== Boolean(live.categoryUnmapped)) return undefined;
   return live;
 }
 
-export function findVisibleCourse(courses: ProductCourse[], slugOrId: string, adminMode: boolean) {
-  const visible = learnerCourses(courses, adminMode);
+export function findVisibleCourse(courses: ProductCourse[], slugOrId: string, adminMode: boolean, includeHidden = false) {
+  const visible = learnerCourses(courses, adminMode, includeHidden);
   const exact = visible.find(course => course.id === slugOrId);
   if (exact) return exact;
   const aliases = visible.filter(course => course.slug === slugOrId);
@@ -1696,6 +1699,26 @@ export async function getProductCourse(slug: string, purpose: "catalogue" | "pub
   const data = await ensureProductData();
   const course = findVisibleCourse(data.courses, slug, adminMode);
   if (adminMode && course?.origin === "admin" && course.status !== "published") return null;
+  return course;
+}
+
+/** A known Hidden publication must behave as a missing public course. */
+export async function isHiddenAdminCourse(slug: string) {
+  if (!adminCatalogueEnabled()) return false;
+  const { courses } = await ensureProductData();
+  const course = findVisibleCourse(courses, slug, true, true);
+  return course?.origin === "admin" && course.status === "published" && course.adminHidden === true;
+}
+
+/** Signed-in study may continue on a course that the public catalogue omits. */
+export async function getEnrolledCourse(slug: string, userId: string) {
+  if (!adminCatalogueEnabled()) return getProductCourse(slug);
+  const { refreshCourseIfStale } = await import("./adminCourseMirror");
+  const verified = await refreshCourseIfStale(slug, false, userId);
+  const data = await ensureProductData();
+  const course = findVisibleCourse(data.courses, slug, true, true);
+  if (!course || course.origin === "admin" && (!verified || course.status !== "published"
+    || course.adminHidden && !canAccessHiddenCourse(data, userId, course))) return null;
   return course;
 }
 
@@ -1772,6 +1795,7 @@ export async function getCoursePage(slug: string, userId?: string | null, locale
 }
 
 export function publicFirstLesson(course: ProductCourse) {
+  if (course.adminHidden) return null;
   const firstLesson = course.sections.flatMap((section) => section.lessons)[0];
   return firstLesson?.isPublic ? firstLesson : null;
 }
@@ -1846,9 +1870,23 @@ function activeEntitlement(data: ProductData, userId: string, courseId: string) 
   return course ? activeGrantForCourse(data, userId, course, entitlementCoversCourse) : null;
 }
 
+function hasHiddenEnrollment(data: ProductData, userId: string, course: ProductCourse) {
+  const directGrant = data.entitlements.some(grant => grant.userId === userId &&
+    (grant.scope === "course" || grant.scope === undefined && grant.courseId !== "*") &&
+    entitlementCoversCourse(grant, course) && grant.state === "active" && Date.parse(grant.validTo) > Date.now());
+  if (directGrant) return true;
+  const history = studyHistoryFor(data, userId, course);
+  return history.events.length > 0 || history.record?.accessContext === "entitled";
+}
+
+export function canAccessHiddenCourse(data: ProductData, userId: string, course: ProductCourse) {
+  return Boolean(activeGrantForCourse(data, userId, course)) && hasHiddenEnrollment(data, userId, course);
+}
+
 function activeLearningEntitlement(data: ProductData, userId: string, courseId: string) {
-  const course = publishedCourseById(data, courseId);
-  return course ? activeGrantForCourse(data, userId, course) : null;
+  const course = publishedCourseById(data, courseId, true);
+  return course && (!course.adminHidden || hasHiddenEnrollment(data, userId, course))
+    ? activeGrantForCourse(data, userId, course) : null;
 }
 
 function activeGrantForCourse(data: ProductData, userId: string, course: AccessCourse, covers = learningGrantCoversCourse) {
@@ -1862,10 +1900,12 @@ function activeGrantForCourse(data: ProductData, userId: string, course: AccessC
 }
 
 /** The media proxy must still get the actual bytes from Admin, which checks live status on every range. */
-export function hasMirroredMediaGrant(data: ProductData, userId: string, course: AccessCourse & Pick<ProductCourse, "origin" | "adminCourseId">) {
-  const local = publishedCourseById(data, course.id);
+export function hasMirroredMediaGrant(data: ProductData, userId: string, course: AccessCourse & Pick<ProductCourse, "origin" | "adminCourseId" | "adminHidden">) {
+  const local = publishedCourseById(data, course.id, true);
   return course.origin === "admin" && local?.origin === "admin" && Boolean(course.adminCourseId)
-    && local.adminCourseId === course.adminCourseId && Boolean(activeGrantForCourse(data, userId, course));
+    && local.adminCourseId === course.adminCourseId
+    && (!local.adminHidden && !course.adminHidden || hasHiddenEnrollment(data, userId, local))
+    && Boolean(activeGrantForCourse(data, userId, course));
 }
 
 /** One verified snapshot for group discovery or the learner's permitted course picker. */
@@ -1880,7 +1920,7 @@ export async function listStudyGroupCourses(entitledUserId?: string) {
 export async function checkEntitlement(userId: string, courseId: string) {
   const verified = await ensureCourseSourceSynced();
   const data = await ensureProductData();
-  const entitlement = verified || publishedCourseById(data, courseId)?.origin !== "admin"
+  const entitlement = verified || publishedCourseById(data, courseId, true)?.origin !== "admin"
     ? activeLearningEntitlement(data, userId, courseId) : null;
   if (!entitlement) return { allowed: false, source: null, validTo: null, device: null };
   return { allowed: true, source: entitlement.source, validTo: entitlement.validTo, device: entitlement.device || null };
@@ -2756,8 +2796,8 @@ export async function getLearningDashboard(userId: string, requestedLanguage?: "
   return readLearningSnapshot(userId, requestedLanguage, await ensureCourseSourceSynced());
 }
 
-function currentLearnerCourses(data: ProductData, verified: boolean) {
-  return learnerCourses(data.courses).filter(course => verified || course.origin !== "admin");
+function currentLearnerCourses(data: ProductData, verified: boolean, includeHidden = false) {
+  return learnerCourses(data.courses, adminCatalogueEnabled(), includeHidden).filter(course => verified || course.origin !== "admin");
 }
 
 export async function getLearnerCatalogue() {
@@ -2781,7 +2821,8 @@ async function readLearningSnapshot(userId: string, requestedLanguage: "en-GB" |
     ]);
     const subscriptions = data.subscriptions.filter((item) => item.userId === userId).map((subscription) => ({ ...subscription, plan: data.plans.find((plan) => plan.id === subscription.planId) || null }));
     const accessState = accessStateFromSubscriptions(subscriptions);
-    const available = currentLearnerCourses(data, verified);
+    const available = currentLearnerCourses(data, verified, true)
+      .filter(course => !course.adminHidden || canAccessHiddenCourse(data, userId, course));
     // Server-only. Keep card positions on the same verified revision as their access and syllabus.
     const cardRecords = new Map<string, ProductStudyRecord>();
     const courses = [...courseIds].flatMap((courseId) => {
@@ -3086,7 +3127,7 @@ export async function applyStripeOrderState(input: { orderId: string; operatorId
 }
 
 export async function recordStudyEvent(input: StudyProgressInput & { userId: string }, access: "paid" | "preview" = "paid") {
-  const verified = await verifyStudyCourse(input.courseId);
+  const verified = await verifyStudyCourse(input.courseId, input.userId);
   return editData((data) => {
     if (!input.clientEventId.trim()) throw new Error("A client event id is required.");
     if (input.contentLanguage !== undefined && !["en-GB", "zh-CN"].includes(input.contentLanguage)) throw new Error("Invalid content language.");
@@ -3094,7 +3135,7 @@ export async function recordStudyEvent(input: StudyProgressInput & { userId: str
     const course = studyCourseById(data, input.courseId, verified);
     if (!course) throw new Error("Course is not available.");
     if (access === "paid" && !activeLearningEntitlement(data, input.userId, input.courseId)) throw new Error("Course access is required.");
-    if (access === "preview" && input.event === "complete") throw new Error("Preview lessons cannot be completed.");
+    if (access === "preview" && (course.adminHidden || input.event === "complete")) throw new Error("Preview lessons cannot be completed.");
     const lesson = course.sections.flatMap((section) => section.lessons).find((item) => item.id === input.lessonId);
     if (!lesson) throw new Error("Lesson not found.");
     if (input.learningMode !== undefined && !isCourseLearningMode(input.learningMode)) throw new Error("Invalid learning mode.");
@@ -3856,7 +3897,7 @@ export async function isSnapshotStripeCheckout(sessionId: string) {
 
 /** Read only: entering a Lesson cannot manufacture a watched/read position. */
 export async function getLessonBookmarks(userId: string, courseId: string, language?: "en-GB" | "zh-CN") {
-  const verified = await verifyStudyCourseForRender(courseId);
+  const verified = await verifyStudyCourseForRender(courseId, userId);
   const data = await ensureProductData();
   const course = studyCourseById(data, courseId, verified);
   if (!course || !activeLearningEntitlement(data, userId, courseId)) throw new LessonBookmarkError("forbidden", 403);
@@ -3869,7 +3910,7 @@ export async function saveLessonBookmark(userId: string, body: unknown) {
   const parsed = lessonBookmarkInput.safeParse(body);
   if (!parsed.success) throw new LessonBookmarkError("invalid_request", 400);
   const input = parsed.data;
-  const verified = await verifyStudyCourse(input.courseId);
+  const verified = await verifyStudyCourse(input.courseId, userId);
   return editData(data => {
     const course = studyCourseById(data, input.courseId, verified);
     if (!course || !activeLearningEntitlement(data, userId, input.courseId)) throw new LessonBookmarkError("forbidden", 403);

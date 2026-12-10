@@ -372,3 +372,23 @@ test("a direct preview can stream a newly published asset before the ordinary de
     assert.deepEqual(paths.filter(path => path.includes("/media/")), [`/api/portal/v1/media/${ADMIN_ID}/assets/replacement`]);
   });
 });
+
+test("a Hidden asset ignores the browser's audience and checks enrolled access", async () => {
+  await withAdminEnv(async () => {
+    const { grant, read, paths, upstream, store, mirror } = await currentPolicyFixture();
+    await grant("category", "Science");
+    await store.editProductData(data => {
+      data.courses.find(course => course.id === mirror.id)!.adminHidden = true;
+    });
+    upstream.detail = () => json({ success: true, data: { ...DETAIL, liveStatus: "HIDDEN" } });
+    await assert.rejects(read("asset-public"), mediaDenied(404));
+    await assert.rejects(
+      proxyAdminCourseMedia(new Request("https://portal.test/media?audience=enrolled"), null, "cover", ADMIN_ID),
+      mediaDenied(404),
+    );
+    assert.deepEqual(paths, []);
+    await grant("course", mirror.id);
+    assert.equal((await read("asset-private")).status, 206);
+    assert.deepEqual(paths, [`/api/portal/v1/courses/${ADMIN_ID}`, `/api/portal/v1/media/${ADMIN_ID}/assets/asset-private`]);
+  });
+});

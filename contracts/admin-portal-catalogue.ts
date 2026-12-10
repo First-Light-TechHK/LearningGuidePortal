@@ -20,6 +20,7 @@ export type AdminCourseSummary = {
   code?: string;
   /** Opaque identity for the published snapshot. Omitted by older Admin versions. */
   publishedVersionId?: string;
+  liveStatus?: "ONLINE" | "HIDDEN";
   title?: string;
   /** Published title per content language; older projections may omit it. */
   titlesByLanguage?: Record<string, string>;

@@ -3,13 +3,13 @@ import { latestLessonBookmark, lessonModeBookmark } from "@/lib/lessonBookmarkDi
 import { availableLessonMode, localizedLessonModes } from "@/lib/previewLessonPresentation";
 import Image from "next/image";
 import Link from "next/link";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { getMessages } from "@/lib/i18n/messages";
 import { localeFrom } from "@/lib/i18n/config";
 import { catalogueCategories } from "@/lib/catalogueCategories";
 import { courseCategoryPlan, courseDurationParts, coursePrimaryLessonId } from "@/lib/courseDetailPresentation";
 import { formatPlanPrice } from "@/lib/planPricing";
-import { getCoursePage, getProductCourse, getCourseLearningMode, getPortalContent, listPlans } from "@/services/productStore";
+import { getCoursePage, getProductCourse, getCourseLearningMode, getPortalContent, isHiddenAdminCourse, listPlans } from "@/services/productStore";
 import { CourseLearningModeDialog } from "@/components/portal/CourseLearningModeDialog";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
 import { CourseThumbnail } from "@/components/portal/CourseThumbnail";
@@ -41,6 +41,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
   }
   const user = await currentProductUser();
   const [page, course, portal] = await Promise.all([getCoursePage(slug, user?.id, locale), getProductCourse(slug), getPortalContent()]);
+  if (!course && await isHiddenAdminCourse(slug)) notFound();
   const savedMode = user && course ? await getCourseLearningMode(user.id, course.id) : null;
   // A visitor signs in to return to the course detail, not to replay the
   // unauthenticated lesson-entry redirect. Preview remains an explicit action.

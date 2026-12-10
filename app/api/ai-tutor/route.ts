@@ -5,7 +5,7 @@ import {
   checkEntitlement,
   deleteConversation,
   getConversation,
-  getProductCourse,
+  getEnrolledCourse,
   resetTutorConversation,
   saveTutorReplyIfUnchanged,
   trimLastTutorTurn,
@@ -32,7 +32,7 @@ export async function GET(request: Request) {
   const courseId = url.searchParams.get("courseId") || "";
   const lessonId = url.searchParams.get("lessonId") || undefined;
   const mode = url.searchParams.get("mode") === "socratic" ? "socratic" : "lecture";
-  const course = await getProductCourse(courseId);
+  const course = await getEnrolledCourse(courseId, user.id);
   if (!course || course.status !== "published") return jsonError("Course not found.", 404);
   const access = await checkEntitlement(user.id, course.id);
   if (!access.allowed) return jsonError("Course access is required.", 403);
@@ -70,7 +70,7 @@ export async function DELETE(request: Request) {
   const courseId = url.searchParams.get("courseId") || "";
   const lessonId = url.searchParams.get("lessonId") || undefined;
   const mode = url.searchParams.get("mode") === "socratic" ? "socratic" : "lecture";
-  const course = await getProductCourse(courseId);
+  const course = await getEnrolledCourse(courseId, user.id);
   if (!course || course.status !== "published") return jsonError("Course not found.", 404);
   const access = await checkEntitlement(user.id, course.id);
   if (!access.allowed) return jsonError("Course access is required.", 403);
@@ -87,7 +87,7 @@ export async function PATCH(request: Request) {
   const user = await currentProductUserFromRequest(request);
   if (!user) return jsonError("Sign in is required.", 401);
   const body = await request.json() as { courseId?: string; lessonId?: string; conversationId?: string; lastUserAt?: string };
-  const course = await getProductCourse(body.courseId || "");
+  const course = await getEnrolledCourse(body.courseId || "", user.id);
   if (!course || course.status !== "published") return jsonError("Course not found.", 404);
   if (!(await checkEntitlement(user.id, course.id)).allowed) return jsonError("Course access is required.", 403);
   const result = await trimLastTutorTurn(user.id, body.conversationId || "", course.id, body.lessonId || "", body.lastUserAt || "");
@@ -111,7 +111,7 @@ export async function POST(request: Request) {
       lastUserAt?: string;
       courseware?: unknown;
     };
-    const course = await getProductCourse(body.courseId || "");
+    const course = await getEnrolledCourse(body.courseId || "", user.id);
     if (!course || course.status !== "published") return jsonError("Course not found.", 404);
     const access = await checkEntitlement(user.id, course.id);
     if (!access.allowed) return jsonError("Course access is required.", 403);

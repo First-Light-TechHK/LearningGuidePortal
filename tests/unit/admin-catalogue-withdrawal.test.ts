@@ -403,3 +403,65 @@ test("BUG-0422: an online course without its own price follows the current categ
   assert.equal(await access("new"), true);
   assert.equal(await access("other"), false);
 });
+
+test("Hidden preserves enrolled learners but excludes catalogue visitors and scope-only learners", async t => {
+  const upstream = await fixture(t);
+  await editProductData(data => {
+    for (const [userId, scope, scopeId] of [
+      ["specific", "course", row.slug],
+      ["started", "category", "Science"],
+      ["scope-only", "category", "Science"],
+      ["preview-only", "category", "Science"],
+    ] as const) {
+      data.entitlements.push({ id: "grant-" + userId, userId, courseId: scope === "course" ? row.slug : "*", state: "active",
+        source: "purchase", validTo: "2099-01-01T00:00:00Z", scope, scopeId });
+    }
+    for (const [userId, accessContext] of [["started", "entitled"], ["preview-only", "preview"]] as const) {
+      data.studyRecords.push({
+        id: "study-" + userId, userId, courseId: row.slug, accessContext, currentLessonId: "lesson",
+        startedAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", totalSeconds: 12, progress: 1, completedAt: null
+      });
+    }
+  });
+  const hidden = { ...row, liveStatus: "HIDDEN" };
+  upstream.list = async () => success([hidden]);
+  upstream.detail = async () => success({ ...hidden, sections: [] });
+  assert.equal(await visible(), false);
+  assert.equal(await getProductCourse(row.slug), null);
+  assert.equal((await checkEntitlement("specific", row.slug)).allowed, true);
+  assert.equal((await checkEntitlement("started", row.slug)).allowed, true);
+  assert.equal((await checkEntitlement("scope-only", row.slug)).allowed, false);
+  assert.equal((await checkEntitlement("preview-only", row.slug)).allowed, false);
+  upstream.list = async () => success([]);
+  assert.equal((await checkEntitlement("started", row.slug)).allowed, false);
+  assert.equal((await readProductData()).studyRecords.find(record => record.userId === "started")?.totalSeconds, 12);
+  upstream.list = async () => success([row]);
+  assert.equal((await listPublishedCourses()).filter(course => course.id === row.slug).length, 1);
+});
+
+
+test("a course relaunched with the same published version keeps cached syllabus for existing learner progress", async t => {
+  const upstream = await fixture(t);
+  const online = { ...row, publishedVersionId: "published-1" };
+  const sections = [{ id: "all", title: "Syllabus", lessons: [{
+    id: "lesson-1", title: "Original lesson", contents: [
+      { id: "clip-1", type: "video", title: "Original point", url: "/api/portal/v1/media/admin-424/assets/clip" }
+    ]
+  }] }];
+  upstream.list = async () => success([online]);
+  upstream.detail = async () => success({ ...online, sections });
+  assert.equal((await getProductCourse(row.slug))?.sections[0].lessons[0].id, "lesson-1");
+
+  upstream.list = async () => success([]);
+  assert.equal(await visible(), false);
+  assert.equal(await getProductCourse(row.slug), null);
+
+  upstream.list = async () => success([online]);
+  assert.equal((await listPublishedCourses()).filter(course => course.id === row.slug).length, 1);
+  const restored = (await readProductData()).courses.find(course => course.id === row.slug);
+  assert.equal(restored?.sections[0].lessons[0].contents?.[0].id, "clip-1");
+
+  upstream.list = async () => success([{ ...online, publishedVersionId: "published-2" }]);
+  assert.equal(await visible(), true);
+  assert.deepEqual((await readProductData()).courses.find(course => course.id === row.slug)?.sections, []);
+});

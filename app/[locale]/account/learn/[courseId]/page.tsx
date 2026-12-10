@@ -2,7 +2,7 @@ import { resolveLessonEntry } from "@/services/lessonEntryPolicy";
 import { nextLessonHref } from "@/lib/lessonContinuation";
 import { redirect, notFound } from "next/navigation";
 import { currentProductUser } from "@/services/productAuth";
-import { checkEntitlement, getLearningOverview, getProductCourse, getCourseLearningModeSelection, getLessonBookmarks } from "@/services/productStore";
+import { checkEntitlement, getLearningOverview, getEnrolledCourse, getCourseLearningModeSelection, getLessonBookmarks } from "@/services/productStore";
 import { localeFrom } from "@/lib/i18n/config";
 import { PreviewLessonView } from "@/components/portal/PreviewLessonView";
 import { PortalHeader } from "@/components/portal/PortalHeader";
@@ -37,7 +37,7 @@ export default async function LearningPage({ params, searchParams }: { params: P
     const destination = `/${locale}/account/learn/${encodeURIComponent(courseId)}${query.size ? `?${query}` : ''}`;
     redirect(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(destination)}`);
   }
-  const course = await getProductCourse(courseId);
+  const course = await getEnrolledCourse(courseId, user.id);
   if (!course || course.status !== "published") notFound();
   const access = await checkEntitlement(user.id, course.id);
   if (!access.allowed) redirect(`/${locale}/portal/courses/${course.id}`);
@@ -46,7 +46,7 @@ export default async function LearningPage({ params, searchParams }: { params: P
   if (!selectedLesson) notFound();
   const lesson = { ...lessonForLanguage(selectedLesson, locale, course.defaultContentLanguage), sectionTitle: selectedLesson.sectionTitle };
   const { mode: courseMode, preferredMode: preferredCourseMode } = await getCourseLearningModeSelection(user.id, course.id);
-  if (!courseMode && availableCourseLearningModes(course, locale).length > 1) redirect(`/${locale}/portal/courses/${encodeURIComponent(course.id)}?lessonEntry=${encodeURIComponent(lesson.id)}`);
+  if (!course.adminHidden && !courseMode && availableCourseLearningModes(course, locale).length > 1) redirect(`/${locale}/portal/courses/${encodeURIComponent(course.id)}?lessonEntry=${encodeURIComponent(lesson.id)}`);
   lesson.contents = lesson.contents?.length ? await signCourseMediaReferences(sanitiseLessonContents(lesson.contents, course.id, course)) : undefined;
   const bookmarkSnapshot = await getLessonBookmarks(user.id, course.id, locale);
   const overview = await getLearningOverview(user.id, locale);

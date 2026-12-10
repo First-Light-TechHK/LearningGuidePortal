@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { coursewareFilePath, coursewareState, type CoursewareQuestion, type CoursewareReference } from "@/contracts/courseware";
-import { checkEntitlement, getConversation, getProductCourse, type ProductConversation } from "@/services/productStore";
+import { checkEntitlement, getConversation, getEnrolledCourse, type ProductConversation } from "@/services/productStore";
 
 function settings() {
   // The learner Agent and the admin course projection can run on separate hosts.
@@ -51,7 +51,7 @@ export async function coursewareAvailability(slug: string, lesson: string, refer
 }
 
 export async function coursewareAccess(userId: string, courseId: string, lessonId: string) {
-  const course = await getProductCourse(courseId);
+  const course = await getEnrolledCourse(courseId, userId);
   if (!course || course.status !== "published" || !course.sections.some((section) =>
     section.lessons.some((lesson) => lesson.id === lessonId),
   )) return null;

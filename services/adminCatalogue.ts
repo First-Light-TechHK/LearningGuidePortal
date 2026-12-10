@@ -130,13 +130,13 @@ async function request(path: string): Promise<unknown> {
 }
 
 /** Online, published, non-archived courses (the projection filters those upstream). */
-export async function listCourses(): Promise<AdminCourseSummary[]> {
+export async function listCourses(includeHidden = false): Promise<AdminCourseSummary[]> {
   const rows: AdminCourseSummary[] = [];
   const seen = new Set<string>();
   let afterId: string | undefined;
   for (;;) {
     const cursor = afterId ? `&afterId=${encodeURIComponent(afterId)}` : "";
-    const data = await request(`/api/portal/v1/courses?limit=${LIST_LIMIT}&paged=1${cursor}`);
+    const data = await request(`/api/portal/v1/courses?limit=${LIST_LIMIT}&paged=1${cursor}${includeHidden ? "&audience=enrolled" : ""}`);
     if (!Array.isArray(data) || data.length > LIST_LIMIT) {
       throw new AdminCatalogueError("Admin catalogue page is malformed.", "invalid");
     }
@@ -152,9 +152,9 @@ export async function listCourses(): Promise<AdminCourseSummary[]> {
   }
 }
 
-export async function getCourse(id: string): Promise<AdminCourseDetail> {
+export async function getCourse(id: string, enrolled = false): Promise<AdminCourseDetail> {
   if (!id) throw new AdminCatalogueError("A course id is required.", "invalid");
-  const data = await request(`/api/portal/v1/courses/${encodeURIComponent(id)}`);
+  const data = await request(`/api/portal/v1/courses/${encodeURIComponent(id)}${enrolled ? "?audience=enrolled" : ""}`);
   if (!isObject(data) || data.id !== id) {
     throw new AdminCatalogueError("Admin catalogue course is malformed.", "invalid");
   }

@@ -347,6 +347,7 @@ function baseCourse(adminCourseId: string, summary: AdminCourseSummary, now: str
       ? summary.totalDurationSeconds!
       : undefined,
     status: "published",
+    adminHidden: summary.liveStatus === "HIDDEN" || undefined,
     sections: [],
     createdAt: prior?.createdAt ?? now,
     updatedAt: now,

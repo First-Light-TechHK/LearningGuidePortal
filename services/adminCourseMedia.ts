@@ -85,21 +85,23 @@ export async function proxyAdminCourseMedia(
   const course = data.courses.find(item => item.origin === "admin"
     && item.adminCourseId === adminCourseId && item.status === "published");
   if (!course) throw new AdminMediaError("Media not found.", 404);
+  const enrolledAudience = Boolean(course.adminHidden && user && hasMirroredMediaGrant(data, user.id, course));
+  if (course.adminHidden && !enrolledAudience) throw new AdminMediaError("Media not found.", 404);
 
   if (kind === "asset") {
     if (!assetId) throw new AdminMediaError("Media not found.", 404);
     // Direct previews can reference new assets before the ordinary detail cache
     // catches up. Only known assets with a category-independent grant may skip
     // the detail read. Admin still checks publication and membership on each Range.
-    if (!user || !hasMirroredMediaGrant(data, user.id, { ...course, category: null }) || !courseReferencesAsset(course, assetId)) {
-      const detail = await getCourse(adminCourseId).catch((error: unknown) => {
+    if (enrolledAudience || !user || !hasMirroredMediaGrant(data, user.id, { ...course, category: null }) || !courseReferencesAsset(course, assetId)) {
+      const detail = await getCourse(adminCourseId, enrolledAudience).catch((error: unknown) => {
         if (error instanceof AdminCatalogueError && error.status === 404) throw new AdminMediaError("Media not found.", 404);
         throw new AdminMediaError("Could not verify current course access.", 502);
       });
       const current = toProductCourseDetail(detail, new Date().toISOString(), course);
       if (!courseReferencesAsset(current, assetId)) throw new AdminMediaError("Media not found.", 404);
       const entitled = user && hasMirroredMediaGrant(data, user.id, { ...current, category: adminAccessCategory(detail.category) });
-      if (!entitled && !allowsPreview(request, user, current, assetId)) {
+      if (!entitled && (enrolledAudience || !allowsPreview(request, user, current, assetId))) {
         throw new AdminMediaError("This media requires course access.", 403);
       }
     }
@@ -118,7 +120,7 @@ export async function proxyAdminCourseMedia(
   const timer = setTimeout(() => headerDeadline.abort(), config.timeoutMs);
   let upstream: Response;
   try {
-    upstream = await fetch(`${baseUrl}${upstreamPath(kind, adminCourseId, assetId)}`, {
+    upstream = await fetch(`${baseUrl}${upstreamPath(kind, adminCourseId, assetId)}${enrolledAudience ? "?audience=enrolled" : ""}`, {
       method: request.method === "HEAD" ? "HEAD" : "GET",
       headers,
       cache: "no-store",

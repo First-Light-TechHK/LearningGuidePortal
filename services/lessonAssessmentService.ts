@@ -2,14 +2,14 @@ import { normaliseApplicationResponseBand } from "@/contracts/application-assess
 import { createHash } from "node:crypto";
 import { APPLICATION_EVALUATION_LEASE_MS, AssessmentError, parseAssessmentWrite, type AssessmentKind, type AssessmentSummary, type SavedAssessment } from "@/contracts/lesson-assessment";
 import { lessonForLanguage } from "@/lib/adminCourseAdapter";
-import { checkEntitlement, getProductCourse, type ProductCourse, type ProductLesson } from "@/services/productStore";
+import { checkEntitlement, getEnrolledCourse, type ProductCourse, type ProductLesson } from "@/services/productStore";
 import { listLessonAssessments, saveLessonAssessment } from "@/repositories/lessonAssessmentRepository";
 import { getKnowledgeTestSamples } from "@/lib/knowledgeTestSamples";
 import { reviewKnowledgeResponses } from "@/lib/knowledgeTest";
 import { lessonAssessmentAvailability } from "@/lib/lessonResources";
 
 export async function assessmentContext(userId: string, courseId: string) {
-  const course = await getProductCourse(courseId);
+  const course = await getEnrolledCourse(courseId, userId);
   if (!course || course.status !== "published") throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
   if (!(await checkEntitlement(userId, course.id)).allowed) throw new AssessmentError("ASSESSMENT_FORBIDDEN", 403);
   return { course };

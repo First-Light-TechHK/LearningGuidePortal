@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { cache } from "react";
 import { AdminCatalogueError, adminCatalogueEnabled, getCourse, listCourses } from "./adminCatalogue";
 import { toProductCourseDetail, toProductCourseSummary } from "@/lib/adminCourseAdapter";
-import { editProductData, findVisibleCourse, readProductData, type ProductCourse, type ProductData } from "./productStore";
+import { canAccessHiddenCourse, editProductData, findVisibleCourse, readProductData, type ProductCourse, type ProductData } from "./productStore";
 
 /**
  * Mirrors Admin's online courses into the local product aggregate as read-only rows
@@ -104,6 +104,7 @@ function mirrorKeys(data: ProductData, incomingSlugs: string[]) {
 function sameCourseIdentity(left: ProductCourse, right: ProductCourse) {
   return left.id === right.id && left.adminCourseId === right.adminCourseId && left.slug === right.slug
     && left.adminPublishedVersionId === right.adminPublishedVersionId
+    && Boolean(left.adminHidden) === Boolean(right.adminHidden)
     && left.category === right.category && Boolean(left.categoryUnmapped) === Boolean(right.categoryUnmapped);
 }
 
@@ -128,7 +129,7 @@ async function reconcileCatalogue(force: boolean): Promise<boolean> {
         if (!force && attempt === 0) preparingRead = null;
       });
       const revision = before.adminCatalogueSnapshot?.revision;
-      const summaries = await listCourses();
+      const summaries = await listCourses(true);
       if (read < lastSuccessfulRead) return true;
       const digest = createHash("sha256").update(JSON.stringify(summaries)).digest("hex");
       if (!force && before.adminCatalogueSnapshot?.digest === digest) {
@@ -156,7 +157,8 @@ async function reconcileCatalogue(force: boolean): Promise<boolean> {
             const index = data.courses.indexOf(existing);
             // A new publication must replace the previous edition's detail.
             const sameVersion = existing.adminPublishedVersionId === mapped.adminPublishedVersionId;
-            data.courses[index] = existing.status === "published" && sameVersion
+            const keepSyllabus = sameVersion && (existing.status === "published" || Boolean(mapped.adminPublishedVersionId));
+            data.courses[index] = keepSyllabus
               ? { ...existing, ...mapped, archivedAt: null, sections: existing.sections,
                 adminDetailSyncedAt: sameCourseIdentity(existing, mapped) ? existing.adminDetailSyncedAt : undefined }
               : { ...mapped, adminConflictedId: existing.adminConflictedId,
@@ -245,13 +247,14 @@ export async function readPublicLessonCourse(slugOrId: string): Promise<ProductC
  * Refresh one mirrored course's detail at most once per TTL. Returns quietly when the
  * slug is not an Admin-mirrored course, so local store courses are untouched.
  */
-export async function refreshCourseIfStale(slugOrId: string, force = false): Promise<boolean> {
+export async function refreshCourseIfStale(slugOrId: string, force = false, userId?: string): Promise<boolean> {
   if (!adminCatalogueEnabled()) return true;
   if (!await syncCatalogueIfStale()) return false;
 
   const data = await readProductData();
-  const course = findVisibleCourse(data.courses, slugOrId, true);
+  const course = findVisibleCourse(data.courses, slugOrId, true, Boolean(userId));
   if (course?.origin !== "admin" || course.status !== "published" || !course.adminCourseId) return true;
+  if (course.adminHidden && (!userId || !canAccessHiddenCourse(data, userId, course))) return false;
   const adminCourseId = course.adminCourseId;
   const detailSyncedAt = course.adminDetailSyncedAt ? Date.parse(course.adminDetailSyncedAt) : 0;
   if (!force && isFresh(detailSyncedAt)) return true;
@@ -262,7 +265,7 @@ export async function refreshCourseIfStale(slugOrId: string, force = false): Pro
 
   const task = (async () => {
     try {
-      const detail = await getCourse(adminCourseId);
+      const detail = await getCourse(adminCourseId, Boolean(course.adminHidden));
       const projected = toProductCourseDetail(detail, new Date().toISOString(), course);
       if (!sameCourseIdentity(projected, course)) return false;
       return await editProductData(aggregate => {
