@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { PortalContentValidationError } from "@/lib/portalContent";
 import { currentOperatorRequest } from "./productAuth";
 import { requestOriginMatches } from "./adminHost";
 
@@ -50,6 +51,9 @@ export async function portalCmsBody<T>(request: Request): Promise<T> {
 }
 
 export function portalCmsFailure(error: unknown, fallback: string) {
+  if (error instanceof PortalContentValidationError) {
+    return portalCmsResponse({ error: error.message, code: error.code }, 400);
+  }
   const message = error instanceof Error ? error.message : fallback;
   return portalCmsResponse({ error: message }, error instanceof PortalCmsBodyTooLarge ? 413 : message.includes("not configured") ? 503 : 400);
 }

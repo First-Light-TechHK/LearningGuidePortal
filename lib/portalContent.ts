@@ -14,6 +14,22 @@ export type PortalContent = {
   translation?: PortalTranslation;
 };
 
+export type PortalContentValidationCode =
+  | "invalidContent"
+  | "invalidBannerCount"
+  | "invalidBannerUrl"
+  | "invalidBannerText"
+  | "invalidCategories"
+  | "invalidCountries"
+  | "invalidSupportUrl"
+  | "invalidBannerBaseline";
+
+export class PortalContentValidationError extends Error {
+  constructor(readonly code: PortalContentValidationCode, message: string) {
+    super(message);
+  }
+}
+
 const previousBanners: Record<Locale, Banner[]> = {
   "en-GB": [
     { image: "/portal/auth-library.jpg", eyebrow: "LEARNING GUIDE", title: "Learn with curiosity.\nGrow with confidence.", text: "Learning Guide turns world-class cultural knowledge into a personal learning journey, in video or text, at your own pace.", cta: "Explore more", href: "/en-GB/portal/courses" },

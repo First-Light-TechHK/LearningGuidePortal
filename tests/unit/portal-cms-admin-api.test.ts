@@ -183,3 +183,26 @@ test("home banner defaults upgrade legacy fields and keep explicitly saved bilin
   privateResponse(await cms.PUT(request("PUT", JSON.stringify({ ...invalid, baseBanners: reloaded.banners }))), 400);
   assert.deepEqual((await store.getPortalContent()).banners, reloaded.banners);
 });
+
+
+test("invalid banner and support URLs return stable validation codes without saving either language", async () => {
+  const baseline = await store.getPortalContent();
+  const hrefs = { "en-GB": "/en-GB/portal/courses", "zh-CN": "https://example.test/zh-CN/catalogue" };
+  for (const locale of ["en-GB", "zh-CN"] as const) {
+    const draft = structuredClone(baseline);
+    draft.banners[locale][0].href = "http://example.test/invalid";
+    const invalid = await cms.PUT(request("PUT", JSON.stringify(draft)));
+    privateResponse(invalid, 400);
+    assert.equal((await invalid.json()).code, "invalidBannerUrl");
+    assert.deepEqual(await store.getPortalContent(), baseline);
+    draft.banners[locale][0].href = hrefs[locale];
+    const valid = await cms.PUT(request("PUT", JSON.stringify(draft)));
+    privateResponse(valid, 200);
+    assert.equal((await valid.json()).content.banners[locale][0].href, hrefs[locale]);
+    privateResponse(await cms.PUT(request("PUT", JSON.stringify(baseline))), 200);
+  }
+  const support = await cms.PUT(request("PUT", JSON.stringify({ ...baseline, supportUrl: "//example.test" })));
+  privateResponse(support, 400);
+  assert.equal((await support.json()).code, "invalidSupportUrl");
+  assert.deepEqual(await store.getPortalContent(), baseline);
+});

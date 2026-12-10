@@ -1635,6 +1635,16 @@
     "saving": "Saving...",
     "saved": "Changes saved.",
     "failed": "Save failed.",
+    "validation": {
+      "invalidContent": "Invalid portal content.",
+      "invalidBannerCount": "Exactly three banners are required for each language.",
+      "invalidBannerUrl": "Banner URLs must be relative paths or HTTPS URLs.",
+      "invalidBannerText": "Complete every banner text field (maximum 500 characters).",
+      "invalidCategories": "Provide one translated label for each supported category.",
+      "invalidCountries": "Provide a valid country list.",
+      "invalidSupportUrl": "Support URL must be a relative path or HTTPS URL.",
+      "invalidBannerBaseline": "Invalid banner edit baseline."
+    },
     "heading": "Portal content",
     "intro": "Write the homepage in one language, then translate once into the other. Banner pictures are shared: upload a file or pick one from the library.",
     "sourceLanguage": "Write in",

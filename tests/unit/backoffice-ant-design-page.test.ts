@@ -83,7 +83,11 @@ test("Backoffice Ant Design retains bilingual actions, retries, popup scope, mob
         if(pathname==="/api/backoffice/portal/media")return route.fulfill({status:failLibrary?503:200,json:failLibrary?{error:"Library unavailable"}:{library:[{id:"image-fixture",url:"/portal/course-book.jpg",fileName:"Fixture image"}]}});
         if(pathname==="/api/backoffice/portal") {
           const body=req.postDataJSON();writes.push({path:pathname,body});
-          return route.fulfill({status:failCms?503:200,json:failCms?{error:"CMS unavailable"}:{content:body}});
+          if (failCms) return route.fulfill({ status: 503, json: { error: "CMS unavailable" } });
+          if (body.banners["en-GB"][0].href.startsWith("http:")) {
+            return route.fulfill({ status: 400, json: { error: "Banner URLs must be relative paths or HTTPS URLs.", code: "invalidBannerUrl" } });
+          }
+          return route.fulfill({ json: { content: body } });
         }
         if(pathname==="/api/backoffice/courses/catalogue")return route.fulfill({json:{entries:[{id:"science",name:"Science",status:"active",parentId:null,description:"",updatedAt:course.updatedAt}]}});
         if(pathname==="/api/backoffice/courses") {
@@ -184,8 +188,17 @@ test("Backoffice Ant Design retains bilingual actions, retries, popup scope, mob
       await dialog.getByRole("button",{name:"Fixture image",exact:true}).click();await expect(dialog).toBeHidden();
       await expect(picker).toBeFocused();
       await expect.poll(()=>page.evaluate(()=>document.body.style.overflow)).toBe("");
-      await page.getByRole("button",{name:copy.portalEditor.save,exact:true}).click();await expect(page.getByRole("alert")).toContainText("CMS unavailable");
-      failCms=false;await page.getByRole("button",{name:copy.portalEditor.save,exact:true}).click();await expect(page.getByRole("status")).toContainText(copy.portalEditor.saved);
+      const saveCms = page.getByRole("button", { name: copy.portalEditor.save, exact: true });
+      await saveCms.click();
+      await expect(page.getByRole("alert")).toContainText(copy.portalEditor.failed);
+      failCms = false;
+      const cmsUrl = page.getByLabel(copy.portalEditor.href, { exact: true }).first();
+      await cmsUrl.fill("http://example.test/unsecured");
+      await saveCms.click();
+      await expect(page.getByRole("alert")).toContainText(copy.portalEditor.validation.invalidBannerUrl);
+      await cmsUrl.fill("/en-GB/portal/courses");
+      await saveCms.click();
+      await expect(page.getByRole("status")).toContainText(copy.portalEditor.saved);
       const cms=writes.filter(write=>write.path==="/api/backoffice/portal").at(-1)!.body as typeof defaultPortalContent;
       assert.equal(cms.banners["en-GB"][0].image,"/portal/course-book.jpg");assert.equal(cms.banners["zh-CN"][0].image,"/portal/course-book.jpg");
       await noOverflow(page);

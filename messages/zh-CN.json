@@ -1619,6 +1619,16 @@
     "saving": "保存中……",
     "saved": "修改已保存。",
     "failed": "保存失败。",
+    "validation": {
+      "invalidContent": "门户内容无效。",
+      "invalidBannerCount": "每种语言都必须提供三张轮播图。",
+      "invalidBannerUrl": "轮播图链接必须使用站内相对路径或 HTTPS 网址。",
+      "invalidBannerText": "请填写轮播图的所有文字字段，每项最多 500 个字符。",
+      "invalidCategories": "请为每个受支持的分类提供中英文名称。",
+      "invalidCountries": "请输入有效的国家或地区列表。",
+      "invalidSupportUrl": "客服链接必须使用站内相对路径或 HTTPS 网址。",
+      "invalidBannerBaseline": "轮播图的编辑基准无效，请刷新后重试。"
+    },
     "heading": "门户内容",
     "intro": "先用一种语言撰写首页文案，再一键翻译到另一种语言。横幅图片共用：可上传，也可从图片库选择。",
     "sourceLanguage": "撰写语言",

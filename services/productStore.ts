@@ -38,7 +38,7 @@ import { query } from "./persistence/db";
 import { hydrateOrmFromSql } from "./ormRuntime";
 import type { SocialUserInput } from "@/contracts/wechat";
 import { isProductionEnvironment, paymentMode } from "./runtimeConfig";
-import { defaultPortalContent, mergePortalBannerEdits, withCurrentBannerDefaults, withSharedBannerImages, type PortalContent, type PortalTranslation } from "@/lib/portalContent";
+import { defaultPortalContent, mergePortalBannerEdits, PortalContentValidationError, withCurrentBannerDefaults, withSharedBannerImages, type PortalContent, type PortalTranslation } from "@/lib/portalContent";
 import {
   accessStateFromSubscriptions,
   overviewEmptyState,
@@ -1011,7 +1011,7 @@ export async function getPortalContent(): Promise<PortalContent> {
 }
 
 export async function savePortalContent(value: unknown): Promise<PortalContent> {
-  if (!value || typeof value !== "object") throw new Error("Invalid portal content.");
+  if (!value || typeof value !== "object") throw new PortalContentValidationError("invalidContent", "Invalid portal content.");
   const content = value as PortalContent & { baseBanners?: PortalContent["banners"] };
   function validUrl(value: unknown, optional = false) {
     if (optional && value === "") return true;
@@ -1021,19 +1021,19 @@ export async function savePortalContent(value: unknown): Promise<PortalContent> 
   }
   for (const locale of ["en-GB", "zh-CN"] as const) {
     const banners = content.banners?.[locale];
-    if (!Array.isArray(banners) || banners.length !== 3) throw new Error("Exactly three banners are required for each language.");
+    if (!Array.isArray(banners) || banners.length !== 3) throw new PortalContentValidationError("invalidBannerCount", "Exactly three banners are required for each language.");
     for (const banner of banners) {
-      if (!banner || !validUrl(banner.image) || !validUrl(banner.href)) throw new Error("Banner URLs must be relative paths or HTTPS URLs.");
+      if (!banner || !validUrl(banner.image) || !validUrl(banner.href)) throw new PortalContentValidationError("invalidBannerUrl", "Banner URLs must be relative paths or HTTPS URLs.");
       for (const key of ["eyebrow", "title", "text", "cta"] as const) {
-        if (typeof banner[key] !== "string" || banner[key].length > 500 || !banner[key].trim()) throw new Error("Complete every banner text field (maximum 500 characters).");
+        if (typeof banner[key] !== "string" || banner[key].length > 500 || !banner[key].trim()) throw new PortalContentValidationError("invalidBannerText", "Complete every banner text field (maximum 500 characters).");
       }
     }
   }
   const expected = defaultPortalContent.categories.map((item) => item.id);
   if (!Array.isArray(content.categories) || content.categories.length !== 3 || new Set(content.categories.map((item) => item.id)).size !== 3 ||
-      content.categories.some((item) => !expected.includes(item.id) || ["en-GB", "zh-CN"].some((locale) => typeof item.labels?.[locale as Locale] !== "string" || !item.labels[locale as Locale].trim() || item.labels[locale as Locale].length > 80))) throw new Error("Provide one translated label for each supported category.");
-  if (!Array.isArray(content.countries) || !content.countries.length || content.countries.length > 300 || content.countries.some((item) => typeof item !== "string" || !item.trim() || item.length > 80)) throw new Error("Provide a valid country list.");
-  if (!validUrl(content.supportUrl, true)) throw new Error("Support URL must be a relative path or HTTPS URL.");
+      content.categories.some((item) => !expected.includes(item.id) || ["en-GB", "zh-CN"].some((locale) => typeof item.labels?.[locale as Locale] !== "string" || !item.labels[locale as Locale].trim() || item.labels[locale as Locale].length > 80))) throw new PortalContentValidationError("invalidCategories", "Provide one translated label for each supported category.");
+  if (!Array.isArray(content.countries) || !content.countries.length || content.countries.length > 300 || content.countries.some((item) => typeof item !== "string" || !item.trim() || item.length > 80)) throw new PortalContentValidationError("invalidCountries", "Provide a valid country list.");
+  if (!validUrl(content.supportUrl, true)) throw new PortalContentValidationError("invalidSupportUrl", "Support URL must be a relative path or HTTPS URL.");
   const translation: PortalTranslation | undefined = content.translation
     && (content.translation.source === "en-GB" || content.translation.source === "zh-CN")
     && typeof content.translation.hash === "string"
@@ -1046,7 +1046,7 @@ export async function savePortalContent(value: unknown): Promise<PortalContent> 
     const rows = baseBanners?.[locale];
     return !Array.isArray(rows) || rows.length !== 3 || rows.some(row =>
       !row || !(["image", "eyebrow", "title", "text", "cta", "href"] as const).every(field => typeof row[field] === "string"));
-  })) throw new Error("Invalid banner edit baseline.");
+  })) throw new PortalContentValidationError("invalidBannerBaseline", "Invalid banner edit baseline.");
 
   const draft = withCurrentBannerDefaults(content);
   return editData((data) => {
