@@ -358,8 +358,8 @@ test("M11-a: a failing reminder withdrawal never fails cancel, leave or cancel-a
   assert.deepEqual(f.notes.filter((item) => item.title === "Study Group cancelled").map((item) => item.userId), ["m2"]);
 });
 
-async function liveSession(f: Fixture, title: string, seated: string[] = []) {
-  const created = await group(f, ["m1", "m2"]);
+async function liveSession(f: Fixture, title: string, seated: string[] = [], existingGroup?: Awaited<ReturnType<typeof group>>) {
+  const created = existingGroup ?? await group(f, ["m1", "m2"]);
   const session = await f.service.scheduleSession({ actorUserId: "host", groupId: created.id, title, startsAt: inMinutes(f, 5), durationSeconds: 1800, maxParticipants: 4 });
   await f.service.startSession({ actorUserId: "host", sessionId: session.id });
   for (const userId of seated) await f.service.enterSession({ actorUserId: userId, sessionId: session.id, requestedAt: f.clock() });
@@ -414,12 +414,8 @@ test("X-3: a provider that fails or does not answer in time falls back to the le
 test("X-3 / r3 server 2: one sweep asks about at most ten rooms, keeps the rest, and asks those first next time", async () => {
   const f = await fixture();
   const ids: string[] = [];
-  const created = await group(f);
-  for (let index = 0; index < 12; index += 1) {
-    const session = await f.service.scheduleSession({ actorUserId: "host", groupId: created.id, title: `Room ${index}`, startsAt: inMinutes(f, 5), durationSeconds: 1800, maxParticipants: 4 });
-    await f.service.startSession({ actorUserId: "host", sessionId: session.id });
-    ids.push(session.id);
-  }
+  const sharedGroup = await group(f);
+  for (let index = 0; index < 12; index += 1) ids.push((await liveSession(f, `Room ${index}`, [], sharedGroup)).session.id);
   f.participants.list = ["host"];
   f.advanceSeconds(30 + 60 + 1);
   const states = async () => Promise.all(ids.map((id) => stateOf(f, id)));

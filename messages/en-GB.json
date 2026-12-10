@@ -1410,8 +1410,8 @@
     "errors": {
       "validation": "Check the required fields and try again.",
       "start_in_past": "Start Time must be in the future.",
+      "group_already_exists": "You already have a Study Group for this course.",
       "course_access_required": "Valid Course access is required.",
-      "duplicate_group": "You already have a Study Group for this course.",
       "course_unavailable": "This Course is no longer available, so this Study Group cannot be joined.",
       "forbidden": "You cannot do that.",
       "session_time_only": "Only the date, start time and AI Tutor switch of an upcoming Live Session can be changed.",

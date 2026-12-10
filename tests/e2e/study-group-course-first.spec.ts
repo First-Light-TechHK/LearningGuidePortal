@@ -59,7 +59,7 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
       await page.keyboard.press("Enter");
       await title.fill("Second title for the same course");
       await form.getByRole("button", { name: copy.create, exact: true }).click();
-      await expect(form.getByRole("heading", { name: copy.errors.duplicate_group })).toBeVisible();
+      await expect(form.getByRole("heading", { name: copy.errors.group_already_exists })).toBeVisible();
       await form.getByRole("button", { name: copy.confirmDuplicateGroup }).click();
       await expect(form).toHaveCount(0);
       await expect(page).not.toHaveURL(/\?group=/);

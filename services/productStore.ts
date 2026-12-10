@@ -1914,7 +1914,12 @@ export async function listStudyGroupCourses(entitledUserId?: string) {
   return courses
     .filter(course => course.status === "published"
       && (entitledUserId === undefined || activeLearningEntitlement(data, entitledUserId, course.id)))
-    .map(({ id, title, slug, shortDescription }) => ({ id, title, slug, shortDescription }));
+    .map(({ id, title, slug, shortDescription, origin, subtitle, description }) => {
+      if (entitledUserId === undefined) return { id, title, slug };
+      // Locally authored courses store their introductory copy in subtitle or description.
+      const summary = shortDescription?.trim() || (origin === "admin" ? "" : subtitle?.trim() || description?.trim());
+      return { id, title, slug, shortDescription: summary || "" };
+    });
 }
 
 export async function checkEntitlement(userId: string, courseId: string) {

@@ -82,7 +82,7 @@ function dropEnterFromAddress() {
 // The search box asks the server once the typing stops (QA M3).
 const SEARCH_DEBOUNCE_MS = 300;
 
-export function StudyGroupsApp({ locale, signedIn, displayName }: { locale: Locale; signedIn: boolean; displayName?: string }) {
+export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale; signedIn: boolean; nickname?: string }) {
   const copy = getMessages(locale).studyGroupsPage;
   const router = useRouter();
   const [mine, setMine] = useState<Card[]>([]);
@@ -494,7 +494,7 @@ export function StudyGroupsApp({ locale, signedIn, displayName }: { locale: Loca
         body: JSON.stringify({ title: form.get("title"), courseId: form.get("courseId"), about: form.get("about") })
       });
       if (!result.ok) {
-        if (result.code === "duplicate_group") {
+        if (result.code === "group_already_exists") {
           setErrorCode("idle");
           setDialog("duplicate-group");
         } else setErrorCode(result.code);
@@ -814,7 +814,7 @@ export function StudyGroupsApp({ locale, signedIn, displayName }: { locale: Loca
           <button className={styles.card} type="button" key={group.id} aria-current={selectedId === group.id} onClick={() => void openGroup(group.id, { reveal: true })}>
             <h3>{group.title}</h3>
             {group.live ? <span className={styles.live}>{copy.live}</span> : null}
-            {group.about ? <p className={styles.course}>{group.about}</p> : null}
+            {group.about && <p className={styles.cardAbout}>{group.about}</p>}
             {group.courseAvailable === false ? <p className={styles.courseUnavailable}>{groupCourseLabel(group, copy.courseUnavailable)}</p> : null}
             {group.role ? <span className={`${styles.role} ${group.role === "host" ? styles.hosted : styles.joined}`}>{group.role === "host" ? copy.hosted : copy.joined}</span> : null}
             <p className={styles.count}>{fillCount(locale, copy.learners, group.memberCount)}</p>
@@ -840,7 +840,7 @@ export function StudyGroupsApp({ locale, signedIn, displayName }: { locale: Loca
           <button className={styles.card} type="button" key={group.id} aria-current={selectedId === group.id} onClick={() => void openGroup(group.id, { reveal: true })}>
             <h3>{group.title}</h3>
             {group.live ? <span className={styles.live}>{copy.live}</span> : null}
-            {group.about ? <p className={styles.course}>{group.about}</p> : null}
+            {group.about && <p className={styles.cardAbout}>{group.about}</p>}
             {group.courseAvailable === false ? <p className={styles.courseUnavailable}>{groupCourseLabel(group, copy.courseUnavailable)}</p> : null}
             <p className={styles.openLabel}>{copy.openStudyGroup}</p>
             <p className={styles.count}>{fillCount(locale, copy.learners, group.memberCount)}</p>
@@ -858,15 +858,16 @@ export function StudyGroupsApp({ locale, signedIn, displayName }: { locale: Loca
         {createdGroup ? <div className={`${styles.panel} ${styles.createdPanel}`} role="status"><span className={styles.createdIcon} aria-hidden="true"><Image src="/portal/study-groups/success.svg" width={32} height={32} alt="" /><i>✓</i></span><div><strong>{copy.createdTitle}</strong><span className={styles.createdName}>{createdGroup.title}</span><span className={styles.createdBody}>{createdGroup.courseTitle}</span></div><button className={styles.primary} type="button" onClick={() => { const id = createdGroup.id; setCreatedGroup(null); setErrorCode("idle"); void openGroup(id); }}>{copy.openGroup}</button></div> : null}
         {dialog === "create" ? (
           <PortalDialog className={styles.modal} labelledBy="study-group-dialog-title" onClose={closeDialog} busy={creating}>
-            <CreateStudyGroupForm locale={locale} courses={courses} displayName={displayName} creating={creating} className={styles.createForm}
+            <CreateStudyGroupForm locale={locale} nickname={nickname} courses={courses} creating={creating} className={styles.createForm}
               error={errorPlace === "create" ? errorText : undefined} onCancel={closeDialog}
+              onCourseChange={() => { if (errorCode === "group_already_exists") setErrorCode("idle"); }}
               onInvalid={() => setErrorCode("validation")} onSubmit={submitCreate}/>
           </PortalDialog>
         ) : null}
         {dialog === "duplicate-group" ? (
           <PortalDialog className={styles.modal} labelledBy="study-group-duplicate-title" onClose={returnToGroupList}>
             <form method="dialog" onSubmit={(event) => { event.preventDefault(); returnToGroupList(); }}>
-              <h2 id="study-group-duplicate-title">{copy.errors.duplicate_group}</h2>
+              <h2 id="study-group-duplicate-title">{copy.errors.group_already_exists}</h2>
               <div className={styles.dialogActions}>
                 <button className={styles.primary} type="submit">{copy.confirmDuplicateGroup}</button>
               </div>

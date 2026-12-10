@@ -44,7 +44,7 @@ test("eight processes racing to create for one host and course write one group a
   const results = (await runWorkers(Array.from({ length: 8 }, () => ({ mode: "service-create-group", env }))))
     .map((outcome) => workerResult<{ ok: boolean; groupId?: string; code?: string }>(outcome));
   assert.equal(results.filter((result) => result.ok).length, 1);
-  assert.equal(results.filter((result) => result.code === "duplicate_group").length, 7);
+  assert.equal(results.filter((result) => result.code === "group_already_exists").length, 7);
   assert.equal(await countScalar("SELECT count(*) FROM study_groups"), 1);
   assert.equal(await countScalar("SELECT count(*) FROM study_group_memberships"), 1);
 });
