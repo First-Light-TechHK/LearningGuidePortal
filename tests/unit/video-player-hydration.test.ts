@@ -7,11 +7,11 @@ import { test } from "node:test";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 
-test("the first enabled play control starts video after delayed hydration", { timeout: 20000 }, async () => {
+test("hydration adopts already-loaded video metadata and enables the first play click", { timeout: 20000 }, async () => {
   const pageComponent = `
     import React from "react";
     import {VideoPlayer} from "./components/video-player/VideoPlayer";
-    const player = <VideoPlayer src="/clip.webm" muted/>;
+    const player = <VideoPlayer src="/clip.webm" preload="auto" muted/>;
   `;
   const [serverBundle, browserBundle, clip] = await Promise.all([
     build({
@@ -46,7 +46,7 @@ test("the first enabled play control starts video after delayed hydration", { ti
     if (request.url === "/clip.webm") {
       return response.writeHead(200, { "Content-Type": "video/webm", "Content-Length": clip.length }).end(clip);
     }
-    response.writeHead(200, { "Content-Type": "text/html" }).end(
+    response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(
       `<!doctype html><style>${style.text}</style><main>${compiled.exports.html}</main><script async src="/hydrate.js"></script>`,
     );
   });
@@ -64,6 +64,13 @@ test("the first enabled play control starts video after delayed hydration", { ti
       await holdScript;
       await route.continue();
     });
+    await page.addInitScript(() => {
+      document.addEventListener("canplaythrough", () => {
+        (window as Window & { preHydrationVideoReady?: boolean }).preHydrationVideoReady = true;
+      }, { capture: true });
+    });
+    const browserErrors: string[] = [];
+    page.on("pageerror", error => browserErrors.push(error.message));
     await page.goto(`http://127.0.0.1:${address.port}/`, { waitUntil: "domcontentloaded" });
     const play = page.getByRole("button", { name: "Play", exact: true });
     const surface = page.locator(".la-video-surface");
@@ -74,10 +81,25 @@ test("the first enabled play control starts video after delayed hydration", { ti
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     assert.equal(await page.locator("video").evaluate(video => video instanceof HTMLVideoElement && video.paused), true);
 
-    // Browser actionability waits for the real HTML disabled state to clear.
-    const firstEnabledClick = play.click();
+    const metadata = await page.waitForFunction(() => {
+      const video = document.querySelector("video")!;
+      return (window as Window & { preHydrationVideoReady?: boolean }).preHydrationVideoReady && Number.isFinite(video.duration) && {
+        duration: video.duration,
+        pipSupported: document.pictureInPictureEnabled && typeof video.requestPictureInPicture === "function",
+      };
+    }).then(handle => handle.jsonValue());
+    assert.ok(metadata && metadata.duration > 0);
+    const serverVideo = await page.locator("video").elementHandle();
+
     releaseScript();
-    await firstEnabledClick;
+    await play.and(page.locator("button:enabled")).waitFor();
+    assert.equal(await serverVideo?.evaluate(node => node === document.querySelector("video")), true, browserErrors.join("\n"));
+    const seek = page.getByRole("slider", { name: "Seek" });
+    assert.equal(Number(await seek.getAttribute("max")), metadata.duration);
+    assert.equal(await seek.isEnabled(), true);
+    const pip = page.getByRole("button", { name: "Enter picture-in-picture" });
+    assert.equal(await pip.isEnabled(), metadata.pipSupported);
+    await play.click();
     await page.waitForFunction(() => {
       const media = document.querySelector("video")!;
       return !media.paused && media.currentTime > 0.3 && media.getVideoPlaybackQuality().totalVideoFrames > 0;

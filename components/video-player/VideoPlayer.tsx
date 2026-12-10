@@ -345,6 +345,11 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
       },
     }, session);
     recovery.current = watcher;
+    // The browser can finish loading metadata before React attaches to server-rendered media.
+    if (video.readyState >= video.HAVE_METADATA) {
+      updateDuration(video);
+      syncPosition(video);
+    }
     return () => {
       recovery.current = null;
       watcher.dispose();
@@ -357,7 +362,7 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
         video.load();
       });
     };
-  }, [mediaKey, session]);
+  }, [mediaKey, session, syncPosition, updateDuration]);
 
   useEffect(() => {
     const video = media.current;
