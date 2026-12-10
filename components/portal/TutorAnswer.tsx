@@ -7,6 +7,8 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { useEffect, useMemo, useState } from "react";
 import { Check, Copy } from "lucide-react";
+import type { Locale } from "@/lib/i18n/config";
+import { getMessages } from "@/lib/i18n/messages";
 import { remarkTutorLines, remarkTutorNoIndentedCode, tutorAnswerParts } from "@/lib/tutorAnswer";
 
 // D2 (docs/phase1/ai-tutor-answer-layer.md): the one renderer for an AI Tutor
@@ -55,7 +57,8 @@ export function TutorCopyButton({ text, copyLabel, copiedLabel, className }: { t
 }
 
 /** `courseId` is the Portal course the answer belongs to; without it course images show their alt text. */
-export function TutorAnswer({ text, courseId, sourcesLabel }: { text: string; courseId?: string; sourcesLabel: string }) {
+export function TutorAnswer({ text, courseId, sourcesLabel, locale }: { text: string; courseId?: string; sourcesLabel: string; locale: Locale }) {
+  const figureLabel = getMessages(locale).learning.tutorFigure;
   const { markdown, sources } = tutorAnswerParts(text);
   const components = useMemo<Components>(() => ({
     a({ href, children }) {
@@ -63,9 +66,9 @@ export function TutorAnswer({ text, courseId, sourcesLabel }: { text: string; co
     },
     img({ src, alt }) {
       const match = KS_IMAGE.exec(String(src || ""));
-      return match && courseId ? <img src={`/api/ai-tutor/images/${match[1]}?courseId=${encodeURIComponent(courseId)}`} alt={alt || "Tutor figure"} loading="lazy" /> : <span>{alt || ""}</span>;
+      return match && courseId ? <img src={`/api/ai-tutor/images/${match[1]}?courseId=${encodeURIComponent(courseId)}`} alt={alt || figureLabel} loading="lazy" /> : <span>{alt || ""}</span>;
     },
-  }), [courseId]);
+  }), [courseId, figureLabel]);
   return (
     <div className="tutor-answer" data-testid="tutor-answer">
       <ReactMarkdown remarkPlugins={[remarkTutorNoIndentedCode, remarkMath, remarkGfm, remarkTutorLines]} rehypePlugins={[[rehypeKatex, KATEX]]} components={components}>

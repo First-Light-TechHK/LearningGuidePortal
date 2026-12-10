@@ -16,7 +16,7 @@ import styles from "./assessment-answer-input.module.css";
 const FormulaDialog = dynamic(() => import("./AssessmentFormulaDialog").then(m => m.AssessmentFormulaDialog), { ssr: false });
 const OriginalMath = Extension.create({ name: "originalMath", addGlobalAttributes() { return [{ types: ["inlineMath", "blockMath"], attributes: { originalLatex: { default: null, rendered: false }, originalSource: { default: null, rendered: false } } }]; } });
 export function AssessmentText({ text, locale }: { text: string; locale: Locale }) {
-  return <TutorAnswer text={text} sourcesLabel={getMessages(locale).applicationAssessment.sources}/>;
+  return <TutorAnswer text={text} sourcesLabel={getMessages(locale).applicationAssessment.sources} locale={locale}/>;
 }
 export function AssessmentAnswerInput({ id, locale, value, onChange, maxLength, placeholder, readOnly, className, footer }: {
   id: string; locale: Locale; value: string; onChange: (value: string) => void; maxLength?: number;

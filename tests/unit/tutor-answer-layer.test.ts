@@ -12,7 +12,7 @@ import { tutorAnswerParts } from "../../lib/tutorAnswer";
 (globalThis as { React?: typeof React }).React = React;
 async function render(text: string, courseId?: string) {
   const { TutorAnswer } = await import("../../components/portal/TutorAnswer");
-  return renderToStaticMarkup(createElement(TutorAnswer, { text, courseId, sourcesLabel: "Sources" }));
+  return renderToStaticMarkup(createElement(TutorAnswer, { text, courseId, sourcesLabel: "Sources", locale: "en-GB" }));
 }
 
 test("D1: fenced code keeps its own lines, blank lines and backslashes; prose around it still gets one paragraph per line", async () => {

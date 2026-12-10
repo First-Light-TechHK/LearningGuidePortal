@@ -386,7 +386,7 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
         <div className="tutor-message-line">
           <div className="tutor-message-bubble-wrap">
             <span className="tutor-avatar tutor-avatar-ai" aria-hidden="true">AI</span>
-            <div className="tutor-message assistant">{welcome ? <TutorAnswer text={welcome} courseId={courseId} sourcesLabel={actions.tutorSources} /> : null}</div>
+            <div className="tutor-message assistant">{welcome ? <TutorAnswer text={welcome} courseId={courseId} sourcesLabel={actions.tutorSources} locale={locale} /> : null}</div>
             <time className="tutor-message-time" dateTime={openedAt}>{formatTime(openedAt, locale)}</time>
           </div>
         </div>
@@ -397,7 +397,7 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
             <span className={`tutor-avatar ${message.role === "assistant" ? "tutor-avatar-ai" : "tutor-avatar-user"}`} aria-hidden="true">
               {message.role === "assistant" ? "AI" : Array.from(copy.you)[0]}
             </span>
-            <div className={`tutor-message ${message.role}`}>{message.content ? <TutorAnswer text={message.content} courseId={courseId} sourcesLabel={actions.tutorSources} /> : (busy ? <p>...</p> : null)}</div>
+            <div className={`tutor-message ${message.role}`}>{message.content ? <TutorAnswer text={message.content} courseId={courseId} sourcesLabel={actions.tutorSources} locale={locale} /> : (busy ? <p>...</p> : null)}</div>
             <time className="tutor-message-time" dateTime={message.createdAt}>{formatTime(message.createdAt, locale)}</time>
           </div>
         </div>

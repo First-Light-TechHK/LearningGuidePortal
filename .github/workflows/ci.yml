@@ -45,6 +45,8 @@ jobs:
       CI: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -56,6 +58,11 @@ jobs:
 
       - name: Lint
         run: npm run lint
+
+      - name: Audit i18n catalogues and source regressions
+        env:
+          I18N_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
+        run: npm run audit:i18n -- --base "$I18N_BASE"
 
   test:
     name: Build and test

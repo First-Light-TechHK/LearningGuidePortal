@@ -102,6 +102,11 @@ function AuthFormContent({ locale, mode, copy, returnTo, googleEnabled, wechatEn
     if (!signIn && !isValidAccountName(nickname)) { setError(labels.nameInvalid); return; }
     submitting.current = true;
     setBusy(true);
+    const fail = (message: string) => {
+      submitting.current = false;
+      setError(message);
+      setBusy(false);
+    };
     try {
       const response = await fetch(`/api/auth/${mode === "sign-in" ? "login" : "register"}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password, nickname, locale, rememberMe, ...(!signIn ? { termsAccepted, returnTo } : {}) }) });
       const data = await response.json() as { ok?: boolean; code?: string; data?: { verificationRequired?: boolean; existingActiveEmail?: boolean; email?: string } };
@@ -113,7 +118,7 @@ function AuthFormContent({ locale, mode, copy, returnTo, googleEnabled, wechatEn
           : data.code === "EMAIL_DELIVERY_NOT_CONFIGURED" ? labels.emailDeliveryNotConfigured
           : data.code === "REGISTRATION_FAILED" ? labels.registrationFailed
           : labels.requestFailed;
-        throw new Error(message);
+        return fail(message);
       }
       if (signIn) rememberCredentials(rememberMe ? { email } : null);
       if (data.data?.existingActiveEmail) {
@@ -125,10 +130,8 @@ function AuthFormContent({ locale, mode, copy, returnTo, googleEnabled, wechatEn
       }
       if (data.data?.verificationRequired) return window.location.assign(checkEmailUrl);
       window.location.replace(returnTo || `/${locale}/portal`);
-    } catch (requestError) {
-      submitting.current = false;
-      setError(requestError instanceof Error ? requestError.message : labels.requestFailed);
-      setBusy(false);
+    } catch {
+      fail(labels.requestFailed);
     }
   }
 

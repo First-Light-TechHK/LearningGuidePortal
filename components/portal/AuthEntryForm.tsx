@@ -32,17 +32,20 @@ function AuthEntryFormContent({ locale, copy, returnTo, googleEnabled, wechatEna
     if (!isBusinessEmail(normalizedEmail)) { setError(copy.emailInvalid); return; }
     submitting.current = true;
     setBusy(true);
+    const fail = (message: string) => {
+      submitting.current = false;
+      setError(message);
+      setBusy(false);
+    };
     try {
       const response = await fetch("/api/auth/check-email", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: normalizedEmail }) });
       const data = await response.json() as { ok?: boolean; code?: string; data?: { exists?: boolean; pending?: boolean } };
-      if (!response.ok || !data.ok) throw new Error(data.code === "EMAIL_TOO_LONG" ? copy.emailTooLong : data.code === "EMAIL_INVALID" ? copy.emailInvalid : copy.emailCheckFailed);
+      if (!response.ok || !data.ok) return fail(data.code === "EMAIL_TOO_LONG" ? copy.emailTooLong : data.code === "EMAIL_INVALID" ? copy.emailInvalid : copy.emailCheckFailed);
       const destination = data.data?.pending ? "check-email" : data.data?.exists ? "sign-in?step=password" : "sign-up";
       const query = new URLSearchParams({ email: normalizedEmail, returnTo }).toString();
       window.location.assign(`/${locale}/portal/${destination}${destination.includes("?") ? "&" : "?"}${query}`);
-    } catch (requestError) {
-      submitting.current = false;
-      setError(requestError instanceof Error ? requestError.message : copy.emailCheckFailed);
-      setBusy(false);
+    } catch {
+      fail(copy.emailCheckFailed);
     }
   }
 
