@@ -26,7 +26,7 @@ test("video previews choose access from the title row, share the cutoff modal an
       return route.fulfill({ contentType: "text/html", body: '<!doctype html><main class="portal-page portal-public-lesson-page"><header class="portal-header">Learning Guide</header><div id="root"></div></main>' });
     });
     await page.goto("http://access.test/");
-    for (const file of ["app/styles.css", "app/portal-design.css", "components/portal/lesson-authoring.css"]) await page.addStyleTag({ content: await readFile(file, "utf8") });
+    for (const file of ["app/styles.css", "app/portal-design.css", "components/portal/lesson-authoring.css", "components/video-player/video-player.css"]) await page.addStyleTag({ content: await readFile(file, "utf8") });
     await page.addStyleTag({ content: bundle.outputFiles.find(file => file.path.endsWith("css"))!.text });
     for (const weight of [400, 500, 600, 700]) { const font = (await readFile(`node_modules/@fontsource/inter/files/inter-latin-${weight}-normal.woff2`)).toString("base64"); await page.addStyleTag({ content: `@font-face{font-family:Inter;src:url(data:font/woff2;base64,${font});font-weight:${weight}}` }); }
     await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith("js"))!.text });
@@ -131,7 +131,7 @@ test("video previews choose access from the title row, share the cutoff modal an
     assert.equal(await page.evaluate(() => document.fullscreenElement), null);
     assert.equal(await dialog.count(), 1, "manual entry and the cutoff share one dialog");
     await page.keyboard.press("Escape");
-    await page.locator("video").evaluate(video => video.dispatchEvent(new Event("play")));
+    await page.locator(".la-video-controls").getByRole("button", { name: locale === "zh-CN" ? "播放" : "Play", exact: true }).click();
     await dialog.waitFor(); assert.equal(await dialog.count(), 1); await page.keyboard.press("Escape");
     assert.equal(study.some(event => event.event === "complete"), false);
     for (const [width, height] of [[390, 844], [320, 700], [844, 390]]) {
