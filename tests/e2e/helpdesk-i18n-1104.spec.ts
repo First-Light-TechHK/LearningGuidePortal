@@ -33,3 +33,34 @@ for (const [locale, browserLocale] of [["zh-CN", "en-US"], ["en-GB", "zh-CN"]] a
     }
   });
 }
+
+for (const [locale, browserLocale, missingCopy, linkText] of [
+  ["en-GB", "zh-CN", "This enquiry could not be found.", "My enquiries"],
+  ["zh-CN", "en-US", "找不到这个工单。", "我的工单"],
+] as const) {
+  test(`missing learner enquiries keep HTTP 404 with ${locale} content`, async ({ browser }) => {
+    const { context, page } = await learner(browser, locale, browserLocale);
+    try {
+      const base = `/${locale}/account/my-learning/support`;
+      for (const missingId of [randomUUID(), "malformed-id"]) {
+        const response = await page.goto(`${base}/${missingId}`);
+        expect(response?.status()).toBe(404);
+        await expect(page.locator("html")).toHaveAttribute("lang", locale);
+        await expect(page.getByRole("heading", { name: missingCopy })).toBeVisible();
+        await expect(page.getByRole("link", { name: linkText })).toHaveAttribute("href", `${base}/enquiries`);
+      }
+    } finally {
+      await context.close();
+    }
+    const guest = await browser.newContext();
+    try {
+      const page = await guest.newPage();
+      const missingPath = `/${locale}/account/my-learning/support/${randomUUID()}`;
+      await page.goto(missingPath);
+      expect(new URL(page.url()).pathname).toBe(`/${locale}/portal/sign-in`);
+      expect(new URL(page.url()).searchParams.get("returnTo")).toBe(missingPath);
+    } finally {
+      await guest.close();
+    }
+  });
+}
