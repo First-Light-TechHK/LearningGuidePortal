@@ -44,6 +44,9 @@ test("personal settings edits profile fields and offers no password change", asy
     await science.click();
     assert.equal(await interests.getByText("Science", { exact: true }).count(), 0);
 
+    // Multi-select stays open while choosing options. Click the next field to dismiss it.
+    await name.click();
+    await science.waitFor({ state: "hidden" });
     await name.fill("test001");
     await page.locator(".settings-save-row button").click();
     await page.getByRole("status").waitFor();
