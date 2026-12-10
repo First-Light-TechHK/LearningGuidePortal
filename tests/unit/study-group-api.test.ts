@@ -3,10 +3,12 @@ import { after, before, beforeEach, test } from "node:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { stop } from "esbuild";
 import { SESSION_COOKIE } from "../../services/productAuth";
 
 const cwd = process.cwd();
 const env = { ...process.env };
+const tutorRef = { source: "legacy", key: "german-history", knowledgeCourseId: "cd41c40b-b3cd-4aac-8549-ed690b562d87" };
 let directory = "";
 let token = "";
 let strangerToken = "";
@@ -67,10 +69,10 @@ before(async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (String(input).includes("/api/user/ai-tutors")) {
-      return new Response(JSON.stringify({ success: true, data: [{ externalId: "german-history", online: true, available: true }] }), {
-        status: 200,
-        headers: { "content-type": "application/json" }
-      });
+      const params = new URL(String(input)).searchParams;
+      const matches = params.get("source") === tutorRef.source && params.get("courseKey") === tutorRef.key &&
+        params.get("knowledgeCourseId") === tutorRef.knowledgeCourseId;
+      return Response.json({ success: true, data: matches ? [{ externalId: tutorRef.key, courseRef: tutorRef, online: true, available: true }] : [] });
     }
     return originalFetch(input, init);
   }) as typeof fetch;
@@ -89,7 +91,7 @@ before(async () => {
     { id: "api-m5", email: "m5@example.test", passwordHash: null, nickname: "Cleo", locale: "en-GB", status: "active", emailVerifiedAt: now, createdAt: now, role: "student" },
     { id: "api-m6", email: "m6@example.test", passwordHash: null, nickname: "Dan", locale: "en-GB", status: "active", emailVerifiedAt: now, createdAt: now, role: "student" }
   );
-  data.courses.push({ id: "api-course", slug: "german-history", title: "German History", description: "Course", status: "published", sections: [], createdAt: now, updatedAt: now });
+  data.courses.push({ id: "api-course", slug: tutorRef.key, tutorKnowledgeCourseId: tutorRef.knowledgeCourseId, title: "German History", description: "Course", status: "published", sections: [], createdAt: now, updatedAt: now });
   data.entitlements.push(
     { id: "api-access", userId: "api-host", courseId: "api-course", state: "active", source: "purchase", validTo: later, scope: "course", scopeId: "api-course", device: "pc" },
     { id: "api-access-m1", userId: "api-m1", courseId: "api-course", state: "active", source: "purchase", validTo: later, scope: "course", scopeId: "api-course", device: "pc" },
@@ -131,8 +133,9 @@ beforeEach(async () => {
 after(async () => {
   await (await import("../../modules/group-study/tutorHttp")).tutorDeliveriesSettled();
   process.chdir(cwd);
+  if (process.platform === "win32") await stop();
   process.env = env;
-  await rm(directory, { recursive: true, force: true });
+  await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
 });
 
 test("study group API requires a session, hides sessions until join, and does not store the LiveKit token", async () => {
@@ -311,17 +314,21 @@ test("enter uses server receipt time and an upcoming Session keeps its maximum a
   assert.equal(after.sessions.find((item) => item.id === wideId)?.maxParticipants, 6);
 });
 
-test("AI Tutor enqueue is idempotent and does not issue a token or call a model", async () => {
+test("room AI Tutor uses the pinned course, deduplicates requests, and rejects incomplete streams", async () => {
   const fetches: string[] = [];
+  const chatRequests: { courseRef: unknown; channel: string; message: string }[] = [];
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    if (String(input).includes("/api/user/ai-tutors")) {
-      return new Response(JSON.stringify({ success: true, data: [{ externalId: "german-history", online: true, available: true }] }), {
-        status: 200,
-        headers: { "content-type": "application/json" }
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    fetches.push(String(input));
+    if (String(input).endsWith("/api/user/ai/chat-stream")) {
+      const request = JSON.parse(String(init?.body)) as typeof chatRequests[number];
+      chatRequests.push(request);
+      const stream = 'data: {"delta":"A fixture answer."}\n\n';
+      return new Response(request.message.length === 4000 ? stream : stream + 'data: {"done":true}\n\n', {
+        headers: { "content-type": "text/event-stream" },
       });
     }
-    fetches.push(String(input));
+    if (String(input).includes("/api/user/ai-tutors")) return originalFetch(input, init);
     throw new Error("provider");
   }) as typeof fetch;
   try {
@@ -335,6 +342,7 @@ test("AI Tutor enqueue is idempotent and does not issue a token or call a model"
       maxParticipants: 4,
       aiTutorEnabled: true
     }, token, { groupId });
+    assert.equal(scheduled.status, 200);
     const sessionId = (await scheduled.json()).data.id as string;
     assert.equal((await call(postEnter, `http://localhost/api/study-groups/sessions/${sessionId}/enter`, {}, token, { sessionId })).status, 200);
     assert.equal((await call(postStart, `http://localhost/api/study-groups/sessions/${sessionId}/start`, {}, token, { sessionId })).status, 200);
@@ -371,8 +379,16 @@ test("AI Tutor enqueue is idempotent and does not issue a token or call a model"
     }, token, { sessionId });
     assert.equal(atLimit.status, 200);
     assert.equal((await atLimit.json()).data.text.length, 4000);
-    const stored = JSON.parse(await readFile(path.join(directory, "data", "knowledge_system", "learning_guide", "study-group", "study-group.json"), "utf8")) as { tutorRequests: Array<{ clientEventId: string }>; presences: Array<{ sessionId: string; leftAt: string | null }>; chat?: unknown };
+    await (await import("../../modules/group-study/tutorHttp")).tutorDeliveriesSettled();
+    assert.equal(chatRequests.filter((request) => request.message === "Why 1933?").length, 1);
+    for (const request of chatRequests) {
+      assert.deepEqual(request.courseRef, tutorRef);
+      assert.equal(request.channel, "study-group");
+    }
+    const stored = JSON.parse(await readFile(path.join(directory, "data", "knowledge_system", "learning_guide", "study-group", "study-group.json"), "utf8")) as { tutorRequests: Array<{ clientEventId: string; terminalReason: string }>; presences: Array<{ sessionId: string; leftAt: string | null }>; chat?: unknown };
     assert.equal(stored.tutorRequests.filter((item) => item.clientEventId === "evt-api-1").length, 1);
+    assert.equal(stored.tutorRequests.find((item) => item.clientEventId === "evt-api-1")?.terminalReason, "answered");
+    assert.equal(stored.tutorRequests.find((item) => item.clientEventId === "evt-api-at-limit")?.terminalReason, "model_failed");
     assert.equal(stored.chat, undefined);
     assert.equal(stored.presences.filter((item) => item.sessionId === sessionId && !item.leftAt).length, beforeCount);
     assert.equal(fetches.some((url) => url.includes("openrouter.ai")), false);

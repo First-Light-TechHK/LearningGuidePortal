@@ -13,7 +13,7 @@ import { createLiveKitHealthService, type LiveKitHealthProject, type LiveKitHeal
 import { createHotLiveKitProjectRegistry, parseLiveKitProjects } from "./liveKitProjectRegistry";
 import { awsRegion } from "@/services/persistence/config";
 import { createAwsLiveKitCredentialResolver, createAwsSecretValueReader, createLiveKitCredentialResolver } from "@/services/liveKitCredentials";
-import { getTutorAvailability, streamTutorText } from "@/services/ksTutorClient";
+import { getTutorAvailability, streamTutorText, tutorCourseRef } from "@/services/ksTutorClient";
 
 /**
  * The Study Group write point for learner notices. Catalogue notices (booked,
@@ -381,11 +381,13 @@ export function studyGroupService() {
       const signal = AbortSignal.timeout(Math.max(1_000, deadline - Date.now()));
       for await (const delta of streamTutorText({
         externalCourseId: course.slug,
+        courseRef: tutorCourseRef(course),
         message,
         mode: "lecture",
         locale,
         history,
         signal,
+        requireCompletion: true,
         // The room is its own KS quota bucket, apart from the 1:1 Tutor's.
         channel: "study-group"
       })) {
@@ -405,7 +407,7 @@ export function studyGroupService() {
     tutorStatus: async (courseId) => {
       const course = await groupCourseById(courseId);
       if (!course || course.status !== "published") return { available: false, reason: "offline" };
-      return tutorAvailabilityFromKs(await getTutorAvailability(course.slug));
+      return tutorAvailabilityFromKs(await getTutorAvailability(tutorCourseRef(course)));
     },
     publishRoomChat: async ({ room, text, projectId, messageId, mode, replyTo, reason, sequence }) => {
       if (!projectId) throw new Error("LiveKit room is not assigned to a project.");
