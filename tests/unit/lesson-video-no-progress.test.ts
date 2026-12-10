@@ -3,8 +3,8 @@ import { test } from "node:test";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 
-test("no-progress recovery depends on media time, even with idle network or misleading browser events", async () => {
-  const { outputFiles } = await build({ entryPoints: ["lib/lessonVideoRecovery.ts"], bundle: true,
+test("misleading events and a frozen clock do not replace a native media source without a reported error", async () => {
+  const { outputFiles } = await build({ entryPoints: ["components/video-player/video-recovery.ts"], bundle: true,
     platform: "browser", format: "iife", globalName: "recovery", write: false });
   const browser = await chromium.launch();
   try {
@@ -20,17 +20,14 @@ test("no-progress recovery depends on media time, even with idle network or misl
         readyState: HTMLMediaElement.HAVE_ENOUGH_DATA, networkState: HTMLMediaElement.NETWORK_IDLE })) {
         Object.defineProperty(media, key, { configurable: true, writable: true, value });
       }
-      const api = (window as unknown as { recovery: typeof import("../../lib/lessonVideoRecovery") }).recovery;
-      const watcher = api.watchLessonVideo(media, {
+      const api = (window as unknown as { recovery: typeof import("../../components/video-player/video-recovery") }).recovery;
+      const watcher = api.watchVideo(media, {
         onBuffering: value => { media.dataset.buffering = String(value); },
         reload: async () => {
           media.dataset.reloads = String(Number(media.dataset.reloads || 0) + 1);
           return true;
         },
-        pause: () => {
-          media.dataset.exhausted = "true";
-          media.dispatchEvent(new Event("pause"));
-        },
+        fail: () => { media.dataset.exhausted = "true"; },
       }, { wantsPlayback() { return !media.paused; }, watchIntent(listener) {
         const start = () => listener(true);
         const stop = () => {
@@ -54,10 +51,10 @@ test("no-progress recovery depends on media time, even with idle network or misl
       });
     };
     for (let i = 0; i < 5; i++) await tick();
-    assert.equal(await video.getAttribute("data-reloads"), "1");
+    assert.equal(await video.getAttribute("data-reloads"), null);
     for (let i = 0; i < 6; i++) await tick();
-    assert.equal(await video.getAttribute("data-reloads"), "1", "same stalled position must not loop");
-    assert.equal(await video.getAttribute("data-exhausted"), "true");
+    assert.equal(await video.getAttribute("data-reloads"), null, "same stalled position must not loop");
+    assert.equal(await video.getAttribute("data-exhausted"), null);
     assert.equal(await video.getAttribute("data-buffering"), null, "misleading readiness never presents a buffering indicator");
     await video.evaluate(node => {
       (node as HTMLVideoElement).currentTime = 6;
@@ -68,13 +65,13 @@ test("no-progress recovery depends on media time, even with idle network or misl
       node.dispatchEvent(new Event("pause"));
     });
     await page.clock.fastForward(15_000);
-    assert.equal(await video.getAttribute("data-reloads"), "1");
+    assert.equal(await video.getAttribute("data-reloads"), null);
     await video.evaluate(node => {
       Object.defineProperty(node, "paused", { value: false });
       node.dispatchEvent(new Event("play"));
       node.dispatchEvent(new Event("detach"));
     });
     await page.clock.fastForward(15_000);
-    assert.equal(await video.getAttribute("data-reloads"), "1");
+    assert.equal(await video.getAttribute("data-reloads"), null);
   } finally { await browser.close(); }
 });

@@ -26,7 +26,9 @@ test("the end event cannot drop a pending simultaneous group or the last interva
     const page = await browser.newPage();
     page.setDefaultTimeout(3000);
     await page.setContent("<main></main>");
-    await page.addStyleTag({path:"components/portal/lesson-authoring.css"});
+    for (const path of ["components/portal/lesson-authoring.css", "components/video-player/video-player.css"]) {
+      await page.addStyleTag({ path });
+    }
     await page.addStyleTag({content:result.outputFiles.find(file=>file.path.endsWith(".css"))!.text});
     await page.addScriptTag({content:result.outputFiles.find(file=>file.path.endsWith(".js"))!.text});
     const completed = () => page.locator("body").getAttribute("data-completed");

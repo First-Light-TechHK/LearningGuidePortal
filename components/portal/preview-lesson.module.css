@@ -140,3 +140,5 @@
   :global(.portal-public-lesson-page):has(.page) { min-width:1500px; }
   :global(.portal-public-lesson-page):has(.textPage) { min-width:1400px; }
 }
+
+.player :global(.la-video-stage:has(video[aria-busy="true"]) .la-video-play) { visibility:hidden; }

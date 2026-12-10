@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { watchLessonVideo } from "../../lib/lessonVideoRecovery";
-import { LessonVideoSession } from "../../lib/lessonVideoSession";
+import { watchVideo } from "../../components/video-player/video-recovery";
+import { VideoSession } from "../../components/video-player/video-session";
 
 function mediaClock(t: TestContext) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -10,8 +10,8 @@ function mediaClock(t: TestContext) {
   let actionsAllowed = true;
   const media = Object.assign(new EventTarget(), {
     ownerDocument: page, currentTime: 0, paused: true, ended: false, playbackRate: 1, isConnected: true, seeking: false,
-    readyState: 4, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3,
-    error: null as { code: number; MEDIA_ERR_ABORTED: number } | null,
+    readyState: 4, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, buffered: { length: 0 },
+    error: null as { code: number; MEDIA_ERR_ABORTED: number; MEDIA_ERR_DECODE: number; MEDIA_ERR_SRC_NOT_SUPPORTED: number } | null,
     getAttribute: () => "/lesson.webm",
     load: () => { reloads++; media.error = null; },
     play: async () => {
@@ -23,12 +23,12 @@ function mediaClock(t: TestContext) {
   const video = media as unknown as HTMLVideoElement;
   const intent: boolean[] = [];
   const buffering: boolean[] = [];
-  const session = new LessonVideoSession(value => intent.push(value));
+  const session = new VideoSession(value => intent.push(value));
   const detach = session.attach(video);
-  const watcher = watchLessonVideo(video, {
+  const watcher = watchVideo(video, {
     onBuffering: value => buffering.push(value),
     reload: (current, mutedFallback) => session.recover(current, "/lesson.webm", mutedFallback),
-    pause: current => session.pause(current),
+    fail: current => session.pause(current),
   }, session);
   t.after(() => { watcher.dispose(); detach(); });
   return {
@@ -36,16 +36,15 @@ function mediaClock(t: TestContext) {
     elapsed: (ms: number) => t.mock.timers.tick(ms),
     play: () => watcher.beginPlayback(video, false) ?? session.play(video),
     pause: () => session.pause(video),
-    suspend: (reason: "trial" | "exhibit" | "page") => session.suspend(video, reason),
-    release: (reason: "trial" | "exhibit" | "page") => session.release(video, reason),
     detach: () => { watcher.dispose(); detach(); },
+    sourceUpdated: watcher.sourceUpdated,
     denyAutoplay: () => { actionsAllowed = false; },
     readyState: (state: number, event: string) => {
       media.readyState = state;
       media.dispatchEvent(new Event(event));
     },
     error: (code: number) => {
-      media.error = { code, MEDIA_ERR_ABORTED: 1 };
+      media.error = { code, MEDIA_ERR_ABORTED: 1, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
       media.paused = true;
       session.observePause(video);
       media.dispatchEvent(new Event("error"));
@@ -73,7 +72,7 @@ function mediaClock(t: TestContext) {
   };
 }
 
-test("first-frame waiting has a delayed spinner and a bounded recovery, then returns to Play", async t => {
+test("first-frame waiting has a delayed spinner and keeps the active native request", async t => {
   const clock = mediaClock(t);
   clock.readyState(0, "stalled");
   await clock.play();
@@ -81,16 +80,12 @@ test("first-frame waiting has a delayed spinner and a bounded recovery, then ret
   assert.deepEqual(clock.buffering, []);
   clock.elapsed(150);
   assert.deepEqual(clock.buffering, [true]);
-  clock.elapsed(4800);
-  assert.equal(clock.reloads(), 1);
-  clock.elapsed(5100);
-  clock.elapsed(15000);
-  assert.equal(clock.reloads(), 1);
-  assert.deepEqual(clock.intent, [true, false]);
+  clock.elapsed(31000);
+  assert.equal(clock.reloads(), 0);
+  assert.deepEqual(clock.intent, [true]);
+  clock.readyState(4, "canplay");
+  clock.advance(0.4);
   assert.deepEqual(clock.buffering, [true, false]);
-  await clock.play();
-  assert.equal(clock.reloads(), 2);
-  assert.deepEqual(clock.intent, [true, false, true]);
 });
 
 test("a short wait clears before the spinner appears and does not reload", async t => {
@@ -105,32 +100,38 @@ test("a short wait clears before the spinner appears and does not reload", async
   assert.equal(clock.reloads(), 0);
 });
 
-test("seeking forward does not buy another automatic retry after a stall", async t => {
+test("native network failures retry with backoff and a seek does not refill the retry budget", async t => {
   const clock = mediaClock(t);
   await clock.play();
-  clock.advance(4);
-  clock.elapsed(5100);
+  clock.error(2);
+  clock.elapsed(499);
+  assert.equal(clock.reloads(), 0);
+  clock.elapsed(1);
   assert.equal(clock.reloads(), 1);
   clock.jump(24);
   clock.advance(0.1);
-  clock.elapsed(5100);
+  clock.error(2);
+  clock.elapsed(500);
   assert.equal(clock.reloads(), 1);
-  assert.deepEqual(clock.intent, [true, false]);
-});
-
-test("two seconds of new playback after a backward jump allow recovery again", async t => {
-  const clock = mediaClock(t);
-  await clock.play();
-  clock.advance(24);
-  clock.elapsed(5100);
-  clock.jump(2);
-  clock.advance(2.1);
-  clock.elapsed(5100);
+  clock.elapsed(500);
   assert.equal(clock.reloads(), 2);
   assert.deepEqual(clock.intent, [true]);
 });
 
-test("a seek into unavailable media shows buffering without indefinitely extending recovery", async t => {
+test("two seconds of real advancement restore the early recovery interval", async t => {
+  const clock = mediaClock(t);
+  await clock.play();
+  clock.error(2);
+  clock.elapsed(500);
+  clock.jump(2);
+  clock.advance(2.1);
+  clock.error(2);
+  clock.elapsed(500);
+  assert.equal(clock.reloads(), 2);
+  assert.deepEqual(clock.intent, [true]);
+});
+
+test("a seek into unavailable media buffers without replacing the existing request", async t => {
   const clock = mediaClock(t);
   await clock.play();
   clock.readyState(1, "seeking");
@@ -138,11 +139,36 @@ test("a seek into unavailable media shows buffering without indefinitely extendi
     clock.jump(10);
     clock.elapsed(1000);
   }
-  assert.equal(clock.reloads(), 1);
+  assert.equal(clock.reloads(), 0);
   assert.deepEqual(clock.buffering, [true]);
 });
 
-for (const reason of ["pause", "exhibit", "trial", "page", "detach", "ended"] as const) {
+test("a genuine decode failure returns control to Play without reloading", async t => {
+  const clock = mediaClock(t);
+  await clock.play();
+  clock.error(3);
+  clock.elapsed(31000);
+  assert.equal(clock.reloads(), 0);
+  assert.deepEqual(clock.intent, [true, false]);
+});
+
+test("an ambiguous source failure stops requesting after a bounded batch but preserves Play for a changed URL", async t => {
+  const clock = mediaClock(t);
+  await clock.play();
+  for (const interval of [500, 1000, 2000, 4000, 8000, 16000, 30000]) {
+    clock.error(4);
+    clock.elapsed(interval);
+  }
+  clock.error(4);
+  clock.elapsed(100000);
+  assert.equal(clock.reloads(), 7);
+  assert.deepEqual(clock.intent, [true]);
+  clock.sourceUpdated();
+  clock.elapsed(500);
+  assert.equal(clock.reloads(), 8);
+});
+
+for (const reason of ["pause", "detach", "ended"] as const) {
   test(`${reason} drops buffering and ignores late media errors and progress`, async t => {
     const clock = mediaClock(t);
     clock.readyState(0, "stalled");
@@ -150,8 +176,7 @@ for (const reason of ["pause", "exhibit", "trial", "page", "detach", "ended"] as
     clock.elapsed(300);
     if (reason === "pause") clock.pause();
     else if (reason === "detach") clock.detach();
-    else if (reason === "ended") clock.ended();
-    else clock.suspend(reason);
+    else clock.ended();
     clock.error(2);
     clock.readyState(4, "playing");
     clock.advance(3);
@@ -174,7 +199,7 @@ test("a hidden page stops recovery unless the active video enters Picture-in-Pic
   clock.elapsed(300);
   clock.elapsed(5100);
   assert.deepEqual(clock.buffering, [true, false, true]);
-  assert.equal(clock.reloads(), 1);
+  assert.equal(clock.reloads(), 0);
 });
 
 test("autoplay denial clears intent before buffering or recovery", async t => {
@@ -191,11 +216,13 @@ test("autoplay denial clears intent before buffering or recovery", async t => {
 test("a user Play after explicit pause starts a fresh automatic recovery budget", async t => {
   const clock = mediaClock(t);
   await clock.play();
-  clock.elapsed(5100);
+  clock.error(2);
+  clock.elapsed(500);
   assert.equal(clock.reloads(), 1);
   clock.pause();
   await clock.play();
-  clock.elapsed(5100);
+  clock.error(2);
+  clock.elapsed(500);
   assert.equal(clock.reloads(), 2);
   assert.deepEqual(clock.intent, [true, false, true]);
 });
@@ -213,21 +240,23 @@ test("returning readiness cannot clear a visible spinner without clock movement"
   assert.deepEqual(clock.buffering, [true, false]);
 });
 
-test("a new Play command within the same attachment gets a fresh recovery deadline", async t => {
+test("a new Play consumes any failed source without leaving an older retry queued", async t => {
   const clock = mediaClock(t);
   await clock.play();
-  clock.elapsed(4900);
+  clock.error(2);
+  clock.elapsed(450);
   await clock.play();
   clock.elapsed(200);
-  assert.equal(clock.reloads(), 0);
-  clock.elapsed(4900);
+  assert.equal(clock.reloads(), 1, "only the new Play requests another resource");
+  clock.elapsed(5100);
   assert.equal(clock.reloads(), 1);
 });
 
-test("a stale ended event cannot cancel a pending recovery on the current media", async t => {
+test("a stale ended event cannot cancel native-failure recovery on the current media", async t => {
   const clock = mediaClock(t);
   await clock.play();
+  clock.error(2);
   clock.ended(false);
-  clock.elapsed(5100);
+  clock.elapsed(500);
   assert.equal(clock.reloads(), 1);
 });

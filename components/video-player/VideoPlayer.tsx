@@ -1,29 +1,59 @@
 "use client";
 
-import { forwardRef, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useId, useRef, useState, type ReactNode, type CSSProperties, type VideoHTMLAttributes } from 'react';
+import { forwardRef, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useId, useRef, useState, type ReactNode, type CSSProperties, type Ref, type VideoHTMLAttributes } from 'react';
 import { Play, Pause, Volume2, VolumeX, Maximize, PictureInPicture2, ChevronDown, LoaderCircle } from 'lucide-react';
-import { lessonMessages, type LessonLocale } from '@/messages/lesson-authoring';
-import { playbackDuration } from '@/lib/videoLessonCompletion';
+import { playbackDuration } from './media-time';
+import { defaultVideoLabels, type VideoPlayerLabels } from './video-labels';
+import { VideoSession } from './video-session';
+import { watchVideo } from './video-recovery';
+import './video-player.css';
 
-type ControlledVideoProps = VideoHTMLAttributes<HTMLVideoElement> & {
-  locale: LessonLocale;
-  mediaKey?: string;
+export type VideoPlayerHandle = {
+  play: (options?: { mutedFallback?: boolean }) => Promise<boolean>;
+  pause: () => void;
+  /** Seek in seconds. The current Play/Pause setting is preserved. */
+  seek: (seconds: number) => void;
+};
+
+export type { VideoPlayerLabels } from "./video-labels";
+
+export type VideoPlayerProps = Omit<VideoHTMLAttributes<HTMLVideoElement>, "src"> & {
+  src?: string;
+  labels?: Partial<VideoPlayerLabels>;
+  /** Keep this key stable when refreshing credentials for the same media. */
+  sourceKey?: string;
+  mediaRef?: Ref<HTMLVideoElement>;
   fullscreenOverlay?: ReactNode;
   dialogOverlay?: ReactNode;
   hideFullscreen?: boolean;
   fullscreenExitRequest?: number;
   onFullscreenChange?: (active: boolean) => void;
-  playbackRequested?: boolean;
-  buffering?: boolean;
-  onPlaybackRequest?: (media: HTMLVideoElement, play: boolean) => Promise<boolean>;
+  /** Called before playback, including recovery. A control activation sets userInitiated. */
+  allowPlayback?: (media: HTMLVideoElement, userInitiated: boolean) => boolean;
+  /** A media failure with no active recovery. */
+  onPlaybackError?: (error: MediaError) => void;
 };
 
 // Fullscreen the stable container so replacing the native media keeps the toolbar and overlays.
-export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps>(function ControlledVideo({
-  locale, mediaKey, fullscreenOverlay, dialogOverlay, hideFullscreen = false, fullscreenExitRequest,
-  onFullscreenChange, playbackRequested, buffering = false, onPlaybackRequest, onPlay, onPause, onEnded, onTimeUpdate,
-  onLoadedMetadata, onDurationChange, onVolumeChange, onRateChange, onSeeked, onEmptied, ...props
+export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(function VideoPlayer({
+  labels, sourceKey, src, autoPlay, mediaRef, fullscreenOverlay, dialogOverlay, hideFullscreen = false,
+  fullscreenExitRequest, onFullscreenChange, allowPlayback, onPlaybackError, onPlay, onPause, onEnded, onTimeUpdate,
+  onLoadedMetadata, onDurationChange, onVolumeChange, onRateChange, onSeeked, onEmptied, onCanPlay, onError, ...props
 }, ref) {
+  const mediaKey = sourceKey ?? src;
+  const source = useRef({ key: mediaKey, initial: src });
+  if (source.current.key !== mediaKey) source.current = { key: mediaKey, initial: src };
+  const latest = useRef({ src, allowPlayback, onPlaybackError });
+  const [playing, setPlaying] = useState(false);
+  const [buffering, setBuffering] = useState(false);
+  const [session] = useState(() => new VideoSession(setPlaying));
+  const recovery = useRef<ReturnType<typeof watchVideo> | null>(null);
+  const reportedError = useRef<MediaError | null>(null);
+  useLayoutEffect(() => {
+    const changed = latest.current.src !== src;
+    latest.current = { src, allowPlayback, onPlaybackError };
+    if (changed) recovery.current?.sourceUpdated();
+  }, [src, allowPlayback, onPlaybackError]);
   const media = useRef<HTMLVideoElement>(null), container = useRef<HTMLDivElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
   const refreshClock = useRef<() => void>(() => {});
@@ -50,7 +80,7 @@ export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps
   useEffect(() => {
     setFeedback(null); surfaceAction.current += 1;
     return () => { surfaceAction.current += 1; };
-  }, [mediaKey, props.src]);
+  }, [mediaKey]);
   useEffect(() => {
     if (!feedback) return;
     const timer = setTimeout(() => setFeedback(null), 700);
@@ -62,10 +92,15 @@ export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps
   const volumeControl = useRef<HTMLDivElement>(null), volumeButton = useRef<HTMLButtonElement>(null);
   const lastAudibleVolume = useRef(1);
   const volumeId = useId();
-  useImperativeHandle(ref, () => media.current!, [mediaKey]);
-  const t = lessonMessages(locale);
-  const [nativePlaying, setPlaying] = useState(false), [time, setTime] = useState(0), [duration, setDuration] = useState(0), [muted, setMuted] = useState(false);
-  const playing = playbackRequested ?? nativePlaying;
+  useImperativeHandle(mediaRef, () => media.current!, [mediaKey]);
+  useImperativeHandle(ref, () => ({
+    play: options => media.current ? requestPlay(media.current, false, options?.mutedFallback) : Promise.resolve(false),
+    pause: () => { if (media.current) session.pause(media.current); },
+    seek: seconds => { if (media.current && Number.isFinite(seconds)) session.seek(media.current, Math.max(0, seconds)); },
+  }), [session]);
+  const t = { ...defaultVideoLabels, ...labels };
+  const [time, setTime] = useState(0), [duration, setDuration] = useState(0), [muted, setMuted] = useState(false);
+  const pipRequest = useRef<HTMLVideoElement | null>(null);
   const [rate, setRate] = useState(1), [pipSupported, setPipSupported] = useState(false), [pipActive, setPipActive] = useState(false);
   const [volume, setVolume] = useState(100), [volumeOpen, setVolumeOpen] = useState(false);
 
@@ -92,7 +127,6 @@ export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps
   const resetTimeline = useCallback(() => {
     scrubbing.current = false;
     setDragging(false);
-    setPlaying(false);
     showPosition(0);
     if (displayedDuration.current !== 0) {
       displayedDuration.current = 0;
@@ -130,7 +164,7 @@ export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps
     updateVolume(video);
     setRate(video.playbackRate);
   }, [mediaKey, props.muted]);
-  useLayoutEffect(resetTimeline, [mediaKey, props.src, resetTimeline]);
+  useLayoutEffect(resetTimeline, [mediaKey, resetTimeline]);
   useEffect(() => {
     const control = volumeControl.current;
     if (!control) return;
@@ -149,27 +183,38 @@ export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps
     control.addEventListener('wheel', adjustVolume, { passive: false });
     return () => control.removeEventListener('wheel', adjustVolume);
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const video = media.current;
     if (!video) return;
-    setPipActive(document.pictureInPictureElement === video);
-    setPipSupported(!!document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function' && !video.disablePictureInPicture);
-    const enter = () => setPipActive(true), leave = () => setPipActive(false);
-    video.addEventListener('enterpictureinpicture', enter);
-    video.addEventListener('leavepictureinpicture', leave);
-    return () => {
-      video.removeEventListener('enterpictureinpicture', enter);
-      video.removeEventListener('leavepictureinpicture', leave);
-      if (document.pictureInPictureElement === video) void document.exitPictureInPicture().catch(() => undefined);
+    const page = video.ownerDocument;
+    const update = () => {
+      if (media.current === video) setPipActive(page.pictureInPictureElement === video);
     };
-  }, [mediaKey, props.src, props.disablePictureInPicture]);
+    update();
+    setPipSupported(!!page.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function' && !video.disablePictureInPicture);
+    video.addEventListener('enterpictureinpicture', update);
+    video.addEventListener('leavepictureinpicture', update);
+    return () => {
+      video.removeEventListener('enterpictureinpicture', update);
+      video.removeEventListener('leavepictureinpicture', update);
+      if (page.pictureInPictureElement === video) void page.exitPictureInPicture().catch(() => undefined);
+    };
+  }, [mediaKey, props.disablePictureInPicture]);
   async function pictureInPicture() {
     const video = media.current;
-    if (!video) return;
+    if (!video || !pipSupported || pipRequest.current === video) return;
+    const page = video.ownerDocument;
+    pipRequest.current = video;
     try {
-      if (document.pictureInPictureElement === video) await document.exitPictureInPicture();
+      if (page.pictureInPictureElement === video) await page.exitPictureInPicture();
       else await video.requestPictureInPicture();
-    } catch { /* Keep playback feedback out of the player. */ }
+      // A pending request can resolve after an attachment has gone away.
+      if (media.current !== video && page.pictureInPictureElement === video) await page.exitPictureInPicture();
+    } catch {
+      // The same video stays playable inline when the browser declines PiP.
+    } finally {
+      if (pipRequest.current === video) pipRequest.current = null;
+    }
   }
   const clock = (value: number) => `${Math.floor(value / 60)}:${String(Math.floor(value % 60)).padStart(2, '0')}`;
   function seekTo(value: number) {
@@ -256,29 +301,75 @@ export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps
       document.removeEventListener("visibilitychange", refresh);
       document.removeEventListener("fullscreenchange", refresh);
     };
-  }, [mediaKey, props.src, syncPosition]);
+  }, [mediaKey, syncPosition]);
   useLayoutEffect(() => { refreshClock.current(); }, [playing]);
   const progress = duration > 0 ? Math.min(100, Math.max(0, time / duration * 100)) : 0;
   const preciseClock = (value: number) => {
     const tenths = Math.floor(Math.max(0, value) * 10);
     return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`;
   };
+  function reportPlaybackError(video: HTMLVideoElement) {
+    const error = video.error;
+    if (!error || error === reportedError.current) return;
+    reportedError.current = error;
+    latest.current.onPlaybackError?.(error);
+  }
+
+  function requestPlay(video: HTMLVideoElement, userInitiated: boolean, mutedFallback = false) {
+    if (!session.owns(video) || latest.current.allowPlayback?.(video, userInitiated) === false) return Promise.resolve(false);
+    return recovery.current?.beginPlayback(video, mutedFallback)
+      ?? session.play(video, mutedFallback, !userInitiated || video.seeking);
+  }
+
+  useLayoutEffect(() => {
+    const video = media.current;
+    if (!video) return;
+    const detach = session.attach(video);
+    reportedError.current = null;
+    const watcher = watchVideo(video, {
+      onBuffering: setBuffering,
+      reload: (current, mutedFallback) => {
+        if (latest.current.allowPlayback?.(current, false) === false) {
+          session.pause(current);
+          return Promise.resolve(false);
+        }
+        return session.recover(current, latest.current.src, mutedFallback);
+      },
+      fail: current => {
+        session.pause(current);
+        reportPlaybackError(current);
+      },
+    }, session);
+    recovery.current = watcher;
+    return () => {
+      recovery.current = null;
+      watcher.dispose();
+      detach();
+      // React can replay an effect without removing the video. Release the native
+      // transport only after a real removal so a replay preserves its source.
+      queueMicrotask(() => {
+        if (video.isConnected) return;
+        video.removeAttribute('src');
+        video.load();
+      });
+    };
+  }, [mediaKey, session]);
+
+  useEffect(() => {
+    const video = media.current;
+    if (autoPlay && video) void requestPlay(video, false, true);
+  }, [autoPlay, mediaKey]);
+
   async function toggle(showFeedback = false) {
     const video = media.current;
     if (!video) return;
     const action = ++surfaceAction.current;
-    const shouldPlay = !(playbackRequested ?? !video.paused);
-    if (!shouldPlay) {
-      if (onPlaybackRequest) void onPlaybackRequest(video, false);
-      else video.pause();
+    if (session.wantsPlayback(video)) {
+      session.pause(video);
       if (showFeedback && video.paused) setFeedback({ kind: 'pause', id: action });
       return;
     }
-    let played = false;
-    try {
-      if (onPlaybackRequest) played = await onPlaybackRequest(video, true);
-      else { await video.play(); played = true; }
-    } catch { return; }
+    const played = await requestPlay(video, true);
     if (played && showFeedback && action === surfaceAction.current && media.current === video && !video.paused && !video.ended) {
       setFeedback({ kind: 'play', id: action });
     }
@@ -322,21 +413,65 @@ export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps
     return () => document.removeEventListener('fullscreenchange',update);
   }, [expanded,onFullscreenChange]);
   return <div ref={container} className={`la-controlled-video${expanded ? ' la-video-expanded' : ''}`} data-playing={playing}>
-    <video key={mediaKey} {...props} ref={attachMedia} controls={false} playsInline aria-busy={buffering || props["aria-busy"]} onContextMenu={event => event.preventDefault()}
-      onPlay={event => { setPlaying(true); onPlay?.(event); }}
-      onPause={event => { setPlaying(false); syncPosition(event.currentTarget); onPause?.(event); }}
-      onEnded={event => { setPlaying(false); syncPosition(event.currentTarget); onEnded?.(event); }}
+    <video key={mediaKey} {...props} src={source.current.initial} ref={attachMedia} controls={false} playsInline aria-busy={buffering || props["aria-busy"]} onContextMenu={event => event.preventDefault()}
+      onPlay={event => {
+        const video = event.currentTarget;
+        if (!session.owns(video)) return;
+        if (latest.current.allowPlayback?.(video, false) === false) session.pause(video);
+        else if (session.observePlay(video)) onPlay?.(event);
+      }}
+      onPause={event => {
+        const video = event.currentTarget;
+        if (!session.owns(video)) return;
+        session.observePause(video);
+        syncPosition(video);
+        onPause?.(event);
+      }}
+      onEnded={event => {
+        const video = event.currentTarget;
+        if (!session.owns(video) || (event.nativeEvent.isTrusted && !video.ended)) return;
+        session.pause(video);
+        syncPosition(video);
+        onEnded?.(event);
+      }}
       onTimeUpdate={event => {
-        if (!Number.isFinite(event.currentTarget.duration)) updateDuration(event.currentTarget);
-        if (toolbarVisible.current) syncPosition(event.currentTarget, .02);
+        const video = event.currentTarget;
+        if (!session.owns(video)) return;
+        if (!Number.isFinite(video.duration)) updateDuration(video);
+        if (toolbarVisible.current) syncPosition(video, .02);
         onTimeUpdate?.(event);
       }}
-      onLoadedMetadata={event => { updateDuration(event.currentTarget); syncPosition(event.currentTarget); updateVolume(event.currentTarget); onLoadedMetadata?.(event); }}
-      onDurationChange={event => { updateDuration(event.currentTarget); onDurationChange?.(event); }}
-      onSeeked={event => { syncPosition(event.currentTarget); onSeeked?.(event); }}
-      onEmptied={event => { surfaceAction.current += 1; setFeedback(null); resetTimeline(); onEmptied?.(event); }}
-      onVolumeChange={event => { updateVolume(event.currentTarget); onVolumeChange?.(event); }}
-      onRateChange={event => { setRate(event.currentTarget.playbackRate); onRateChange?.(event); }}/>
+      onLoadedMetadata={event => {
+        const video = event.currentTarget;
+        if (!session.owns(video)) return;
+        updateDuration(video);
+        syncPosition(video);
+        updateVolume(video);
+        onLoadedMetadata?.(event);
+      }}
+      onDurationChange={event => { if (session.owns(event.currentTarget)) { updateDuration(event.currentTarget); onDurationChange?.(event); } }}
+      onCanPlay={event => {
+        const video = event.currentTarget;
+        if (!session.owns(video)) return;
+        onCanPlay?.(event);
+        session.resumeWhenReady(video);
+      }}
+      onSeeked={event => {
+        const video = event.currentTarget;
+        if (!session.owns(video)) return;
+        syncPosition(video);
+        if (!session.finishRecoverySeek(video)) onSeeked?.(event);
+        session.resumeWhenReady(video);
+      }}
+      onError={event => {
+        const video = event.currentTarget;
+        if (!session.owns(video)) return;
+        onError?.(event);
+        if (!session.wantsPlayback(video) && video.error?.code === video.error?.MEDIA_ERR_DECODE) reportPlaybackError(video);
+      }}
+      onEmptied={event => { if (session.owns(event.currentTarget)) { surfaceAction.current += 1; setFeedback(null); resetTimeline(); onEmptied?.(event); } }}
+      onVolumeChange={event => { if (session.owns(event.currentTarget)) { updateVolume(event.currentTarget); onVolumeChange?.(event); } }}
+      onRateChange={event => { if (session.owns(event.currentTarget)) { setRate(event.currentTarget.playbackRate); onRateChange?.(event); } }}/>
     <button type="button" className="la-video-surface" aria-label={playing ? t.videoSurfacePause : t.videoSurfacePlay} onClick={() => void toggle(true)}>
       {buffering ? <span className="la-video-buffering" aria-hidden="true"><LoaderCircle size={30}/></span> : feedback && <span key={feedback.id} className="la-video-action-feedback" data-video-action={feedback.kind} aria-hidden="true">
         {feedback.kind === 'pause' ? <Pause size={36} fill="currentColor"/> : <Play size={36} fill="currentColor"/>}

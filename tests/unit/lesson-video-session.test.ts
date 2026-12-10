@@ -323,7 +323,9 @@ test("a Lesson video session keeps its controls and isolates playback across seg
         assert.equal(await video(page).evaluate(media => (media as HTMLVideoElement).paused), true);
         await surface.click();
         await spinner.waitFor();
-        await page.waitForRequest(event => event.url().endsWith("/stalled.webm"), { timeout: 8000 });
+        await page.clock.install();
+        await page.clock.fastForward(12000);
+        assert.equal(stalledRequests, 1, "the active request can still deliver data");
         await page.evaluate(() => (window as unknown as { replaceSource: () => void }).replaceSource());
         await page.waitForFunction(() => {
           const clip = document.querySelector<HTMLVideoElement>("video");

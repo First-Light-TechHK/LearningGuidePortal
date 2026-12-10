@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { build } from "esbuild";
 import { chromium } from "playwright";
-import { LessonVideoSession } from "../../lib/lessonVideoSession";
+import { VideoSession } from "../../components/video-player/video-session";
+import { LessonPlaybackPolicy } from "../../components/portal/lessonPlaybackPolicy";
 
 function interruptedVideo() {
   let attempts = 0;
@@ -21,7 +22,7 @@ function interruptedVideo() {
 test("a delayed pause from the last command cannot erase a new chapter request", async () => {
   const { video, attempts } = interruptedVideo();
   const intent: boolean[] = [];
-  const session = new LessonVideoSession(value => intent.push(value));
+  const session = new VideoSession(value => intent.push(value));
   session.attach(video);
   session.pause(video);
   await session.play(video, false, true);
@@ -34,7 +35,7 @@ test("a delayed pause from the last command cannot erase a new chapter request",
 });
 
 test("replacing the owner invalidates a never-settling play, even before old cleanup", async () => {
-  const session = new LessonVideoSession(() => {});
+  const session = new VideoSession(() => {});
   const a = interruptedVideo(), b = interruptedVideo();
   a.video.play = () => new Promise<void>(() => {});
   const dispose = session.attach(a.video);
@@ -47,16 +48,39 @@ test("replacing the owner invalidates a never-settling play, even before old cle
   assert.equal(await Promise.race([stale, Promise.resolve("still pending")]), false);
 });
 
-test("independent suspensions cannot release a trial or resume behind another overlay", async () => {
-  for (const reasons of [["trial","exhibit"],["exhibit","trial"]] as const) {
-    const { video, attempts } = interruptedVideo();
-    const session = new LessonVideoSession(() => {});
-    session.attach(video);
-    session.suspend(video, reasons[0]);
-    session.suspend(video, reasons[1]);
-    session.release(video, reasons[1]);
-    await session.play(video);
-    assert.equal(attempts(), 0, reasons.join(" then "));
+for (const result of ["resolve", "reject"] as const) {
+  test(`a late play ${result} on a detached source cannot change the current play request`, async () => {
+    const intent: boolean[] = [];
+    const session = new VideoSession(value => intent.push(value));
+    const old = interruptedVideo().video;
+    const replacement = interruptedVideo().video;
+    let settleOld!: () => void;
+    const nativeOld = new Promise<void>((resolve, reject) => {
+      settleOld = result === "resolve" ? resolve : () => reject(new DOMException("Old source", "NotAllowedError"));
+    });
+    old.play = () => nativeOld;
+    replacement.play = () => Promise.resolve();
+    session.attach(old);
+    const previous = session.play(old);
+    session.attach(replacement);
+    const current = session.play(replacement);
+    settleOld();
+    assert.equal(await previous, false);
+    await current;
+    assert.deepEqual(intent, [true, false, true]);
+    assert.equal(session.wantsPlayback(replacement), true);
+  });
+}
+
+test("releasing an exhibit cannot allow playback with a trial restriction, or vice versa", () => {
+  for (const reasons of [["trial", "exhibit"], ["exhibit", "trial"]] as const) {
+    let pauses = 0;
+    const lesson = new LessonPlaybackPolicy(() => { pauses++; });
+    lesson.suspend(reasons[0]);
+    lesson.suspend(reasons[1]);
+    lesson.release(reasons[1]);
+    assert.equal(lesson.canPlay(), false, reasons.join(" then "));
+    assert.equal(pauses, 2);
   }
 });
 

@@ -9,12 +9,12 @@ import type { LessonContent, LessonNode } from '@/contracts/lesson-content';
 import { lessonMessages, type LessonLocale } from '@/messages/lesson-authoring';
 import { CourseMediaPreview, LessonModal, SafeLessonHtml, safeMediaUrl } from './CourseMediaPreview';
 import './lesson-authoring.css';
-import { ControlledVideo } from './ControlledVideo';
+import { VideoPlayer, type VideoPlayerHandle } from '@/components/video-player/VideoPlayer';
+import { videoPlayerLabels } from './videoPlayerLabels';
+import { LessonPlaybackPolicy } from './lessonPlaybackPolicy';
 import { VideoExhibitBar } from './VideoExhibitBar';
 import { ExhibitDialog } from './ExhibitDialog';
 import { TextExhibitContent } from './TextExhibitContent';
-import { watchLessonVideo } from '@/lib/lessonVideoRecovery';
-import { LessonVideoSession } from '@/lib/lessonVideoSession';
 import { segmentTrialLimit } from '@/lib/lessonVideoSegments';
 import { VideoExhibitQueue } from '@/lib/videoExhibitPrompt';
 import { videoExhibitNodes } from '@/lib/videoExhibitSamples';
@@ -83,6 +83,7 @@ function ContentPlayer({
 }) {
   const t = lessonMessages(locale);
   const video = useRef<HTMLVideoElement>(null);
+  const player = useRef<VideoPlayerHandle>(null);
   const activeRef = useRef<LessonNode | null>(null);
   const [exhibits] = useState(() => new VideoExhibitQueue());
   const resumeAfterExhibit = useRef(false);
@@ -93,12 +94,9 @@ function ContentPlayer({
   const [trialOpen, setTrialOpen] = useState(false);
   const [started, setStarted] = useState(false);
   const [exhibitPrompt, setExhibitPrompt] = useState<LessonNode | null>(null);
-  const [buffering, setBuffering] = useState(false);
-  const recovery = useRef<ReturnType<typeof watchLessonVideo>>(null);
   const [videoFullscreen, setVideoFullscreen] = useState(false);
   const [fullscreenExitRequest, setFullscreenExitRequest] = useState(0);
-  const [playbackRequested, setPlaybackRequested] = useState(false);
-  const [session] = useState(() => new LessonVideoSession(setPlaybackRequested));
+  const [policy] = useState(() => new LessonPlaybackPolicy(() => player.current?.pause()));
 
   const nodes = useMemo(() => videoExhibitNodes(content, locale), [content, locale]);
   const titles = Object.fromEntries(nodes.map(node => [node.id, node.title || t.newNode]));
@@ -106,58 +104,44 @@ function ContentPlayer({
   const linkedNodes = nodes.filter(node => !inlineCards.has(node.id) || !["image", "video", "model3d"].includes(node.type));
   const sourceUrl = content.type === "video" ? safeMediaUrl(content.url) : "";
   const mediaKey = sourceUrl ? JSON.stringify([content.videoSegment?.id, sourceKey(sourceUrl)]) : "";
-  const source = useRef({ key: mediaKey, initialUrl: sourceUrl });
-  if (source.current.key !== mediaKey) source.current = { key: mediaKey, initialUrl: sourceUrl };
-  const latestUrl = useRef(sourceUrl);
   const trialLimit = content.type === "video" && trialGate ? segmentTrialLimit(content, trialGate.videoLimitSeconds ?? 60) : undefined;
 
-  useLayoutEffect(() => { latestUrl.current = sourceUrl; }, [sourceUrl]);
   useLayoutEffect(() => {
     exhibits.configure(nodes, content.mode === "interactive", trialLimit);
   }, [exhibits, nodes, content.mode, trialLimit]);
 
   useLayoutEffect(() => {
-    const media = video.current;
-    if (!media) return;
-    const detach = session.attach(media);
+    policy.reset();
     resetExhibits(0);
     setStarted(false);
     setTrialOpen(false);
-    const watcher = watchLessonVideo(media, {
-      onBuffering: setBuffering,
-      reload: (current, allowMutedFallback) => session.recover(current, latestUrl.current, allowMutedFallback),
-      pause: current => session.pause(current),
-    }, session);
-    recovery.current = watcher;
-    return () => { watcher.dispose(); detach(); };
-  }, [mediaKey, session]);
+  }, [mediaKey, policy]);
 
-  useImperativeHandle(boundary?.interrupt, () => () => {
-    if (video.current) session.pause(video.current);
-  }, [session]);
+  useImperativeHandle(boundary?.interrupt, () => () => player.current?.pause(), []);
 
   useLayoutEffect(() => {
     const media = video.current;
     if (!media) return;
-    if (boundary?.blocked || trialOpen) session.suspend(media, "page");
+    if (boundary?.blocked || trialOpen) policy.suspend("page");
     else {
-      session.release(media, "page");
-      if (session.hasDeferredEnd(media)) settleVideoEnd(media);
+      policy.release("page");
+      if (policy.hasDeferredEnd()) settleVideoEnd(media);
     }
-  }, [boundary?.blocked, trialOpen, mediaKey, session]);
+  }, [boundary?.blocked, trialOpen, mediaKey, policy]);
 
   useLayoutEffect(() => {
     const media = video.current;
-    if (!media || !session.owns(media)) return;
+    if (!media) return;
     const explicitNavigation = !!videoSeekTarget && videoSeekTarget.request !== undefined && previousTarget.current !== videoSeekTarget;
     const shouldPlay = explicitNavigation || (!media.paused && !media.ended) || (!previousTarget.current && Boolean(videoPresentation?.autoPlay));
     previousTarget.current = videoSeekTarget;
     const start = videoSeekTarget?.startSeconds ?? content.startSeconds ?? 0;
-    session.release(media, "exhibit");
+    policy.release("exhibit");
     resetExhibits(start);
-    session.seek(media, start);
+    policy.cancelEnd();
+    player.current?.seek(start);
     reportProgress(media);
-    if (shouldPlay) void requestPlayback(media, true, Boolean(videoPresentation?.autoPlay), explicitNavigation);
+    if (shouldPlay) void requestPlayback(media, Boolean(videoPresentation?.autoPlay));
   }, [mediaKey, videoSeekTarget]);
 
   useEffect(() => {
@@ -189,8 +173,8 @@ function ContentPlayer({
   }
 
   function showTrial(media: HTMLVideoElement, explicit = false) {
-    if (!session.suspend(media, "trial") && !explicit) return;
-    session.release(media, "exhibit");
+    if (!policy.suspend("trial") && !explicit) return;
+    policy.release("exhibit");
     resetExhibits(media.currentTime);
     setFullscreenExitRequest(request => request + 1);
     if (onPreviewAccess) onPreviewAccess();
@@ -199,7 +183,7 @@ function ContentPlayer({
 
   function enforceVideoTrial(media: HTMLVideoElement, explicit = false) {
     if (trialLimit === undefined || media.currentTime < trialLimit) {
-      session.release(media, "trial");
+      policy.release("trial");
       return false;
     }
     if (media.currentTime > trialLimit) media.currentTime = trialLimit;
@@ -207,15 +191,14 @@ function ContentPlayer({
     return true;
   }
 
-  function requestPlayback(media: HTMLVideoElement, play: boolean, allowMutedFallback = false, retryInterruptedSeek = false) {
-    if (!session.owns(media)) return Promise.resolve(false);
-    if (!play) {
-      session.pause(media);
-      return Promise.resolve(false);
-    }
-    if (enforceVideoTrial(media, !allowMutedFallback) || !session.canPlay(media)) return Promise.resolve(false);
-    return recovery.current?.beginPlayback(media, allowMutedFallback)
-      ?? session.play(media, allowMutedFallback, retryInterruptedSeek);
+  function allowPlayback(media: HTMLVideoElement, userInitiated: boolean) {
+    return video.current === media && !enforceVideoTrial(media, userInitiated) && policy.canPlay();
+  }
+
+  function requestPlayback(media: HTMLVideoElement, allowMutedFallback = false) {
+    if (!allowPlayback(media, !allowMutedFallback)) return;
+    policy.cancelEnd();
+    return player.current?.play({ mutedFallback: allowMutedFallback });
   }
 
   function open(node: LessonNode) {
@@ -223,7 +206,7 @@ function ContentPlayer({
     const media = video.current;
     if (media) {
       if (!activeRef.current) resumeAfterExhibit.current = !media.paused && !media.ended;
-      session.suspend(media, "exhibit");
+      policy.suspend("exhibit");
     } else if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => undefined);
     }
@@ -250,36 +233,36 @@ function ContentPlayer({
     activeRef.current = null;
     setActive(null);
     const media = video.current;
-    if (media) session.release(media, "exhibit");
+    if (media) policy.release("exhibit");
     nextExhibit();
     if (!resume || !media) return;
     if (activeRef.current) resumeAfterExhibit.current = true;
-    else void requestPlayback(media, true);
+    else void requestPlayback(media);
   }
 
   function reportProgress(media: HTMLVideoElement, followTimeline = false) {
-    if (!session.owns(media)) return;
+    if (video.current !== media) return;
     onVideoProgress?.({ contentId: content.id, currentTime: media.currentTime, duration: playbackDuration(media) }, followTimeline, !media.paused && !media.ended);
   }
 
   function tick(media: HTMLVideoElement) {
-    if (media.seeking || activeRef.current || session.hasDeferredEnd(media)) return;
+    if (media.seeking || activeRef.current || policy.hasDeferredEnd()) return;
     if (exhibits.advance(media.currentTime)) nextExhibit();
   }
 
   function settleVideoEnd(media: HTMLVideoElement) {
-    if (!session.hasDeferredEnd(media)) return;
+    if (!policy.hasDeferredEnd()) return;
     if (media.seeking || !media.paused) {
-      session.cancelEnd(media);
+      policy.cancelEnd();
       return;
     }
     if (activeRef.current || promptRef.current || enforceVideoTrial(media)) return;
-    session.completeEnd(media);
+    policy.completeEnd();
   }
 
   function finishVideo(media: HTMLVideoElement) {
     const progress = { contentId: content.id, currentTime: media.currentTime, duration: media.duration };
-    if (!session.finish(media, () => {
+    if (!policy.finish(() => {
       if (!Number.isFinite(progress.duration) || progress.duration <= 0) return;
       const advancing = onVideoEnded?.(progress);
       if (!advancing) setFullscreenExitRequest(request => request + 1);
@@ -291,7 +274,7 @@ function ContentPlayer({
       && exhibits.finish(media.duration, content.videoSegment?.durationSeconds, promptRef.current);
     if (activeRef.current || (waiting && promptRef.current)) return;
     if (waiting) nextExhibit();
-    else session.completeEnd(media);
+    else policy.completeEnd();
   }
 
   const activeDialog = active && (["image", "video", "model3d"].includes(active.type)
@@ -309,53 +292,46 @@ function ContentPlayer({
     {content.type === "text" && <TextExhibitContent html={content.html || ""} locale={locale} exhibitMode={content.exhibitMode} nodes={content.nodes}/>}
     {content.type === "pdf" && <CourseMediaPreview type="pdf" url={content.url} title={content.title} locale={locale}/>}
     {mediaKey && <div className="la-video-stage">
-      <ControlledVideo locale={locale} ref={video} mediaKey={mediaKey} onFullscreenChange={setVideoFullscreen}
-        fullscreenExitRequest={fullscreenExitRequest} dialogOverlay={activeDialog} buffering={buffering}
+      <VideoPlayer labels={videoPlayerLabels(locale)} ref={player} mediaRef={video} sourceKey={mediaKey} onFullscreenChange={setVideoFullscreen}
+        fullscreenExitRequest={fullscreenExitRequest} dialogOverlay={activeDialog}
         fullscreenOverlay={prompt("fullscreen")} className="la-lesson-video" data-bookmark-content-id={content.id}
-        src={source.current.initialUrl} poster={videoPresentation?.poster ? safeMediaUrl(videoPresentation.poster) : undefined}
+        src={sourceUrl} poster={videoPresentation?.poster ? safeMediaUrl(videoPresentation.poster) : undefined}
         preload={trialLimit === undefined ? "auto" : trialLimit > 0 ? "metadata" : "none"}
-        playbackRequested={playbackRequested} onPlaybackRequest={requestPlayback}
+        allowPlayback={allowPlayback}
         onLoadedMetadata={event => reportProgress(event.currentTarget)}
         onDurationChange={event => reportProgress(event.currentTarget)}
         onTimeUpdate={event => {
           const media = event.currentTarget;
-          if (!session.owns(media) || enforceVideoTrial(media)) return;
+          if (enforceVideoTrial(media)) return;
           reportProgress(media, true);
           tick(media);
         }}
         onPlay={event => {
           const media = event.currentTarget;
-          if (!session.owns(media) || enforceVideoTrial(media, true) || !session.observePlay(media)) return;
+          policy.cancelEnd();
           setStarted(true);
           onVideoStart?.(content.id);
           reportProgress(media, true);
           tick(media);
         }}
-        onPause={event => session.observePause(event.currentTarget)}
-        onCanPlay={event => {
-          const media = event.currentTarget;
-          if (session.owns(media) && !enforceVideoTrial(media)) session.resumeWhenReady(media);
-        }}
-        onSeeking={event => session.cancelEnd(event.currentTarget)}
+        onCanPlay={event => { enforceVideoTrial(event.currentTarget); }}
+        onSeeking={() => policy.cancelEnd()}
         onSeeked={event => {
           const media = event.currentTarget;
-          if (!session.owns(media) || enforceVideoTrial(media)) return;
-          if (!session.finishRecoverySeek(media)) {
-            // A user seek skips earlier instances; seeking backwards rearms later ones.
-            exhibits.seek(media.currentTime, 0.05);
-            setPrompt(null);
-          }
+          if (enforceVideoTrial(media)) return;
+          // A user seek skips earlier instances; seeking backwards rearms later ones.
+          exhibits.seek(media.currentTime, 0.05);
+          setPrompt(null);
           reportProgress(media, true);
           tick(media);
-          session.resumeWhenReady(media);
         }}
         onEnded={event => {
           const media = event.currentTarget;
-          if (!session.owns(media) || (event.nativeEvent.isTrusted && !media.ended) || enforceVideoTrial(media)) return;
+          if (enforceVideoTrial(media)) return;
           finishVideo(media);
         }}/>
       {videoPresentation?.badge && <span className="la-video-badge">{videoPresentation.badge}</span>}
-      {videoPresentation && !started && !buffering && <span className="la-video-play" aria-hidden="true"><span>▶</span></span>}
+      {videoPresentation && !started && <span className="la-video-play" aria-hidden="true"><span>▶</span></span>}
     </div>}
     {mediaKey && !videoFullscreen && exhibitPrompt && (exhibitContainer ? createPortal(prompt(), exhibitContainer) : prompt())}
     {content.type !== "video" && linkedNodes.length > 0 && <div className="la-node-links" aria-label={t.nodes}>{linkedNodes.map(node => <button type="button" key={node.id} onClick={() => open(node)}>{node.title || t.newNode}</button>)}</div>}

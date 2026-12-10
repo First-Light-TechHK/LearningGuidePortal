@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 
-test("lesson playback respects exhibit pauses and recovers a stalled connection", { timeout: 65000 }, async t => {
+test("lesson playback respects exhibit pauses and recovers a stalled connection", { timeout: 80000 }, async t => {
   const bytes = await readFile("tests/fixtures/media/flower.webm");
   const bundle = await build({
     stdin: { resolveDir: process.cwd(), contents: `
@@ -14,12 +14,14 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
       import {createRoot} from "react-dom/client";
       import {LessonContentPlayer} from "./components/portal/LessonContentPlayer";
       const trial = location.pathname === "/trial";
-      const film = location.pathname === "/slow" ? "/slow.webm" : location.pathname === "/cut" ? "/cut.webm" : "/film.webm";
+      const videoExhibit = location.pathname === "/exhibit";
+      window.progress = [];
+      const film = videoExhibit ? "/exhibit-main.webm" : location.pathname === "/slow" ? "/slow.webm" : location.pathname === "/cut" ? "/cut.webm" : "/film.webm";
       const locale = location.pathname === "/zh" ? "zh-CN" : "en-GB";
-      createRoot(document.querySelector("main")).render(<LessonContentPlayer locale={locale}
+      createRoot(document.querySelector("main")).render(<LessonContentPlayer locale={locale} onVideoProgress={p=>window.progress.push(p)}
         trialGate={trial ? {pricingHref:"/buy",recommendations:[],videoLimitSeconds:2.5} : undefined}
         contents={[{id:"lesson", type:"video", mode:"lecture", title:"Lesson", url:trial?"/trial.webm":film, exhibitMode:"authored",
-          nodes:[{id:"photo",type:"image",title:"Photo",triggerTime:0,url:"/photo.png"},
+          nodes:videoExhibit ? [{id:"speech",type:"video",title:"Speech excerpt",triggerTime:0.45,url:"/exhibit-video.webm"}] : [{id:"photo",type:"image",title:"Photo",triggerTime:0,url:"/photo.png"},
             {id:"second-photo",type:"image",title:"Second photo",triggerTime:0.4,url:"/photo.png"}]},
           {id:"next",type:"video",title:"Next",startSeconds:1.2,url:"/next.webm?locale="+locale,nodes:[]}]}/>);
     `, loader: "tsx" },
@@ -31,7 +33,9 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
     } }],
   });
   let attempts = 0, nextAttempts = 0, chineseAttempts = 0, releaseTrial = false;
-  let cutAttempts = 0, slowAttempts = 0;
+  let finishFilm: (() => void) | undefined, finishExhibit: (() => void) | undefined;
+  const finishTrial: Array<() => void> = [];
+  let cutAttempts = 0, slowAttempts = 0, exhibitAttempts = 0;
   let cutConnection: (() => void) | undefined;
   let finishSlowResponse: (() => void) | undefined;
   let sendFirstFrame!: () => void;
@@ -40,11 +44,13 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
     const next = req.url === "/next.webm?locale=en-GB";
     const chinese = req.url === "/next.webm?locale=zh-CN";
     if (chinese && ++chineseAttempts === 1) return res.writeHead(502).end();
-    if (next && ++nextAttempts === 2) return res.writeHead(502).end();
+    if (next && ++nextAttempts <= 2) return res.writeHead(502).end();
     const trial = req.url === "/trial.webm";
     const cut = req.url === "/cut.webm";
+    const exhibit = req.url === "/exhibit-video.webm";
+    const exhibitMain = req.url === "/exhibit-main.webm";
     const slow = req.url === "/slow.webm";
-    if (!trial && !next && !chinese && !cut && !slow && req.url !== "/film.webm") return res.writeHead(200, { "Content-Type": "text/html" }).end("<main></main>");
+    if (!trial && !next && !chinese && !cut && !slow && !exhibit && !exhibitMain && req.url !== "/film.webm") return res.writeHead(200, { "Content-Type": "text/html" }).end("<main></main>");
     const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
     const start = Number(range?.[1] || 0), end = range?.[2] ? Number(range[2]) : bytes.length - 1;
     res.writeHead(range ? 206 : 200, {
@@ -55,12 +61,19 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
     // Leave the first socket open without finishing the response. No error or close event.
     if (trial) {
       if (releaseTrial) return res.end(bytes.subarray(start, end + 1));
-      // Include metadata but withhold the tail, including any separate range probe.
+      // Let the trial play its opening briefly, then withhold a contiguous interval.
+      if (start >= bytes.length / 2) return res.end(bytes.subarray(start, end + 1));
+      const split = Math.max(start, Math.min(end + 1, Math.floor(bytes.length / 3)));
       res.flushHeaders();
-      res.write(bytes.subarray(start, Math.min(end + 1, Math.floor(bytes.length / 2))));
+      res.write(bytes.subarray(start, split));
+      finishTrial.push(() => res.end(bytes.subarray(split, end + 1)));
       return;
     }
-    if (next && nextAttempts === 1) return res.flushHeaders();
+    if (exhibit && ++exhibitAttempts === 1) {
+      res.flushHeaders();
+      finishExhibit = () => res.end(bytes.subarray(start, end + 1));
+      return;
+    }
     if (cut && ++cutAttempts === 1) {
       res.write(bytes.subarray(start, Math.floor(bytes.length / 2)));
       cutConnection = () => res.destroy();
@@ -72,8 +85,11 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
       finishSlowResponse = () => res.end(bytes.subarray(start + 64, end + 1));
       return;
     }
-    if (!next && !chinese && !cut && ++attempts === 1) void firstFrame.then(() => res.write(bytes.subarray(0, Math.floor(bytes.length / 2))));
-    else res.end(bytes.subarray(start, end + 1));
+    if (!next && !chinese && !cut && !exhibit && !exhibitMain && ++attempts === 1) {
+      const split = Math.floor(bytes.length / 2);
+      void firstFrame.then(() => res.write(bytes.subarray(start, split)));
+      finishFilm = () => res.end(bytes.subarray(split, end + 1));
+    } else res.end(bytes.subarray(start, end + 1));
   });
   const browser = await chromium.launch();
   try {
@@ -88,7 +104,9 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
     const open = async (path: string) => {
       await page.goto(`http://127.0.0.1:${address.port}${path}`);
       await page.addScriptTag({ content: "window.__name=value=>value" });
-      await page.addStyleTag({ content: await readFile("components/portal/lesson-authoring.css", "utf8") });
+      for (const file of ["components/portal/lesson-authoring.css", "components/video-player/video-player.css"]) {
+        await page.addStyleTag({ content: await readFile(file, "utf8") });
+      }
       await page.addScriptTag({ content: bundle.outputFiles.find(f => f.path.endsWith(".js"))!.text });
     };
     await open("/");
@@ -130,6 +148,8 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
       const stalled = await video.evaluate(v => (v as HTMLVideoElement).currentTime);
       await spinner.waitFor({ timeout: 1500 });
       assert.equal(await spinner.innerText(), "");
+      assert.ok(finishFilm);
+      finishFilm();
       await page.waitForFunction(() => document.querySelector("video")!.ended, null, { timeout: 15000 });
       assert.equal(await spinner.count(), 0);
       assert.equal(await legacyRetry.count(), 0);
@@ -137,28 +157,21 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
         rate: (v as HTMLVideoElement).playbackRate,
         positions: (v.getAttribute("data-positions") || "").split(",").slice(1).map(Number),
       }));
-      assert.ok(attempts > 1);
       assert.equal(result.rate, 1.5);
       assert.ok(result.positions.length >= 2);
       assert.ok(result.positions.at(-1)! >= stalled - 0.1, JSON.stringify(result));
     });
-    await t.test("a first-frame freeze retries automatically and returns control to Play after a 502", async () => {
+    await t.test("transient first-frame 502 responses preserve requested play and recover automatically", async () => {
       await page.locator(".la-content-nav button").last().click();
       await page.waitForFunction(() => {
         const v = document.querySelector("video")!;
-        return v.currentTime >= 1.19 && v.readyState === 0;
+        return v.readyState === 0;
       });
       const controls = page.locator(".la-video-controls");
       assert.match(await controls.innerText(), /0:00 \/ 0:00/);
       await spinner.waitFor();
       assert.equal(await spinner.innerText(), "");
-      assert.equal(await nextAttempts, 1);
-      const play = controls.getByRole("button", { name: "Play", exact: true });
-      await play.waitFor({ timeout: 10000 });
-      await spinner.waitFor({ state: "hidden" });
-      assert.equal(await legacyRetry.count(), 0);
-      assert.equal(nextAttempts, 2, "the initial attempt and one automatic recovery exhausted this cycle");
-      await play.click();
+      assert.ok(nextAttempts >= 1);
       await page.waitForFunction(() => {
         const v = document.querySelector("video")!;
         return !v.paused && v.currentTime > 1.3 && v.readyState >= 2;
@@ -176,18 +189,17 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
       });
       assert.ok(chineseAttempts >= 2);
       assert.equal(await legacyRetry.count(), 0);
-      assert.equal(await spinner.count(), 0);
+      await spinner.waitFor({ state: "hidden" });
     });
-    await t.test("a stalled tail returns control to Play and stops at the trial limit after a retry", async () => {
+    await t.test("a buffered trial resumes automatically and still stops at the exact limit", async () => {
       await open("/trial");
       await video.evaluate(el => { (el as HTMLVideoElement).muted = true; });
       await page.locator(".la-video-surface").click();
-      const play = page.locator(".la-video-controls").getByRole("button", { name: "Play", exact: true });
-      await play.waitFor({ timeout: 25000 });
-      await spinner.waitFor({ state: "hidden" });
+      await spinner.waitFor({ timeout: 12000 });
+      assert.ok(finishTrial.length > 0);
       assert.equal(await legacyRetry.count(), 0);
       releaseTrial = true;
-      await play.click();
+      for (const finish of finishTrial) finish();
       await page.locator(".la-trial-modal").waitFor();
       assert.equal(await spinner.count(), 0);
       assert.deepEqual(await video.evaluate(el => {
@@ -220,6 +232,37 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
       assert.ok(cutAttempts >= 2);
       assert.equal(await legacyRetry.count(), 0);
       assert.equal(await spinner.count(), 0);
+    });
+    await t.test("an exhibit recovers independently and closing it cannot restart the lesson", async () => {
+      await open("/exhibit");
+      await page.locator(".la-video-stage .la-video-surface").click();
+      await page.locator('[data-video-exhibit="inline"]').getByRole("button", { name: "View exhibit", exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      const main = page.locator("video.la-lesson-video");
+      const clip = dialog.locator("video");
+      const oldClip = await clip.elementHandle();
+      const pausedAt = await main.evaluate(node => (node as HTMLVideoElement).currentTime);
+      const countProgress = () => page.evaluate(() => (window as unknown as { progress: unknown[] }).progress.length);
+      const beforeExhibit = await countProgress();
+      await dialog.getByRole("button", { name: "Play", exact: true }).click();
+      await dialog.locator("video[aria-busy=true]").waitFor();
+      assert.equal(await main.getAttribute("aria-busy"), null);
+      assert.ok(finishExhibit);
+      finishExhibit();
+      await page.waitForFunction(() => document.querySelector<HTMLVideoElement>("dialog video")!.currentTime > .4, null, { timeout: 10000 });
+      assert.ok(exhibitAttempts >= 1);
+      assert.equal(await countProgress(), beforeExhibit, "exhibit time must not emit a lesson progress event");
+      await dialog.getByRole("button", { name: "Close exhibit", exact: true }).click();
+      await oldClip?.evaluate(node => {
+        for (const event of ["playing", "timeupdate", "ended", "error"]) node.dispatchEvent(new Event(event));
+      });
+      assert.deepEqual(await main.evaluate(node => {
+        const media = node as HTMLVideoElement;
+        return [media.paused, media.currentTime];
+      }), [true, pausedAt]);
+      assert.equal(await countProgress(), beforeExhibit);
+      await page.locator(".la-video-stage .la-video-controls").getByRole("button", { name: "Play", exact: true }).click();
+      await page.waitForFunction(position => document.querySelector<HTMLVideoElement>("video.la-lesson-video")!.currentTime > position + .3, pausedAt);
     });
     assert.deepEqual(errors, []);
   } finally {

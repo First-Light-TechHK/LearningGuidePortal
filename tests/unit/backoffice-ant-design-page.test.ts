@@ -9,6 +9,7 @@ import { expect } from "playwright/test";
 import { getMessages } from "../../lib/i18n/messages";
 import { getCourseManagementMessages } from "../../lib/i18n/courseManagementMessages";
 import { defaultPortalContent } from "../../lib/portalContent";
+import { lessonMessages } from "../../messages/lesson-authoring";
 import type { BackofficeOrder } from "../../contracts/backoffice-ui";
 
 type Mount = { kind: string; locale: "en-GB" | "zh-CN"; key: number; operator?: boolean };
@@ -42,6 +43,7 @@ test("Backoffice Ant Design retains bilingual actions, retries, popup scope, mob
       builder.onLoad({filter:/\.module\.css$/},async args=>({contents:await readFile(args.path,"utf8"),loader:"local-css"}));
     }}],
   });
+  const previewBytes = await readFile("tests/fixtures/media/flower.webm");
   const output = path.resolve("test-results/backoffice-ant-design"); await mkdir(output,{recursive:true});
   const browser = await chromium.launch({ channel: existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") ? "chrome" : undefined, headless: true });
   let lastPage: Page | undefined;
@@ -53,10 +55,12 @@ test("Backoffice Ant Design retains bilingual actions, retries, popup scope, mob
       page.setDefaultTimeout(6000);
       const errors:string[]=[];page.on("pageerror",e=>errors.push(e.message));
       const order:BackofficeOrder={id:"fixture-order",userEmail:"learner@fixture.test",amountMinor:3900,currency:"usd",status:"paid",paymentMode:"demo",createdAt:"2026-10-20T10:00:00Z",plan:{name:"Science plan"},activities:[]};
-      const course={id:"fixture-course",slug:"fixture-course",title:"Fixture course",description:"Course description",category:"Science",status:"draft",sections:[],createdAt:"2026-10-20T10:00:00Z",updatedAt:"2026-10-20T10:00:00Z"};
+      const course={id:"fixture-course",slug:"fixture-course",title:"Fixture course",description:"Course description",category:"Science",status:"draft",sections:[{id:"section",title:"Preview section",lessons:[{id:"lesson",title:"Draft lesson",body:"",durationMinutes:1,contents:[{id:"clip",type:"video",title:"Draft clip",mode:"lecture",url:"/preview.webm",nodes:[]}]}]}],createdAt:"2026-10-20T10:00:00Z",updatedAt:"2026-10-20T10:00:00Z"};
       let failOrders=true,failRefund=true,failPayment=true,failLibrary=true,failCms=true,failCancel=true;
       const writes:Array<{path:string;body:Record<string,unknown>}>=[];
       let lastOrdersQuery="";
+      let releasePreview!: () => void;
+      const previewReady = new Promise<void>(resolve => { releasePreview = resolve; });
       await page.route("http://backoffice.test/**",async route=>{
         const req=route.request(),url=new URL(req.url()),pathname=url.pathname;
         if(pathname==="/api/backoffice/orders"&&req.method()==="GET") {
@@ -85,6 +89,13 @@ test("Backoffice Ant Design retains bilingual actions, retries, popup scope, mob
         if(pathname==="/api/backoffice/courses") {
           if(req.method()==="POST") {writes.push({path:pathname,body:req.postDataJSON()});return route.fulfill({json:{course:{...course,title:req.postDataJSON().title}}});}
           return route.fulfill({json:{courses:[course],total:1,page:1,pages:1,counts:{total:1,draft:1,published:0,archived:0,lessons:0}}});
+        }
+        if (pathname === "/preview.webm") {
+          await previewReady;
+          const range = req.headers().range?.match(/^bytes=(\d+)-(\d*)$/);
+          const start = Number(range?.[1] || 0), end = range?.[2] ? Number(range[2]) : previewBytes.length - 1;
+          return route.fulfill({ status: range ? 206 : 200, contentType: "video/webm", body: previewBytes.subarray(start, end + 1),
+            headers: { "Accept-Ranges": "bytes", ...(range ? { "Content-Range": `bytes ${start}-${end}/${previewBytes.length}` } : {}) } });
         }
         if(pathname.startsWith("/portal/"))return route.fulfill({body:await readFile(path.join("public",pathname)),contentType:pathname.endsWith("svg")?"image/svg+xml":"image/jpeg"});
         return route.fulfill({contentType:"text/html",body:'<div id="root"></div>'});
@@ -180,6 +191,21 @@ test("Backoffice Ant Design retains bilingual actions, retries, popup scope, mob
       await noOverflow(page);
 
       await mount("courses");await expect(page.locator(".bo-mobile-cards")).toContainText("Fixture course");
+      const beforePreview = writes.length;
+      await page.locator(".bo-mobile-cards").getByRole("button", { name: common.preview, exact: true }).click();
+      const previewVideo = page.locator('video[src="/preview.webm"]');
+      await previewVideo.waitFor();
+      await page.getByRole("button", { name: lessonMessages(locale).videoPlay, exact: true }).click();
+      await expect(previewVideo).toHaveAttribute("aria-busy", "true");
+      releasePreview();
+      await page.waitForFunction(() => {
+        const clip = document.querySelector<HTMLVideoElement>('video[src="/preview.webm"]');
+        return clip && clip.currentTime > .3 && clip.getVideoPlaybackQuality().totalVideoFrames > 0;
+      });
+      await expect(previewVideo).not.toHaveAttribute("aria-busy", "true");
+      assert.equal(writes.length, beforePreview, "preview playback must not write course data");
+      await page.getByRole("button", { name: common.close, exact: true }).click();
+      await previewVideo.waitFor({ state: "detached" });
       await page.getByRole("button",{name:copy.backoffice.create,exact:true}).click();
       await page.locator("#new-course-title").fill("New fixture course");
       await page.locator("#new-course-title").press("Enter");

@@ -8,7 +8,8 @@ import { EXHIBIT_ZOOM, type ExhibitViewerControls } from "@/contracts/exhibit-vi
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import { PortalDialog } from "./PortalDialog";
-import { ControlledVideo } from "./ControlledVideo";
+import { VideoPlayer } from "@/components/video-player/VideoPlayer";
+import { videoPlayerLabels } from "./videoPlayerLabels";
 import { safeMediaUrl } from "./CourseMediaPreview";
 import styles from "./exhibit-dialog.module.css";
 
@@ -16,7 +17,7 @@ const CourseModelPreview = dynamic(() => import("./CourseModelPreview").then(mod
 
 export function ExhibitDialog({ node, locale, onClose, containedFullscreen = false }: { node: LessonNode; locale: Locale; onClose: () => void; containedFullscreen?: boolean }) {
   const messages = getMessages(locale), copy = messages.exhibitDialog, src = safeMediaUrl(node.url);
-  const stage = useRef<HTMLDivElement>(null), video = useRef<HTMLVideoElement>(null), model = useRef<ExhibitViewerControls>(null);
+  const stage = useRef<HTMLDivElement>(null), model = useRef<ExhibitViewerControls>(null);
   const [zoom, setZoom] = useState(1), [position, setPosition] = useState({x:0,y:0}), [ready, setReady] = useState(false), [failed, setFailed] = useState(!src);
   const drag = useRef<{id:number;x:number;y:number;originX:number;originY:number}|null>(null);
   const isModel = node.type === "model3d", isImage = node.type === "image";
@@ -41,7 +42,7 @@ export function ExhibitDialog({ node, locale, onClose, containedFullscreen = fal
       onPointerUp={event=>{if(drag.current?.id===event.pointerId){drag.current=null;event.currentTarget.releasePointerCapture(event.pointerId);}}} onPointerCancel={()=>{drag.current=null;}}
       onKeyDown={event=>{if(!isImage || event.target!==event.currentTarget || !ready)return;const steps:Record<string,{x:number;y:number}>={ArrowLeft:{x:-20,y:0},ArrowRight:{x:20,y:0},ArrowUp:{x:0,y:-20},ArrowDown:{x:0,y:20}};const step=steps[event.key];if(step){event.preventDefault();setPosition(value=>({x:value.x+step.x,y:value.y+step.y}));}}}>
       {!failed && isImage && <Image className={styles.resourceImage} src={src} alt={node.title} unoptimized fill draggable={false} style={{transform:`translate(${position.x}px,${position.y}px) scale(${zoom})`}} onLoad={()=>setReady(true)} onError={()=>setFailed(true)}/>}
-      {!failed && node.type === "video" && <div className={`${styles.video} la`}><ControlledVideo ref={video} locale={locale} hideFullscreen={containedFullscreen} src={src} preload="metadata" style={{transform:`scale(${zoom})`}} onLoadedMetadata={()=>setReady(true)} onError={()=>setFailed(true)}/></div>}
+      {!failed && node.type === "video" && <div className={`${styles.video} la`}><VideoPlayer labels={videoPlayerLabels(locale)} hideFullscreen={containedFullscreen} src={src} preload="metadata" style={{transform:`scale(${zoom})`}} onLoadedMetadata={()=>setReady(true)} onPlaybackError={()=>setFailed(true)}/></div>}
       {!failed && isModel && <CourseModelPreview url={src} title={node.title} locale={locale} exhibit controlsRef={model} onZoomChange={setZoom} onReadyChange={setReady}/>}
       {failed && <p className={styles.status} role="alert">{copy.failed}</p>}
       {!failed && !ready && !isModel && <p className={styles.status} role="status">{copy.loading}</p>}

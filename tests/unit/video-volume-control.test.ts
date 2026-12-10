@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 // The learner asked for volume adjustment on the shared lesson player. The
 // Slider and external mute changes share the media element as their source of truth.
 test('shared video toolbar adjusts 0–100 volume and keeps seek and mute in step', async () => {
-  const bundle = await build({ stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import {ControlledVideo} from './components/portal/ControlledVideo'; window.mount = locale => createRoot(document.getElementById('root')).render(React.createElement(ControlledVideo, {locale}));`, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, platform: 'browser', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' }, tsconfig: 'tsconfig.json' });
+  const bundle = await build({ stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import {VideoPlayer} from './components/video-player/VideoPlayer'; import {videoPlayerLabels} from './components/portal/videoPlayerLabels'; window.mount = locale => createRoot(document.getElementById('root')).render(React.createElement(VideoPlayer, {labels:videoPlayerLabels(locale)}));`, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, outfile: "video-test.js", platform: 'browser', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' }, tsconfig: 'tsconfig.json' });
   const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || undefined });
   const near = (actual: number, expected: number) => Math.abs(actual - expected) < 0.02;
   const mediaVolume = (page: import('playwright').Page) => page.locator('video').evaluate(video => (video as HTMLVideoElement).volume);
@@ -127,13 +127,13 @@ test('shared video toolbar adjusts 0–100 volume and keeps seek and mute in ste
 });
 
 test('volume wheel adjusts native audio without scrolling the page or seeking in either locale', async () => {
-  const bundle = await build({ stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import {ControlledVideo} from './components/portal/ControlledVideo'; window.mount = locale => createRoot(document.getElementById('root')).render(<div className="la"><ControlledVideo locale={locale} onVolumeChange={() => {window.volumeEvents = (window.volumeEvents || 0) + 1;}} style={{width:'100%',aspectRatio:'16/9'}}/></div>);`, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, platform: 'browser', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' }, tsconfig: 'tsconfig.json' });
+  const bundle = await build({ stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import {VideoPlayer} from './components/video-player/VideoPlayer'; import {videoPlayerLabels} from './components/portal/videoPlayerLabels'; window.mount = locale => createRoot(document.getElementById('root')).render(<div className="la"><VideoPlayer labels={videoPlayerLabels(locale)} onVolumeChange={() => {window.volumeEvents = (window.volumeEvents || 0) + 1;}} style={{width:'100%',aspectRatio:'16/9'}}/></div>);`, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, outfile: "video-test.js", platform: 'browser', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' }, tsconfig: 'tsconfig.json' });
   const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || undefined });
   try {
     for (const locale of ['en-GB', 'zh-CN']) {
       const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
       await page.setContent('<body style="margin:0;min-height:3000px"><div id="root" style="width:900px;padding:80px 20px"></div></body>');
-      await page.addStyleTag({ content: await readFile('components/portal/lesson-authoring.css', 'utf8') });
+      await page.addStyleTag({ content: await readFile('components/video-player/video-player.css', 'utf8') });
       await page.addScriptTag({ content: 'window.__name=value=>value; window.wheelEvents=0; window.addEventListener("wheel", event => {window.wheelEvents++; window.wheelPrevented=event.defaultPrevented; window.wheelCancelable=event.cancelable;});' });
       await page.addScriptTag({ content: bundle.outputFiles[0].text });
       await page.evaluate(locale => (window as any).mount(locale), locale);

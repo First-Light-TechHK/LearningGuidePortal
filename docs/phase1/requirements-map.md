@@ -703,7 +703,7 @@ Application Test submission and recovery: `PersistedAssessmentDialog` and `appli
 
 ### Lesson video buffering (BUG-0387 retest)
 
-`LessonVideoSession` owns the current media and playback intent. `watchLessonVideo` observes data readiness and advances the recovery budget only when media time advances. `ControlledVideo` shows a delayed, non-interactive buffering indicator while requested playback waits for data. A stalled connection or media error can reload the current source once at its current position and rate. A failed recovery returns control to Play, which can retry the current source. Coverage includes first-frame silence and HTTP failure, a socket interruption after an exhibit, a slow response, concurrent pause and source replacement, and the preview cutoff.
+`components/video-player/VideoPlayer.tsx` plays an ordinary media URL with its own controls, accessibility labels, buffering and recovery. The player preserves an active media request during buffering. A browser-reported media failure can restart the current source, with bounded backoff and the same position and rate. Pause cancels pending playback and recovery. Media time advancing completes buffering. The study page, exhibit viewer and course-media preview use this same player. Lesson policy owns exhibits, preview limits and segment transitions. Browser coverage exercises the standalone player and the lesson integration.
 
 ## Multi-video Admin course lessons
 
