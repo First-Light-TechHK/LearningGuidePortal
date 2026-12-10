@@ -19,11 +19,13 @@ test("the player preserves the browser's stream and the user's play request thro
     bundle: true, write: false, outfile: "player.js", platform: "browser", jsx: "automatic",
     define: { "process.env.NODE_ENV": '"production"' },
   });
-  type Gate = { mode: "held" | "open" | "error"; requests: Array<{ start: number; code: number }>; pending: Map<ServerResponse, () => void> };
+  type Gate = { failure?: number; mode: "held" | "open" | "error"; requests: Array<{ start: number; code: number }>; pending: Map<ServerResponse, () => void> };
   const makeGate = (): Gate => ({ mode: "held", requests: [], pending: new Map() });
-  const gates = new Map(["/first", "/mid", "/paused", "/offline", "/unavailable", "/corrupt"].map(path => [path, makeGate()]));
+  const gates = new Map(["/first", "/mid", "/paused", "/offline", "/unavailable", "/forbidden", "/missing", "/corrupt"].map(path => [path, makeGate()]));
   gates.get("/corrupt")!.mode = "open";
   gates.get("/unavailable")!.mode = "error";
+  gates.set("/forbidden", { ...makeGate(), mode: "error", failure: 403 });
+  gates.set("/missing", { ...makeGate(), mode: "error", failure: 404 });
   const server = createServer((req, res) => {
     const path = req.url ?? "";
     const name = path.replace(/\.(?:webm|mp4)$/, "");
@@ -34,8 +36,9 @@ test("the player preserves the browser's stream and the user's play request thro
     const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
     const start = Number(range?.[1] || 0), end = range?.[2] ? Number(range[2]) : payload.length - 1;
     if (gate.mode === "error") {
-      gate.requests.push({ start, code: 503 });
-      return res.writeHead(503, { "Cache-Control": "no-store" }).end();
+      const failure = gate.failure ?? 503;
+      gate.requests.push({ start, code: failure });
+      return res.writeHead(failure, { "Cache-Control": "no-store" }).end();
     }
     gate.requests.push({ start, code: range ? 206 : 200 });
     res.writeHead(range ? 206 : 200, {
@@ -106,6 +109,22 @@ test("the player preserves the browser's stream and the user's play request thro
         await page.locator("video[aria-busy=true]").waitFor({ state: "hidden" });
       } finally { await page.close(); }
     });
+
+    for (const [path, status] of [["/forbidden", 403], ["/missing", 404]] as const) {
+      await t.test(`HTTP ${status} ends buffering and leaves an explicit Play control`, async () => {
+        const gate = gates.get(path)!;
+        const page = await open(path);
+        try {
+          await page.waitForFunction(() => document.querySelector("video")?.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
+          await page.getByRole("button", { name: "Play", exact: true }).waitFor({ timeout: 3500 });
+          assert.notEqual(await page.locator("video").getAttribute("aria-busy"), "true");
+          assert.ok(gate.requests.some(request => request.code === status));
+          const requests = gate.requests.length;
+          await page.waitForTimeout(650);
+          assert.equal(gate.requests.length, requests, "a denied or missing resource does not auto-reload");
+        } finally { await page.close(); }
+      });
+    }
 
     await t.test("a first frame delayed 31 seconds arrives over the original request and starts automatically", async () => {
       const gate = gates.get("/first")!;

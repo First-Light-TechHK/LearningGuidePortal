@@ -11,7 +11,7 @@ function mediaClock(t: TestContext) {
   const media = Object.assign(new EventTarget(), {
     ownerDocument: page, currentTime: 0, paused: true, ended: false, playbackRate: 1, isConnected: true, seeking: false,
     readyState: 4, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, buffered: { length: 0 },
-    error: null as { code: number; MEDIA_ERR_ABORTED: number; MEDIA_ERR_DECODE: number; MEDIA_ERR_SRC_NOT_SUPPORTED: number } | null,
+    error: null as { message: string; code: number; MEDIA_ERR_ABORTED: number; MEDIA_ERR_DECODE: number; MEDIA_ERR_SRC_NOT_SUPPORTED: number } | null,
     getAttribute: () => "/lesson.webm",
     load: () => { reloads++; media.error = null; },
     play: async () => {
@@ -23,16 +23,18 @@ function mediaClock(t: TestContext) {
   const video = media as unknown as HTMLVideoElement;
   const intent: boolean[] = [];
   const buffering: boolean[] = [];
+  const retryReady: boolean[] = [];
   const session = new VideoSession(value => intent.push(value));
   const detach = session.attach(video);
   const watcher = watchVideo(video, {
     onBuffering: value => buffering.push(value),
+    onRetryReady: (value: boolean) => retryReady.push(value),
     reload: (current, mutedFallback) => session.recover(current, "/lesson.webm", mutedFallback),
     fail: current => session.pause(current),
   }, session);
   t.after(() => { watcher.dispose(); detach(); });
   return {
-    intent, buffering, reloads: () => reloads,
+    intent, buffering, retryReady, reloads: () => reloads,
     elapsed: (ms: number) => t.mock.timers.tick(ms),
     play: () => watcher.beginPlayback(video, false) ?? session.play(video),
     pause: () => session.pause(video),
@@ -44,7 +46,7 @@ function mediaClock(t: TestContext) {
       media.dispatchEvent(new Event(event));
     },
     error: (code: number) => {
-      media.error = { code, MEDIA_ERR_ABORTED: 1, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
+      media.error = { code, message: "", MEDIA_ERR_ABORTED: 1, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
       media.paused = true;
       session.observePause(video);
       media.dispatchEvent(new Event("error"));
@@ -152,7 +154,7 @@ test("a genuine decode failure returns control to Play without reloading", async
   assert.deepEqual(clock.intent, [true, false]);
 });
 
-test("an ambiguous source failure stops requesting after a bounded batch but preserves Play for a changed URL", async t => {
+test("an ambiguous source failure without a browser message ends buffering and preserves manual and automatic retry", async t => {
   const clock = mediaClock(t);
   await clock.play();
   for (const interval of [500, 1000, 2000, 4000, 8000, 16000, 30000]) {
@@ -163,7 +165,10 @@ test("an ambiguous source failure stops requesting after a bounded batch but pre
   clock.elapsed(100000);
   assert.equal(clock.reloads(), 7);
   assert.deepEqual(clock.intent, [true]);
+  assert.equal(clock.buffering.at(-1), false);
+  assert.deepEqual(clock.retryReady, [true]);
   clock.sourceUpdated();
+  assert.deepEqual(clock.retryReady, [true, false]);
   clock.elapsed(500);
   assert.equal(clock.reloads(), 8);
 });

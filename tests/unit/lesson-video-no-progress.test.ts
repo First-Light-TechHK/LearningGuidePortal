@@ -23,6 +23,7 @@ test("misleading events and a frozen clock do not replace a native media source 
       const api = (window as unknown as { recovery: typeof import("../../components/video-player/video-recovery") }).recovery;
       const watcher = api.watchVideo(media, {
         onBuffering: value => { media.dataset.buffering = String(value); },
+        onRetryReady: value => { media.dataset.retryReady = String(value); },
         reload: async () => {
           media.dataset.reloads = String(Number(media.dataset.reloads || 0) + 1);
           return true;
@@ -55,6 +56,7 @@ test("misleading events and a frozen clock do not replace a native media source 
     for (let i = 0; i < 6; i++) await tick();
     assert.equal(await video.getAttribute("data-reloads"), null, "same stalled position must not loop");
     assert.equal(await video.getAttribute("data-exhausted"), null);
+    assert.equal(await video.getAttribute("data-retry-ready"), null);
     assert.equal(await video.getAttribute("data-buffering"), null, "misleading readiness never presents a buffering indicator");
     await video.evaluate(node => {
       (node as HTMLVideoElement).currentTime = 6;

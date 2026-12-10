@@ -44,9 +44,11 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
   const source = useRef({ key: mediaKey, initial: src });
   if (source.current.key !== mediaKey) source.current = { key: mediaKey, initial: src };
   const latest = useRef({ src, allowPlayback, onPlaybackError });
-  const [playing, setPlaying] = useState(false);
+  const [playRequested, setPlayRequested] = useState(false);
   const [buffering, setBuffering] = useState(false);
-  const [session] = useState(() => new VideoSession(setPlaying));
+  const [retryReady, setRetryReady] = useState(false);
+  const playing = playRequested && !retryReady;
+  const [session] = useState(() => new VideoSession(setPlayRequested));
   const recovery = useRef<ReturnType<typeof watchVideo> | null>(null);
   const reportedError = useRef<MediaError | null>(null);
   useLayoutEffect(() => {
@@ -328,6 +330,7 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
     reportedError.current = null;
     const watcher = watchVideo(video, {
       onBuffering: setBuffering,
+      onRetryReady: setRetryReady,
       reload: (current, mutedFallback) => {
         if (latest.current.allowPlayback?.(current, false) === false) {
           session.pause(current);
@@ -364,7 +367,7 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
     const video = media.current;
     if (!video) return;
     const action = ++surfaceAction.current;
-    if (session.wantsPlayback(video)) {
+    if (session.wantsPlayback(video) && !retryReady) {
       session.pause(video);
       if (showFeedback && video.paused) setFeedback({ kind: 'pause', id: action });
       return;

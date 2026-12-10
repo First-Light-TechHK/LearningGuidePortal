@@ -31,6 +31,7 @@ export function isUnplayableMediaError(error: MediaError | null) {
 
 type RecoveryControls = {
   onBuffering: (buffering: boolean) => void;
+  onRetryReady: (ready: boolean) => void;
   reload: (media: HTMLVideoElement, allowMutedFallback?: boolean) => Promise<boolean>;
   fail: (media: HTMLVideoElement) => void;
 };
@@ -46,7 +47,11 @@ export function watchVideo(
   let disposed = false;
   let timeline: Timeline = { position: media.currentTime, played: 0 };
   let buffering = false;
+  let retryReady = false;
   let retries = 0;
+  let accessDenied = false;
+  let probedSource: string | undefined;
+  let probe: AbortController | undefined;
   let bufferingTimer: ReturnType<typeof setTimeout> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -59,6 +64,47 @@ export function watchVideo(
     if (buffering === next) return;
     buffering = next;
     controls.onBuffering(next);
+  }
+
+  function setRetryReady(next: boolean) {
+    if (retryReady === next) return;
+    retryReady = next;
+    controls.onRetryReady(next);
+  }
+
+  function resetProbe() {
+    probe?.abort();
+    probe = undefined;
+    probedSource = undefined;
+  }
+
+  function probeAccess() {
+    const source = media.currentSrc || media.src;
+    if (!window?.fetch || !source || probedSource === source) return;
+    const url = new URL(source, page.baseURI);
+    if (url.origin !== window.location.origin || !["http:", "https:"].includes(url.protocol)) return;
+
+    probedSource = source;
+    const controller = new AbortController();
+    probe = controller;
+    // Native errors may combine HTTP failures and unsupported media under one
+    // code. Read only enough to see the same-origin status, without following
+    // a redirect to a signed object or holding a response body open.
+    void window.fetch(url, {
+      headers: { Range: "bytes=0-0" }, cache: "no-store",
+      redirect: "manual", credentials: "same-origin", signal: controller.signal,
+    }).then(response => {
+      void response.body?.cancel().catch(() => {});
+      if (controller.signal.aborted || !shouldWatch() || !media.error || (media.currentSrc || media.src) !== source) return;
+      if ([401, 403, 404, 410].includes(response.status)) {
+        accessDenied = true;
+        sync();
+      }
+    }).catch(() => {
+      // Cross-origin status, route changes and transport problems remain ambiguous.
+    }).finally(() => {
+      if (probe === controller) probe = undefined;
+    });
   }
 
   function clearBufferingTimer() {
@@ -80,6 +126,8 @@ export function watchVideo(
     clearRetryTimer();
     clearBufferingTimer();
     setBuffering(false);
+    setRetryReady(false);
+    resetProbe();
   }
 
   function reload(allowMutedFallback?: boolean) {
@@ -91,14 +139,8 @@ export function watchVideo(
     const error = media.error;
     if (!error || error.code === error.MEDIA_ERR_ABORTED || retryTimer !== undefined || !shouldWatch()) return;
     const delay = RECOVERY_DELAYS_MS[retries];
-    if (isUnplayableMediaError(error)) {
-      stopWatching();
-      controls.fail(media);
-      return;
-    }
-    // A timeout or an ambiguous source error cannot prove permanent failure. An online
-    // event or changed URL can restart this bounded batch without asking for another Play.
     if (delay === undefined) return;
+    if (error.code === error.MEDIA_ERR_SRC_NOT_SUPPORTED || error.code === error.MEDIA_ERR_NETWORK) probeAccess();
     retryTimer = setTimeout(() => {
       retryTimer = undefined;
       if (!shouldWatch() || media.error !== error) return;
@@ -112,6 +154,20 @@ export function watchVideo(
       stopWatching();
       return;
     }
+    if (isUnplayableMediaError(media.error)) {
+      stopWatching();
+      controls.fail(media);
+      return;
+    }
+    if (media.error && (accessDenied || retries >= RECOVERY_DELAYS_MS.length)) {
+      clearRetryTimer();
+      clearBufferingTimer();
+      setBuffering(false);
+      setRetryReady(true);
+      probe?.abort();
+      return;
+    }
+    setRetryReady(false);
     // A live window opening is evidence the browser can retry; clock movement is
     // still required to clear an indicator that was already displayed.
     if (!needsData(media)) clearBufferingTimer();
@@ -130,7 +186,11 @@ export function watchVideo(
     const advancing = shouldWatch() && !media.paused && !media.seeking && !media.error;
     timeline = sampleTimeline(previous, media.currentTime, advancing);
     if (!advancing || timeline.position <= previous.position) return false;
-    if (timeline.played >= RECOVERY_PROGRESS_SECONDS) retries = 0;
+    if (timeline.played >= RECOVERY_PROGRESS_SECONDS && (retries > 0 || probedSource)) {
+      retries = 0;
+      accessDenied = false;
+      resetProbe();
+    }
     clearBufferingTimer();
     setBuffering(false);
     sync();
@@ -142,11 +202,19 @@ export function watchVideo(
     sync();
   }
 
+  function resetRecovery() {
+    retries = 0;
+    accessDenied = false;
+    clearRetryTimer();
+    clearBufferingTimer();
+    setRetryReady(false);
+    resetProbe();
+  }
+
   function connectionAvailable() {
     if (!shouldWatch() || !media.error) return;
-    clearRetryTimer();
-    retries = 0;
-    recoverError();
+    resetRecovery();
+    sync();
   }
 
   const listeners = {
@@ -162,14 +230,16 @@ export function watchVideo(
   return {
     beginPlayback(current: HTMLVideoElement, allowMutedFallback: boolean) {
       if (disposed || current !== media || !media.isConnected) return;
-      retries = 0;
-      clearRetryTimer();
-      clearBufferingTimer();
+      resetRecovery();
       rebase();
       if (media.error) return reload(allowMutedFallback);
       sync();
     },
-    sourceUpdated: connectionAvailable,
+    sourceUpdated() {
+      if (!shouldWatch() || !media.error) return;
+      resetRecovery();
+      void reload();
+    },
     dispose() {
       disposed = true;
       unsubscribe();
