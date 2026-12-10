@@ -280,7 +280,7 @@ export async function canReadCourseMedia(user: ProductUser | null, course: Produ
   }
   const preview = publicFirstLesson(course);
   if (preview) {
-    const projection = buildTextLessonPreview(preview, course.id, false);
+    const projection = buildTextLessonPreview(preview, course.id, false, course);
     const readable = projection.contents.filter(content => projection.textPreview?.points[content.id] !== "locked");
     if (lessonContentAssetIds(readable, course.id).has(assetId)) return true;
   }

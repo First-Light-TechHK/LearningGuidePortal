@@ -6,7 +6,21 @@ import { sanitiseLessonContents } from "./lessonContent";
 import type { LessonPreviewConfiguration } from "@/contracts/lesson-resources";
 
 export function buildTextLessonPreview(lesson: { contents?: LessonContent[]; body: string; preview?: LessonPreviewConfiguration }, courseId: string, entitled: boolean, mirror?: { origin?: string; adminCourseId?: string }): { contents: LessonContent[]; body: string; textPreview?: TextLessonPreview } {
-  const contents = sanitiseLessonContents(lesson.contents || [], courseId, mirror);
+  const source = (lesson.contents || []).map(({ previewHtml, ...content }) => {
+    if (entitled || content.type !== "text") return content;
+    if (previewHtml !== undefined) {
+      // Admin currently sends no text nodes. Do not carry over references
+      // from the complete article to its narrower, independently scoped excerpt.
+      return { ...content, html: previewHtml, nodes: [] };
+    }
+    // Older Admin projections have neither an excerpt nor separate content
+    // items for their headings. Only keep legacy paragraphs that fit one point.
+    if (mirror?.adminCourseId && (content.html?.match(/<h1\b/gi)?.length ?? 0) > 1) {
+      return { ...content, html: "", nodes: [] };
+    }
+    return content;
+  });
+  const contents = sanitiseLessonContents(source, courseId, mirror);
   if (entitled) return { contents, body: lesson.body };
   const cutoff = lessonPreviewLimit(lesson.preview);
   const textPreview = textLessonPreviewPolicy(contents, lesson.preview);

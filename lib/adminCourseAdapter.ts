@@ -144,6 +144,7 @@ function mapContent(adminCourseId: string, raw: unknown, index: number, lessonTi
   };
   if (payload.type === "text") {
     base.html = stringValue(payload.html) ?? "";
+    if (typeof payload.previewHtml === "string") base.previewHtml = payload.previewHtml;
     return base;
   }
   if (payload.type === "video") {

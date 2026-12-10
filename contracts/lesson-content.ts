@@ -30,6 +30,8 @@ export type LessonContent = {
   active?: boolean;
   /** Authored text can place top-level div[data-exhibit-card] markers for its own nodes. */
   html?: string;
+  /** Admin-selected preview excerpt; absent from authorised learner responses. */
+  previewHtml?: string;
   url?: string;
   nodes: LessonNode[];
   videoSegment?: VideoSegmentIdentity;

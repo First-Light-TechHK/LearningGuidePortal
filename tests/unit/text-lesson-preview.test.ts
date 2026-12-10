@@ -38,6 +38,30 @@ test("a sole numbered text point is complete, legacy bodies keep half-text, and 
   assert.doesNotThrow(() => buildTextLessonPreview({ body: "", contents: [{ ...points[0], html: "" }] }, "course", false));
 });
 
+test("public Admin text uses only the projected preview and enrolled text keeps its original ID and full body", () => {
+  const article = {
+    ...points[0],
+    html: "<h1>Allowed</h1><p>PUBLIC</p><h1>Hidden</h1><p>AFTER-CUTOFF</p>",
+    previewHtml: "<h1>Allowed</h1><p>PUBLIC</p><script>REMOVED</script>",
+  };
+  const lesson = { body: "", contents: [article], preview: { textPointCount: 1, videoLimitSeconds: 25 } };
+  const guest = buildTextLessonPreview(lesson, "course", false, { adminCourseId: "upstream" });
+  assert.equal(guest.contents[0].id, article.id);
+  assert.match(guest.contents[0].html!, /PUBLIC/);
+  assert.doesNotMatch(JSON.stringify(guest), /AFTER-CUTOFF|REMOVED/);
+  const enrolled = buildTextLessonPreview(lesson, "course", true, { adminCourseId: "upstream" });
+  assert.equal(enrolled.contents[0].id, article.id);
+  assert.match(enrolled.contents[0].html!, /AFTER-CUTOFF/);
+});
+
+test("old Admin projections do not expose a full multi-point chapter while an old single point remains readable", () => {
+  const single = { ...points[0], html: "<h1>One</h1><p>Historical point</p>" };
+  const multiple = { ...single, html: single.html + "<h1>Two</h1><p>AFTER-CUTOFF</p>" };
+  const project = (content: LessonContent) => buildTextLessonPreview({ body: "", contents: [content] }, "course", false, { adminCourseId: "upstream" });
+  assert.match(project(single).contents[0].html!, /Historical point/);
+  assert.doesNotMatch(JSON.stringify(project(multiple)), /AFTER-CUTOFF/);
+});
+
 test("preview study API rejects locked text points and completion after expiry while valid access retains all points", async () => {
   const { restore } = await isolate("lg-text-preview-");
   try {
