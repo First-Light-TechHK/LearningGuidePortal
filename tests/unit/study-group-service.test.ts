@@ -561,8 +561,7 @@ test("a failed token issuance keeps the admitted seat available for a retry", as
     repository,
     now: () => new Date(NOW),
     hasCourseAccess: async (userId, courseId) => access.has(`${userId}:${courseId}`),
-    courseSummary: async (courseId) => courseId === "course-1" ? { id: courseId, title: "German History", slug: "german-history" }
-      : courseId === "course-2" ? { id: courseId, title: "History of Science", slug: "history-of-science" } : null,
+    courseSummary: async (courseId) => courseId === "course-1" ? { id: courseId, title: "German History", slug: "german-history" } : null,
     accessibleCourses: async () => [],
     userProfile: async (userId) => ({ id: userId, displayName: userId, email: `${userId}@example.test`, locale: "en-GB" }),
     notify: async () => undefined,
@@ -1363,7 +1362,8 @@ function serviceWith(extra: Partial<StudyGroupDeps>) {
     repository,
     now: () => new Date(NOW),
     hasCourseAccess: async (userId, courseId) => access.has(`${userId}:${courseId}`),
-    courseSummary: async (courseId) => courseId === "course-1" ? { id: courseId, title: "German History", slug: "german-history" } : null,
+    courseSummary: async (courseId) => courseId === "course-1" ? { id: courseId, title: "German History", slug: "german-history" }
+      : courseId === "course-2" ? { id: courseId, title: "History of Science", slug: "history-of-science" } : null,
     accessibleCourses: async (userId) => access.has(`${userId}:course-1`) ? [{ id: "course-1", title: "German History", slug: "german-history" }] : [],
     userProfile: async (userId) => ({ id: userId, displayName: userId === "host" ? "Anna Williams" : userId, email: `${userId}@example.test`, locale: "en-GB" }),
     notify: async (input) => { notes.push(input); },

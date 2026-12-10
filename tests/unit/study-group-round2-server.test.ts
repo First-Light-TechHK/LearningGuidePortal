@@ -414,7 +414,12 @@ test("X-3: a provider that fails or does not answer in time falls back to the le
 test("X-3 / r3 server 2: one sweep asks about at most ten rooms, keeps the rest, and asks those first next time", async () => {
   const f = await fixture();
   const ids: string[] = [];
-  for (let index = 0; index < 12; index += 1) ids.push((await liveSession(f, `Room ${index}`)).session.id);
+  const created = await group(f);
+  for (let index = 0; index < 12; index += 1) {
+    const session = await f.service.scheduleSession({ actorUserId: "host", groupId: created.id, title: `Room ${index}`, startsAt: inMinutes(f, 5), durationSeconds: 1800, maxParticipants: 4 });
+    await f.service.startSession({ actorUserId: "host", sessionId: session.id });
+    ids.push(session.id);
+  }
   f.participants.list = ["host"];
   f.advanceSeconds(30 + 60 + 1);
   const states = async () => Promise.all(ids.map((id) => stateOf(f, id)));
