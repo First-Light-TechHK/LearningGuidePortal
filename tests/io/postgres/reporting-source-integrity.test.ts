@@ -86,6 +86,37 @@ test("Reporting preserves source integrity and historical course identity", {
       assert.equal(report.netCollectedMinor, null);
     });
 
+    await t.test("the USD orders endpoint isolates foreign-currency records", async () => {
+      process.env.APP_ENV = "DEV";
+      const usd = { id: "usd", paymentMode: "stripe", status: "paid", kind: "purchase", currency: "usd", amountMinor: 1935, paidAt: "2026-12-03T01:00:00Z" };
+      const hkd = { ...usd, id: "hkd", currency: "HKD", amountMinor: 15250 };
+      const seedOrders = (orders: unknown[]) => writeProductFixture(JSON.stringify({
+        version: 1, users: [], sessions: [], courses: [], orders,
+      }));
+
+      await seedOrders([usd, hkd]);
+      const mixed = await getOrders(request("orders"));
+      assert.equal(mixed.status, 200);
+      assert.equal((await mixed.json()).recordedAmountMinor, 1935);
+
+      await seedOrders([hkd]);
+      const foreignOnly = await getOrders(request("orders"));
+      assert.equal(foreignOnly.status, 200);
+      const emptyUsd = await foreignOnly.json();
+      assert.equal(emptyUsd.recordedOrders, 0);
+      assert.equal(emptyUsd.recordedAmountMinor, 0);
+
+      for (const invalid of [
+        [{ ...usd, currency: undefined }, hkd],
+        [{ ...usd, currency: "bad" }, hkd],
+        [{ ...usd, amountMinor: -1 }, hkd],
+        [usd, { ...usd, amountMinor: 999 }, hkd],
+      ]) {
+        await seedOrders(invalid);
+        assert.equal((await getOrders(request("orders"))).status, 503);
+      }
+    });
+
     await t.test("course history stays available using its stored key", async () => {
       await writeProductFixture(corruptContent);
       const response = await getCourseViews(request("course-views"));

@@ -2,8 +2,9 @@ import { readPersistedProductSnapshot, type ProductOrder } from "@/services/prod
 import { appEnvironment } from "@/services/runtimeConfig";
 import { registrationReport, type ReportingPeriod } from "./registrations";
 
-// Order Management currently denominates ProductOrder.amountMinor in US cents.
+// This report presents the USD slice of the stored order records.
 export const orderCurrency = "USD";
+const orderCurrencies = new Set(Intl.supportedValuesOf("currency"));
 
 type RecordedOrder = Pick<ProductOrder, "id" | "status" | "paymentMode" | "kind" | "amountMinor" | "currency" | "paidAt">;
 
@@ -24,8 +25,13 @@ export function recordedOrderSummary(orders: RecordedOrder[], period: ReportingP
   for (const order of orders) {
     if (order.paymentMode !== "stripe" || order.kind === "trial_activation" ||
         (order.status !== "paid" && order.status !== "refunded") || order.amountMinor === 0) continue;
-    if (!order.id || !Number.isSafeInteger(order.amountMinor) || order.amountMinor < 0 ||
-        order.currency.toUpperCase() !== orderCurrency) throw new Error("Invalid order record");
+    if (typeof order.currency !== "string" || !/^[a-zA-Z]{3}$/.test(order.currency))
+      throw new Error("Invalid order currency");
+    const currency = order.currency.toUpperCase();
+    if (!orderCurrencies.has(currency)) throw new Error("Invalid order currency");
+    if (currency !== orderCurrency) continue;
+    if (!order.id || !Number.isSafeInteger(order.amountMinor) || order.amountMinor < 0)
+      throw new Error("Invalid order record");
     const previous = seen.get(order.id);
     if (previous) {
       if (previous.paidAt !== order.paidAt || previous.amountMinor !== order.amountMinor)

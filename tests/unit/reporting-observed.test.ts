@@ -58,6 +58,29 @@ test("paid order records use the Hong Kong payment day and never stand in for li
   assert.throws(() => recordedOrderSummary([order, { ...order, amountMinor: 200 }], 1, now), /Conflicting/);
 });
 
+test("USD order reports exclude other currencies and reject missing currencies or bad USD amounts", () => {
+  const usd = {
+    id: "usd", paymentMode: "stripe", amountMinor: 1935, status: "paid", currency: "usd",
+    paidAt: "2026-12-07T01:00:00Z",
+  } as const;
+  const hkd = { ...usd, id: "hkd", currency: "HKD", amountMinor: 15250 };
+  const mixed = recordedOrderSummary([usd, hkd, { ...hkd, id: "unknown-hkd", paidAt: undefined }], 1, now);
+  assert.equal(mixed.recordedOrders, 1);
+  assert.equal(mixed.recordedAmountMinor, 1935);
+  assert.equal(mixed.daily[0].recordedOrders, 1);
+  assert.equal(mixed.undatedOrders, 0);
+
+  const foreignOnly = recordedOrderSummary([hkd], 1, now);
+  assert.deepEqual(foreignOnly, recordedOrderSummary([], 1, now));
+  assert.equal(foreignOnly.currency, "USD");
+
+  for (const invalid of ["", "US1", "ZZZ"]) {
+    assert.throws(() => recordedOrderSummary([{ ...usd, currency: invalid }], 1, now), /Invalid order/);
+  }
+  assert.throws(() => recordedOrderSummary([hkd, { ...usd, amountMinor: -1 }], 1, now), /Invalid order/);
+  assert.throws(() => recordedOrderSummary([hkd, usd, { ...usd, amountMinor: 100 }], 1, now), /Conflicting/);
+});
+
 test("order records require integration auth, a valid period, USD and an explicit test environment", async t => {
   const previous = { ...process.env };
   t.after(() => { process.env = previous; });
