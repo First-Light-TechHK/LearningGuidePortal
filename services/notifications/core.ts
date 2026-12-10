@@ -352,6 +352,14 @@ export function buildSeenEventKeys(data: ProductData): Set<string> {
   return seen;
 }
 
+/** In-app Live Session CTAs follow the Portal host that holds the learner's session cookie. */
+function liveSessionInboxLink(templateId: string | undefined, sessionId: string | undefined, link: string | null, language: NotificationLanguage) {
+  if (!link || !sessionId || !templateId?.startsWith("LIVE_SESSION_")) return link;
+  const parts = /^(?:https?:\/\/[^/?#]+)?\/(?:(?:en-GB|zh-CN)\/)?(portal\/study-groups\/sessions\/[^/?#]+)([?#].*)?$/.exec(link);
+  if (parts?.[1] !== `portal/study-groups/sessions/${encodeURIComponent(sessionId)}`) return link;
+  return localiseLink(`/${parts[1]}${parts[2] ?? ""}`, language);
+}
+
 /**
  * Render + store one system notification. The same event key for the same
  * learner can only create one non-test row. Missing data records Failed
@@ -428,6 +436,7 @@ export function createNotificationInData(data: ProductData, input: CreateNotific
   }
 
   const title = input.isTest ? `[TEST] ${rendered.title}` : rendered.title;
+  const inboxLink = liveSessionInboxLink(template.id, input.sessionId, rendered.link, primaryLanguage);
   // One unread row per HelpDesk ticket: a new reply refreshes it rather than
   // stacking a second message (PRD §5). The event key moves to the newest
   // reply so a replay of that reply is still a duplicate.
@@ -444,7 +453,7 @@ export function createNotificationInData(data: ProductData, input: CreateNotific
     replaceable.createdAt = now;
     replaceable.category = categoryForTemplate(template);
     replaceable.buttonText = rendered.buttonText || undefined;
-    replaceable.buttonLink = rendered.link || undefined;
+    replaceable.buttonLink = inboxLink || undefined;
     replaceable.language = rendered.language;
     replaceable.eventKey = input.eventKey;
     if (input.sessionId) replaceable.sessionId = input.sessionId;
@@ -460,7 +469,7 @@ export function createNotificationInData(data: ProductData, input: CreateNotific
       category: categoryForTemplate(template),
       templateId: template.id,
       buttonText: rendered.buttonText || undefined,
-      buttonLink: rendered.link || undefined,
+      buttonLink: inboxLink || undefined,
       language: rendered.language,
       withdrawnAt: null,
       eventKey: input.eventKey,
@@ -470,6 +479,10 @@ export function createNotificationInData(data: ProductData, input: CreateNotific
     data.notifications.unshift(notification);
   }
   notification.copies = inboxCopies(template, primaryLanguage, rendered, input.params, Boolean(input.isTest));
+  for (const locale of ["en-GB", "zh-CN"] as const) {
+    const copy = notification.copies[locale];
+    if (copy?.buttonLink) copy.buttonLink = liveSessionInboxLink(template.id, input.sessionId, copy.buttonLink, locale === "zh-CN" ? "zh" : "en");
+  }
   if (!input.isTest && template.channels.includes("email") && input.freezeEmailParams !== false) {
     // Frozen variable values for the deferred email channel. Only the three
     // P0 email templates carry this; in-app-only rows stay as they are.
@@ -652,7 +665,8 @@ function learnerItems(data: ProductData, userId: string, language: NotificationL
         title: copy?.title ?? item.title,
         body: copy?.body ?? item.body,
         buttonText,
-        buttonLink: subscriptionSuccessLink(item.templateId, buttonText, buttonLink, language),
+        buttonLink: subscriptionSuccessLink(item.templateId, buttonText,
+          liveSessionInboxLink(item.templateId, item.sessionId, buttonLink, language), language),
         language: copy?.language ?? (snapshot ? language : item.language || language),
         // A test message is shown to its recipient but is never "unread".
         read: isTest || Boolean(item.readAt),

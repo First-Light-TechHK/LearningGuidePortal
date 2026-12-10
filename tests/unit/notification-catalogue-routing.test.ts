@@ -260,12 +260,27 @@ test("the T-10 reminder follows its switch, renders operator copy, and only emai
     assert.equal(rows[0].title, "Soon: Reminder routed session");
     assert.match(rows[0].body, /starts at/);
     assert.equal(rows[0].sessionId, session.id);
+    assert.equal(rows[0].buttonLink, `/en-GB/portal/study-groups/sessions/${session.id}`);
+    assert.equal(rows[0].copies?.["zh-CN"]?.buttonLink, `/zh-CN/portal/study-groups/sessions/${session.id}`);
   }
+  // Reproduce a previously delivered link with an absolute Portal host.
+  await store.editProductData((data) => {
+    const row = data.notifications.find((item) => item.userId === verified.id
+      && item.templateId === "LIVE_SESSION_REMINDER");
+    assert.ok(row);
+    assert.ok(row.copies?.["zh-CN"]);
+    row.copies["zh-CN"].buttonLink = `${APP_URL}/en-GB/portal/study-groups/sessions/${session.id}?from=reminder#entry`;
+  });
+  const inbox = await notifications.listLearnerNotifications(verified.id, { language: "zh" });
+  const reminder = inbox.items.find((item) => item.templateId === "LIVE_SESSION_REMINDER");
+  assert.equal(reminder?.buttonLink, `/zh-CN/portal/study-groups/sessions/${session.id}?from=reminder#entry`);
+
   const sent = mails.slice(beforeMails);
   assert.equal(sent.some((mail) => mail.to === unverified.email), false, "the unverified address is never mailed");
   const verifiedMail = sent.find((mail) => mail.to === verified.email);
   assert.ok(verifiedMail, "the verified member is mailed");
   assert.equal(verifiedMail.subject, "Reminder: Reminder routed session");
+  assert.ok(verifiedMail.text.includes(`${APP_URL}/en-GB/portal/study-groups/sessions/${session.id}`));
 
   const data = await store.ensureProductData();
   const unverifiedMailLog = (data.notificationLog || []).find(
