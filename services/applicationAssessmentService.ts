@@ -3,7 +3,7 @@ import { APPLICATION_TEST_LEGACY_EVALUATION_LIMIT } from "@/contracts/applicatio
 import { APPLICATION_EVALUATION_LEASE_MS, AssessmentError, parseAssessmentWrite, type SavedAssessment } from "@/contracts/lesson-assessment";
 import { assessmentContext, assessmentVariant, readAssessment, writeAssessment } from "./lessonAssessmentService";
 import { listLessonAssessments, saveLessonAssessment } from "@/repositories/lessonAssessmentRepository";
-import { evaluateApplication, KsTutorError, resolveApplicationRelease } from "./ksTutorClient";
+import { evaluateApplication, KsTutorError, resolveApplicationRelease, tutorCourseRef } from "./ksTutorClient";
 import { getApplicationTestSample } from "./applicationTestSample";
 
 const EVALUATION_REQUEST_MS = 70_000;
@@ -33,7 +33,8 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   }
   if (existing?.evaluation?.status === "pending" && Date.now() - Date.parse(existing.evaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
   const signal = AbortSignal.timeout(EVALUATION_REQUEST_MS);
-  const resolveRelease = () => resolveApplicationRelease(course.slug, requestId, AbortSignal.any([signal, AbortSignal.timeout(5_000)]));
+  const courseRef = course.origin === "admin" || course.tutorKnowledgeCourseId ? tutorCourseRef(course) : undefined;
+  const resolveRelease = () => resolveApplicationRelease(course.slug, requestId, AbortSignal.any([signal, AbortSignal.timeout(5_000)]), courseRef);
   let releaseId = previous?.releaseId;
   if (input.attempt.answer.length > APPLICATION_TEST_LEGACY_EVALUATION_LIMIT && !releaseId) {
     releaseId = await resolveRelease();
@@ -89,7 +90,7 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
     const result = await evaluateApplication({
       externalCourseId: course.slug, question: questionParagraphs.join("\n\n"), answer: input.attempt.answer,
       locale, userId, evaluationId, releaseId,
-    }, requestId, signal);
+    }, requestId, signal, courseRef);
     stage = "save_result";
     const completedAt = new Date().toISOString();
     finished = {

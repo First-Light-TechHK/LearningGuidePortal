@@ -2,11 +2,14 @@ import type { Locale } from "@/lib/i18n/config";
 import type { ProductCourse, TutorRunMetadata } from "./productStore";
 import { parseApplicationFeedback, type ApplicationAssessmentRequest, type ApplicationAssessmentResult } from "@/contracts/application-assessment";
 
-export async function resolveApplicationRelease(externalCourseId: string, requestId: string, signal: AbortSignal): Promise<string | undefined> {
-  const path = `/release/${encodeURIComponent(externalCourseId)}`;
+export async function resolveApplicationRelease(externalCourseId: string, requestId: string, signal: AbortSignal, courseRef?: TutorCourseRef): Promise<string | undefined> {
+  const lookup = `/release/${encodeURIComponent(externalCourseId)}`;
+  const route = applicationPath(lookup);
+  const path = applicationPath(lookup, courseRef);
   const response = await applicationRequest(path, requestId, signal).catch((error: unknown) => {
     // A missing route identifies the legacy API. A missing course must still fail.
-    if (error instanceof KsTutorError && error.status === 404 && error.message === `Cannot GET /api/user/ai/application-assessment${path}`) return undefined;
+    if (error instanceof KsTutorError && error.status === 404 &&
+        (error.message === `Cannot GET ${path}` || error.message === `Cannot GET ${route}`)) return undefined;
     throw error;
   });
   if (!response) return undefined;
@@ -18,10 +21,18 @@ export async function resolveApplicationRelease(externalCourseId: string, reques
   return releaseId;
 }
 
+function applicationPath(path: string, courseRef?: TutorCourseRef) {
+  const route = `/api/user/ai/application-assessment${path}`;
+  if (!courseRef) return route;
+  const params = tutorScopeParams(courseRef);
+  params.set("courseKey", courseRef.key);
+  return `${route}?${params}`;
+}
+
 async function applicationRequest(path: string, requestId: string, signal: AbortSignal, input?: ApplicationAssessmentRequest) {
   const { baseUrl, apiKey } = config();
   if (!baseUrl) throw new KsTutorError("AI Tutor is not configured.", 503, "KS_TUTOR_NOT_CONFIGURED");
-  const response = await fetch(`${baseUrl}/api/user/ai/application-assessment${path}`, {
+  const response = await fetch(`${baseUrl}${path}`, {
     method: input ? "POST" : "GET",
     headers: { "X-Request-Id": requestId, ...(input ? { "Content-Type": "application/json" } : {}), ...(apiKey ? { "X-API-Key": apiKey } : {}) },
     ...(input ? { body: JSON.stringify(input) } : {}),
@@ -35,8 +46,8 @@ async function applicationRequest(path: string, requestId: string, signal: Abort
   return response;
 }
 
-export async function evaluateApplication(input: ApplicationAssessmentRequest, requestId: string, signal: AbortSignal): Promise<ApplicationAssessmentResult> {
-  const response = await applicationRequest("", requestId, signal, input);
+export async function evaluateApplication(input: ApplicationAssessmentRequest, requestId: string, signal: AbortSignal, courseRef?: TutorCourseRef): Promise<ApplicationAssessmentResult> {
+  const response = await applicationRequest(applicationPath("", courseRef), requestId, signal, input);
   const body = await response.json();
   const result = body.data as ApplicationAssessmentResult;
   if (!result || result.evaluationId !== input.evaluationId || result.yourAnswer !== input.answer || typeof result.releaseId !== "string" || !result.releaseId || (input.releaseId && result.releaseId !== input.releaseId)
