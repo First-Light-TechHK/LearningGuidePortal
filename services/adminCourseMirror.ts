@@ -109,8 +109,8 @@ function sameCourseIdentity(left: ProductCourse, right: ProductCourse) {
 }
 
 function syllabusFields(detail: ProductCourse) {
-  const { overview, detailByLanguage, outcomes, features, professor, teacherName, sections, defaultContentLanguage, adminDetailSyncedAt } = detail;
-  return { overview, detailByLanguage, outcomes, features, professor, teacherName, sections, defaultContentLanguage, adminDetailSyncedAt };
+  const { overview, detailByLanguage, outcomes, features, professor, teacherName, sections, defaultContentLanguage, learningLanguages, adminDetailSyncedAt } = detail;
+  return { overview, detailByLanguage, outcomes, features, professor, teacherName, sections, defaultContentLanguage, learningLanguages, adminDetailSyncedAt };
 }
 
 /**
@@ -131,7 +131,8 @@ async function reconcileCatalogue(force: boolean): Promise<boolean> {
       const revision = before.adminCatalogueSnapshot?.revision;
       const summaries = await listCourses(true);
       if (read < lastSuccessfulRead) return true;
-      const digest = createHash("sha256").update(JSON.stringify(summaries)).digest("hex");
+      // Remap old mirrored rows once to hydrate the learning languages already in the upstream list.
+      const digest = createHash("sha256").update(JSON.stringify({ summaries, mirrorSchemaVersion: 2 })).digest("hex");
       if (!force && before.adminCatalogueSnapshot?.digest === digest) {
         const current = await readProductData();
         if (current.adminCatalogueSnapshot?.revision !== revision) continue;

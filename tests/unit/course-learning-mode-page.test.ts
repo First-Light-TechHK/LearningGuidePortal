@@ -6,7 +6,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 test("course details wait for an explicit Lesson entry before showing the chooser in both locales", async () => {
-  const state = { user: null as null | { id: string }, savedMode: null as string | null, entitled: false, pageState: "available", hidden: false, lessonCount: 1, lessons: [] as unknown[] };
+  const state = { user: null as null | { id: string }, savedMode: null as string | null, entitled: false, pageState: "available", hidden: false, lessonCount: 1, learningLanguages: [] as string[], lessons: [] as unknown[] };
   (globalThis as unknown as { modePageState: unknown }).modePageState = state;
   const bundle = await build({
     entryPoints: ["app/[locale]/portal/courses/[slug]/page.tsx"], bundle: true, write: false,
@@ -16,7 +16,7 @@ test("course details wait for an explicit Lesson entry before showing the choose
       builder.onLoad({ filter: /.*/, namespace: "mock" }, args => ({ contents:
         args.path.endsWith(".css") ? "export default {}"
         : args.path.endsWith("productStore") ? `
-          export async function getProductCourse(){return globalThis.modePageState.hidden?null:{id:'course',sections:[{lessons:globalThis.modePageState.lessons}]}};
+          export async function getProductCourse(){return globalThis.modePageState.hidden?null:{id:'course',learningLanguages:globalThis.modePageState.learningLanguages,sections:[{lessons:globalThis.modePageState.lessons}]}};
           export async function isHiddenAdminCourse(){return globalThis.modePageState.hidden};
           export async function getPortalContent(){return {categories:[]}};export async function getLessonBookmarks(){return {bookmarks:{},versions:{}}};export async function getCourseLearningMode(){return globalThis.modePageState.savedMode};
           export async function listPlans(){return []};
@@ -70,6 +70,19 @@ test("course details wait for an explicit Lesson entry before showing the choose
         assert.ok(JSON.stringify(await render()).includes(JSON.stringify(label)), `Expected course detail to show ${label}`);
       }
       state.lessonCount = 1;
+    }
+    if (!user) {
+      const opposite = locale === "en-GB" ? "zh-CN" : "en-GB";
+      state.learningLanguages = [opposite];
+      const expected = locale === "en-GB" ? "Taught in Chinese" : "授课语言：英语";
+      const localized = JSON.stringify(await render());
+      assert.ok(localized.includes(JSON.stringify(expected)), expected);
+      assert.ok(localized.includes(`"data-course-learning-language":"${opposite}"`));
+      for (const languages of [[locale], [locale, opposite], []]) {
+        state.learningLanguages = languages;
+        assert.doesNotMatch(JSON.stringify(await render()), /data-course-learning-language/);
+      }
+      state.learningLanguages = [];
     }
     for (const lessons of [
       [{ contents: [{ type: "video" }, { type: "text", active: false }] }],

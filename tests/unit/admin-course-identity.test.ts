@@ -290,3 +290,14 @@ test("study-group returns use the stored course ID, never another course's recla
   }
   assert.equal(studyGroupCourseHref("en-GB", { id: "course 1" }), "/en-GB/portal/courses/course%201");
 });
+
+test("older mirrored courses learn the published teaching languages on a normal detail refresh", async t => {
+  const summary = projection("A", "language-notice");
+  const state = await fixture(t, summary);
+  const [initial] = await catalogue();
+  assert.equal(initial.learningLanguages, undefined);
+
+  state.detail = async () => ({ ...summary, learningLanguages: ["zh-CN"] });
+  const refreshed = await store.getProductCourse(summary.slug);
+  assert.deepEqual(refreshed?.learningLanguages, ["zh-CN"]);
+});

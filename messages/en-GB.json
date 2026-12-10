@@ -542,6 +542,10 @@
       "Build the competencies future physicians and researchers need"
     ],
     "curriculum": "Course Curriculum",
+    "taughtIn": {
+      "en-GB": "Taught in English",
+      "zh-CN": "Taught in Chinese"
+    },
     "lessons": {
       "one": "{count} Lesson",
       "other": "{count} Lessons"

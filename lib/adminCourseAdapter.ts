@@ -330,6 +330,9 @@ function baseCourse(adminCourseId: string, summary: AdminCourseSummary, now: str
     adminPublishedVersionId: nonEmptyString(summary.publishedVersionId),
     title: nonEmptyString(summary.title) ?? slug,
     titlesByLanguage: titleMap(summary.titlesByLanguage),
+    learningLanguages: summary.learningLanguages === undefined
+      ? prior?.learningLanguages
+      : Array.from(new Set(stringList(summary.learningLanguages).map(language => language.trim()))),
     description: shortDescription ?? description ?? "",
     shortDescription,
     subtitle,

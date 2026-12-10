@@ -526,6 +526,10 @@
       "培养未来医生和研究人员所需的能力"
     ],
     "curriculum": "课程大纲",
+    "taughtIn": {
+      "en-GB": "授课语言：英语",
+      "zh-CN": "授课语言：中文"
+    },
     "lessons": {
       "one": "{count} 节课",
       "other": "{count} 节课"

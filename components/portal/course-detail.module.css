@@ -9,6 +9,7 @@
 .page .tag { display: inline-flex; align-items: center; justify-content: center; min-width: 128px; min-height: 32px; margin: 0; padding: 4px 10px; background: #246bfd; border-radius: 6px; font-size: 14px; font-weight: 500; }
 .page .hero h1 { margin: 34px 0 27px; color: #fff; font-size: 48px; font-weight: 500; line-height: 1.21; }
 .page .summary { max-width: 811px; margin: 0; font-size: 16px; line-height: 1.21; color: rgb(209 213 220 / 60%); }
+.learningLanguage { margin: 16px 0 0; color: #d1d5dc; font-size: 16px; }
 .heroCredit { display: flex; align-items: baseline; gap: 8px; margin: 48px 0 0; color: #d1d5dc; font-size: 16px; overflow-wrap: anywhere; }
 .heroCredit img { flex: none; align-self: flex-start; margin-top: 2px; filter: brightness(0) invert(1); opacity: .8; }
 .heroCredit strong { color: #fff; font-weight: 600; }

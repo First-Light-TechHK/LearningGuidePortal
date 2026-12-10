@@ -5,7 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getMessages } from "@/lib/i18n/messages";
-import { localeFrom } from "@/lib/i18n/config";
+import { isLocale, localeFrom } from "@/lib/i18n/config";
 import { fillCount } from "@/lib/i18n/count";
 import { catalogueCategories } from "@/lib/catalogueCategories";
 import { courseCategoryPlan, courseDurationParts, coursePrimaryLessonId } from "@/lib/courseDetailPresentation";
@@ -64,6 +64,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const copy = messages.portal;
   const detail = messages.courseDetailDesign;
   const identity = page.identity;
+  const learningLanguage = course?.learningLanguages?.length === 1 ? course.learningLanguages[0] : undefined;
   const licensor = course?.professor?.trim() || course?.teacherName?.trim() || "-";
   const trackLabel = catalogueCategories(portal.categories, course ? [course] : [], course?.origin === "admin")
     .find(category => category.id === identity?.track)?.labels[locale] ?? identity?.track;
@@ -112,6 +113,9 @@ export default async function CourseDetailPage({ params, searchParams }: {
             <p className={styles.tag} data-course-track={identity.track}>{trackLabel}</p>
             <h1 data-course-title={identity.title}>{identity.title}</h1>
             <p className={styles.summary}>{localizedDetail?.shortDescription ?? (course?.subtitle || course?.description || "")}</p>
+            {learningLanguage && learningLanguage !== locale && isLocale(learningLanguage) && (
+              <p className={styles.learningLanguage} data-course-learning-language={learningLanguage}>{detail.taughtIn[learningLanguage]}</p>
+            )}
             <p className={styles.heroCredit} data-preview-available={identity.previewAvailable ? "true" : "false"}>
               <Image src={asset("book")} alt="" width={18} height={18} />
               <span>{detail.inCollaborationWith} <strong>{licensor}</strong></span>

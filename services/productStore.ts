@@ -160,6 +160,7 @@ export type ProductCourse = CourseMetadata & {
   status: "draft" | "published" | "archived";
   sections: ProductSection[];
   defaultContentLanguage?: string;
+  learningLanguages?: string[];
   createdAt: string;
   updatedAt: string;
   /** Set when this row is a read-only mirror of an Admin-projected course. */
