@@ -141,3 +141,57 @@ test("the login endpoint accepts country codes only from the configured trusted 
     await restore();
   }
 });
+
+test("password sign-in keeps the other device signed in and logout removes only the current session", async () => {
+  const { restore } = await isolate("lg-login-multiple-devices-");
+  try {
+    process.env.NEXT_PUBLIC_APP_URL = origin;
+    const edgeToken = "test-only-multiple-devices-token-2026";
+    process.env.PORTAL_LOGIN_GEO_EDGE_TOKEN = edgeToken;
+    const { POST: register } = await import("../../app/api/auth/register/route");
+    const { POST: login } = await import("../../app/api/auth/login/route");
+    const { POST: logout } = await import("../../app/api/auth/logout/route");
+    const { PATCH: saveProfile } = await import("../../app/api/me/profile/route");
+    const store = await import("../../services/productStore");
+    const form = { email: "multiple-devices@example.test", password: PASSWORD };
+    const registration = await register(jsonRequest("POST", origin + "/api/auth/register",
+      { ...form, nickname: "Device Learner", termsAccepted: true }, { "user-agent": mac }));
+    assert.equal(registration.status, 200);
+    const signIn = async (userAgent: string, country: string) => {
+      const response = await login(jsonRequest("POST", origin + "/api/auth/login", form, {
+        "user-agent": userAgent,
+        "cloudfront-viewer-country": country,
+        "x-lg-login-geo-edge-token": edgeToken,
+      }));
+      assert.equal(response.status, 200);
+      return response.cookies.get(SESSION_COOKIE)!.value;
+    };
+    const patchFrom = async (token: string) => {
+      setCookie(SESSION_COOKIE, token);
+      const response = await saveProfile(jsonRequest("PATCH", origin + "/api/me/profile",
+        { nickname: "Device Learner", locale: "en-GB" }));
+      return response.status;
+    };
+    const desktop = await signIn(mac, "HK");
+    const mobile = await signIn(iphone, "GB");
+    assert.equal(await patchFrom(desktop), 200);
+    assert.equal(await patchFrom(mobile), 200);
+    const devices = [
+      { type: "pc", system: "Mac", browser: "Chrome", countryCode: "HK" },
+      { type: "mobile", system: "iPhone", browser: "Safari", countryCode: "GB" },
+    ];
+    assert.deepEqual((await store.getSettingsAccountBySessionToken(desktop))?.devices, devices);
+    assert.deepEqual((await store.getSettingsAccountBySessionToken(mobile))?.devices, devices);
+
+    const nextDesktop = await signIn(windows, "CN");
+    assert.equal(await patchFrom(mobile), 200, "a subsequent desktop sign-in also preserves mobile");
+    setCookie(SESSION_COOKIE, mobile);
+    assert.equal((await logout(jsonRequest("POST", origin + "/api/auth/logout"))).status, 200);
+    assert.equal(await patchFrom(mobile), 401);
+    assert.equal(await patchFrom(nextDesktop), 200);
+    assert.deepEqual((await store.getSettingsAccountBySessionToken(nextDesktop))?.devices,
+      [{ type: "pc", system: "Windows", browser: "Firefox", countryCode: "CN" }]);
+  } finally {
+    await restore();
+  }
+});

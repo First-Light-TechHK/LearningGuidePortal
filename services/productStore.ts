@@ -1410,7 +1410,11 @@ export async function authenticateUser(emailValue: string, password: string) {
   return user;
 }
 
-export async function createSession(userId: string, options?: { replaceExisting?: boolean; maxAgeSeconds?: number; device?: LoginDevice }) {
+export async function createSession(userId: string, options?: {
+  replaceExisting?: boolean | "preserve-other-device-type";
+  maxAgeSeconds?: number;
+  device?: LoginDevice;
+}) {
   const token = randomBytes(32).toString("base64url");
   const createdAt = now();
   const expiresAt = options?.maxAgeSeconds !== undefined
@@ -1418,7 +1422,15 @@ export async function createSession(userId: string, options?: { replaceExisting?
     : addMonths(createdAt, 1);
   const session: ProductSession = { id: id("session"), tokenHash: hashToken(token), userId, expiresAt, createdAt, device: options?.device };
   await editData((data) => {
-    data.sessions = data.sessions.filter((item) => (options?.replaceExisting ? item.userId !== userId : true) && new Date(item.expiresAt) > new Date());
+    const at = Date.now();
+    data.sessions = data.sessions.filter((item) => {
+      if (!activeSessionAt(item, at)) return false;
+      if (!options?.replaceExisting || item.userId !== userId) return true;
+      if (options.replaceExisting === true) return false;
+      const incomingType = options.device?.type;
+      const existingType = item.device?.type;
+      return Boolean(incomingType && existingType && incomingType !== existingType);
+    });
     data.sessions.push(session);
   });
   return { token, expiresAt: session.expiresAt };

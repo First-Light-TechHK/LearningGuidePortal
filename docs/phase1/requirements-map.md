@@ -1,6 +1,6 @@
 # Phase 1：七份 PRD 实施地图
 
-Personal Settings Device management (BUG-0428): the account settings server page renders the signed-in account’s active sessions through `getSettingsAccountBySessionToken` and `components/portal/LoginDevices.tsx`. Existing sessions without metadata remain visible as Unknown. The other login policy proposal awaits product evaluation. Coverage lives in `settings-login-devices.test.ts` and `settings-login-devices.spec.ts`.
+Personal Settings Device management (BUG-0428): the account settings server page renders the signed-in account’s active sessions through `getSettingsAccountBySessionToken` and `components/portal/LoginDevices.tsx`. Existing sessions without metadata are displayed as Unknown. Password sign-in from an identified PC or mobile preserves sessions on the other identified device type. Cross-device profile writes and explicit logout are covered by the route tests. Coverage lives in `settings-login-devices.test.ts` and `settings-login-devices.spec.ts`.
 
 Personal Settings dropdowns (2026-12-10): Country in Personal details uses a non-searchable dropdown like Age. `components/portal/settings-form-controls.module.css` removes the focus shadow from Settings dropdowns. The `settings-password-page` browser test checks Country selection and focus styling for single and multiple selects.
 

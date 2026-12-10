@@ -435,7 +435,7 @@ Helpdesk v5 Part G (2026-10-30, [helpdesk-tickets.md](helpdesk-tickets.md) §26,
 
 ## Personal Settings Device management (BUG-0428)
 
-The Personal Settings server page takes the owning user from the existing Portal Session cookie. The server reads account and device data from the same snapshot. The device projection contains nullable `type` (`pc` or `mobile`), `system`, `browser`, and `countryCode` fields. It covers existing, unexpired sessions for that user. No session tokens, hashes or IDs are projected to the device table. There is no new public API.
+The Personal Settings server page takes the owning user from the existing Portal Session cookie. The server reads account and device data from the same snapshot. The device projection contains nullable `type` (`pc` or `mobile`), `system`, `browser`, and `countryCode` fields. It covers existing, unexpired sessions for that user. No session tokens, hashes or IDs are projected to the device table. An identified PC and mobile can remain authenticated together after password sign-in. Explicit logout revokes the calling session. There is no new public API.
 
 ## Authentication return destination (2026-11-02)
 
