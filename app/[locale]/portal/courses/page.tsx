@@ -1,3 +1,4 @@
+import { modelingLifeDemo, modelingLifeDemoEnabled } from "@/services/modelingLifeDemo";
 import Link from "next/link";
 import { catalogueCategories } from "@/lib/catalogueCategories";
 import { adminCatalogueEnabled } from "@/services/adminCatalogue";
@@ -16,7 +17,8 @@ export default async function CoursesPage({ params, searchParams }: { params: Pr
   const locale = localeFrom(rawLocale);
   const messages = getMessages(locale);
   const copy = messages.portal;
-  const courses = await listPublishedCourses();
+  const published = await listPublishedCourses();
+  const courses = await modelingLifeDemoEnabled() ? [...published, modelingLifeDemo()] : published;
   const user = await currentProductUser();
   const featuredCourse = courses.find(course => course.slug === "quintus-horatius-flaccus" || course.id === "quintus-horatius-flaccus");
   const canStudyFeatured = user && featuredCourse && (await checkEntitlement(user.id, featuredCourse.id)).allowed;
