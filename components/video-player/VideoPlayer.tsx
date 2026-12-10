@@ -228,7 +228,7 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
     const next = Math.min(total, Math.max(0, value));
     showPosition(next);
     // Pointer drags preview locally and make one media seek on release.
-    try { if (Math.abs(video.currentTime - next) > .001) video.currentTime = next; }
+    try { if (Math.abs(video.currentTime - next) > .001) session.seek(video, next); }
     catch { syncPosition(video); }
   }
   function finishScrub(value: number) {

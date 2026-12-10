@@ -143,7 +143,7 @@ export class VideoSession {
   recover(media: HTMLVideoElement, source: string | undefined, allowMutedFallback = false) {
     if (!this.owns(media)) return Promise.resolve(false);
     this.invalidate();
-    const position = media.currentTime;
+    const position = media.seeking ? this.recoveryPosition ?? media.currentTime : media.currentTime;
     const rate = media.playbackRate;
     this.recoveryPosition = position;
     if (source !== undefined && media.getAttribute("src") !== source) media.src = source;
@@ -155,7 +155,12 @@ export class VideoSession {
     return this.play(media, allowMutedFallback, true);
   }
 
+  isRecoveringSeek(media: HTMLVideoElement) {
+    return this.owns(media) && this.recoveryPosition !== undefined && media.seeking;
+  }
+
   finishRecoverySeek(media: HTMLVideoElement) {
+    if (this.isRecoveringSeek(media)) return true;
     const position = this.recoveryPosition;
     this.recoveryPosition = undefined;
     return position !== undefined && Math.abs(media.currentTime - position) < 0.05;
