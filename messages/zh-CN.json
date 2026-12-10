@@ -1393,6 +1393,7 @@
     "errors": {
       "validation": "请检查必填项后重试。",
       "start_in_past": "开始时间必须还在将来。",
+      "group_already_exists": "已存在相同的学习小组",
       "course_access_required": "需要有效的课程访问权限。",
       "course_unavailable": "该课程已不再提供，无法加入这个学习小组。",
       "forbidden": "你不能进行这个操作。",

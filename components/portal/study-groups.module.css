@@ -20,7 +20,7 @@
 .card { position: relative; width: 100%; text-align: left; background: #fbfbfb; border: 1px solid #e4e7ec; border-radius: 8px; padding: 16px 16px 15px; margin: 0 0 12px; cursor: pointer; font: inherit; color: inherit; }
 .card[aria-current="true"] { background: #f1f7ff; border: 2px solid #1d6bff; border-radius: 12px; outline: none; }
 .card h3 { margin: 0 48px 4px 0; font-size: 16px; font-weight: 600; line-height: 19px; overflow-wrap: anywhere; }
-.course { margin: 0; color: #000; opacity: .4; font-size: 12px; font-weight: 500; overflow-wrap: anywhere; }
+.cardAbout { margin: 0; color: #000; opacity: .4; font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .role { display: inline-flex; margin-top: 8px; border-radius: 8px; padding: 2px 8px; font-size: 12px; }
 .hosted { background: #e8f1ff; color: #1d6bff; }
 .joined { background: #d1f1dd; color: #16a34a; }

@@ -87,7 +87,7 @@ export type StudyGroupDeps = {
   courseSummary: (courseId: string) => Promise<CourseSummary | null>;
   listCourseSummaries?: () => Promise<CourseSummary[]>;
   courseLessons?: (courseId: string) => Promise<Array<{ id: string; title: string }>>;
-  accessibleCourses: (userId: string) => Promise<CourseSummary[]>;
+  accessibleCourses: (userId: string) => Promise<Array<CourseSummary & { shortDescription?: string }>>;
   userProfile: (userId: string) => Promise<UserProfile | null>;
   notify: (input: StudyGroupNotifyInput) => Promise<void>;
   /**
@@ -1263,8 +1263,9 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       if (!course) throw new StudyGroupError("validation", "Related Course is required.");
       const now = deps.now().toISOString();
       const group = await deps.repository.update((store) => {
-        const duplicate = store.groups.find((item) => item.status === "active" && item.hostUserId === input.actorUserId && item.title === title && item.courseId === courseId && item.about === about && sameSubmitWindow(item.createdAt, now));
-        if (duplicate) return duplicate;
+        if (store.groups.some(item => item.status === "active" && item.hostUserId === input.actorUserId && item.courseId === courseId)) {
+          throw new StudyGroupError("group_already_exists", "You already have a Study Group for this course.");
+        }
         const row: StudyGroupRow = {
           id: randomUUID(),
           title,

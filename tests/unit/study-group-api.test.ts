@@ -148,6 +148,9 @@ test("study group API requires a session, hides sessions until join, and does no
   assert.equal((await denied.json()).code, "course_access_required");
 
   const created = await call(postGroup, "http://localhost/api/study-groups", { title: "Weimar", courseId: "api-course", about: "About the group." }, token);
+  const duplicate = await call(postGroup, "http://localhost/api/study-groups", { title: "Another title", courseId: "api-course", about: "Different about." }, token);
+  assert.equal(duplicate.status, 409);
+  assert.equal((await duplicate.json()).code, "group_already_exists");
   assert.equal(created.status, 200);
   const createdBody = await created.json();
   assert.equal(createdBody.ok, true);

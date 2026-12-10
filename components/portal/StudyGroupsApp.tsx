@@ -13,7 +13,7 @@ import { ScheduleStudySessionForm } from "./ScheduleStudySessionForm";
 import styles from "./study-groups.module.css";
 import { studyGroupCourseHref, clampGroupAbout, durationOptions, fill, fillCount, GROUP_ABOUT_MAX, groupCourseLabel, hostMayOpenRoom, plannedMinutes, revealOnPhone, roomSignInHref, scheduleSessionFields, SEAT_HEARTBEAT_MS, sessionFullForViewer, SESSION_FOCUS_MAX, SESSION_TITLE_MAX, sessionDateLabel, sessionNotStarted, sessionRefusal, sessionScheduleLabel, sessionTimeLabel, sessionTitleCount, studyGroupFormProblem, sessionToEnterFromQuery, studyGroupIdFromQuery, studyGroupPath, studyGroupRequest, studyGroupSignInHref, studyGroupsPageHref, studySessionHref, type SessionEntry, type StudyGroupDetail, type StudySession } from "./studyGroupClient";
 
-type CourseOption = { id: string; title: string; slug: string };
+type CourseOption = { id: string; title: string; slug: string; shortDescription?: string };
 
 function todayDate() {
   const date = new Date();
@@ -58,7 +58,7 @@ function localDateTime(startsAt: string) {
     time: `${pad(date.getHours())}:${pad(date.getMinutes())}`
   };
 }
-type Card = { id: string; title: string; courseTitle: string; courseAvailable?: boolean; role: "host" | "member" | null; memberCount: number; live: boolean; courseId: string };
+type Card = { id: string; title: string; about: string; courseTitle: string; courseAvailable?: boolean; role: "host" | "member" | null; memberCount: number; live: boolean; courseId: string };
 
 // Keeps the open group in the address (?group=id), so a reload, the language
 // switch and the header's Sign In come back to it (QA M6).
@@ -82,7 +82,7 @@ function dropEnterFromAddress() {
 // The search box asks the server once the typing stops (QA M3).
 const SEARCH_DEBOUNCE_MS = 300;
 
-export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn: boolean }) {
+export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale; signedIn: boolean; nickname?: string }) {
   const copy = getMessages(locale).studyGroupsPage;
   const router = useRouter();
   const [mine, setMine] = useState<Card[]>([]);
@@ -800,7 +800,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
           <button className={styles.card} type="button" key={group.id} aria-current={selectedId === group.id} onClick={() => void openGroup(group.id, { reveal: true })}>
             <h3>{group.title}</h3>
             {group.live ? <span className={styles.live}>{copy.live}</span> : null}
-            <p className={styles.course}>{groupCourseLabel(group, copy.courseUnavailable)}</p>
+            {group.about && <p className={styles.cardAbout}>{group.about}</p>}
             {group.role ? <span className={`${styles.role} ${group.role === "host" ? styles.hosted : styles.joined}`}>{group.role === "host" ? copy.hosted : copy.joined}</span> : null}
             <p className={styles.count}>{fillCount(locale, copy.learners, group.memberCount)}</p>
           </button>
@@ -825,7 +825,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
           <button className={styles.card} type="button" key={group.id} aria-current={selectedId === group.id} onClick={() => void openGroup(group.id, { reveal: true })}>
             <h3>{group.title}</h3>
             {group.live ? <span className={styles.live}>{copy.live}</span> : null}
-            <p className={styles.course}>{groupCourseLabel(group, copy.courseUnavailable)}</p>
+            {group.about && <p className={styles.cardAbout}>{group.about}</p>}
             <p className={styles.openLabel}>{copy.openStudyGroup}</p>
             <p className={styles.count}>{fillCount(locale, copy.learners, group.memberCount)}</p>
           </button>
@@ -842,8 +842,9 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
         {createdGroup ? <div className={`${styles.panel} ${styles.createdPanel}`} role="status"><span className={styles.createdIcon} aria-hidden="true"><Image src="/portal/study-groups/success.svg" width={32} height={32} alt="" /><i>✓</i></span><div><strong>{copy.createdTitle}</strong><span className={styles.createdName}>{createdGroup.title}</span><span className={styles.createdBody}>{createdGroup.courseTitle}</span></div><button className={styles.primary} type="button" onClick={() => { const id = createdGroup.id; setCreatedGroup(null); setErrorCode("idle"); void openGroup(id); }}>{copy.openGroup}</button></div> : null}
         {dialog === "create" ? (
           <PortalDialog className={styles.modal} labelledBy="study-group-dialog-title" onClose={closeDialog} busy={creating}>
-            <CreateStudyGroupForm locale={locale} courses={courses} creating={creating} className={styles.createForm}
+            <CreateStudyGroupForm locale={locale} nickname={nickname} courses={courses} creating={creating} className={styles.createForm}
               error={errorPlace === "create" ? errorText : undefined} onCancel={closeDialog}
+              onCourseChange={() => { if (errorCode === "group_already_exists") setErrorCode("idle"); }}
               onInvalid={() => setErrorCode("validation")} onSubmit={submitCreate}/>
           </PortalDialog>
         ) : null}

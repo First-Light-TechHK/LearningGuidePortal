@@ -1,7 +1,7 @@
 "use client";
 
 import { Form, Input, Select } from "antd";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import { clampGroupAbout, GROUP_ABOUT_MAX } from "./studyGroupClient";
@@ -11,27 +11,18 @@ import styles from "./create-study-group-form.module.css";
 
 type GroupFields = { title: string; courseId: string; about?: string };
 
-export function CreateStudyGroupForm({ locale, courses, creating, error, className, onCancel, onInvalid, onSubmit }: {
-  locale: Locale; courses: Array<{ id: string; title: string }> | null;
+export function CreateStudyGroupForm({ locale, nickname, courses, creating, error, className, onCancel, onInvalid, onCourseChange, onSubmit }: {
+  locale: Locale; nickname?: string; courses: Array<{ id: string; title: string; shortDescription?: string }> | null;
   creating: boolean; error?: string; className?: string;
-  onCancel: () => void; onInvalid: () => void; onSubmit: (form: FormData) => Promise<void>;
+  onCourseChange?: () => void; onCancel: () => void; onInvalid: () => void; onSubmit: (form: FormData) => Promise<void>;
 }) {
   const copy = getMessages(locale).studyGroupsPage;
   const [courseOpen, setCourseOpen] = useState(false);
   const [form] = Form.useForm<GroupFields>();
-  const aboutEdited = useRef(false);
   const noCourses = courses !== null && courses.length === 0;
   return <PortalProvider locale={locale}>
     <div className={`${className || ""} ${styles.panel}`} style={{ padding: "var(--create-group-padding, 30px)" }}>
     <Form<GroupFields> form={form} className={styles.form} layout="vertical" requiredMark disabled={creating}
-      onValuesChange={(changed: Partial<GroupFields>) => {
-        if ("about" in changed) aboutEdited.current = true;
-        if (!changed.courseId || aboutEdited.current) return;
-        const course = courses?.find(item => item.id === changed.courseId);
-        if (course) {
-          form.setFieldValue("about", clampGroupAbout(copy.defaultGroupAbout.replace("{course}", () => course.title)));
-        }
-      }}
       onFinish={values => {
         if (creating || noCourses) return;
         const data = new FormData();
@@ -47,7 +38,16 @@ export function CreateStudyGroupForm({ locale, courses, creating, error, classNa
               event.preventDefault(); event.stopPropagation(); setCourseOpen(false);
             }
           }}
-          options={(courses || []).map(course => ({ value: course.id, label: course.title }))}
+          fieldNames={{ value: "id", label: "title" }} options={courses ?? []}
+          onChange={onCourseChange} onSelect={(_id, course) => {
+            if (nickname?.trim()) {
+              // Reserve space for the separator, parentheses and at least one course character.
+              const name = nickname.trim().slice(0, 45).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+              const courseName = course.title.trim().slice(0, 47 - name.length).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+              form.setFieldValue("title", `${courseName} (${name})`);
+            }
+            form.setFieldValue("about", clampGroupAbout(course.shortDescription ?? ""));
+          }}
           getPopupContainer={trigger => trigger.closest("dialog") || trigger.parentElement!}/>
       </Form.Item>
       {noCourses && <p className={styles.noCourses}>{copy.noCourseAccess} <a href={`/${locale}/portal/courses`}>{copy.viewCourses}</a></p>}
@@ -57,11 +57,11 @@ export function CreateStudyGroupForm({ locale, courses, creating, error, classNa
       <Form.Item name="about" label={copy.about} normalize={clampGroupAbout}>
         <Input.TextArea name="about" maxLength={GROUP_ABOUT_MAX} showCount placeholder={copy.enterDescription} autoSize={{ minRows: 4, maxRows: 7 }}/>
       </Form.Item>
+      {error && <p className={styles.error} role="alert">{error}</p>}
       <div className={styles.actions}>
         <PortalButton onClick={onCancel} disabled={creating}>{copy.cancel}</PortalButton>
         <PortalButton type="primary" htmlType="submit" loading={creating} disabled={creating || noCourses || courses === null}>{copy.create}</PortalButton>
       </div>
-      {error && <p className={styles.error} role="alert">{error}</p>}
     </Form>
     </div>
   </PortalProvider>;

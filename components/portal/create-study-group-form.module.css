@@ -8,5 +8,5 @@
 .actions :global(.lg-ant-btn-primary) { min-width:200px; }
 .noCourses { color:#64748b; font-size:14px; line-height:22px; }
 .noCourses a { color:#155dfc; }
-.error { margin:16px 0 0; color:#d92d20; font-size:14px; line-height:22px; }
+.error { margin:12px 0 0; padding:6px 10px; border-inline-start:3px solid #d92d20; border-radius:4px; background:#fff4f2; color:#a12319; font-size:13px; font-weight:500; line-height:20px; }
 @media(max-width:600px) { .panel { --create-group-padding:20px; }.actions { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:12px; }.actions > :global(.portal-control-button.lg-ant-btn) { width:100%; min-width:0; padding-inline:8px; }.form :global(.lg-ant-select) { max-width:100%; } }

@@ -78,10 +78,11 @@ test("r4-N12-a: on a phone the details scroll into view before the group request
 });
 
 test("M1: long unbroken titles wrap on the groups page and About keeps its line breaks", () => {
-  for (const selector of [".card h3", ".course", ".groupTitle", ".facts p", ".sessionBody", ".waitingTitle", ".waitingFocus + p", ".memberCol li", ".attendeeList"]) {
+  for (const selector of [".card h3", ".groupTitle", ".facts p", ".sessionBody", ".waitingTitle", ".waitingFocus + p", ".memberCol li", ".attendeeList"]) {
     const rule = new RegExp(`(?:^|\\n)${selector.replace(/[.+]/g, (char) => `\\${char}`)} \\{[^}]*overflow-wrap: anywhere[^}]*\\}`);
     assert.match(css, rule, selector);
   }
+  assert.match(css, /\.cardAbout \{[^}]*white-space: nowrap;[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;/);
   assert.match(css, /\.aboutBody \{[^}]*overflow-wrap: anywhere;[^}]*white-space: pre-line;[^}]*\}/);
 });
 
@@ -302,8 +303,9 @@ test("QA3 #8: every Related Course line names an unavailable Course instead of g
   assert.equal(groupCourseLabel({ courseTitle: "", courseAvailable: false }, en.studyGroupsPage.courseUnavailable), "This Course is no longer available.");
   assert.equal(groupCourseLabel({ courseTitle: "German History", courseAvailable: true }, "x"), "German History");
   assert.equal(groupCourseLabel({ courseTitle: "German History" }, "x"), "German History");
-  // The two cards, the sheet and the Edit Group dialog.
-  assert.equal((app.match(/groupCourseLabel\(/g) || []).length, 4);
+  // Related Course is shown on the sheet and in the Edit Group dialog.
+  assert.equal((app.match(/groupCourseLabel\(/g) || []).length, 2);
+  assert.equal((app.match(/className=\{styles\.cardAbout\}>\{group\.about\}/g) || []).length, 2);
   assert.equal(app.includes("{selected?.courseTitle}"), false);
 });
 

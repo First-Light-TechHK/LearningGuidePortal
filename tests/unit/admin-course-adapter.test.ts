@@ -55,6 +55,8 @@ test("a list summary becomes a published, read-only ProductCourse keyed by slug"
   assert.equal(course.adminCourseId, detail.id);
   assert.equal(course.origin, "admin");
   assert.equal(course.status, "published");
+  assert.equal(course.shortDescription, detail.shortDescription);
+  assert.equal(toProductCourseSummary({ ...detail, shortDescription: null }, NOW).shortDescription, undefined);
   assert.equal(course.cover, `/api/admin-course-media/${detail.id}/cover`);
   assert.equal(course.category, "Science");
   assert.deepEqual(course.titlesByLanguage, { "en-GB": "Modeling life", "zh-CN": "建模生命" });

@@ -11,7 +11,7 @@ export default async function StudyGroupsPage({ params }: { params: Promise<{ lo
   return (
     <main className={styles.page}>
       <PortalHeader locale={locale} active="study-groups" signedIn={Boolean(user)} displayName={user?.nickname} avatarUrl={user?.avatarPath ? "/api/my-learning/avatar" : undefined} />
-      <StudyGroupsApp locale={locale} signedIn={Boolean(user)} />
+      <StudyGroupsApp locale={locale} signedIn={Boolean(user)} nickname={user?.nickname} />
       <PortalFooter locale={locale} />
     </main>
   );

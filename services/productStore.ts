@@ -135,6 +135,7 @@ export type ProductLesson = LessonResources & {
 
 export type ProductSection = { id: string; title: string; lessons: ProductLesson[]; archivedAt?: string };
 export type ProductCourse = CourseMetadata & {
+  shortDescription?: string;
   authorIds?: string[];
   archivedSections?: ProductSection[];
   archivedAt?: string | null;
@@ -1808,7 +1809,12 @@ export async function listStudyGroupCourses(entitledUserId?: string) {
   return courses
     .filter(course => course.status === "published"
       && (entitledUserId === undefined || activeLearningEntitlement(data, entitledUserId, course.id)))
-    .map(({ id, title, slug }) => ({ id, title, slug }));
+    .map(({ id, title, slug, shortDescription, origin, subtitle, description }) => {
+      if (entitledUserId === undefined) return { id, title, slug };
+      // Locally authored courses store their introductory copy in subtitle or description.
+      const summary = shortDescription?.trim() || (origin === "admin" ? "" : subtitle?.trim() || description?.trim());
+      return { id, title, slug, shortDescription: summary || "" };
+    });
 }
 
 export async function checkEntitlement(userId: string, courseId: string) {
