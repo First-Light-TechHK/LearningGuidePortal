@@ -124,6 +124,7 @@ export type ProductLesson = LessonResources & {
   durationMinutes: number;
   videoDurationSeconds?: number | null;
   isPublic: boolean;
+  assessmentByLanguage?: Record<string, NonNullable<LessonResources["assessments"]>>;
   mediaByLanguage?: Record<string, {
     contents: LessonContent[];
     durationSeconds: number | null;

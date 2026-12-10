@@ -1,5 +1,6 @@
 import { localeFrom } from "@/lib/i18n/config";
 import { lessonPreviewLimit, parseVideoSegmentIdentity } from "@/lib/lessonVideoSegments";
+import type { LessonAssessments } from "@/contracts/lesson-resources";
 import type { LessonContent, LessonNode } from "@/contracts/lesson-content";
 import type { ProductCourse, ProductCourseDetailCopy, ProductLesson, ProductSection } from "@/services/productStore";
 import type {
@@ -158,6 +159,20 @@ function mapContent(adminCourseId: string, raw: unknown, index: number, lessonTi
   return base;
 }
 
+function mapAssessment(value: unknown): LessonAssessments | undefined {
+  if (!isObject(value)) return undefined;
+  const knowledge = list(value.knowledge).flatMap(question => {
+    if (!isObject(question)) return [];
+    const id = nonEmptyString(question.id), prompt = nonEmptyString(question.prompt);
+    return id && prompt ? [{ id, prompt, referenceAnswer: stringValue(question.referenceAnswer) ?? "" }] : [];
+  });
+  const application = isObject(value.application) ? value.application : null;
+  const id = application ? nonEmptyString(application.id) : undefined;
+  const paragraphs = application ? list(application.paragraphs).filter((item): item is string => typeof item === "string") : [];
+  const reference = application ? list(application.reference).filter((item): item is string => typeof item === "string") : [];
+  return { knowledge, application: id && paragraphs.length ? { id, paragraphs, reference } : null };
+}
+
 function mapLesson(adminCourseId: string, raw: unknown, index: number, selected?: ReadonlySet<string>): ProductLesson | null {
   if (!isObject(raw)) return null;
   const payload = raw as AdminProjectionLesson;
@@ -181,6 +196,10 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number, selected?
         textPointCount: !hasTextCutoffFields || hasTextCutoff ? 1 : 0,
       }
     : undefined;
+  const assessmentByLanguage = Object.fromEntries(Object.entries(payload.assessmentByLanguage || {}).flatMap(([language, candidate]) => {
+    const assessment = mapAssessment(candidate);
+    return assessment ? [[language, assessment]] : [];
+  }));
   const durationSeconds = finiteNumber(payload.durationSeconds);
   const lessonTitle = nonEmptyString(payload.title) ?? `Lesson ${index + 1}`;
   const mapContents = (value: unknown, language?: string) => list(value)
@@ -219,6 +238,7 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number, selected?
     isPublic,
     ...(preview ? { preview } : {}),
     contents: mapContents(payload.contents),
+    ...(Object.keys(assessmentByLanguage).length ? { assessmentByLanguage } : {}),
     ...(Object.keys(mediaByLanguage).length ? { mediaByLanguage } : {}),
   };
 }
@@ -231,7 +251,8 @@ export function lessonEditionLanguage(lesson: ProductLesson | undefined, default
 /** Selects a language variant while retaining old default-only projections. */
 export function lessonForLanguage<T extends ProductLesson>(lesson: T, language: string, defaultLanguage?: string): T {
   const variant = lesson.mediaByLanguage?.[language] ?? lesson.mediaByLanguage?.[defaultLanguage || ""];
-  const localizedLesson = { ...lesson, title: localizedTitle(lesson.title, lesson.titlesByLanguage, language) };
+  const assessments = lesson.assessmentByLanguage?.[language] ?? lesson.assessmentByLanguage?.[defaultLanguage || ""] ?? lesson.assessments;
+  const localizedLesson = { ...lesson, title: localizedTitle(lesson.title, lesson.titlesByLanguage, language), ...(assessments ? { assessments } : {}) };
   if (!variant) return localizedLesson;
   const hasVideoCutoff = Object.prototype.hasOwnProperty.call(variant, "videoCutoffSeconds");
   const hasTextCutoff = Object.prototype.hasOwnProperty.call(variant, "textCutoffLearningPointId") || Object.prototype.hasOwnProperty.call(variant, "textCutoffCode");

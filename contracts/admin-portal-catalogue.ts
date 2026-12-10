@@ -73,6 +73,7 @@ export type AdminProjectionLesson = {
   isPublic?: boolean;
   trial?: AdminProjectionTrial | null;
   contents?: unknown;
+  assessmentByLanguage?: Record<string, unknown>;
   mediaByLanguage?: Record<string, {
     contents?: unknown;
     durationSeconds?: number | null;

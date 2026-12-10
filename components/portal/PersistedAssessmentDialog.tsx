@@ -36,11 +36,11 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const readRecord = useCallback(async () => {
-    const response = await fetch(endpoint, { cache: "no-store" });
+    const response = await fetch(endpoint, { cache: "no-store", headers: { "x-learning-content-language": locale } });
     const body = await response.json() as { ok?: boolean; data?: SavedAssessment | null; definition?: LessonAssessments };
     if (!response.ok || !body.ok) throw new Error();
     return { data: body.data ?? null, definition: body.definition };
-  }, [endpoint]);
+  }, [endpoint, locale]);
   const acceptRecord = useCallback((data: SavedAssessment | null) => {
     const incomingVersion = data?.version ?? 0;
     if (incomingVersion < version.current) return false;
@@ -67,7 +67,7 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
   useEffect(() => {
     if (kind !== "application" || knowledgeCompleted) return;
     const controller = new AbortController();
-    void fetch(endpoint.replace(/application$/, "knowledge"), { cache: "no-store", signal: controller.signal })
+    void fetch(endpoint.replace(/application$/, "knowledge"), { cache: "no-store", signal: controller.signal, headers: { "x-learning-content-language": locale } })
       .then(async response => {
         if (!response.ok) return;
         const { data } = await response.json();
@@ -75,7 +75,7 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
       })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [endpoint, kind, knowledgeCompleted]);
+  }, [endpoint, kind, knowledgeCompleted, locale]);
 
   const readStatus = useCallback(async () => {
     try {
@@ -124,7 +124,7 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
         retryBody.current = body;
         if (mounted.current) { setFailed(false); setMessage(copy.saving); }
         try {
-          const response = await fetch(endpoint, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive: true });
+          const response = await fetch(endpoint, { method: "PUT", headers: { "Content-Type": "application/json", "x-learning-content-language": locale }, body: JSON.stringify(body), keepalive: true });
           const result = await response.json();
           if (response.status === 409 && kind === "application") {
             if (mounted.current) { setFailed(true); setMessage(copy.conflict); }
@@ -142,7 +142,7 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
       return true;
     })().finally(() => { running.current = null; });
     return running.current;
-  }, [endpoint, copy.saving, copy.saved, copy.conflict, copy.saveError, flow.dirty, draftConflict, kind, readDraftConflict]);
+  }, [endpoint, copy.saving, copy.saved, copy.conflict, copy.saveError, flow.dirty, draftConflict, kind, locale, readDraftConflict]);
   const update = useCallback((attempt: AssessmentAttempt, force = false) => {
     if (attempt.kind === "application" && attempt.answer.length > APPLICATION_TEST_ANSWER_LIMIT) return;
     if (!force && JSON.stringify(attempt) === last.current && !pending.current) return;

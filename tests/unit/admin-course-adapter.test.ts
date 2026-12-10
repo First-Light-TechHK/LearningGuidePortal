@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   adminAssetProxyUrl,
+  lessonForLanguage,
   mapAdminCategory,
   toProductCourseDetail,
   toProductCourseSummary,
@@ -316,4 +317,22 @@ test("a course-level preview switch and selection take precedence over old per-l
     assert.equal(lesson.preview?.videoLimitSeconds, 9);
     assert.equal(lesson.mediaByLanguage?.["en-GB"].preview?.videoLimitSeconds, 9);
   }
+});
+
+test("localized authored questions map independently and old projections keep their previous fallback", () => {
+  const localized = toProductCourseDetail({
+    ...detail,
+    sections: [{ id: "section", lessons: [{
+      id: "lesson",
+      titlesByLanguage: { "en-GB": "Models", "zh-CN": "模型" },
+      assessmentByLanguage: {
+        "en-GB": { knowledge: [{ id: "K-01", prompt: "What is a model?", referenceAnswer: "A representation." }], application: null },
+        "zh-CN": { knowledge: [{ id: "K-02", prompt: "什么是模型？", referenceAnswer: "简化表示。" }], application: null },
+      },
+    }] }],
+  }, NOW);
+  const lesson = localized.sections[0].lessons[0];
+  assert.deepEqual(lessonForLanguage(lesson, "en-GB", "en-GB").assessments?.knowledge.map(item => item.id), ["K-01"]);
+  assert.deepEqual(lessonForLanguage(lesson, "zh-CN", "en-GB").assessments?.knowledge.map(item => item.id), ["K-02"]);
+  assert.equal(lessonForLanguage(toProductCourseDetail(detail, NOW).sections[0].lessons[0], "zh-CN", "en-GB").assessments, undefined);
 });
