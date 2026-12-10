@@ -109,9 +109,12 @@ test("exhibit correction migrates existing four-item imports without changing re
 });
 
 test("all 34 source images are copied exactly and all 29 Word images survive rich-text sanitisation",async()=>{
+  assert.equal(migration.modelingLifeImport.images.length,34);
   for(const image of migration.modelingLifeImport.images){
-    const bytes=await readFile(path.join(process.cwd(),"public/courses/modeling-life",image.file));
-    assert.equal(createHash("sha256").update(bytes).digest("hex"),image.sha256,image.file);
+    // The original import cover was retained as thumbcover.png when the public cover was replaced.
+    const sourceFile=image.file==="cover.png"?"thumbcover.png":image.file;
+    const bytes=await readFile(path.join(process.cwd(),"public/courses/modeling-life",sourceFile));
+    assert.equal(createHash("sha256").update(bytes).digest("hex"),image.sha256,sourceFile);
     assert.equal(bytes.length,image.bytes);assert.equal(bytes.subarray(0,8).toString("hex"),"89504e470d0a1a0a");
   }
   const text=course.sections.flatMap(s=>s.lessons.flatMap(l=>l.contents!.filter(c=>c.type==="text")));
