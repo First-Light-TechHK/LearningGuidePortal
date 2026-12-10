@@ -8,41 +8,47 @@ import { chromium, type Page } from "playwright";
 
 test("the player preserves the browser's stream and the user's play request through temporary failures", { timeout: 100000 }, async t => {
   const bytes = await readFile("tests/fixtures/media/flower.webm");
+  const corruptMp4 = Buffer.alloc(512, 0x65);
   const bundle = await build({
     stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
       import React from "react";
       import {createRoot} from "react-dom/client";
       import {VideoPlayer} from "./components/video-player/VideoPlayer";
-      createRoot(document.querySelector("main")).render(<VideoPlayer src={location.pathname + ".webm"} muted/>);
+      createRoot(document.querySelector("main")).render(<VideoPlayer src={location.pathname + (location.pathname === "/corrupt" ? ".mp4" : ".webm")} muted/>);
     ` },
     bundle: true, write: false, outfile: "player.js", platform: "browser", jsx: "automatic",
     define: { "process.env.NODE_ENV": '"production"' },
   });
   type Gate = { mode: "held" | "open" | "error"; requests: Array<{ start: number; code: number }>; pending: Map<ServerResponse, () => void> };
   const makeGate = (): Gate => ({ mode: "held", requests: [], pending: new Map() });
-  const gates = new Map(["/first", "/mid", "/paused", "/offline"].map(path => [path, makeGate()]));
+  const gates = new Map(["/first", "/mid", "/paused", "/offline", "/unavailable", "/corrupt"].map(path => [path, makeGate()]));
+  gates.get("/corrupt")!.mode = "open";
+  gates.get("/unavailable")!.mode = "error";
   const server = createServer((req, res) => {
-    const name = (req.url || "").replace(/\.webm$/, "");
+    const path = req.url ?? "";
+    const name = path.replace(/\.(?:webm|mp4)$/, "");
     const gate = gates.get(name);
-    if (!gate || !req.url?.endsWith(".webm")) return res.writeHead(200, { "Content-Type": "text/html" }).end("<!doctype html><main></main>");
+    if (!gate || path === name) return res.writeHead(200, { "Content-Type": "text/html" }).end("<!doctype html><main></main>");
+    const mp4 = path.endsWith(".mp4");
+    const payload = mp4 ? corruptMp4 : bytes;
     const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
-    const start = Number(range?.[1] || 0), end = range?.[2] ? Number(range[2]) : bytes.length - 1;
+    const start = Number(range?.[1] || 0), end = range?.[2] ? Number(range[2]) : payload.length - 1;
     if (gate.mode === "error") {
-      gate.requests.push({ start, code: 502 });
-      return res.writeHead(502, { "Cache-Control": "no-store" }).end();
+      gate.requests.push({ start, code: 503 });
+      return res.writeHead(503, { "Cache-Control": "no-store" }).end();
     }
     gate.requests.push({ start, code: range ? 206 : 200 });
     res.writeHead(range ? 206 : 200, {
-      "Content-Type": "video/webm", "Accept-Ranges": "bytes", "Cache-Control": "no-store",
+      "Content-Type": mp4 ? "video/mp4" : "video/webm", "Accept-Ranges": "bytes", "Cache-Control": "no-store",
       "Content-Length": end - start + 1,
-      ...(range ? { "Content-Range": `bytes ${start}-${end}/${bytes.length}` } : {}),
+      ...(range ? { "Content-Range": `bytes ${start}-${end}/${payload.length}` } : {}),
     });
-    const cutoff = name === "/first" ? 0 : bytes.length >> 1;
-    if (gate.mode === "open" || (cutoff && start >= cutoff)) return res.end(bytes.subarray(start, end + 1));
+    const cutoff = name === "/first" ? 0 : payload.length >> 1;
+    if (gate.mode === "open" || (cutoff && start >= cutoff)) return res.end(payload.subarray(start, end + 1));
     const split = Math.max(start, Math.min(cutoff, end + 1));
     res.flushHeaders();
-    res.write(bytes.subarray(start, split));
-    gate.pending.set(res, () => res.end(bytes.subarray(split, end + 1)));
+    res.write(payload.subarray(start, split));
+    gate.pending.set(res, () => res.end(payload.subarray(split, end + 1)));
     res.on("close", () => gate.pending.delete(res));
   });
   const browser = await chromium.launch();
@@ -71,6 +77,35 @@ test("the player preserves the browser's stream and the user's play request thro
       for (const deliver of gate.pending.values()) deliver();
     };
     const stillWaiting = (page: Page) => page.locator("video[aria-busy=true]").waitFor();
+
+    await t.test("HTTP 206 with an unreadable MP4 ends buffering and returns the Play control", async () => {
+      const gate = gates.get("/corrupt")!;
+      const page = await open("/corrupt");
+      try {
+        const video = page.locator("video");
+        await page.waitForFunction(() => document.querySelector("video")?.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
+        const requests = gate.requests.length;
+        await page.getByRole("button", { name: "Play", exact: true }).waitFor({ timeout: 3500 });
+        assert.notEqual(await video.getAttribute("aria-busy"), "true");
+        assert.equal(await video.evaluate(node => (node as HTMLVideoElement).currentTime), 0);
+        assert.ok(gate.requests.some(request => request.code === 206));
+        await page.waitForTimeout(650);
+        assert.equal(gate.requests.length, requests, "an unreadable file does not auto-reload");
+      } finally { await page.close(); }
+    });
+
+    await t.test("HTTP 503 before the first frame automatically recovers from a generic source error", async () => {
+      const gate = gates.get("/unavailable")!;
+      const page = await open("/unavailable");
+      try {
+        await page.waitForFunction(() => document.querySelector("video")?.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
+        await stillWaiting(page);
+        assert.ok(gate.requests.some(request => request.code === 503));
+        allowData(gate);
+        await waitForPicture(page, 0);
+        await page.locator("video[aria-busy=true]").waitFor({ state: "hidden" });
+      } finally { await page.close(); }
+    });
 
     await t.test("a first frame delayed 31 seconds arrives over the original request and starts automatically", async () => {
       const gate = gates.get("/first")!;
@@ -107,7 +142,7 @@ test("the player preserves the browser's stream and the user's play request thro
       } finally { await page.close(); }
     });
 
-    await t.test("a dropped socket and upstream 502 recover automatically at the interrupted playhead", async () => {
+    await t.test("a dropped socket and upstream 503 recover automatically at the interrupted playhead", async () => {
       const gate = gates.get("/offline")!;
       const page = await open("/offline");
       try {
@@ -124,8 +159,8 @@ test("the player preserves the browser's stream and the user's play request thro
         await page.waitForFunction(() => Boolean(document.querySelector("video")?.error));
         await stillWaiting(page);
         await page.waitForTimeout(11000);
-        assert.ok(gate.requests.some(request => request.code === 502));
-        assert.ok(gate.requests.filter(request => request.code === 502).length <= 9, JSON.stringify(gate.requests));
+        assert.ok(gate.requests.some(request => request.code === 503));
+        assert.ok(gate.requests.filter(request => request.code === 503).length <= 9, JSON.stringify(gate.requests));
         allowData(gate);
         await waitForPicture(page, interruptedAt);
         await page.locator("video[aria-busy=true]").waitFor({ state: "hidden" });

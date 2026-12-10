@@ -5,7 +5,7 @@ import { Play, Pause, Volume2, VolumeX, Maximize, PictureInPicture2, ChevronDown
 import { playbackDuration } from './media-time';
 import { defaultVideoLabels, type VideoPlayerLabels } from './video-labels';
 import { VideoSession } from './video-session';
-import { watchVideo } from './video-recovery';
+import { isUnplayableMediaError, watchVideo } from './video-recovery';
 import './video-player.css';
 
 export type VideoPlayerHandle = {
@@ -467,7 +467,7 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
         const video = event.currentTarget;
         if (!session.owns(video)) return;
         onError?.(event);
-        if (!session.wantsPlayback(video) && video.error?.code === video.error?.MEDIA_ERR_DECODE) reportPlaybackError(video);
+        if (!session.wantsPlayback(video) && isUnplayableMediaError(video.error)) reportPlaybackError(video);
       }}
       onEmptied={event => { if (session.owns(event.currentTarget)) { surfaceAction.current += 1; setFeedback(null); resetTimeline(); onEmptied?.(event); } }}
       onVolumeChange={event => { if (session.owns(event.currentTarget)) { updateVolume(event.currentTarget); onVolumeChange?.(event); } }}

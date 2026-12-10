@@ -20,6 +20,15 @@ function needsData(media: HTMLVideoElement) {
   return true;
 }
 
+export function isUnplayableMediaError(error: MediaError | null) {
+  if (!error) return false;
+  if (error.code === error.MEDIA_ERR_DECODE) return true;
+  // Chromium reports an actual demuxer failure separately from generic
+  // source errors, which can include transient HTTP failures (such as 503).
+  return error.code === error.MEDIA_ERR_SRC_NOT_SUPPORTED
+    && /^PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN:/.test(error.message);
+}
+
 type RecoveryControls = {
   onBuffering: (buffering: boolean) => void;
   reload: (media: HTMLVideoElement, allowMutedFallback?: boolean) => Promise<boolean>;
@@ -82,7 +91,7 @@ export function watchVideo(
     const error = media.error;
     if (!error || error.code === error.MEDIA_ERR_ABORTED || retryTimer !== undefined || !shouldWatch()) return;
     const delay = RECOVERY_DELAYS_MS[retries];
-    if (error.code === error.MEDIA_ERR_DECODE) {
+    if (isUnplayableMediaError(error)) {
       stopWatching();
       controls.fail(media);
       return;
