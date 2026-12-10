@@ -18,6 +18,7 @@ test("video exhibit prompts expire after 15 seconds, reopen and respect seek/tri
       builder.onLoad({filter:/.*/,namespace:"next"},args=>({resolveDir:process.cwd(),loader:"tsx",contents:args.path === "next/navigation" ? "export function useRouter(){return {refresh(){window.refreshed=true},push(href){window.modeDestination=href}}}" : args.path === "next/dynamic" ? "export default function dynamic(){return ()=>null}" : args.path === "next/link" ? "import React from 'react';export default function Link({prefetch,...props}){return <a {...props}/>;}" : "import React from 'react';export default function Image({unoptimized,...props}){return <img {...props}/>;}"}));
     }}],
   });
+  const videoFixture = await readFile("tests/fixtures/media/flower.webm");
   const browser = await chromium.launch();
   await mkdir("test-results/video-exhibit",{recursive:true});
   try {
@@ -26,6 +27,7 @@ test("video exhibit prompts expire after 15 seconds, reopen and respect seek/tri
       const studyEvents: {path:string; body:{event:string;clientEventId?:string;contentId?:string;learningMode?:string}}[]=[];
       let openFailure: "http" | "network" | null = null;
       let modeFailure = false;
+      let playableVideo = false;
       await page.route("http://exhibit.test/**",async route=>{
         const url=new URL(route.request().url());
         if(url.pathname.startsWith("/portal/")) return route.fulfill({body:await readFile(path.join("public",url.pathname)),contentType:url.pathname.endsWith(".svg")?"image/svg+xml":url.pathname.endsWith(".webm")?"video/webm":url.pathname.endsWith(".obj")?"text/plain":"image/png"});
@@ -38,7 +40,11 @@ test("video exhibit prompts expire after 15 seconds, reopen and respect seek/tri
           }
           return route.fulfill({contentType:"application/json",body:'{"record":{}}'});
         }
-        if(url.pathname.endsWith("mp4"))return route.fulfill({status:404,body:""});
+        if (url.pathname === "/fixture.webm") {
+          return playableVideo
+            ? route.fulfill({ body: videoFixture, contentType: "video/webm" })
+            : route.fulfill({ status: 404, body: "" });
+        }
         return route.fulfill({contentType:"text/html",body:'<div id="root"></div>'});
       });
       await page.goto("http://exhibit.test");
@@ -46,7 +52,7 @@ test("video exhibit prompts expire after 15 seconds, reopen and respect seek/tri
       await page.addStyleTag({content:bundle.outputFiles.find(file=>file.path.endsWith("css"))!.text});
       for(const weight of [400,500,600,700]){const font=(await readFile(`node_modules/@fontsource/inter/files/inter-latin-${weight}-normal.woff2`)).toString("base64");await page.addStyleTag({content:`@font-face{font-family:Inter;src:url(data:font/woff2;base64,${font});font-weight:${weight}}`});}
       await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith("js"))!.text});
-      const lesson={id:"lesson",title:"Looking closely",body:"",durationMinutes:2,contents:[{id:"video",title:"Observe composition",type:"video",mode:"lecture",url:"/fixture.mp4",nodes:[{id:"first",title:"Garden composition study",type:"model3d",url:"/garden.glb",triggerTime:10},{id:"second",title:"Second exhibit",type:"text",html:"<p>Configured exhibit content.</p>",triggerTime:20},{id:"picture",title:"Image exhibit",type:"image",url:"/portal/exh.jpg",triggerTime:25},{id:"inactive",title:"Hidden exhibit",type:"image",url:"/portal/exhibit-prompt/thumbnail.png",triggerTime:5,active:false}]}]};
+      const lesson={id:"lesson",title:"Looking closely",body:"",durationMinutes:2,contents:[{id:"video",title:"Observe composition",type:"video",mode:"lecture",url:"/fixture.webm",nodes:[{id:"first",title:"Garden composition study",type:"model3d",url:"/garden.glb",triggerTime:10},{id:"second",title:"Second exhibit",type:"text",html:"<p>Configured exhibit content.</p>",triggerTime:20},{id:"picture",title:"Image exhibit",type:"image",url:"/portal/exh.jpg",triggerTime:25},{id:"inactive",title:"Hidden exhibit",type:"image",url:"/portal/exhibit-prompt/thumbnail.png",triggerTime:5,active:false}]}]};
       const mount=(key:string,entitled=true)=>page.evaluate(props=>(window as unknown as {mount:(p:unknown)=>void}).mount(props),{locale,key,lesson,courseId:"course",courseTitle:"The Art of Seeing",category:"Art",description:"Observe with attention.",poster:"/portal/course-study.jpg",outline:[{id:"lesson",number:"01",title:lesson.title,href:"/lesson"}],nextHref:null,initialCompleted:false,entitled,trialGate:entitled?undefined:{pricingHref:"/subscription",recommendations:[],videoLimitSeconds:15}});
       lesson.contents.push({id:"text",title:"Read visual cues",type:"text",mode:"lecture",html:"<p>Mode switch reading content.</p>",nodes:[]} as unknown as typeof lesson.contents[number]);
       const entryProps={locale,key:"entry-mismatch",lesson:{...lesson,contents:lesson.contents.slice(0,1)},courseId:"course",courseTitle:"The Art of Seeing",category:"Art",description:"Observe with attention.",poster:"/portal/course-study.jpg",outline:[{id:"lesson",number:"01",title:lesson.title,href:"/lesson",modes:["video"]}],nextHref:null,initialCompleted:false,entitled:true,preferredMode:"text"};
@@ -182,7 +188,15 @@ test("video exhibit prompts expire after 15 seconds, reopen and respect seek/tri
           assert.equal(studyEvents.length>beforeEvents,entitled,"only entitled playback saves progress in the background");
         }
       }
+      playableVideo = true;
+      openFailure = null;
+      await mount("playing-controls");
       const controls=page.locator(".la-video-controls");
+      await page.locator(".la-video-surface").click();
+      await page.waitForFunction(() => {
+        const media = document.querySelector<HTMLVideoElement>("video.la-lesson-video");
+        return media && !media.paused && media.currentTime > 0.1 && media.getVideoPlaybackQuality().totalVideoFrames > 0;
+      });
       await page.mouse.move(0,0);
       assert.equal(await controls.evaluate(element=>getComputedStyle(element).opacity),"0","playing video hides controls when the pointer leaves");
       await page.screenshot({path:`test-results/video-exhibit/${locale}-playing-controls-hidden.png`,fullPage:true});
@@ -193,7 +207,7 @@ test("video exhibit prompts expire after 15 seconds, reopen and respect seek/tri
       await page.setViewportSize({width:390,height:844});
       await page.screenshot({path:`test-results/video-exhibit/${locale}-silent-video-mobile.png`,fullPage:true});
       await page.setViewportSize({width:1440,height:1024});
-      openFailure=null;
+      playableVideo=false;
       const validVideoUrl=lesson.contents[0].url;
       lesson.contents[0].url="javascript:invalid";
       await mount("invalid-video-url");
