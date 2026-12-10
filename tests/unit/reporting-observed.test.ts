@@ -38,17 +38,20 @@ test("incomplete periods show observations, confirmed zeros and gaps only to cov
 });
 
 test("paid order records use the Hong Kong payment day and never stand in for live receipts", () => {
-  const order = { id: "sale", paymentMode: "stripe", amountMinor: 100, status: "paid", currency: "usd",
+  const order = { id: "sale", paymentMode: "stripe", amountMinor: 9900, status: "paid", currency: "usd",
     paidAt: "2026-12-07T15:59:59.999Z" } as const;
   const report = recordedOrderSummary([
-    order, order, { ...order, id: "refunded", status: "refunded", paidAt: "2026-12-06T16:00:00Z" },
+    order, order, { ...order, id: "refunded", status: "refunded", amountMinor: 3900, paidAt: "2026-12-06T16:00:00Z" },
     { ...order, id: "today", paidAt: "2026-12-07T16:00:00Z" },
     { ...order, id: "unknown", paidAt: undefined }, { ...order, id: "demo", paymentMode: "demo" },
     { ...order, id: "failed", status: "failed" }, { ...order, id: "zero", amountMinor: 0 },
     { ...order, id: "trial", kind: "trial_activation" },
   ], 1, now);
   assert.equal(report.recordedOrders, 2);
+  assert.equal(report.recordedAmountMinor, 13800);
   assert.equal(report.undatedOrders, 1);
+  assert.equal(recordedOrderSummary([], 1, now).recordedAmountMinor, 0);
+  assert.throws(() => recordedOrderSummary([order, { ...order, id: "overflow", amountMinor: Number.MAX_SAFE_INTEGER }], 1, now), /unsafe/i);
   assert.deepEqual(report.daily, [{ date: "2026-12-07", recordedOrders: 2, paidOrders: null, netCollectedMinor: null }]);
   assert.equal(report.netCollectedMinor, null);
   assert.equal(report.paidOrders, null);

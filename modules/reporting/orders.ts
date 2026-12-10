@@ -20,6 +20,7 @@ export function recordedOrderSummary(orders: RecordedOrder[], period: ReportingP
   const seen = new Map<string, RecordedOrder>();
   let undatedOrders = 0;
   let recordedOrders = 0;
+  let recordedAmountMinor = 0;
   for (const order of orders) {
     if (order.paymentMode !== "stripe" || order.kind === "trial_activation" ||
         (order.status !== "paid" && order.status !== "refunded") || order.amountMinor === 0) continue;
@@ -40,11 +41,13 @@ export function recordedOrderSummary(orders: RecordedOrder[], period: ReportingP
     const day = daily[Math.floor((paidAt - start) / 86400000)];
     if (!day) continue;
     recordedOrders++;
+    recordedAmountMinor += order.amountMinor;
+    if (!Number.isSafeInteger(recordedAmountMinor)) throw new Error("Unsafe order amount total");
     day.recordedOrders++;
   }
   return {
     period, startDate, endDate, timeZone, currency: orderCurrency, currencies: [orderCurrency],
-    scope: "order_records" as const, recordedOrders, undatedOrders,
+    scope: "order_records" as const, recordedOrders, recordedAmountMinor, undatedOrders,
     paidOrders: null, netCollectedMinor: null, daily,
   };
 }
