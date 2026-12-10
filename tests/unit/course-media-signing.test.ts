@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { signCourseMediaUrl } from '../../services/persistence/s3';
+import { s3PresignRaw, signCourseMediaUrl } from '../../services/persistence/s3';
 import { signCourseMediaReferences } from '../../services/courseMediaSigning';
 
 test('course video signatures last 30 minutes while other media and explicit lifetimes are retained', async () => {
@@ -44,4 +44,29 @@ test('Modeling life video URLs are signed without allowing other staging objects
     process.env.APP_ENV = 'UAT';
     await assert.rejects(() => signCourseMediaUrl(base+'lesson1.mp4'), /UAT release manifest/);
   } finally { process.env = environment; }
+});
+
+
+test('raw media GET and HEAD are signed for their own HTTP methods', async (t) => {
+  const environment = { ...process.env };
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-10T00:00:00Z') });
+  try {
+    Object.assign(process.env, {
+      DATA_S3_BUCKET: 'raw-media-fixture',
+      DATA_S3_PREFIX: 'local-test',
+      AWS_ACCESS_KEY_ID: 'fake_signing_test',
+      AWS_SECRET_ACCESS_KEY: 'fake_signing_test_only',
+      AWS_REGION: 'ap-southeast-1',
+    });
+    delete process.env.AWS_SESSION_TOKEN;
+    const key = 'course-media/course/fixtures.mp4';
+    const get = new URL(await s3PresignRaw(key, 60, 'GET'));
+    const head = new URL(await s3PresignRaw(key, 60, 'HEAD'));
+    assert.equal(head.pathname, get.pathname);
+    assert.equal(head.searchParams.get('X-Amz-Expires'), get.searchParams.get('X-Amz-Expires'));
+    assert.equal(head.searchParams.get('X-Amz-Date'), get.searchParams.get('X-Amz-Date'));
+    assert.notEqual(head.searchParams.get('X-Amz-Signature'), get.searchParams.get('X-Amz-Signature'));
+  } finally {
+    process.env = environment;
+  }
 });

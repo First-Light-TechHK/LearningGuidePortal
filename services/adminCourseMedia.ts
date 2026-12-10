@@ -110,6 +110,8 @@ export async function proxyAdminCourseMedia(
   const headers: Record<string, string> = { "X-API-Key": token };
   const range = request.headers.get("range");
   if (range) headers.Range = range;
+  const ifRange = request.headers.get("if-range");
+  if (ifRange) headers["If-Range"] = ifRange;
 
   // Bound the wait for headers. A healthy video range may stream for much longer.
   const headerDeadline = new AbortController();
@@ -128,9 +130,12 @@ export async function proxyAdminCourseMedia(
     clearTimeout(timer);
   }
 
-  if (upstream.status === 404) throw new AdminMediaError("Media not found.", 404);
-  if (upstream.status === 401 || upstream.status === 403) throw new AdminMediaError("Course media is not authorised.", 502);
-  if (!upstream.ok && upstream.status !== 416) throw new AdminMediaError("Course media is temporarily unavailable.", 502);
+  if (!upstream.ok && upstream.status !== 416) {
+    await upstream.body?.cancel().catch(() => {});
+    if (upstream.status === 404) throw new AdminMediaError("Media not found.", 404);
+    if (upstream.status === 401 || upstream.status === 403) throw new AdminMediaError("Course media is not authorised.", 502);
+    throw new AdminMediaError("Course media is temporarily unavailable.", 502);
+  }
 
   const responseHeaders = new Headers();
   for (const name of ["content-type", "content-length", "content-range", "accept-ranges"]) {

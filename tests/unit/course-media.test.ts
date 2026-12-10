@@ -75,6 +75,12 @@ function fetchAdminAsset(asset: CourseMediaAsset, token: string, headers: Record
   return fetchAsset(asset, token, headers, id, method, { host: adminHost, cookieName: adminCookie });
 }
 
+async function checkMetadata(response: Promise<Response>): Promise<Response> {
+  const result = await response;
+  await result.body?.cancel();
+  return result;
+}
+
 test("validates raster/PDF/audio/OBJ formats and refuses extension, MIME and signature spoofing", () => {
   assert.equal(media.validateCourseMediaFile(input()).fileType, "image");
   assert.equal(media.validateCourseMediaFile(input(obj, "mesh.obj", "")).fileType, "model3d");
@@ -141,13 +147,13 @@ test("public preview allows only referenced assets of a published course; paid a
   });
   assert.equal((await fetchAsset(preview)).status, 404);
   await editFixture(data => { data.courses.find(course => course.id === courseId)!.status = "published"; });
-  assert.equal((await fetchAsset(preview)).status, 200);
-  assert.equal((await fetchAsset(preview, studentToken)).status, 200);
+  assert.equal((await checkMetadata(fetchAsset(preview))).status, 200);
+  assert.equal((await checkMetadata(fetchAsset(preview, studentToken))).status, 200);
   assert.equal((await fetchAsset(paid, studentToken)).status, 404);
   await editFixture(data => {
     data.entitlements.push({ id: "media-access", userId: student.id, courseId, scope: "course", scopeId: courseId, device: "pc", source: "purchase", state: "active", validTo: new Date(Date.now() + 3600_000).toISOString() });
   });
-  assert.equal((await fetchAsset(paid, studentToken)).status, 200);
+  assert.equal((await checkMetadata(fetchAsset(paid, studentToken))).status, 200);
   assert.equal((await fetchAsset(orphan, studentToken)).status, 404);
   assert.equal((await fetchAsset(orphan)).status, 404);
   await editFixture(data => { data.entitlements.find(item => item.id === "media-access")!.validTo = new Date(0).toISOString(); });
@@ -166,7 +172,7 @@ test("public HTML references are parsed after sanitisation, not substring-matche
   await update(`<script>let url = '${asset.url}'</script><!-- <img src="${asset.url}"> --><p>${asset.url}</p>`);
   assert.equal((await fetchAsset(asset)).status, 404);
   await update(`<img src="${asset.url}" onerror="alert(1)">`);
-  assert.equal((await fetchAsset(asset)).status, 200);
+  assert.equal((await checkMetadata(fetchAsset(asset))).status, 200);
   await update(`<img src="${asset.url.replace(courseId, otherCourseId)}">`);
   assert.equal((await fetchAsset(asset)).status, 404);
 });
@@ -189,14 +195,14 @@ test("exhibit thumbnails serve through the real media API with the same publicat
     lessons[1].contents = withThumbnail(lockedThumbnail);
   });
   await media.assertLessonMediaReferences(id, withThumbnail(thumbnail));
-  assert.equal((await fetchAsset(thumbnail)).status, 200);
+  assert.equal((await checkMetadata(fetchAsset(thumbnail))).status, 200);
   await assert.rejects(media.assertLessonMediaReferences(id, withThumbnail(document)), { code: "invalid", status: 400 });
-  assert.equal((await fetchAsset(thumbnail, "", {}, id, "HEAD")).headers.get("content-type"), "image/png");
-  assert.equal((await fetchAsset(thumbnail, "", { range: "bytes=0-7" })).status, 206);
+  assert.equal((await checkMetadata(fetchAsset(thumbnail, "", {}, id, "HEAD"))).headers.get("content-type"), "image/png");
+  assert.equal((await checkMetadata(fetchAsset(thumbnail, "", { range: "bytes=0-7" }))).status, 206);
   assert.equal((await fetchAsset(lockedThumbnail)).status, 404);
   assert.equal((await fetchAsset(lockedThumbnail, studentToken)).status, 404);
   await editFixture(data => { data.entitlements.push({ id: "thumbnail-access", userId: student.id, courseId: id, scope: "course", scopeId: id, device: "pc", source: "purchase", state: "active", validTo: new Date(Date.now() + 3600_000).toISOString() }); });
-  assert.equal((await fetchAsset(lockedThumbnail, studentToken)).status, 200);
+  assert.equal((await checkMetadata(fetchAsset(lockedThumbnail, studentToken))).status, 200);
   assert.equal((await fetchAsset(unrelated, studentToken)).status, 404);
   await editFixture(data => { data.entitlements.find(item => item.id === "thumbnail-access")!.validTo = new Date(0).toISOString(); });
   assert.equal((await fetchAsset(lockedThumbnail, studentToken)).status, 404);
@@ -227,10 +233,10 @@ test("published course cover is public only when its canonical thumbnail referen
   await setCover(asset.url, "draft");
   assert.equal((await fetchAsset(asset)).status, 404);
   await setCover(asset.url, "published");
-  assert.equal((await fetchAsset(asset)).status, 200);
+  assert.equal((await checkMetadata(fetchAsset(asset))).status, 200);
   const replacement = await media.uploadCourseMedia(teacher, courseId, input(), "course-cover");
   await editFixture(data => { data.courses.find(course => course.id === courseId)!.cover = replacement.url; });
-  assert.equal((await fetchAsset(replacement)).status, 200);
+  assert.equal((await checkMetadata(fetchAsset(replacement))).status, 200);
   assert.equal((await fetchAsset(asset)).status, 404);
   await media.assertCourseMediaReferences((await store.getProductCourse(courseId))!);
   await editFixture(data => { data.courses.find(course => course.id === courseId)!.cover = null; });
@@ -258,7 +264,7 @@ test("inactive content never grants learner media access, even with a live entit
     content.active = true; content.nodes[0].active = false;
   });
   assert.equal((await fetchAsset(asset)).status, 404);
-  assert.equal((await fetchAdminAsset(asset, teacherToken)).status, 200);
+  assert.equal((await checkMetadata(fetchAdminAsset(asset, teacherToken))).status, 200);
 });
 
 test("explicit test environment permits local storage but managed production fails closed", async () => {
@@ -286,15 +292,15 @@ test("media GET and HEAD use private responses with bounded RFC byte ranges", as
   assert.equal(response.headers.get("x-content-type-options"), "nosniff");
   assert.match(response.headers.get("content-security-policy")!, /sandbox/);
   assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [0x90, 0x64, 1, 2]);
-  assert.equal((await fetchAdminAsset(asset, teacherToken, { range: "bytes=-3" })).headers.get("content-range"), "bytes 5-7/8");
-  assert.equal((await fetchAdminAsset(asset, teacherToken, { range: "bytes=7-" })).headers.get("content-length"), "1");
-  assert.equal((await fetchAdminAsset(asset, teacherToken, { range: "bytes=0-999" })).headers.get("content-length"), "8");
+  assert.equal((await checkMetadata(fetchAdminAsset(asset, teacherToken, { range: "bytes=-3" }))).headers.get("content-range"), "bytes 5-7/8");
+  assert.equal((await checkMetadata(fetchAdminAsset(asset, teacherToken, { range: "bytes=7-" }))).headers.get("content-length"), "1");
+  assert.equal((await checkMetadata(fetchAdminAsset(asset, teacherToken, { range: "bytes=0-999" }))).headers.get("content-length"), "8");
   for (const range of ["bytes=99-100", "bytes=2-1", "bytes=-0", "bytes=0-1,4-5", "items=0-1", "bytes=99999999999999999999-"]) {
     const response = await fetchAdminAsset(asset, teacherToken, { range });
     assert.equal(response.status, 416);
     assert.equal(response.headers.get("content-range"), "bytes */8");
   }
-  assert.equal((await fetchAdminAsset(asset, teacherToken, { range: "bytes=0-1", "if-range": '"old-etag"' })).status, 200);
+  assert.equal((await checkMetadata(fetchAdminAsset(asset, teacherToken, { range: "bytes=0-1", "if-range": '"old-etag"' }))).status, 200);
   const head = await fetchAdminAsset(asset, teacherToken, {}, courseId, "HEAD");
   assert.equal(head.status, 200);
   assert.equal(head.headers.get("content-length"), "8");
@@ -319,6 +325,7 @@ test("stored media caps open-ended ranges and keeps the tail of a large suffix r
   assert.equal(second.status, 206);
   assert.equal(second.headers.get("content-length"), String(size - cap));
   assert.equal(second.headers.get("content-range"), `bytes ${cap}-${size - 1}/${size}`);
+  assert.equal((await second.arrayBuffer()).byteLength, size - cap);
 
   const tail = await fetchAdminAsset(asset, teacherToken, { range: `bytes=-${size}` });
   assert.equal(tail.status, 206);
@@ -347,7 +354,7 @@ test("teacher learner cookie cannot bypass publication or entitlement through ad
   assert.equal(await media.canReadCourseMedia(teacher, draft, orphan.id), false);
   assert.equal(await media.canReadCourseMedia(teacher, draft, orphan.id, true), true);
   for (const asset of [preview, paid, orphan]) {
-    assert.equal((await fetchAdminAsset(asset, teacherToken)).status, 200);
+    assert.equal((await checkMetadata(fetchAdminAsset(asset, teacherToken))).status, 200);
     assert.equal((await fetchAsset(asset, teacherLearnerToken)).status, 404);
     assert.equal((await fetchAsset(asset, teacherLearnerToken, {}, id, "GET", { host: adminHost })).status, 404);
     assert.equal((await fetchAsset(asset, teacherToken, {}, id, "GET", { cookieName: adminCookie })).status, 404);
@@ -356,21 +363,21 @@ test("teacher learner cookie cannot bypass publication or entitlement through ad
   assert.equal((await fetchAsset(orphan, teacherLearnerToken, {}, id, "HEAD")).status, 404);
   const bothCookies = `${adminCookie}=${teacherToken}; ${learnerCookie}=${teacherLearnerToken}`;
   assert.equal((await fetchAsset(orphan, "", { cookie: bothCookies })).status, 404);
-  assert.equal((await fetchAdminAsset(orphan, "", { cookie: bothCookies })).status, 200);
+  assert.equal((await checkMetadata(fetchAdminAsset(orphan, "", { cookie: bothCookies }))).status, 200);
   await editFixture(data => { data.courses.find(course => course.id === id)!.status = "published"; });
-  assert.equal((await fetchAsset(preview, teacherLearnerToken)).status, 200);
+  assert.equal((await checkMetadata(fetchAsset(preview, teacherLearnerToken))).status, 200);
   assert.equal((await fetchAsset(paid, teacherLearnerToken)).status, 404);
   assert.equal((await fetchAsset(orphan, teacherLearnerToken)).status, 404);
   await editFixture(data => {
     data.entitlements.push({ id: "teacher-media-access", userId: teacher.id, courseId: id, scope: "course", scopeId: id, device: "pc", source: "purchase", state: "active", validTo: new Date(Date.now() + 3600_000).toISOString() });
   });
-  assert.equal((await fetchAsset(paid, teacherLearnerToken)).status, 200);
+  assert.equal((await checkMetadata(fetchAsset(paid, teacherLearnerToken))).status, 200);
   assert.equal((await fetchAsset(orphan, teacherLearnerToken)).status, 404);
   assert.equal((await fetchAsset(paid, teacherLearnerToken, {}, id, "GET", { host: adminHost })).status, 404);
   await editFixture(data => { data.entitlements.find(item => item.id === "teacher-media-access")!.validTo = new Date(0).toISOString(); });
   assert.equal((await fetchAsset(paid, teacherLearnerToken)).status, 404);
-  assert.equal((await fetchAsset(preview, teacherLearnerToken)).status, 200);
-  assert.equal((await fetchAdminAsset(orphan, teacherToken)).status, 200);
+  assert.equal((await checkMetadata(fetchAsset(preview, teacherLearnerToken))).status, 200);
+  assert.equal((await checkMetadata(fetchAdminAsset(orphan, teacherToken))).status, 200);
 });
 
 test("text preview media follows the 1.1 boundary, including direct range and HEAD requests", async () => {
@@ -382,18 +389,18 @@ test("text preview media follows the 1.1 boundary, including direct range and HE
       ...contents(asset)[0], id: `point-${index}`, html: contents(asset)[0].html!.replaceAll("node-1", `node-${index}`), nodes: contents(asset)[0].nodes.map(node => ({ ...node, id: `node-${index}` })),
     }));
   });
-  assert.equal((await fetchAsset(visible)).status, 200);
+  assert.equal((await checkMetadata(fetchAsset(visible))).status, 200);
   for (const token of ["", studentToken]) {
     assert.equal((await fetchAsset(hidden, token, { range: "bytes=0-3" })).status, 404);
     assert.equal((await fetchAsset(hidden, token, {}, id, "HEAD")).status, 404);
   }
-  assert.equal((await fetchAdminAsset(hidden, teacherToken)).status, 200);
+  assert.equal((await checkMetadata(fetchAdminAsset(hidden, teacherToken))).status, 200);
   await editFixture(data => { data.entitlements.push({ id: "text-media-entitlement", userId: student.id, courseId: id, scope: "course", scopeId: id, device: "pc", source: "purchase", state: "active", validTo: new Date(Date.now() + 3600_000).toISOString() }); });
-  assert.equal((await fetchAsset(hidden, studentToken)).status, 200);
+  assert.equal((await checkMetadata(fetchAsset(hidden, studentToken))).status, 200);
   await editFixture(data => {
     data.entitlements.find(item => item.id === "text-media-entitlement")!.validTo = new Date(0).toISOString();
   });
-  assert.equal((await fetchAsset(visible)).status, 200);
+  assert.equal((await checkMetadata(fetchAsset(visible))).status, 200);
   assert.equal((await fetchAsset(hidden, studentToken)).status, 404);
 });
 
@@ -409,4 +416,39 @@ test("multipart streaming enforces the server cap even with no Content-Length an
   form.append("file", new Blob([new Uint8Array(png)], { type: "image/png" }), "b.png");
   await assert.rejects(media.readCourseMediaUpload(new Request("http://localhost/upload", { method: "POST", body: form })), { status: 400 });
   await assert.rejects(media.readCourseMediaUpload(new Request("http://localhost/upload", { method: "POST", headers: { "content-type": "multipart/form-data; boundary=test", "content-length": String(length) }, body: "small" })), { status: 413 });
+});
+
+test("a wrapped video streams its initial GET and Range with request-local cancellation", async () => {
+  const size = 9 * 1024 * 1024;
+  const bytes = Buffer.alloc(size, 13);
+  bytes.writeUInt32BE(16, 0);
+  bytes.write("ftypisom\0\0\0\0", 4);
+  bytes.writeUInt32BE(size - 25, 16);
+  bytes.write("mdat", 20);
+  bytes.writeUInt32BE(9, size - 9);
+  bytes.write("moov", size - 5);
+  bytes[size - 1] = 51;
+  const asset = await media.uploadCourseMedia(teacher, courseId, input(bytes, "video.mp4", "video/mp4"));
+  const controller = new AbortController();
+  const response = await get(new Request(`https://${adminHost}${asset.url}`, {
+    headers: { host: adminHost, cookie: `${adminCookie}=${teacherToken}` },
+    signal: controller.signal,
+  }), { params: Promise.resolve({ courseId, assetId: asset.id }) });
+  assert.equal(response.status, 200);
+  const reader = response.body!.getReader();
+  try {
+    const first = await reader.read();
+    assert.ok(first.value && first.value.byteLength > 0 && first.value.byteLength < size);
+    assert.deepEqual(Buffer.from(first.value), bytes.subarray(0, first.value.byteLength));
+    controller.abort();
+    await assert.rejects(reader.read(), { name: "AbortError" });
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+
+  const tail = await fetchAdminAsset(asset, teacherToken, { range: `bytes=-${size}` });
+  const start = size - media.STORED_RANGE_CHUNK_BYTES;
+  assert.equal(tail.status, 206);
+  assert.equal(tail.headers.get("content-range"), `bytes ${start}-${size - 1}/${size}`);
+  assert.deepEqual(Buffer.from(await tail.arrayBuffer()), bytes.subarray(start));
 });

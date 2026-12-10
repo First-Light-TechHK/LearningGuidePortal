@@ -77,3 +77,43 @@ test("a rejected HEAD lookup is not cached", async () => {
   await assert.rejects(() => findRawCourseMediaKey(COURSE, ASSET, deps), /transient/);
   assert.equal(await findRawCourseMediaKey(COURSE, ASSET, deps), `course-media/${COURSE}/${ASSET}.mp4`);
 });
+
+
+test("one raw lookup can be shared without allowing either caller to cancel the other", async () => {
+  resetRawCourseMediaCache();
+  const first = new AbortController();
+  const second = new AbortController();
+  let finish: (exists: boolean) => void = () => {};
+  let reads = 0;
+  let upstreamSignal: AbortSignal | undefined;
+  const head = async (_key: string, signal?: AbortSignal): Promise<boolean> => {
+    reads++;
+    upstreamSignal = signal;
+    return new Promise(resolve => { finish = resolve; });
+  };
+  const pending = findRawCourseMediaKey(COURSE, ASSET, { head, signal: first.signal });
+  const independent = findRawCourseMediaKey(COURSE, ASSET, { head, signal: second.signal });
+  first.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(upstreamSignal?.aborted, false);
+  finish(true);
+  assert.equal(await independent, `course-media/${COURSE}/${ASSET}.mp4`);
+  assert.equal(reads, 1);
+});
+
+test("a last raw caller abort closes its lookup and allows a fresh read", async () => {
+  resetRawCourseMediaCache();
+  const route = new AbortController();
+  let upstreamSignal: AbortSignal | undefined;
+  const pending = findRawCourseMediaKey(COURSE, ASSET, {
+    signal: route.signal,
+    head: async (_key, signal) => {
+      upstreamSignal = signal;
+      return new Promise((_, reject) => signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }));
+    },
+  });
+  route.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(upstreamSignal?.aborted, true);
+  assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head: async () => true }), `course-media/${COURSE}/${ASSET}.mp4`);
+});
