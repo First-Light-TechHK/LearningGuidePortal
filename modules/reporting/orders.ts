@@ -6,7 +6,9 @@ import { registrationReport, type ReportingPeriod } from "./registrations";
 export const orderCurrency = "USD";
 const orderCurrencies = new Set(Intl.supportedValuesOf("currency"));
 
-type RecordedOrder = Pick<ProductOrder, "id" | "status" | "paymentMode" | "kind" | "amountMinor" | "currency" | "paidAt">;
+type RecordedOrder = Pick<ProductOrder, "id" | "status" | "paymentMode" | "kind" | "amountMinor" | "paidAt"> & {
+  currency: unknown;
+};
 
 /** Only dated, positive Stripe payments appear on the original payment day.
  * A later refund leaves that record intact. Order status and cumulative refunds
