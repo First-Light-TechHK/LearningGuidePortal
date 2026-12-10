@@ -118,7 +118,7 @@ export function SettingsForm({ countries, uiLocale, initialNickname, initialEmai
       <h2 id="settings-details-heading">{design.personalDetails}</h2>
       <p className="settings-section-intro">{design.detailsIntro}</p>
       <div className="settings-details-grid">
-        <label htmlFor="settings-country">{copy.country}<Select id="settings-country" aria-label={copy.country} style={{ width: "100%", height: 38 }} value={country || undefined} onChange={setCountry} showSearch optionFilterProp="label" placeholder={copy.countryPlaceholder} options={countries.map(item => ({ value: item, label: item }))}/></label>
+        <label htmlFor="settings-country">{copy.country}<Select id="settings-country" aria-label={copy.country} style={{ width: "100%", height: 38 }} value={country || undefined} onChange={setCountry} showSearch={false} placeholder={copy.countryPlaceholder} options={countries.map(item => ({ value: item, label: item }))}/></label>
         <div className="settings-interest-field">
           <span id="settings-interests-label">{copy.areasOfInterest}</span>
           <Select aria-labelledby="settings-interests-label" style={{ width: "100%", minHeight: 38 }} mode="multiple" showSearch={false} maxCount={5} maxTagCount="responsive"
