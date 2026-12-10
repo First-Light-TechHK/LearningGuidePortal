@@ -117,12 +117,13 @@ test("a Lesson video session keeps its controls and isolates playback across seg
           clip.play = async () => { throw new DOMException("Seek interrupted", "AbortError"); };
         });
         await page.locator(".la-content-nav button").first().click();
-        await page.clock.fastForward(6000);
-        const retry = page.locator(".la-video-retry");
-        assert.equal(await retry.count(), 1, "paused native media still owes the learner a retry");
+        await page.clock.fastForward(1000);
+        const spinner = page.locator(".la-video-buffering");
+        assert.equal(await spinner.count(), 1, "paused native media still has a pending play request");
         await page.locator(".la-video-surface").click({ position: { x: 24, y: 24 } });
-        await page.clock.fastForward(6000);
-        assert.equal(await retry.count(), 0, "explicit pause cancels the unresolved request");
+        await page.clock.fastForward(11000);
+        assert.equal(await spinner.count(), 0, "explicit pause cancels the unresolved request");
+        assert.equal(await control(page).getAttribute("aria-label"), "Play");
       } finally { await page.close(); }
     });
 
@@ -313,18 +314,16 @@ test("a Lesson video session keeps its controls and isolates playback across seg
       try {
         await page.getByRole("button", { name: "2 Second" }).click();
         const oldMedia = await video(page).elementHandle();
-        const retry = page.getByRole("button", { name: /retry playback/i });
-        await retry.waitFor({ timeout: 9000 });
-        assert.equal(stalledRequests, 1, "holding the first frame open does not automatically reload");
+        const spinner = page.locator(".la-video-buffering");
+        await spinner.waitFor();
+        assert.equal(stalledRequests, 1);
         const surface = page.locator(".la-video-surface");
         await surface.click();
-        await retry.waitFor({ state: "hidden" });
+        await spinner.waitFor({ state: "hidden" });
         assert.equal(await video(page).evaluate(media => (media as HTMLVideoElement).paused), true);
         await surface.click();
-        await retry.waitFor({ timeout: 9000 });
-        const request = page.waitForRequest(event => event.url().endsWith("/stalled.webm"));
-        await retry.click();
-        await request;
+        await spinner.waitFor();
+        await page.waitForRequest(event => event.url().endsWith("/stalled.webm"), { timeout: 8000 });
         await page.evaluate(() => (window as unknown as { replaceSource: () => void }).replaceSource());
         await page.waitForFunction(() => {
           const clip = document.querySelector<HTMLVideoElement>("video");
@@ -338,7 +337,7 @@ test("a Lesson video session keeps its controls and isolates playback across seg
           const clip = media as HTMLVideoElement;
           return [clip.getAttribute("src"), clip.currentTime, clip.paused];
         }), ["/replacement.webm", 0, true]);
-        assert.equal(await retry.count(), 0);
+        assert.equal(await spinner.count(), 0);
         const reportedEvents = await page.evaluate(() => (window as unknown as { events: Array<[string, { contentId: string }]> }).events);
         assert.equal(reportedEvents.some(([event]) => event === "ended"), false);
       } finally { releaseStalled(); await page.close(); }

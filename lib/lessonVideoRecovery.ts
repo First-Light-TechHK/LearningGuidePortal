@@ -1,155 +1,182 @@
 import type { LessonVideoSession } from "./lessonVideoSession";
 
-// Network and decoder events are hints. A playing video must advance its clock.
+const BUFFERING_DELAY_MS = 250;
 const IDLE_MS = 5_000;
 const RECOVERY_PROGRESS_SECONDS = 2;
 
-/** A seek changes the origin of the measurement. Only uninterrupted playback
- * earns another automatic recovery, regardless of where the user moved. */
-class PlaybackProgress {
-  private advanced = false;
-  private recovering = false;
-  private played = 0;
+type Recovery = {
+  attempt: "available" | "attempted" | "requires-play";
+  position: number;
+  played: number;
+};
+type RecoveryEvent =
+  | { type: "play" | "rebase" | "stall"; position: number }
+  | { type: "sample"; position: number; playing: boolean };
 
-  constructor(private position: number) {}
-
-  rebase(position: number) {
-    const moved = this.position !== position;
-    this.position = position;
-    this.played = 0;
-    return moved;
-  }
-
-  retry(position: number) {
-    this.recovering = true;
-    this.rebase(position);
-  }
-
-  observe(position: number, playing: boolean) {
-    const delta = position - this.position;
-    this.position = position;
-    if (!playing || delta < 0) this.played = 0;
-    if (!playing || delta <= 0) return false;
-    this.advanced = true;
-    this.played += delta;
-    if (this.played >= RECOVERY_PROGRESS_SECONDS) this.recovering = false;
-    return true;
-  }
-
-  canRecover() {
-    return this.advanced && !this.recovering && this.position > 0;
+function transition(state: Recovery, event: RecoveryEvent): [Recovery, ("advanced" | "reload" | "pause")?] {
+  const { position } = event;
+  switch (event.type) {
+    case "play":
+      return [{ attempt: "available", position, played: 0 }];
+    case "rebase":
+      return [{ ...state, position, played: 0 }];
+    case "stall":
+      if (state.attempt === "available") return [{ attempt: "attempted", position, played: 0 }, "reload"];
+      if (state.attempt === "attempted") return [{ attempt: "requires-play", position, played: 0 }, "pause"];
+      return [state];
+    case "sample": {
+      const delta = position - state.position;
+      if (!event.playing || delta < 0) return [{ ...state, position, played: 0 }];
+      if (delta === 0) return [state];
+      const played = state.played + delta;
+      const attempt = played >= RECOVERY_PROGRESS_SECONDS ? "available" : state.attempt;
+      return [{ attempt, position, played }, "advanced"];
+    }
   }
 }
 
+type RecoveryControls = {
+  onBuffering: (buffering: boolean) => void;
+  reload: (media: HTMLVideoElement, allowMutedFallback?: boolean) => Promise<boolean>;
+  pause: (media: HTMLVideoElement) => void;
+};
+
+/** One watcher per attachment. Only the session decides if its media may play. */
 export function watchLessonVideo(
   media: HTMLVideoElement,
-  offerRetry: (action: (() => void) | null) => void,
-  recover: (media: HTMLVideoElement) => void,
-  session?: Pick<LessonVideoSession, "watchIntent">,
+  controls: RecoveryControls,
+  session: Pick<LessonVideoSession, "watchIntent" | "wantsPlayback">,
 ) {
   const page = media.ownerDocument;
   let disposed = false;
-  let requested = false;
-  const progress = new PlaybackProgress(media.currentTime);
-  let retry: (() => void) | null = null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let state: Recovery = { attempt: "available", position: media.currentTime, played: 0 };
+  let buffering = false;
+  let bufferingTimer: ReturnType<typeof setTimeout> | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
 
-  function shouldPlay() {
-    return !disposed && media.isConnected && (requested || !media.paused) && !media.ended && !media.error
-      && media.playbackRate !== 0 && (!page.hidden || page.pictureInPictureElement === media);
+  function update(event: RecoveryEvent) {
+    const [next, effect] = transition(state, event);
+    state = next;
+    return effect;
   }
 
-  function cancel() {
-    clearTimeout(timer);
-    timer = undefined;
-    if (retry) {
-      retry = null;
-      offerRetry(null);
+  function shouldWatch() {
+    return !disposed && session.wantsPlayback(media) && media.isConnected && !media.ended && media.playbackRate !== 0
+      && (!page.hidden || page.pictureInPictureElement === media);
+  }
+
+  function setBuffering(next: boolean) {
+    if (buffering === next) return;
+    buffering = next;
+    controls.onBuffering(next);
+  }
+
+  function resetDeadline() {
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
+  }
+
+  function cancelBufferingTimer() {
+    clearTimeout(bufferingTimer);
+    bufferingTimer = undefined;
+  }
+
+  function stop() {
+    update({ type: "rebase", position: media.currentTime });
+    resetDeadline();
+    cancelBufferingTimer();
+    setBuffering(false);
+  }
+
+  function reload(allowMutedFallback?: boolean) {
+    resetDeadline();
+    const result = controls.reload(media, allowMutedFallback);
+    sync();
+    return result;
+  }
+
+  function stalled() {
+    if (!shouldWatch()) return;
+    const effect = update({ type: "stall", position: media.currentTime });
+    if (effect === "reload") void reload();
+    if (effect === "pause") {
+      stop();
+      controls.pause(media);
     }
   }
 
-  function reload() {
-    cancel();
-    progress.retry(media.currentTime);
-    recover(media);
-    arm();
+  function needsData() {
+    return media.readyState < media.HAVE_FUTURE_DATA && !media.error;
   }
 
-  function showRetry() {
-    if (retry || disposed) return;
-    cancel();
-    const action = () => {
-      if (retry === action && !disposed && media.isConnected && (media.error || shouldPlay())) reload();
-    };
-    retry = action;
-    offerRetry(action);
-  }
-
-  function arm() {
-    if (timer !== undefined || retry || !shouldPlay()) return;
-    const position = media.currentTime;
-    timer = setTimeout(() => {
-      timer = undefined;
-      if (!shouldPlay()) return;
-      // Timer delivery and native timeupdate can occur in either order.
-      if (media.currentTime !== position) {
-        observeTime();
-        arm();
-        return;
-      }
-      if (media.paused || media.seeking || !progress.canRecover()) showRetry();
-      else reload();
+  function sync() {
+    if (!shouldWatch() || state.attempt === "requires-play") {
+      stop();
+      return;
+    }
+    // Readiness can prevent a flash. Once presented, buffering ends on actual clock
+    // progress or loss of playback intent, even if canplay and playing arrived earlier.
+    if (!needsData()) cancelBufferingTimer();
+    else if (!buffering && bufferingTimer === undefined) {
+      bufferingTimer = setTimeout(() => {
+        bufferingTimer = undefined;
+        if (shouldWatch() && needsData() && !observeTime()) setBuffering(true);
+      }, BUFFERING_DELAY_MS);
+    }
+    // Signals such as playing or stalled cannot postpone an existing deadline.
+    if (idleTimer !== undefined) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined;
+      // The watchdog and native timeupdate can reach us in either order.
+      if (shouldWatch() && !observeTime()) stalled();
     }, IDLE_MS);
   }
 
   function observeTime() {
-    if (progress.observe(media.currentTime, shouldPlay() && !media.paused && !media.seeking)) {
-      cancel();
-      arm();
-    }
+    const playing = shouldWatch() && !media.paused && !media.seeking && !media.error;
+    if (update({ type: "sample", position: media.currentTime, playing }) !== "advanced") return false;
+    resetDeadline();
+    cancelBufferingTimer();
+    setBuffering(false);
+    sync();
+    return true;
   }
 
   function seek() {
-    if (progress.rebase(media.currentTime) && !media.error) cancel();
-    arm();
-  }
-
-  function pause() {
-    // A browser-generated pause after an error must not hide the retry action.
-    if (!requested && media.paused && !media.error) cancel();
+    if (state.position !== media.currentTime && !media.error) resetDeadline();
+    update({ type: "rebase", position: media.currentTime });
+    sync();
   }
 
   function failed() {
-    if (media.error && media.error.code !== MediaError.MEDIA_ERR_ABORTED) showRetry();
+    if (media.error && media.error.code !== media.error.MEDIA_ERR_ABORTED) stalled();
   }
 
-  function visibility() {
-    if (media.error) return;
-    if (!shouldPlay()) cancel();
-    else arm();
-  }
-
-  // Repeated playing/progress/stalled signals must never postpone an existing deadline.
   const listeners = {
-    timeupdate: observeTime, play: arm, playing: arm, waiting: arm, stalled: arm,
-    seeking: seek, seeked: seek, pause, ended: cancel, emptied: visibility,
-    error: failed, ratechange: visibility, enterpictureinpicture: visibility, leavepictureinpicture: visibility,
+    timeupdate: observeTime, play: sync, playing: sync, waiting: sync, stalled: sync, canplay: sync,
+    seeking: seek, seeked: seek, ended: sync, emptied: sync, error: failed,
+    ratechange: sync, enterpictureinpicture: sync, leavepictureinpicture: sync,
   };
   for (const [name, listener] of Object.entries(listeners)) media.addEventListener(name, listener);
-  page.addEventListener("visibilitychange", visibility);
-  // A seek can interrupt play() while native playback is still paused. A missing
-  // seeked/canplay must not leave the user waiting without a retry action.
-  const unsubscribe = session?.watchIntent(playing => {
-    requested = playing;
-    visibility();
-  });
-  if (media.error) failed();
-  else arm();
-  return () => {
-    disposed = true;
-    unsubscribe?.();
-    cancel();
-    page.removeEventListener("visibilitychange", visibility);
-    for (const [name, listener] of Object.entries(listeners)) media.removeEventListener(name, listener);
+  page.addEventListener("visibilitychange", sync);
+  const unsubscribe = session.watchIntent(sync);
+
+  return {
+    beginPlayback(current: HTMLVideoElement, allowMutedFallback: boolean) {
+      if (disposed || current !== media || !media.isConnected) return;
+      const needsReload = state.attempt === "requires-play" || media.error;
+      update({ type: "play", position: media.currentTime });
+      resetDeadline();
+      cancelBufferingTimer();
+      if (needsReload) return reload(allowMutedFallback);
+      sync();
+    },
+    dispose() {
+      disposed = true;
+      unsubscribe();
+      stop();
+      page.removeEventListener("visibilitychange", sync);
+      for (const [name, listener] of Object.entries(listeners)) media.removeEventListener(name, listener);
+    },
   };
 }

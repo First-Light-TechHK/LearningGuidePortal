@@ -701,6 +701,10 @@ Understanding assessment resume (2026-11-30): opening a Knowledge or Application
 
 Application Test submission and recovery: `PersistedAssessmentDialog` and `applicationAssessmentService` support 4,000 UTF-16 code units, saved-draft conflict recovery and retry with a fixed Course Release. If the evaluator lacks the release lookup route, Portal uses its existing evaluation API for answers up to 2,000 UTF-16 code units and saves longer answers as drafts with a localized message. `UnderstandingOverview` restores an open assessment after reload. Covered by `tests/unit/application-assessment-api.test.ts`, `tests/unit/application-assessment-page.test.ts` and `tests/unit/understanding-overview-page.test.ts`.
 
+### Lesson video buffering (BUG-0387 retest)
+
+`LessonVideoSession` owns the current media and playback intent. `watchLessonVideo` observes data readiness and advances the recovery budget only when media time advances. `ControlledVideo` shows a delayed, non-interactive buffering indicator while requested playback waits for data. A stalled connection or media error can reload the current source once at its current position and rate. A failed recovery returns control to Play, which can retry the current source. Coverage includes first-frame silence and HTTP failure, a socket interruption after an exhibit, a slow response, concurrent pause and source replacement, and the preview cutoff.
+
 ## Multi-video Admin course lessons
 
 Choose the authored video list for the current learning language. The outline exposes video segments and their learning points, plays the next permitted segment at the end of a video, and completes the video lesson on its final segment.

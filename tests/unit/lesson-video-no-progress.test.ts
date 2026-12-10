@@ -11,6 +11,7 @@ test("no-progress recovery depends on media time, even with idle network or misl
     const page = await browser.newPage();
     await page.clock.install();
     await page.setContent("<video></video>");
+    await page.addScriptTag({ content: "window.__name=value=>value" });
     await page.addScriptTag({ content: outputFiles[0].text });
     await page.evaluate(() => {
       const media = document.querySelector("video")!;
@@ -20,9 +21,27 @@ test("no-progress recovery depends on media time, even with idle network or misl
         Object.defineProperty(media, key, { configurable: true, writable: true, value });
       }
       const api = (window as unknown as { recovery: typeof import("../../lib/lessonVideoRecovery") }).recovery;
-      const stop = api.watchLessonVideo(media, action => { media.dataset.retry = String(!!action); },
-        () => { media.dataset.reloads = String(Number(media.dataset.reloads || 0) + 1); });
-      media.addEventListener("detach", stop);
+      const watcher = api.watchLessonVideo(media, {
+        onBuffering: value => { media.dataset.buffering = String(value); },
+        reload: async () => {
+          media.dataset.reloads = String(Number(media.dataset.reloads || 0) + 1);
+          return true;
+        },
+        pause: () => {
+          media.dataset.exhausted = "true";
+          media.dispatchEvent(new Event("pause"));
+        },
+      }, { wantsPlayback() { return !media.paused; }, watchIntent(listener) {
+        const start = () => listener(true);
+        const stop = () => {
+          Object.defineProperty(media, "paused", { value: true, configurable: true });
+          listener(false);
+        };
+        media.addEventListener("play", start);
+        media.addEventListener("pause", stop);
+        return () => { media.removeEventListener("play", start); media.removeEventListener("pause", stop); };
+      } });
+      media.addEventListener("detach", watcher.dispose);
       media.dispatchEvent(new Event("play"));
       media.currentTime = 3;
       media.dispatchEvent(new Event("timeupdate"));
@@ -38,12 +57,12 @@ test("no-progress recovery depends on media time, even with idle network or misl
     assert.equal(await video.getAttribute("data-reloads"), "1");
     for (let i = 0; i < 6; i++) await tick();
     assert.equal(await video.getAttribute("data-reloads"), "1", "same stalled position must not loop");
-    assert.equal(await video.getAttribute("data-retry"), "true");
+    assert.equal(await video.getAttribute("data-exhausted"), "true");
+    assert.equal(await video.getAttribute("data-buffering"), null, "misleading readiness never presents a buffering indicator");
     await video.evaluate(node => {
       (node as HTMLVideoElement).currentTime = 6;
       node.dispatchEvent(new Event("timeupdate"));
     });
-    assert.equal(await video.getAttribute("data-retry"), "false");
     await video.evaluate(node => {
       Object.defineProperty(node, "paused", { value: true, configurable: true });
       node.dispatchEvent(new Event("pause"));

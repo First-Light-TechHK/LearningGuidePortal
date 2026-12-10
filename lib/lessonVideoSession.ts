@@ -50,6 +50,14 @@ export class LessonVideoSession {
     return this.media === media;
   }
 
+  canPlay(media: HTMLVideoElement) {
+    return this.owns(media) && this.holds.size === 0;
+  }
+
+  wantsPlayback(media: HTMLVideoElement) {
+    return this.intent && this.canPlay(media);
+  }
+
   private setIntent(playing: boolean) {
     if (this.intent === playing) return;
     this.intent = playing;
@@ -65,7 +73,7 @@ export class LessonVideoSession {
   }
 
   play(media: HTMLVideoElement, allowMutedFallback = false, retryInterruptedSeek = false): Promise<boolean> {
-    if (!this.owns(media) || this.holds.size) return Promise.resolve(false);
+    if (!this.canPlay(media)) return Promise.resolve(false);
     if (this.pending) return this.pending.result;
     this.explicitlyPaused = false;
     this.cancelEnd(media);
@@ -79,7 +87,8 @@ export class LessonVideoSession {
   }
 
   private async start(media: HTMLVideoElement, request: PlayRequest, allowMutedFallback: boolean) {
-    const current = () => this.pending === request && this.owns(media) && !this.holds.size;
+    const current = () => this.pending === request && this.canPlay(media);
+    if (!current()) return;
     try {
       try { await media.play(); }
       catch (error) {
@@ -92,7 +101,7 @@ export class LessonVideoSession {
       if (!current()) return;
       if (request.retryInterruptedSeek && error instanceof DOMException && error.name === "AbortError") {
         this.retryAfterSeek = () => { void this.play(media, allowMutedFallback); };
-      } else if (media.paused) {
+      } else if (media.paused && !media.error) {
         this.setIntent(false);
       }
       request.settle(false);
@@ -142,7 +151,7 @@ export class LessonVideoSession {
   observePause(media: HTMLVideoElement) {
     // An old native pause can arrive after a new chapter command. Explicit UI
     // pauses always call pause() directly and therefore cancel pending retries.
-    if (!this.owns(media) || !media.paused || this.retryAfterSeek || this.pending?.retryInterruptedSeek) return;
+    if (!this.owns(media) || !media.paused || media.error || this.retryAfterSeek || this.pending?.retryInterruptedSeek) return;
     this.pause(media);
   }
 
@@ -184,8 +193,8 @@ export class LessonVideoSession {
     if (this.owns(media)) this.holds.delete(reason);
   }
 
-  recover(media: HTMLVideoElement, source: string) {
-    if (!this.owns(media) || this.holds.size || (media.paused && !this.intent && !media.error)) return;
+  recover(media: HTMLVideoElement, source: string, allowMutedFallback = false) {
+    if (!this.canPlay(media)) return Promise.resolve(false);
     this.invalidate();
     const position = media.currentTime;
     const rate = media.playbackRate;
@@ -196,7 +205,7 @@ export class LessonVideoSession {
     media.load();
     media.currentTime = position;
     media.playbackRate = rate;
-    void this.play(media);
+    return this.play(media, allowMutedFallback, true);
   }
 
   finishRecoverySeek(media: HTMLVideoElement) {

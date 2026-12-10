@@ -113,7 +113,10 @@
 @keyframes la-video-action-feedback { 0% { opacity:.85; transform:translate(-50%,-50%) scale(.85); } 20% { opacity:1; } 100% { opacity:0; transform:translate(-50%,-50%) scale(1.18); } }
 @keyframes la-video-action-fade { from { opacity:.85; } to { opacity:0; } }
 @media(prefers-reduced-motion:reduce) { .la-video-action-feedback { transform:translate(-50%,-50%); animation-name:la-video-action-fade; } }
-.la .la-controlled-video .la-video-retry { position:absolute; top:40%; left:50%; transform:translate(-50%,-50%); z-index:3; max-width:90%; padding:10px 16px; border:1px solid white; background:#101820; color:white; border-radius:8px; }
+.la-video-buffering { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); display:grid; place-items:center; width:48px; height:48px; border-radius:50%; background:rgb(16 24 32 / .55); color:white; pointer-events:none; }
+.la-video-buffering svg { animation:la-video-buffering-rotate .8s linear infinite; }
+@keyframes la-video-buffering-rotate { to { transform:rotate(360deg); } }
+@media(prefers-reduced-motion:reduce) { .la-video-buffering svg { animation:none; } }
 .la-controlled-video .la-video-controls { z-index:2; }
 .la-video-controls { display:flex; align-items:center; gap:8px; padding:8px; background:#101820; }
 .la .la-video-controls button { flex:0 0 36px; min-height:36px; padding:6px; background:transparent; color:white; border:0; }

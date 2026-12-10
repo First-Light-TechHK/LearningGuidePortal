@@ -93,7 +93,8 @@ function ContentPlayer({
   const [trialOpen, setTrialOpen] = useState(false);
   const [started, setStarted] = useState(false);
   const [exhibitPrompt, setExhibitPrompt] = useState<LessonNode | null>(null);
-  const [retryVideo, setRetryVideo] = useState<(() => void) | null>(null);
+  const [buffering, setBuffering] = useState(false);
+  const recovery = useRef<ReturnType<typeof watchLessonVideo>>(null);
   const [videoFullscreen, setVideoFullscreen] = useState(false);
   const [fullscreenExitRequest, setFullscreenExitRequest] = useState(0);
   const [playbackRequested, setPlaybackRequested] = useState(false);
@@ -122,8 +123,13 @@ function ContentPlayer({
     resetExhibits(0);
     setStarted(false);
     setTrialOpen(false);
-    const stopWatching = watchLessonVideo(media, action => setRetryVideo(() => action), current => session.recover(current, latestUrl.current), session);
-    return () => { stopWatching(); detach(); };
+    const watcher = watchLessonVideo(media, {
+      onBuffering: setBuffering,
+      reload: (current, allowMutedFallback) => session.recover(current, latestUrl.current, allowMutedFallback),
+      pause: current => session.pause(current),
+    }, session);
+    recovery.current = watcher;
+    return () => { watcher.dispose(); detach(); };
   }, [mediaKey, session]);
 
   useImperativeHandle(boundary?.interrupt, () => () => {
@@ -207,8 +213,9 @@ function ContentPlayer({
       session.pause(media);
       return Promise.resolve(false);
     }
-    if (enforceVideoTrial(media, !allowMutedFallback)) return Promise.resolve(false);
-    return session.play(media, allowMutedFallback, retryInterruptedSeek);
+    if (enforceVideoTrial(media, !allowMutedFallback) || !session.canPlay(media)) return Promise.resolve(false);
+    return recovery.current?.beginPlayback(media, allowMutedFallback)
+      ?? session.play(media, allowMutedFallback, retryInterruptedSeek);
   }
 
   function open(node: LessonNode) {
@@ -297,14 +304,13 @@ function ContentPlayer({
       <div className="la-actions"><button type="button" onClick={() => close(true)}>{t.resume}</button></div>
     </LessonModal>);
   const prompt = (presentation?: "fullscreen") => exhibitPrompt && <VideoExhibitBar presentation={presentation} node={exhibitPrompt} locale={locale} onDismiss={nextExhibit} onView={() => open(exhibitPrompt)}/>;
-  const retryButton = retryVideo && <button type="button" className="la-video-retry" onClick={retryVideo}>{t.videoRetry}</button>;
 
   return <section className="la-content-player"><h3>{content.title}</h3>
     {content.type === "text" && <TextExhibitContent html={content.html || ""} locale={locale} exhibitMode={content.exhibitMode} nodes={content.nodes}/>}
     {content.type === "pdf" && <CourseMediaPreview type="pdf" url={content.url} title={content.title} locale={locale}/>}
     {mediaKey && <div className="la-video-stage">
       <ControlledVideo locale={locale} ref={video} mediaKey={mediaKey} onFullscreenChange={setVideoFullscreen}
-        fullscreenExitRequest={fullscreenExitRequest} dialogOverlay={activeDialog || retryButton}
+        fullscreenExitRequest={fullscreenExitRequest} dialogOverlay={activeDialog} buffering={buffering}
         fullscreenOverlay={prompt("fullscreen")} className="la-lesson-video" data-bookmark-content-id={content.id}
         src={source.current.initialUrl} poster={videoPresentation?.poster ? safeMediaUrl(videoPresentation.poster) : undefined}
         preload={trialLimit === undefined ? "auto" : trialLimit > 0 ? "metadata" : "none"}
@@ -349,7 +355,7 @@ function ContentPlayer({
           finishVideo(media);
         }}/>
       {videoPresentation?.badge && <span className="la-video-badge">{videoPresentation.badge}</span>}
-      {videoPresentation && !started && <span className="la-video-play" aria-hidden="true"><span>▶</span></span>}
+      {videoPresentation && !started && !buffering && <span className="la-video-play" aria-hidden="true"><span>▶</span></span>}
     </div>}
     {mediaKey && !videoFullscreen && exhibitPrompt && (exhibitContainer ? createPortal(prompt(), exhibitContainer) : prompt())}
     {content.type !== "video" && linkedNodes.length > 0 && <div className="la-node-links" aria-label={t.nodes}>{linkedNodes.map(node => <button type="button" key={node.id} onClick={() => open(node)}>{node.title || t.newNode}</button>)}</div>}

@@ -1,7 +1,7 @@
 "use client";
 
 import { forwardRef, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useId, useRef, useState, type ReactNode, type CSSProperties, type VideoHTMLAttributes } from 'react';
-import { Play, Pause, Volume2, VolumeX, Maximize, PictureInPicture2, ChevronDown } from 'lucide-react';
+import { Play, Pause, Volume2, VolumeX, Maximize, PictureInPicture2, ChevronDown, LoaderCircle } from 'lucide-react';
 import { lessonMessages, type LessonLocale } from '@/messages/lesson-authoring';
 import { playbackDuration } from '@/lib/videoLessonCompletion';
 
@@ -14,13 +14,14 @@ type ControlledVideoProps = VideoHTMLAttributes<HTMLVideoElement> & {
   fullscreenExitRequest?: number;
   onFullscreenChange?: (active: boolean) => void;
   playbackRequested?: boolean;
+  buffering?: boolean;
   onPlaybackRequest?: (media: HTMLVideoElement, play: boolean) => Promise<boolean>;
 };
 
 // Fullscreen the stable container so replacing the native media keeps the toolbar and overlays.
 export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps>(function ControlledVideo({
   locale, mediaKey, fullscreenOverlay, dialogOverlay, hideFullscreen = false, fullscreenExitRequest,
-  onFullscreenChange, playbackRequested, onPlaybackRequest, onPlay, onPause, onEnded, onTimeUpdate,
+  onFullscreenChange, playbackRequested, buffering = false, onPlaybackRequest, onPlay, onPause, onEnded, onTimeUpdate,
   onLoadedMetadata, onDurationChange, onVolumeChange, onRateChange, onSeeked, onEmptied, ...props
 }, ref) {
   const media = useRef<HTMLVideoElement>(null), container = useRef<HTMLDivElement>(null);
@@ -321,7 +322,7 @@ export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps
     return () => document.removeEventListener('fullscreenchange',update);
   }, [expanded,onFullscreenChange]);
   return <div ref={container} className={`la-controlled-video${expanded ? ' la-video-expanded' : ''}`} data-playing={playing}>
-    <video key={mediaKey} {...props} ref={attachMedia} controls={false} playsInline onContextMenu={event => event.preventDefault()}
+    <video key={mediaKey} {...props} ref={attachMedia} controls={false} playsInline aria-busy={buffering || props["aria-busy"]} onContextMenu={event => event.preventDefault()}
       onPlay={event => { setPlaying(true); onPlay?.(event); }}
       onPause={event => { setPlaying(false); syncPosition(event.currentTarget); onPause?.(event); }}
       onEnded={event => { setPlaying(false); syncPosition(event.currentTarget); onEnded?.(event); }}
@@ -337,7 +338,7 @@ export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps
       onVolumeChange={event => { updateVolume(event.currentTarget); onVolumeChange?.(event); }}
       onRateChange={event => { setRate(event.currentTarget.playbackRate); onRateChange?.(event); }}/>
     <button type="button" className="la-video-surface" aria-label={playing ? t.videoSurfacePause : t.videoSurfacePlay} onClick={() => void toggle(true)}>
-      {feedback && <span key={feedback.id} className="la-video-action-feedback" data-video-action={feedback.kind} aria-hidden="true">
+      {buffering ? <span className="la-video-buffering" aria-hidden="true"><LoaderCircle size={30}/></span> : feedback && <span key={feedback.id} className="la-video-action-feedback" data-video-action={feedback.kind} aria-hidden="true">
         {feedback.kind === 'pause' ? <Pause size={36} fill="currentColor"/> : <Play size={36} fill="currentColor"/>}
       </span>}
     </button>
