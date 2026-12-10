@@ -37,7 +37,8 @@ beforeEach(async () => {
     repository,
     now: () => new Date(NOW),
     hasCourseAccess: async (userId, courseId) => access.has(`${userId}:${courseId}`),
-    courseSummary: async (courseId) => courseId === "course-1" ? { id: courseId, title: "German History", slug: "german-history" } : null,
+    courseSummary: async (courseId) => courseId === "course-1" ? { id: courseId, title: "German History", slug: "german-history" }
+      : courseId === "course-2" ? { id: courseId, title: "History of Science", slug: "history-of-science" } : null,
     accessibleCourses: async (userId) => access.has(`${userId}:course-1`) ? [{ id: "course-1", title: "German History", slug: "german-history" }] : [],
     userProfile: async (userId) => ({ id: userId, displayName: userId === "host" ? "Anna Williams" : userId, email: userId === "nomail" ? null : `${userId}@example.test`, locale: "en-GB" }),
     notify: async (input) => { notes.push(input); },
@@ -79,7 +80,8 @@ test("My Study Groups lists the newest group first", async () => {
   const ticking = serviceWith({ now: () => new Date(clock) });
   const first = await ticking.createGroup({ actorUserId: "host", title: "First created", courseId: "course-1", about: "Older group." });
   clock += 60_000;
-  const second = await ticking.createGroup({ actorUserId: "host", title: "Newest group", courseId: "course-1", about: "Newer group." });
+  access.add("host:course-2");
+  const second = await ticking.createGroup({ actorUserId: "host", title: "Newest group", courseId: "course-2", about: "Newer group." });
   const mine = await ticking.listMine("host");
   assert.deepEqual(mine.map((item) => item.id), [second.id, first.id]);
 });
@@ -87,7 +89,8 @@ test("My Study Groups lists the newest group first", async () => {
 test("Helpdesk v7: a learner's schedule is their active memberships, those groups and those groups' sessions, nothing else (read only)", async () => {
   access.add("member:course-1");
   const group = await service.createGroup({ actorUserId: "host", title: "Schedule group", courseId: "course-1", about: "About the schedule." });
-  const other = await service.createGroup({ actorUserId: "host", title: "Other group", courseId: "course-1", about: "Not the member's." });
+  access.add("host:course-2");
+  const other = await service.createGroup({ actorUserId: "host", title: "Other group", courseId: "course-2", about: "Not the member's." });
   await service.joinGroup({ actorUserId: "member", groupId: group.id });
   await service.scheduleSession({ actorUserId: "host", groupId: group.id, title: "Next one", startsAt: "2026-09-20T02:00:00.000Z", durationSeconds: 1800, maxParticipants: 4 });
   await service.scheduleSession({ actorUserId: "host", groupId: other.id, title: "Not mine", startsAt: "2026-09-20T03:00:00.000Z", durationSeconds: 1800, maxParticipants: 4 });
@@ -558,7 +561,8 @@ test("a failed token issuance keeps the admitted seat available for a retry", as
     repository,
     now: () => new Date(NOW),
     hasCourseAccess: async (userId, courseId) => access.has(`${userId}:${courseId}`),
-    courseSummary: async (courseId) => courseId === "course-1" ? { id: courseId, title: "German History", slug: "german-history" } : null,
+    courseSummary: async (courseId) => courseId === "course-1" ? { id: courseId, title: "German History", slug: "german-history" }
+      : courseId === "course-2" ? { id: courseId, title: "History of Science", slug: "history-of-science" } : null,
     accessibleCourses: async () => [],
     userProfile: async (userId) => ({ id: userId, displayName: userId, email: `${userId}@example.test`, locale: "en-GB" }),
     notify: async () => undefined,
@@ -1380,7 +1384,17 @@ test("the group lists look each course up once, however many groups share it", a
       return { id: courseId, title: "German History", slug: "german-history" };
     }
   });
-  for (let index = 0; index < 5; index += 1) await local.createGroup({ actorUserId: "host", title: `Shared course ${index}`, courseId: "course-1", about: "About the group." });
+  // Read paths still support duplicate active groups created before BUG-0439.
+  const group = await local.createGroup({ actorUserId: "host", title: "Shared course 0", courseId: "course-1", about: "About the group." });
+  await repository.update(store => {
+    const original = store.groups.find(item => item.id === group.id)!;
+    const member = store.memberships.find(item => item.groupId === group.id)!;
+    for (let index = 1; index < 5; index += 1) {
+      const groupId = `legacy-group-${index}`;
+      store.groups.push({ ...original, id: groupId, title: `Shared course ${index}` });
+      store.memberships.push({ ...member, id: `legacy-member-${index}`, groupId });
+    }
+  });
   lookups.length = 0;
   assert.equal((await local.listDiscover({ actorUserId: "other" })).filter((group) => group.title.startsWith("Shared course")).length, 5);
   assert.deepEqual([...new Set(lookups)], ["course-1"]);
@@ -2032,12 +2046,16 @@ test("rescheduling tells the planned members and the new time gets its own remin
 
 // QA 2026-10-19 N7: a double click or a retried request makes one group and
 // one session, not two.
-test("a repeated create or schedule inside the submit window returns the same row", async () => {
+test("concurrent creates have one winner and repeated scheduling is idempotent within its submit window", async () => {
   let clock = Date.parse(NOW);
   const local = serviceWith({ now: () => new Date(clock) });
   const input = { actorUserId: "host", title: "Double click", courseId: "course-1", about: "About the double click." };
-  const [first, second] = await Promise.all([local.createGroup(input), local.createGroup(input)]);
-  assert.equal(second.id, first.id);
+  const attempts = await Promise.allSettled([local.createGroup(input), local.createGroup(input)]);
+  const winners = attempts.filter(result => result.status === "fulfilled");
+  assert.equal(winners.length, 1);
+  const first = winners[0]!.value;
+  assert.deepEqual(attempts.flatMap(result => result.status === "rejected" ? [result.reason.code] : []), ["duplicate_group"]);
+  await assert.rejects(local.createGroup({ ...input, title: "Changed title" }), { code: "duplicate_group" });
   const plan = { actorUserId: "host", groupId: first.id, title: "Double schedule", startsAt: "2026-09-19T05:00:00.000Z", durationSeconds: 1800, maxParticipants: 4 };
   const one = await local.scheduleSession(plan);
   clock += 5_000;
@@ -2047,6 +2065,9 @@ test("a repeated create or schedule inside the submit window returns the same ro
   // Outside the window the same values are a deliberate second row.
   clock += 10_000;
   assert.notEqual((await local.scheduleSession(plan)).id, one.id);
+  await assert.rejects(local.createGroup(input), { code: "duplicate_group" });
+  await local.cancelGroup({ actorUserId: "host", groupId: first.id });
+  assert.notEqual((await local.createGroup(input)).id, first.id, "a cancelled group does not reserve the course");
 });
 
 // QA 2026-10-19 N11: a group's sessions read live first, then the next ones
@@ -2068,7 +2089,8 @@ test("sessions and Discover come back in a fixed, useful order", async () => {
   assert.deepEqual(order, [live.id, sooner.id, later.id, ended.id]);
 
   clock += 60_000;
-  const newer = await local.createGroup({ actorUserId: "host", title: "Newer group", courseId: "course-1", about: "About the newer group." });
+  access.add("new-host:course-1");
+  const newer = await local.createGroup({ actorUserId: "new-host", title: "Newer group", courseId: "course-1", about: "About the newer group." });
   access.add("viewer:course-1");
   assert.deepEqual((await local.listDiscover({ actorUserId: "viewer" })).map((item) => item.id), [newer.id, group.id]);
 });

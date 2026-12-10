@@ -19,7 +19,7 @@ test("Ant Design create-group form validates, counts, selects inside the modal a
     for(const file of ['app/styles.css','app/portal-design.css'])await page.addStyleTag({content:await readFile(file,'utf8')});
     await page.addStyleTag({content:bundle.outputFiles.find(file=>file.path.endsWith('css'))!.text});
     await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('js'))!.text});
-    const mount=(key:string,courses=[{id:'course-1',title:'Course One'},{id:'course-2',title:'Course Two'}])=>page.evaluate(props=>(window as unknown as {mount:(props:unknown)=>void}).mount(props),{key,locale,courses});
+    const mount=(key:string,courses=[{id:'course-1',title:'Course One',shortDescription:'Short first description'},{id:'course-2',title:'Course Two',shortDescription:'Short second description'},{id:'course-3',title:'A'.repeat(60),shortDescription:''}])=>page.evaluate(props=>(window as unknown as {mount:(props:unknown)=>void}).mount(props),{key,locale,courses,displayName:'Study host'});
     await mount('start');const dialog=page.getByRole('dialog'),submit=dialog.getByRole('button',{name:copy.create,exact:true}),cancel=dialog.getByRole('button',{name:copy.cancel,exact:true});
     assert.equal(await dialog.getByRole('combobox').evaluate(el => el === document.activeElement), true);
     await page.keyboard.press('Tab');
@@ -30,10 +30,12 @@ test("Ant Design create-group form validates, counts, selects inside the modal a
     const title=dialog.locator('input[name="title"]'),about=dialog.locator('textarea[name="about"]');
     await title.fill('a'.repeat(60));assert.equal((await title.inputValue()).length,50);
     await about.fill('b'.repeat(300));assert.equal((await about.inputValue()).length,200);
-    await title.fill('Shared learning');await about.fill('Read and discuss together.');
     await dialog.getByRole('combobox').click();
     await dialog.locator('.lg-ant-select-dropdown').waitFor({state:'visible'});
     await dialog.locator('.lg-ant-select-item-option').filter({hasText:'Course One'}).click();
+    assert.equal(await title.inputValue(), 'Course One (Study host)');
+    assert.equal(await about.inputValue(), 'Short first description');
+    await title.fill('Shared learning');await about.fill('Read and discuss together.');
     await page.screenshot({path:`test-results/create-study-group-antd/${locale}-desktop.png`});
     await page.setViewportSize({width:320,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
     await dialog.getByRole('combobox').click();await dialog.locator('.lg-ant-select-dropdown').waitFor({state:'visible'});
@@ -50,32 +52,28 @@ test("Ant Design create-group form validates, counts, selects inside the modal a
     assert.deepEqual(payloads,[{title:'Shared learning',courseId:'course-1',about:'Read and discuss together.'},{title:'Shared learning',courseId:'course-1',about:'Read and discuss together.'}]);
     await mount('empty',[]);assert.equal(await submit.isDisabled(),true);assert.equal(await dialog.getByRole('link',{name:copy.viewCourses}).getAttribute('href'),`/${locale}/portal/courses`);await cancel.click();await page.getByText('Closed',{exact:true}).waitFor();
     await mount('reopen');assert.equal(await title.inputValue(),'');assert.equal(await about.inputValue(),'');
-    // BUG-0423: picking the course may suggest an introduction, never a group name.
+    // BUG-0439 supersedes BUG-0423: each selection seeds editable fields.
     const selectCourse = async (label: string) => {
       await dialog.getByRole('combobox').click();
       await dialog.locator('.lg-ant-select-item-option').filter({hasText: label}).click();
       await dialog.locator('.lg-ant-select-dropdown').waitFor({state: 'hidden'});
     };
     await selectCourse('Course One');
-    assert.equal(await title.inputValue(), '', 'the learner names the group even when they pick a course first');
-    assert.equal(await about.inputValue(), copy.defaultGroupAbout.replace('{course}', 'Course One'));
+    assert.equal(await title.inputValue(), 'Course One (Study host)');
+    assert.equal(await about.inputValue(), 'Short first description');
     await page.screenshot({path: `test-results/create-study-group-antd/${locale}-course-selected.png`});
-    await selectCourse('Course Two');
-    assert.equal(await title.inputValue(), '');
-    assert.equal(await about.inputValue(), copy.defaultGroupAbout.replace('{course}', 'Course Two'));
     await title.fill('My own group');
     await about.fill('My own introduction');
-    await selectCourse('Course One');
-    assert.equal(await title.inputValue(), 'My own group');
-    assert.equal(await about.inputValue(), 'My own introduction');
-    await title.clear();
-    await about.clear();
     await selectCourse('Course Two');
-    assert.equal(await title.inputValue(), '');
+    assert.equal(await title.inputValue(), 'Course Two (Study host)');
+    assert.equal(await about.inputValue(), 'Short second description');
+    await selectCourse('A'.repeat(60));
+    assert.equal(await title.inputValue(), 'A'.repeat(37) + ' (Study host)');
     assert.equal(await about.inputValue(), '');
+    await title.clear();
     await submit.click();
     await dialog.locator('.lg-ant-form-item-explain-error').first().waitFor();
-    assert.equal(payloads.length, 2, 'no new submission without a user-supplied group name');
+    assert.equal(payloads.length, 2, 'a manually cleared title still needs a value');
     await page.close();
   }} finally {await browser.close();}
 });

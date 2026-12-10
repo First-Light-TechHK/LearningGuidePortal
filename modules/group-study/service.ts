@@ -52,7 +52,7 @@ export function tutorAvailabilityFromKs(ks: { online: boolean; reason?: "not-con
 }
 type TutorAnswerFailure = "busy" | "provider" | "offline";
 
-export type CourseSummary = { id: string; title: string; slug: string };
+export type CourseSummary = { id: string; title: string; slug: string; shortDescription?: string };
 export type UserProfile = { id: string; displayName: string; email: string | null; locale: "en-GB" | "zh-CN" };
 
 /** A Live Session notice routed through the Notification P0 catalogue. */
@@ -1263,8 +1263,10 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       if (!course) throw new StudyGroupError("validation", "Related Course is required.");
       const now = deps.now().toISOString();
       const group = await deps.repository.update((store) => {
-        const duplicate = store.groups.find((item) => item.status === "active" && item.hostUserId === input.actorUserId && item.title === title && item.courseId === courseId && item.about === about && sameSubmitWindow(item.createdAt, now));
-        if (duplicate) return duplicate;
+        // The repository serializes writers across instances before loading the store.
+        const duplicate = store.groups.some((item) => item.status === "active"
+          && item.hostUserId === input.actorUserId && item.courseId === courseId);
+        if (duplicate) throw new StudyGroupError("duplicate_group", "You already have a Study Group for this course.");
         const row: StudyGroupRow = {
           id: randomUUID(),
           title,

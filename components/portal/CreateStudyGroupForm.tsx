@@ -1,7 +1,7 @@
 "use client";
 
 import { Form, Input, Select } from "antd";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import { clampGroupAbout, GROUP_ABOUT_MAX } from "./studyGroupClient";
@@ -11,26 +11,30 @@ import styles from "./create-study-group-form.module.css";
 
 type GroupFields = { title: string; courseId: string; about?: string };
 
-export function CreateStudyGroupForm({ locale, courses, creating, error, className, onCancel, onInvalid, onSubmit }: {
-  locale: Locale; courses: Array<{ id: string; title: string }> | null;
+export function CreateStudyGroupForm({ locale, courses, displayName, creating, error, className, onCancel, onInvalid, onSubmit }: {
+  locale: Locale; courses: Array<{ id: string; title: string; shortDescription?: string }> | null;
+  displayName?: string;
   creating: boolean; error?: string; className?: string;
   onCancel: () => void; onInvalid: () => void; onSubmit: (form: FormData) => Promise<void>;
 }) {
   const copy = getMessages(locale).studyGroupsPage;
   const [courseOpen, setCourseOpen] = useState(false);
   const [form] = Form.useForm<GroupFields>();
-  const aboutEdited = useRef(false);
   const noCourses = courses !== null && courses.length === 0;
   return <PortalProvider locale={locale}>
     <div className={`${className || ""} ${styles.panel}`} style={{ padding: "var(--create-group-padding, 30px)" }}>
     <Form<GroupFields> form={form} className={styles.form} layout="vertical" requiredMark disabled={creating}
       onValuesChange={(changed: Partial<GroupFields>) => {
-        if ("about" in changed) aboutEdited.current = true;
-        if (!changed.courseId || aboutEdited.current) return;
+        if (!changed.courseId) return;
         const course = courses?.find(item => item.id === changed.courseId);
-        if (course) {
-          form.setFieldValue("about", clampGroupAbout(copy.defaultGroupAbout.replace("{course}", () => course.title)));
-        }
+        if (!course) return;
+        const name = displayName?.trim();
+        const suffix = name ? ` (${name.slice(0, 46).replace(/[\uD800-\uDBFF]$/, "")})` : "";
+        const courseTitle = course.title.slice(0, 50 - suffix.length).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+        form.setFieldsValue({
+          title: courseTitle + suffix,
+          about: clampGroupAbout(course.shortDescription ?? "")
+        });
       }}
       onFinish={values => {
         if (creating || noCourses) return;

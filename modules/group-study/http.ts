@@ -12,6 +12,7 @@ const statusFor: Record<string, number> = {
   session_time_only: 403,
   not_found: 404,
   conflict: 409,
+  duplicate_group: 409,
   session_full: 409,
   session_not_open: 409,
   session_unavailable: 409,

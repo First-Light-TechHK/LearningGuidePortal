@@ -36,7 +36,7 @@ export function sessionControls(input: { role: "host" | "member" | null; state: 
   return actions;
 }
 
-export type StudyGroupDialogKind = "create" | "edit" | "edit-session" | "schedule" | "waiting" | "attendees" | "cancel-group" | "cancel-session" | "leave-group" | null;
+export type StudyGroupDialogKind = "create" | "duplicate-group" | "edit" | "edit-session" | "schedule" | "waiting" | "attendees" | "cancel-group" | "cancel-session" | "leave-group" | null;
 
 /**
  * BUG-0100: exactly one error surface may render a given errorCode at a time.

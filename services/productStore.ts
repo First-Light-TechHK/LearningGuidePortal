@@ -153,6 +153,7 @@ export type ProductCourse = CourseMetadata & {
   title: string;
   titlesByLanguage?: Record<string, string>;
   description: string;
+  shortDescription?: string;
   category?: "Chinese Humanities" | "European Humanities" | "Science" | "Society";
   thumbnailPath?: string | null;
   status: "draft" | "published" | "archived";
@@ -1847,7 +1848,7 @@ export async function listStudyGroupCourses(entitledUserId?: string) {
   return courses
     .filter(course => course.status === "published"
       && (entitledUserId === undefined || activeLearningEntitlement(data, entitledUserId, course.id)))
-    .map(({ id, title, slug }) => ({ id, title, slug }));
+    .map(({ id, title, slug, shortDescription }) => ({ id, title, slug, shortDescription }));
 }
 
 export async function checkEntitlement(userId: string, courseId: string) {

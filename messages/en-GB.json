@@ -1210,7 +1210,7 @@
   "studyGroupsPage": {
     "title": "Study Groups",
     "groupTitle": "Study Group Title",
-    "defaultGroupAbout": "Study {course} together and discuss what you learn.",
+    "confirmDuplicateGroup": "OK",
     "createLead": "Create a space for study together through Live Sessions",
     "noCourseAccess": "You need access to a Course before you can create a Study Group for it.",
     "viewCourses": "View Courses",
@@ -1411,6 +1411,7 @@
       "validation": "Check the required fields and try again.",
       "start_in_past": "Start Time must be in the future.",
       "course_access_required": "Valid Course access is required.",
+      "duplicate_group": "You already have a Study Group for this course.",
       "course_unavailable": "This Course is no longer available, so this Study Group cannot be joined.",
       "forbidden": "You cannot do that.",
       "session_time_only": "Only the date, start time and AI Tutor switch of an upcoming Live Session can be changed.",

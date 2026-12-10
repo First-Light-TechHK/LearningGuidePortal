@@ -85,6 +85,12 @@ test("M1: long unbroken titles wrap on the groups page and About keeps its line 
   assert.match(css, /\.aboutBody \{[^}]*overflow-wrap: anywhere;[^}]*white-space: pre-line;[^}]*\}/);
 });
 
+test("BUG-0440: both sidebar lists use the About excerpt with single-line ellipsis", () => {
+  assert.equal((app.match(/className=\{styles\.course\}>\{group\.about\}/g) || []).length, 2);
+  assert.match(css, /\.course \{[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/);
+  assert.match(css, /\.card h3 \{[^}]*font-weight: 700;/);
+});
+
 test("M2: Hosted by Me has its own empty line, and no empty line shows before the lists load", () => {
   assert.equal(mineEmptyCopy({ signedIn: true, listsLoaded: false, filter: "all", count: 0 }), null);
   assert.equal(mineEmptyCopy({ signedIn: true, listsLoaded: true, filter: "all", count: 0 }), "noMine");

@@ -309,6 +309,7 @@ function baseCourse(adminCourseId: string, summary: AdminCourseSummary, now: str
     title: nonEmptyString(summary.title) ?? slug,
     titlesByLanguage: titleMap(summary.titlesByLanguage),
     description: shortDescription ?? description ?? "",
+    shortDescription,
     subtitle,
     category: category ?? FALLBACK_CATEGORY,
     categoryUnmapped: category === null,

@@ -39,6 +39,16 @@ type DrainResult = { role: string; tutorCalls: number; published: string[]; deli
 type StartResult = { role: string; ok: boolean; state?: string; code?: string | null; ensureRoomCalls: string[]; incidents: Array<{ projectId: string | null }> };
 type ReminderResult = { role: string; notifications: number; mails: number };
 
+test("eight processes racing to create for one host and course write one group and one membership", async () => {
+  const env = { LG_IO_USER: "race-host", LG_IO_COURSE: "race-course" };
+  const results = (await runWorkers(Array.from({ length: 8 }, () => ({ mode: "service-create-group", env }))))
+    .map((outcome) => workerResult<{ ok: boolean; groupId?: string; code?: string }>(outcome));
+  assert.equal(results.filter((result) => result.ok).length, 1);
+  assert.equal(results.filter((result) => result.code === "duplicate_group").length, 7);
+  assert.equal(await countScalar("SELECT count(*) FROM study_groups"), 1);
+  assert.equal(await countScalar("SELECT count(*) FROM study_group_memberships"), 1);
+});
+
 test("two service instances racing near capacity seat exactly one and the loser is session_full", async () => {
   const repository = studyGroupRepository();
   await seedGroupAndSession(repository, { sessionId: "s-enter-race", maxParticipants: 2, status: "live" });
