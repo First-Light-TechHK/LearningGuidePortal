@@ -1,8 +1,34 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import audit from "../../scripts/i18n-audit.cjs";
 
 const { compareCatalogues, inspectSource, newFindings } = audit;
+
+function auditBase() {
+  if (process.env.GITHUB_ACTIONS === "true" && process.env.GITHUB_EVENT_PATH) {
+    const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
+    const base = event.pull_request?.base?.sha ?? event.before;
+    // Actions checks out one commit by default. Fetch the comparison commit
+    // from the same repository using the existing checkout credentials.
+    const ref = /^[0-9a-f]{40}$/.test(base ?? "") && !/^0+$/.test(base)
+      ? base
+      : "refs/heads/dev";
+    execFileSync("git", ["fetch", "--no-tags", "--depth=1", "origin", ref], { timeout: 30_000 });
+    return execFileSync("git", ["rev-parse", "FETCH_HEAD"], { encoding: "utf8" }).trim();
+  }
+  const base = spawnSync("git", ["rev-parse", "--verify", "origin/dev"], { encoding: "utf8" });
+  return base.status === 0 ? base.stdout.trim() : undefined;
+}
+
+test("Portal catalogues and changed source pass the localisation audit", () => {
+  const base = auditBase();
+  const args = ["scripts/i18n-audit.cjs", ...(base ? ["--base", base] : [])];
+  const result = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 30_000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
 
 test('catalogue audit detects missing, added, duplicate, mistyped, blank and interpolated messages', () => {
   const english = '{"scope":{"missing":"Value","duplicate":"a","duplicate":"b","array":["x",true],"blank":"Hello","tell":"From {name} to {date}"}}';
