@@ -38,7 +38,7 @@ import { query } from "./persistence/db";
 import { hydrateOrmFromSql } from "./ormRuntime";
 import type { SocialUserInput } from "@/contracts/wechat";
 import { isProductionEnvironment, paymentMode } from "./runtimeConfig";
-import { defaultPortalContent, withSharedBannerImages, type PortalContent, type PortalTranslation } from "@/lib/portalContent";
+import { defaultPortalContent, mergePortalBannerEdits, withCurrentBannerDefaults, withSharedBannerImages, type PortalContent, type PortalTranslation } from "@/lib/portalContent";
 import {
   accessStateFromSubscriptions,
   overviewEmptyState,
@@ -1004,12 +1004,12 @@ export async function getActiveUserByEmail(emailValue: string) {
 }
 
 export async function getPortalContent(): Promise<PortalContent> {
-  return withSharedBannerImages((await ensureProductData()).portalContent || defaultPortalContent);
+  return withSharedBannerImages(withCurrentBannerDefaults((await ensureProductData()).portalContent || defaultPortalContent));
 }
 
 export async function savePortalContent(value: unknown): Promise<PortalContent> {
   if (!value || typeof value !== "object") throw new Error("Invalid portal content.");
-  const content = value as PortalContent;
+  const content = value as PortalContent & { baseBanners?: PortalContent["banners"] };
   function validUrl(value: unknown, optional = false) {
     if (optional && value === "") return true;
     if (typeof value !== "string" || value.length > 2048 || /[\\\\\s]/.test(value)) return false;
@@ -1038,9 +1038,22 @@ export async function savePortalContent(value: unknown): Promise<PortalContent> 
     && content.translation.hash.length < 20000
     ? { source: content.translation.source, hash: content.translation.hash }
     : undefined;
-  const normalised = withSharedBannerImages(content);
+  const { baseBanners } = content;
+  if (baseBanners !== undefined && (["en-GB", "zh-CN"] as const).some(locale => {
+    const rows = baseBanners?.[locale];
+    return !Array.isArray(rows) || rows.length !== 3 || rows.some(row =>
+      !row || !(["image", "eyebrow", "title", "text", "cta", "href"] as const).every(field => typeof row[field] === "string"));
+  })) throw new Error("Invalid banner edit baseline.");
+
+  const draft = withCurrentBannerDefaults(content);
   return editData((data) => {
-    data.portalContent = { banners: normalised.banners, categories: content.categories, countries: [...new Set(content.countries)], supportUrl: content.supportUrl, ...(translation ? { translation } : {}) };
+    const current = withCurrentBannerDefaults(data.portalContent || defaultPortalContent);
+    const banners = baseBanners ? mergePortalBannerEdits(current.banners, draft.banners, baseBanners) : draft.banners;
+    data.portalContent = withSharedBannerImages({
+      banners, bannerDefaultsVersion: 1, categories: content.categories,
+      countries: [...new Set(content.countries)], supportUrl: content.supportUrl,
+      ...(translation ? { translation } : {}),
+    });
     return data.portalContent;
   });
 }

@@ -18,6 +18,7 @@ export function PortalContentEditor({ initial, locale }: { initial: PortalConten
   const copy = getMessages(locale).portalEditor;
   const feedback = lessonMessages(locale);
   const [content, setContent] = useState(initial);
+  const baseBanners = useRef(initial.banners);
   const [source, setSource] = useState<Locale>("en-GB");
   const [library, setLibrary] = useState<PortalLibraryItem[]>([]);
   const [picker, setPicker] = useState<number | null>(null);
@@ -112,10 +113,11 @@ export function PortalContentEditor({ initial, locale }: { initial: PortalConten
     setError("");
     setMessage("");
     try {
-      const response = await fetch("/api/backoffice/portal", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(content), signal: request.controller.signal });
+      const response = await fetch("/api/backoffice/portal", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...content, baseBanners: baseBanners.current }), signal: request.controller.signal });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error);
       if (operation.current !== request || request.controller.signal.aborted) return;
+      baseBanners.current = result.content.banners;
       setContent(result.content);
       setMessage(copy.saved);
     } catch (caught) {

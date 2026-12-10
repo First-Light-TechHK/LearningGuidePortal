@@ -1,4 +1,5 @@
 import type { Locale } from "@/lib/i18n/config";
+import { getMessages } from "@/lib/i18n/messages";
 
 export type Banner = { image: string; eyebrow: string; title: string; text: string; cta: string; href: string };
 export type BannerCopy = Pick<Banner, "eyebrow" | "title" | "text" | "cta">;
@@ -9,10 +10,11 @@ export type PortalContent = {
   categories: PortalCategory[];
   countries: string[];
   supportUrl: string;
+  bannerDefaultsVersion?: 1;
   translation?: PortalTranslation;
 };
 
-export const defaultBanners: Record<Locale, Banner[]> = {
+const previousBanners: Record<Locale, Banner[]> = {
   "en-GB": [
     { image: "/portal/auth-library.jpg", eyebrow: "LEARNING GUIDE", title: "Learn with curiosity.\nGrow with confidence.", text: "Learning Guide turns world-class cultural knowledge into a personal learning journey, in video or text, at your own pace.", cta: "Explore more", href: "/en-GB/portal/courses" },
     { image: "/portal/course-book.jpg", eyebrow: "WHY US", title: "Knowledge is the start.\nThinking is the destination.", text: "We're not chasing completion rates — we're building minds that question, connect, and see wider. Join a lifelong home for thinking.", cta: "Our Philosophy", href: "/en-GB/portal#why-us" },
@@ -25,8 +27,39 @@ export const defaultBanners: Record<Locale, Banner[]> = {
   ]
 };
 
+const oldCopy: Record<Locale, Array<Pick<Banner, "eyebrow" | "title" | "text" | "cta" | "href">>> = {
+  "en-GB": [
+    { eyebrow: "LEARNING GUIDE", title: "Courses that give thinking room", text: "Study humanities and science through clear material, conversation and practice.", cta: "Explore courses", href: "/en-GB/portal/courses" },
+    { eyebrow: "START WITH A LESSON", title: "Begin with the public lesson", text: "See how each course is organised before you decide what to study next.", cta: "View courses", href: "/en-GB/portal/courses" },
+    { eyebrow: "MY LEARNING", title: "Keep your learning together", text: "Return to your lessons and continue with the course-aligned AI Tutor.", cta: "Go to My Learning", href: "/en-GB/account/my-learning" },
+  ],
+  "zh-CN": [
+    { eyebrow: "LEARNING GUIDE", title: "给思考留下空间的课程", text: "通过清晰的材料、对话和练习学习人文与科学。", cta: "浏览课程", href: "/zh-CN/portal/courses" },
+    { eyebrow: "从一节课开始", title: "先阅读公开首课", text: "在决定下一步学习什么之前，先了解课程如何组织。", cta: "查看课程", href: "/zh-CN/portal/courses" },
+    { eyebrow: "MY LEARNING", title: "把学习记录放在一起", text: "回到课程内容，继续使用与课程一致的 AI Tutor。", cta: "进入 My Learning", href: "/zh-CN/account/my-learning" },
+  ],
+};
+
+const bannerFields = ["image", "eyebrow", "title", "text", "cta", "href"] as const;
+
+function currentBanners(locale: Locale): Banner[] {
+  const copy = getMessages(locale).homeDesign;
+  const variants = [
+    { title: copy.heroTitle, text: copy.heroDescription, cta: copy.explore, href: `/${locale}/portal/courses` },
+    { title: copy.banner2Title, text: copy.banner2Description, cta: copy.banner2Cta, href: `/${locale}/portal#why-us` },
+    { title: copy.banner3Title, text: copy.banner3Description, cta: copy.banner3Cta, href: `/${locale}/portal/study-groups` },
+  ];
+  return variants.map((banner, index) => ({ ...banner, image: `/portal/banner${index + 1}.png`, eyebrow: previousBanners[locale][index].eyebrow }));
+}
+
+export const defaultBanners: Record<Locale, Banner[]> = {
+  "en-GB": currentBanners("en-GB"),
+  "zh-CN": currentBanners("zh-CN"),
+};
+
 export const defaultPortalContent: PortalContent = {
   banners: defaultBanners,
+  bannerDefaultsVersion: 1,
   categories: [
     { id: "Chinese Humanities", labels: { "en-GB": "Chinese Humanities", "zh-CN": "中国人文" } },
     { id: "European Humanities", labels: { "en-GB": "European Humanities", "zh-CN": "欧洲人文" } },
@@ -42,7 +75,7 @@ export function otherLocale(locale: Locale): Locale {
 }
 
 export function bundledPortalImages() {
-  return [...new Set(defaultBanners["en-GB"].map((banner) => banner.image))];
+  return [...new Set(previousBanners["en-GB"].map((banner) => banner.image))];
 }
 
 export function localiseHref(href: string, locale: Locale) {
@@ -58,6 +91,46 @@ export function sourceCopyFingerprint(content: PortalContent, source: Locale) {
 
 export function translationIsCurrent(content: PortalContent, source: Locale) {
   return content.translation?.source === source && content.translation.hash === sourceCopyFingerprint(content, source);
+}
+
+export function withCurrentBannerDefaults(content: PortalContent): PortalContent {
+  if (content.bannerDefaultsVersion === 1) return content;
+  function upgrade(locale: Locale) {
+    return defaultBanners[locale].map((defaults, index) => {
+      const saved = content.banners?.[locale]?.[index];
+      if (!saved) return defaults;
+      const banner = { ...defaults };
+      const previous = previousBanners[locale][index];
+      const oldest: Partial<Banner> = oldCopy[locale][index];
+      for (const field of bannerFields) {
+        const value = saved[field];
+        if (value && value !== previous[field] && value !== oldest[field]) banner[field] = value;
+      }
+      return banner;
+    });
+  }
+  const zh = upgrade("zh-CN");
+  const en = upgrade("en-GB").map((banner, index) => banner.image === defaultBanners["en-GB"][index].image
+    ? { ...banner, image: zh[index].image }
+    : banner);
+  return { ...content, bannerDefaultsVersion: 1, banners: { "en-GB": en, "zh-CN": zh } };
+}
+
+export function mergePortalBannerEdits(
+  current: PortalContent["banners"],
+  draft: PortalContent["banners"],
+  base: PortalContent["banners"],
+): PortalContent["banners"] {
+  function merge(locale: Locale) {
+    return draft[locale].map((edited, index) => {
+      const banner = { ...current[locale][index] };
+      for (const field of bannerFields) {
+        if (edited[field] !== base[locale][index][field]) banner[field] = edited[field];
+      }
+      return banner;
+    });
+  }
+  return { "en-GB": merge("en-GB"), "zh-CN": merge("zh-CN") };
 }
 
 export function withSharedBannerImages(content: PortalContent): PortalContent {
