@@ -526,7 +526,10 @@
       "培养未来医生和研究人员所需的能力"
     ],
     "curriculum": "课程大纲",
-    "lessons": "节课",
+    "lessons": {
+      "one": "{count} 节课",
+      "other": "{count} 节课"
+    },
     "lesson": "课时",
     "hours": "小时",
     "minutes": "分钟",
@@ -620,7 +623,10 @@
       "科学"
     ],
     "category": "分类",
-    "lessonCount": "个课程内容",
+    "lessonCount": {
+      "one": "{count} 个课程内容",
+      "other": "{count} 个课程内容"
+    },
     "videoDuration": "视频",
     "viewCourse": "查看课程",
     "exploreAllCourses": "探索全部课程",

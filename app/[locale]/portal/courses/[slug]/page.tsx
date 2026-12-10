@@ -6,6 +6,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getMessages } from "@/lib/i18n/messages";
 import { localeFrom } from "@/lib/i18n/config";
+import { fillCount } from "@/lib/i18n/count";
 import { catalogueCategories } from "@/lib/catalogueCategories";
 import { courseCategoryPlan, courseDurationParts, coursePrimaryLessonId } from "@/lib/courseDetailPresentation";
 import { formatPlanPrice } from "@/lib/planPricing";
@@ -134,7 +135,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
                 <h2>{detail.curriculum}</h2>
                 <CourseCurriculumDisclosure summary={<>
                     <span className={styles.meta}>
-                      <span><Image src={asset("lessons")} alt="" width={20} height={20} />{identity.lessonCount} {detail.lessons}</span>
+                      <span><Image src={asset("lessons")} alt="" width={20} height={20} />{fillCount(locale, detail.lessons, identity.lessonCount)}</span>
                       <span><Image src={asset("clock")} alt="" width={20} height={20} />{durationLabel}</span>
                     </span>
                     <span className={styles.toggle}><span className={styles.less}>{detail.less}</span><span className={styles.more}>{detail.more}</span><Image src={asset("chevron-up")} alt="" width={16} height={16} /></span>

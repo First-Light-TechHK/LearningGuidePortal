@@ -542,7 +542,10 @@
       "Build the competencies future physicians and researchers need"
     ],
     "curriculum": "Course Curriculum",
-    "lessons": "Lessons",
+    "lessons": {
+      "one": "{count} Lesson",
+      "other": "{count} Lessons"
+    },
     "lesson": "Lesson",
     "hours": "Hours",
     "minutes": "Minutes",
@@ -636,7 +639,10 @@
       "Science"
     ],
     "category": "Category",
-    "lessonCount": "lessons",
+    "lessonCount": {
+      "one": "{count} lesson",
+      "other": "{count} lessons"
+    },
     "videoDuration": "video",
     "viewCourse": "View course",
     "exploreAllCourses": "Take a closer look",
