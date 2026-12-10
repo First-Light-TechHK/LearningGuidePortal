@@ -29,7 +29,7 @@ test("misleading events and a frozen clock do not replace a native media source 
           return true;
         },
         fail: () => { media.dataset.exhausted = "true"; },
-      }, { isRecoveringSeek() { return false; }, wantsPlayback() { return !media.paused; }, watchIntent(listener) {
+      }, { recoveryTarget() { return undefined; }, wantsPlayback() { return !media.paused; }, watchIntent(listener) {
         const start = () => listener(true);
         const stop = () => {
           Object.defineProperty(media, "paused", { value: true, configurable: true });

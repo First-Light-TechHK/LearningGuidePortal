@@ -113,8 +113,9 @@ export class VideoSession {
     if (!this.owns(media)) return;
     const resume = this.intent && (this.pending || this.retryAfterSeek);
     this.invalidate();
+    const supersedesRecovery = this.recoveryPosition !== undefined;
     this.recoveryPosition = undefined;
-    if (media.currentTime !== position) media.currentTime = position;
+    if (supersedesRecovery || media.currentTime !== position) media.currentTime = position;
     if (resume) void this.play(media, false, true);
   }
 
@@ -155,14 +156,21 @@ export class VideoSession {
     return this.play(media, allowMutedFallback, true);
   }
 
-  isRecoveringSeek(media: HTMLVideoElement) {
-    return this.owns(media) && this.recoveryPosition !== undefined && media.seeking;
+  recoveryTarget(media: HTMLVideoElement) {
+    return this.owns(media) ? this.recoveryPosition : undefined;
+  }
+
+  observeTime(media: HTMLVideoElement) {
+    const position = this.recoveryTarget(media);
+    if (position === undefined || media.seeking || media.paused || media.error || media.readyState < media.HAVE_CURRENT_DATA) return;
+    if (media.currentTime > position + 0.05) this.recoveryPosition = undefined;
   }
 
   finishRecoverySeek(media: HTMLVideoElement) {
-    if (this.isRecoveringSeek(media)) return true;
-    const position = this.recoveryPosition;
+    const position = this.recoveryTarget(media);
+    if (position === undefined) return false;
+    if (media.seeking) return true;
     this.recoveryPosition = undefined;
-    return position !== undefined && Math.abs(media.currentTime - position) < 0.05;
+    return Math.abs(media.currentTime - position) < 0.05;
   }
 }

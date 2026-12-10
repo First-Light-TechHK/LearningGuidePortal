@@ -45,7 +45,7 @@ type RecoveryControls = {
 export function watchVideo(
   media: HTMLVideoElement,
   controls: RecoveryControls,
-  session: Pick<VideoSession, "watchIntent" | "wantsPlayback" | "isRecoveringSeek">,
+  session: Pick<VideoSession, "watchIntent" | "wantsPlayback" | "recoveryTarget">,
 ) {
   const page = media.ownerDocument;
   const window = page.defaultView;
@@ -155,7 +155,7 @@ export function watchVideo(
 
   function canRecoverBufferStall() {
     return shouldWatch() && isOnline() && !media.paused && !media.error && sourceHasPlayed
-      && (!media.seeking || session.isRecoveringSeek(media)) && media.readyState < media.HAVE_FUTURE_DATA;
+      && (!media.seeking || session.recoveryTarget(media) !== undefined) && media.readyState < media.HAVE_FUTURE_DATA;
   }
 
   function watchBufferStall() {
