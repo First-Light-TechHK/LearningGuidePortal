@@ -5,11 +5,11 @@ import { getMessages } from "@/lib/i18n/messages";
 import type { Locale } from "@/lib/i18n/config";
 import { fillCount } from "@/lib/i18n/count";
 import type { ProductCourse } from "@/services/productStore";
-import { localizedTitle } from "@/lib/courseTitles";
+import { localizedCourseTitle } from "@/lib/courseTitles";
 
 export function CatalogueCourseCard({ course, category, locale, variant = "catalogue" }: { course: ProductCourse; category: string; locale: Locale; variant?: "catalogue" | "home" }) {
   const copy = getMessages(locale).portal;
-  const courseTitle = localizedTitle(course.title, course.titlesByLanguage, locale);
+  const courseTitle = localizedCourseTitle(course, locale);
   const lessons = course.sections.flatMap(section => section.lessons);
   const lessonCount = lessons.length || course.catalogueLessonCount || 0;
   const lessonCountLabel = fillCount(locale, copy.lessonCount, lessonCount);

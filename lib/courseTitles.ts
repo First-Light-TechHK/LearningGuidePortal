@@ -6,3 +6,11 @@ export function localizedTitle(
 ): string {
   return titlesByLanguage?.[locale]?.trim() || fallbackTitle;
 }
+
+/** Use the published title of a course without unpacking its translation fields at each call site. */
+export function localizedCourseTitle(
+  course: { title: string; titlesByLanguage?: Record<string, string> },
+  locale: string,
+): string {
+  return localizedTitle(course.title, course.titlesByLanguage, locale);
+}
