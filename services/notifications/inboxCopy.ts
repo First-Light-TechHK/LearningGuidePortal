@@ -12,6 +12,20 @@ function chineseScope(name: string) {
   return name === "Everything" ? getMessages("zh-CN").pricingDesign.everything : subscriptionCategoryLabel(name, "zh-CN");
 }
 
+const currentHyphenatedPlan = /^(Science|Chinese Humanities) - (6|12) months$/;
+
+function chinesePlanName(plan: string) {
+  const current = currentHyphenatedPlan.exec(plan);
+  const historic = /^(.+) · (6|12) months$/.exec(plan);
+  const match = current ?? historic;
+  if (!match) return chineseScope(plan) || plan;
+
+  const [, scope, months] = match;
+  const label = chineseScope(scope);
+  if (!label || (label === scope && scope !== "Epicureanism")) return plan;
+  return `${label} · ${getMessages("zh-CN").orderManagement.months.replace("{count}", months)}`;
+}
+
 export function renderInbox(template: NotificationTemplate, language: NotificationLanguage, params: Params) {
   if (language === "zh" && template.category === "subscription" && copyForLanguage(template, language, "in_app") === template.zh) {
     params = { ...params };
@@ -19,13 +33,7 @@ export function renderInbox(template: NotificationTemplate, language: Notificati
       const value = params[key];
       if (typeof value === "string") params[key] = chineseScope(value);
     }
-    const plan = params.plan_name;
-    if (typeof plan === "string") {
-      const match = /^(.+) · (6|12) months$/.exec(plan);
-      params.plan_name = match
-        ? `${chineseScope(match[1])} · ${getMessages("zh-CN").orderManagement.months.replace("{count}", match[2])}`
-        : chineseScope(plan);
-    }
+    if (typeof params.plan_name === "string") params.plan_name = chinesePlanName(params.plan_name);
   }
   return renderTemplate(template, { locale: language, channel: "in_app", params });
 }
@@ -55,6 +63,35 @@ export function inboxCopies(template: NotificationTemplate, primaryLanguage: Not
   return copies;
 }
 
+function subscriptionSuccessParams(body: string, language: NotificationLanguage) {
+  const match = language === "en"
+    ? /^Your (.+) subscription is now active until (\d{1,2} [A-Z][a-z]{2} \d{4})\. ([\d,]+) AI points have been added to your account\.$/.exec(body)
+    : /^你的(.+)订阅已生效，有效期至(\d{4}年\d{1,2}月\d{1,2}日)。账户已增加 ([\d,]+) 个 AI 点数。$/.exec(body);
+  if (!match) return;
+  const [, plan_name, date, ai_points] = match;
+  const instant = language === "en" ? new Date(date + " 00:00 GMT")
+    : new Date(date.replace(/(\d+)年(\d+)月(\d+)日/, (_, y, m, d) => `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}T00:00:00Z`));
+  if (!Number.isFinite(instant.getTime())) return;
+  return { plan_name, valid_to: instant.toISOString(), ai_points };
+}
+
+/** Correct the label at read time only when both frozen copies match the shipped template. */
+export function localizedSubscriptionSnapshotBody(item: ProductNotification, language: NotificationLanguage) {
+  if (item.templateId !== "SUB_SUCCESS" || language !== "zh" || item.isTest) return;
+  const english = item.copies?.["en-GB"];
+  const chinese = item.copies?.["zh-CN"];
+  if (!english || !chinese || english.language === "zh" || chinese.language === "en") return;
+  const params = subscriptionSuccessParams(chinese.body, "zh");
+  if (!params || !currentHyphenatedPlan.test(params.plan_name)) return;
+
+  const template = notificationTemplate("SUB_SUCCESS");
+  for (const [locale, snapshot] of [["en", english], ["zh", chinese]] as const) {
+    const original = renderTemplate(template, { locale, channel: "in_app", params });
+    if (snapshot.title !== original.title || snapshot.body !== original.body || snapshot.buttonText !== original.buttonText) return;
+  }
+  return renderInbox(template, "zh", params).body;
+}
+
 /** SUB_SUCCESS used to persist only rendered strings. Verify the entire original before using its values. */
 export function historicalSubscriptionCopy(item: ProductNotification, language: NotificationLanguage, savedTemplate?: NotificationTemplate) {
   if (item.templateId !== "SUB_SUCCESS" || item.isTest || !item.language || item.copies) return;
@@ -70,15 +107,8 @@ export function historicalSubscriptionCopy(item: ProductNotification, language: 
     if (!version || !isDeepStrictEqual(version.en, template.en) || !isDeepStrictEqual(version.zh, template.zh)) return;
   }
   if (item.title !== template[item.language].title || item.buttonText !== template[item.language].buttonText) return;
-  const match = item.language === "en"
-    ? /^Your (.+) subscription is now active until (\d{1,2} [A-Z][a-z]{2} \d{4})\. ([\d,]+) AI points have been added to your account\.$/.exec(item.body)
-    : /^你的(.+)订阅已生效，有效期至(\d{4}年\d{1,2}月\d{1,2}日)。账户已增加 ([\d,]+) 个 AI 点数。$/.exec(item.body);
-  if (!match) return;
-  const [, plan_name, date, ai_points] = match;
-  const instant = item.language === "en" ? new Date(date + " 00:00 GMT")
-    : new Date(date.replace(/(\d+)年(\d+)月(\d+)日/, (_, y, m, d) => `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}T00:00:00Z`));
-  if (!Number.isFinite(instant.getTime())) return;
-  const params = { plan_name, valid_to: instant.toISOString(), ai_points };
+  const params = subscriptionSuccessParams(item.body, item.language);
+  if (!params) return;
   const original = renderTemplate(template, { locale: item.language, channel: "in_app", params });
   if (original.body !== item.body) return;
   const result = renderInbox(template, language, params);
