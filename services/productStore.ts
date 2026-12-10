@@ -135,7 +135,16 @@ export type ProductLesson = LessonResources & {
 };
 
 export type ProductSection = { id: string; title: string; lessons: ProductLesson[]; archivedAt?: string };
+export type ProductCourseDetailCopy = {
+  shortDescription?: string;
+  overview?: string;
+  outcomes?: string[];
+  features?: string[];
+};
+
 export type ProductCourse = CourseMetadata & {
+  overview?: string;
+  detailByLanguage?: Record<string, ProductCourseDetailCopy>;
   authorIds?: string[];
   archivedSections?: ProductSection[];
   archivedAt?: string | null;
@@ -155,6 +164,8 @@ export type ProductCourse = CourseMetadata & {
   origin?: "admin";
   /** Admin UUID used to fetch the projection detail and media; never a Portal key. */
   adminCourseId?: string;
+  /** Opaque identity of the Admin publication represented by this row. */
+  adminPublishedVersionId?: string;
   /** A display fallback is never evidence of membership in a paid category. */
   categoryUnmapped?: boolean;
   /** Retired ambiguous key. Never reassign its historical grants or progress. */

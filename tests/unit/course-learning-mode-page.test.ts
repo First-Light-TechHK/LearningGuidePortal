@@ -17,7 +17,7 @@ test("course details wait for an explicit Lesson entry before showing the choose
         args.path.endsWith(".css") ? "export default {}"
         : args.path.endsWith("productStore") ? `
           export async function getProductCourse(){return {id:'course',sections:[{lessons:globalThis.modePageState.lessons}]}};
-          export async function getLessonBookmarks(){return {bookmarks:{},versions:{}}};export async function getCourseLearningMode(){return globalThis.modePageState.savedMode};
+          export async function getPortalContent(){return {categories:[]}};export async function getLessonBookmarks(){return {bookmarks:{},versions:{}}};export async function getCourseLearningMode(){return globalThis.modePageState.savedMode};
           export async function listPlans(){return []};
           export async function getCoursePage(){const entitled=globalThis.modePageState.entitled;return {pageState:globalThis.modePageState.pageState,identity:{title:'Course',track:'Art',lessonCount:1,totalMinutes:1},syllabus:[{lessonId:'lesson',title:'Lesson',openable:true,access:entitled?'entitled':'previewable'}],cta:entitled?'continue_learning':'start_preview',accessState:entitled?'active':'none',actionLessonId:'lesson'}};
         ` : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.modePageState.user}"

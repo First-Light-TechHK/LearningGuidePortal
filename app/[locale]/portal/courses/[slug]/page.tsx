@@ -6,9 +6,10 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getMessages } from "@/lib/i18n/messages";
 import { localeFrom } from "@/lib/i18n/config";
+import { catalogueCategories } from "@/lib/catalogueCategories";
 import { courseCategoryPlan, courseDurationParts, coursePrimaryLessonId } from "@/lib/courseDetailPresentation";
 import { formatPlanPrice } from "@/lib/planPricing";
-import { getCoursePage, getProductCourse, getCourseLearningMode, listPlans } from "@/services/productStore";
+import { getCoursePage, getProductCourse, getCourseLearningMode, getPortalContent, listPlans } from "@/services/productStore";
 import { CourseLearningModeDialog } from "@/components/portal/CourseLearningModeDialog";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
 import { CourseThumbnail } from "@/components/portal/CourseThumbnail";
@@ -39,7 +40,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
     }
   }
   const user = await currentProductUser();
-  const [page, course] = await Promise.all([getCoursePage(slug, user?.id, locale), getProductCourse(slug)]);
+  const [page, course, portal] = await Promise.all([getCoursePage(slug, user?.id, locale), getProductCourse(slug), getPortalContent()]);
   const savedMode = user && course ? await getCourseLearningMode(user.id, course.id) : null;
   // A visitor signs in to return to the course detail, not to replay the
   // unauthenticated lesson-entry redirect. Preview remains an explicit action.
@@ -62,7 +63,11 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const detail = messages.courseDetailDesign;
   const identity = page.identity;
   const licensor = course?.professor?.trim() || course?.teacherName?.trim() || "-";
-  const features = (course?.features?.length ? course.features : detail.features)
+  const trackLabel = catalogueCategories(portal.categories, course ? [course] : [], course?.origin === "admin")
+    .find(category => category.id === identity?.track)?.labels[locale] ?? identity?.track;
+  const localizedDetail = course?.detailByLanguage?.[locale];
+  const defaultDetail = course?.detailByLanguage?.[course.defaultContentLanguage ?? "en-GB"];
+  const features = (localizedDetail?.features ?? defaultDetail?.features ?? (course?.features?.length ? course.features : detail.features))
     .filter(feature => !/^(?:AI-guided deep comprehension|AI\s*引导的深度理解)$/i.test(feature.trim()));
   const featureIcons = ["video", "exhibits", "assistant", "readings", "bilingual"];
   const catalogHref = `/${locale}/portal/courses`;
@@ -96,15 +101,15 @@ export default async function CourseDetailPage({ params, searchParams }: {
         <nav className={styles.breadcrumb} aria-label={detail.breadcrumb}>
           <Link href={`/${locale}/portal`}>{detail.home}</Link><Image src={asset("chevron-right")} alt="" width={12} height={12} />
           <Link href={catalogHref}>{copy.navigation.courses}</Link><Image src={asset("chevron-right")} alt="" width={12} height={12} />
-          <Link href={`${catalogHref}?category=${encodeURIComponent(identity.track)}`}>{identity.track}</Link><Image src={asset("chevron-right")} alt="" width={12} height={12} />
+          <Link href={`${catalogHref}?category=${encodeURIComponent(identity.track)}`}>{trackLabel}</Link><Image src={asset("chevron-right")} alt="" width={12} height={12} />
           <span aria-current="page">{identity.title}</span>
         </nav>
         <section className={styles.hero}>
           <div className={styles.cover}><CourseThumbnail slug={course?.slug || slug} title={identity.title} src={signedCover} /></div>
           <div className={styles.heroCopy}>
-            <p className={styles.tag} data-course-track={identity.track}>{identity.track}</p>
+            <p className={styles.tag} data-course-track={identity.track}>{trackLabel}</p>
             <h1 data-course-title={identity.title}>{identity.title}</h1>
-            <p className={styles.summary}>{course?.subtitle || course?.description || ""}</p>
+            <p className={styles.summary}>{localizedDetail?.shortDescription ?? (course?.subtitle || course?.description || "")}</p>
             <p className={styles.heroCredit} data-preview-available={identity.previewAvailable ? "true" : "false"}>
               <Image src={asset("book")} alt="" width={18} height={18} />
               <span>{detail.inCollaborationWith} <strong>{licensor}</strong></span>
@@ -118,10 +123,10 @@ export default async function CourseDetailPage({ params, searchParams }: {
             <div className={styles.mainColumn}>
               <section className={`${styles.card} ${styles.overview}`}>
                 <h2>{detail.overview}</h2>
-                <p className={styles.description}>{course?.description || ""}</p>
+                <p className={styles.description}>{localizedDetail?.overview ?? course?.overview ?? course?.description ?? ""}</p>
                 <div className={styles.outcomes}>
                   <h3>{detail.outcomesTitle}</h3>
-                  <ul>{(course?.outcomes || detail.outcomes).map(outcome => <li key={outcome}>{outcome}</li>)}</ul>
+                  <ul>{(localizedDetail?.outcomes ?? course?.outcomes ?? detail.outcomes).map(outcome => <li key={outcome}>{outcome}</li>)}</ul>
                 </div>
               </section>
               <section className={`${styles.card} ${styles.curriculum}`} data-syllabus="true">

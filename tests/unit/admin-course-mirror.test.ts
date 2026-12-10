@@ -137,3 +137,35 @@ test("an archived Admin course shadows a same-slug local copy in the catalogue a
     await restore();
   }
 });
+
+test("publishing a new version replaces course copy and removes custom items inside the detail TTL", async () => {
+  const { restore } = await isolate("lg-admin-course-copy-");
+  try {
+    process.env.PORTAL_COURSE_SOURCE = "admin";
+    process.env.ADMIN_PORTAL_BASE_URL = "https://admin.sandbox.test";
+    process.env.ADMIN_PORTAL_API_TOKEN = "service-token";
+    process.env.ADMIN_PORTAL_CACHE_TTL_SECONDS = "3600";
+    const first = { ...SUMMARY, publishedVersionId: "v1" };
+    const next = { ...SUMMARY, publishedVersionId: "v2" };
+    const copy = { shortDescription: "简介", overview: "概览全文", whatYouLearn: ["目标"] };
+    const state: FetchState = {
+      list: [first], fail: false, detail: null,
+    };
+    const details = (version: typeof first, provides: string[]) => ({
+      ...DETAIL, ...version, provides, detailByLanguage: { "zh-CN": { ...copy, provides } },
+    });
+    state.detail = details(first, ["双模式", "自定义"]);
+    installProjection(state);
+    const { getProductCourse } = await import("../../services/productStore");
+    assert.deepEqual((await getProductCourse(first.slug))?.features, ["双模式", "自定义"]);
+    state.list = [next];
+    state.detail = details(next, ["双模式"]);
+    const updated = await getProductCourse(next.slug);
+    assert.deepEqual(updated?.features, ["双模式"]);
+    assert.deepEqual(updated?.detailByLanguage?.["zh-CN"], {
+      shortDescription: "简介", overview: "概览全文", outcomes: ["目标"], features: ["双模式"],
+    });
+  } finally {
+    await restore();
+  }
+});

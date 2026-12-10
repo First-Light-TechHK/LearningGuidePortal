@@ -1,7 +1,7 @@
 import { localeFrom } from "@/lib/i18n/config";
 import { lessonPreviewLimit, parseVideoSegmentIdentity } from "@/lib/lessonVideoSegments";
 import type { LessonContent, LessonNode } from "@/contracts/lesson-content";
-import type { ProductCourse, ProductLesson, ProductSection } from "@/services/productStore";
+import type { ProductCourse, ProductCourseDetailCopy, ProductLesson, ProductSection } from "@/services/productStore";
 import type {
   AdminCourseDetail,
   AdminCourseSummary,
@@ -276,6 +276,21 @@ function provideTitles(raw: unknown): string[] {
     .filter((title): title is string => Boolean(title));
 }
 
+function localizedCourseDetail(raw: unknown): ProductCourse["detailByLanguage"] {
+  if (!isObject(raw)) return undefined;
+  const entries = Object.entries(raw).flatMap(([language, entry]) => {
+    if (!isObject(entry)) return [];
+    const copy: ProductCourseDetailCopy = {
+      shortDescription: nonEmptyString(entry.shortDescription),
+      overview: nonEmptyString(entry.overview),
+      outcomes: Array.isArray(entry.whatYouLearn) ? stringList(entry.whatYouLearn) : undefined,
+      features: Array.isArray(entry.provides) ? provideTitles(entry.provides) : undefined,
+    };
+    return [[language, copy] as const];
+  });
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
 function baseCourse(adminCourseId: string, summary: AdminCourseSummary, now: string, previous?: ProductCourse): ProductCourse {
   // A published slug may change. Only the same upstream identity can retain this
   // Portal key, which is also referenced by grants, study records and bookmarks.
@@ -290,6 +305,7 @@ function baseCourse(adminCourseId: string, summary: AdminCourseSummary, now: str
     slug,
     origin: "admin",
     adminCourseId,
+    adminPublishedVersionId: nonEmptyString(summary.publishedVersionId),
     title: nonEmptyString(summary.title) ?? slug,
     titlesByLanguage: titleMap(summary.titlesByLanguage),
     description: shortDescription ?? description ?? "",
@@ -324,6 +340,8 @@ export function toProductCourseSummary(summary: AdminCourseSummary, now: string,
 /** Detail row: adds outcomes, features and the full syllabus. */
 export function toProductCourseDetail(detail: AdminCourseDetail, now: string, previous?: ProductCourse): ProductCourse {
   const course = baseCourse(detail.id, detail, now, previous);
+  course.overview = nonEmptyString(detail.description);
+  course.detailByLanguage = localizedCourseDetail(detail.detailByLanguage);
   course.outcomes = stringList(detail.whatYouLearn);
   course.features = provideTitles(detail.provides);
   course.professor = nonEmptyString(detail.professor);

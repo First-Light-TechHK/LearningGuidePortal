@@ -17,7 +17,7 @@ test("course detail hides the plan card for entitled learners and retains purcha
   const bundle = await build({ stdin: { contents: 'export { default } from "./app/[locale]/portal/courses/[slug]/page"; export { CatalogueCourseCard } from "./components/portal/CatalogueCourseCard";', resolveDir: root, loader: "tsx" }, bundle: true, write: false, outfile: path.join(output, "page.cjs"), platform: "node", format: "cjs", jsx: "automatic", external: ["react", "react/jsx-runtime"], loader: { ".css": "local-css" }, plugins: [{ name: "page-context", setup(b) {
     b.onResolve({ filter: /^(next\/|@\/services\/|@\/components\/portal\/(PortalHeader|PortalFooter|StreamedContent|CourseThumbnail|CourseLearningModeDialog|CourseDetailSync)$)/ }, args => ({ path: args.path, namespace: "context" }));
     b.onLoad({ filter: /.*/, namespace: "context" }, args => ({ loader: "tsx", resolveDir: root, contents:
-      args.path.endsWith("productStore") ? "export const getLessonBookmarks=(...a)=>globalThis.courseCardTest.store.getLessonBookmarks(...a);export const getCoursePage=(...a)=>globalThis.courseCardTest.store.getCoursePage(...a);export const getProductCourse=(...a)=>globalThis.courseCardTest.store.getProductCourse(...a);export const getCourseLearningMode=(...a)=>globalThis.courseCardTest.store.getCourseLearningMode(...a);export const listPlans=(...a)=>globalThis.courseCardTest.store.listPlans(...a);"
+      args.path.endsWith("productStore") ? "export const getPortalContent=()=>globalThis.courseCardTest.store.getPortalContent();export const getLessonBookmarks=(...a)=>globalThis.courseCardTest.store.getLessonBookmarks(...a);export const getCoursePage=(...a)=>globalThis.courseCardTest.store.getCoursePage(...a);export const getProductCourse=(...a)=>globalThis.courseCardTest.store.getProductCourse(...a);export const getCourseLearningMode=(...a)=>globalThis.courseCardTest.store.getCourseLearningMode(...a);export const listPlans=(...a)=>globalThis.courseCardTest.store.listPlans(...a);"
       : args.path.endsWith("productAuth") ? "export const currentProductUser=async()=>globalThis.courseCardTest.user;"
       : args.path.endsWith("/s3") ? "export const signCourseMediaUrl=async value=>value?.startsWith('/courses/')?value:'/portal/course-study.jpg';"
       : args.path === "next/navigation" ? "export function redirect(href){throw new Error('redirect:'+href)}"
@@ -51,6 +51,10 @@ test("course detail hides the plan card for entitled learners and retains purcha
     const expired = await verifiedUser(store, "card-expired@example.test");await purchaseCourse(store, expired.id);
     const snapshot = await readProductData();
     const fixtureCourse=snapshot.courses.find((course:{id:string})=>course.id===COURSE_ID);
+    fixtureCourse.detailByLanguage = {
+      "en-GB": { shortDescription: "Short introduction", overview: "The full overview", outcomes: ["English outcome"], features: ["English benefit"] },
+      "zh-CN": { shortDescription: "中文简介", overview: "完整中文概览", outcomes: ["中文学习目标"], features: [] },
+    };
     fixtureCourse.sections[0].lessons.push({...structuredClone(fixtureCourse.sections[0].lessons[0]),id:'unstarted-fixture',title:'Unstarted fixture lesson',isPublic:false});
     for (const row of [...snapshot.subscriptions, ...snapshot.entitlements].filter(row => row.userId === expired.id)) row.validTo = "2020-01-01T00:00:00Z";
     await writeProductData(snapshot);
@@ -76,6 +80,16 @@ test("course detail hides the plan card for entitled learners and retains purcha
         context.user = fixture.user;
         const html = renderToStaticMarkup(await render({ params: Promise.resolve({ locale, slug: COURSE_ID }) }));
         await page.locator("#root").evaluate((element, html) => { element.innerHTML = html; }, html);
+        const expected = fixtureCourse.detailByLanguage[locale];
+        for (const text of [expected.shortDescription, expected.overview, ...expected.outcomes])
+          assert.equal(await page.getByText(text, { exact: true }).count(), 1);
+        const provides = page.locator("aside section").first().locator("li");
+        assert.equal(await provides.count(), 1 + expected.features.length, "the licensor and exactly the published features");
+        if (expected.features.length) assert.equal(await provides.last().textContent(), expected.features[0]);
+        const category = fixtureCourse.category;
+        const label = (await store.getPortalContent()).categories.find(item => item.id === category)!.labels[locale];
+        assert.equal(await page.locator("[data-course-track]").textContent(), label);
+        assert.equal(await page.locator(`nav a[href$="?category=${encodeURIComponent(category)}"]`).textContent(), label);
         const expectedName = locale === "en-GB" ? "Professor Example" : "Teacher Example";
         const heroCredit = page.locator('[data-preview-available]');
         assert.equal(await heroCredit.textContent(), copy.inCollaborationWith + ' ' + expectedName);

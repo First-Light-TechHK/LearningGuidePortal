@@ -103,12 +103,13 @@ function mirrorKeys(data: ProductData, incomingSlugs: string[]) {
 
 function sameCourseIdentity(left: ProductCourse, right: ProductCourse) {
   return left.id === right.id && left.adminCourseId === right.adminCourseId && left.slug === right.slug
+    && left.adminPublishedVersionId === right.adminPublishedVersionId
     && left.category === right.category && Boolean(left.categoryUnmapped) === Boolean(right.categoryUnmapped);
 }
 
 function syllabusFields(detail: ProductCourse) {
-  const { outcomes, features, professor, teacherName, sections, defaultContentLanguage, adminDetailSyncedAt } = detail;
-  return { outcomes, features, professor, teacherName, sections, defaultContentLanguage, adminDetailSyncedAt };
+  const { overview, detailByLanguage, outcomes, features, professor, teacherName, sections, defaultContentLanguage, adminDetailSyncedAt } = detail;
+  return { overview, detailByLanguage, outcomes, features, professor, teacherName, sections, defaultContentLanguage, adminDetailSyncedAt };
 }
 
 /**
@@ -153,11 +154,13 @@ async function reconcileCatalogue(force: boolean): Promise<boolean> {
           const mapped = toProductCourseSummary(summary, nowIso, existing);
           if (existing) {
             const index = data.courses.indexOf(existing);
-            // A relaunch must not expose the old syllabus while its new detail is loading.
-            data.courses[index] = existing.status === "published"
+            // A new publication must replace the previous edition's detail.
+            const sameVersion = existing.adminPublishedVersionId === mapped.adminPublishedVersionId;
+            data.courses[index] = existing.status === "published" && sameVersion
               ? { ...existing, ...mapped, archivedAt: null, sections: existing.sections,
                 adminDetailSyncedAt: sameCourseIdentity(existing, mapped) ? existing.adminDetailSyncedAt : undefined }
-              : { ...mapped, adminConflictedId: existing.adminConflictedId, archivedAt: null };
+              : { ...mapped, adminConflictedId: existing.adminConflictedId,
+                tutorKnowledgeCourseId: existing.tutorKnowledgeCourseId, archivedAt: null };
           } else {
             mapped.id = allocate(adminCourseId, mapped.id);
             data.courses.push(mapped);

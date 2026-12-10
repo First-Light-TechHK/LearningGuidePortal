@@ -18,6 +18,8 @@ export type AdminCourseSummary = {
   id: string;
   slug?: string;
   code?: string;
+  /** Opaque identity for the published snapshot. Omitted by older Admin versions. */
+  publishedVersionId?: string;
   title?: string;
   /** Published title per content language; older projections may omit it. */
   titlesByLanguage?: Record<string, string>;
@@ -90,6 +92,12 @@ export type AdminCourseDetail = AdminCourseSummary & {
   defaultContentLanguage?: string;
   whatYouLearn?: unknown;
   provides?: unknown;
+  detailByLanguage?: Record<string, {
+    shortDescription?: string | null;
+    overview?: string | null;
+    whatYouLearn?: unknown;
+    provides?: unknown;
+  }>;
   professor?: string | null;
   teacherName?: string | null;
   trial?: { enabled?: boolean; lessonIds?: unknown } | null;
