@@ -12,6 +12,7 @@ test("settings projects only active sessions from the signed-in account", async 
   const { restore } = await isolate("lg-login-devices-");
   try {
     process.env.NEXT_PUBLIC_APP_URL = origin;
+    delete process.env.PORTAL_LOGIN_GEO_EDGE_TOKEN;
     process.env.LOCAL_SOCIAL_LOGIN = "1";
     const store = await import("../../services/productStore");
     const { POST: register } = await import("../../app/api/auth/register/route");
@@ -82,6 +83,60 @@ test("settings projects only active sessions from the signed-in account", async 
     const persisted = JSON.stringify((await store.readProductData()).sessions);
     assert.equal(persisted.includes(iphone), false);
     assert.equal(persisted.includes("203.0.113.123"), false);
+  } finally {
+    await restore();
+  }
+});
+
+
+test("the login endpoint accepts country codes only from the configured trusted edge", async () => {
+  const { restore } = await isolate("lg-login-geo-");
+  try {
+    process.env.NEXT_PUBLIC_APP_URL = origin;
+    process.env.LOCAL_SOCIAL_LOGIN = "1";
+    const token = "dev-only-edge-test-token-at-least-32";
+    delete process.env.PORTAL_LOGIN_GEO_EDGE_TOKEN;
+    const { POST: login } = await import("../../app/api/auth/login/route");
+    const { POST: register } = await import("../../app/api/auth/register/route");
+    const { GET: google } = await import("../../app/api/auth/google/route");
+    const store = await import("../../services/productStore");
+    const form = { email: "login-geo@example.test", password: PASSWORD };
+    const signedIn = async (
+      handler: typeof login | typeof register,
+      path: string,
+      body: object,
+      headers: Record<string, string>,
+    ) => {
+      const response = await handler(jsonRequest("POST", origin + path, body, { "user-agent": mac, ...headers }));
+      assert.equal(response.status, 200);
+      const account = await store.getSettingsAccountBySessionToken(response.cookies.get(SESSION_COOKIE)!.value);
+      return account?.devices[0].countryCode;
+    };
+
+    assert.equal(await signedIn(register, "/api/auth/register", { ...form, termsAccepted: true, nickname: "Geo Learner" }, {
+      "cloudfront-viewer-country": "CN", "x-lg-login-geo-edge-token": token,
+    }), null, "an unconfigured environment accepts no location header");
+
+    process.env.PORTAL_LOGIN_GEO_EDGE_TOKEN = token;
+    const cases: [string, Record<string, string>, string | null][] = [
+      ["country without proof", { "cloudfront-viewer-country": "CN" }, null],
+      ["forged proof", { "cloudfront-viewer-country": "CN", "x-lg-login-geo-edge-token": "x".repeat(token.length) }, null],
+      ["verified country", { "cloudfront-viewer-country": "HK", "x-lg-login-geo-edge-token": token }, "HK"],
+      ["edge has no country", { "x-lg-login-geo-edge-token": token }, null],
+      ["duplicate country", { "cloudfront-viewer-country": "CN, HK", "x-lg-login-geo-edge-token": token }, null],
+      ["unassigned country", { "cloudfront-viewer-country": "ZZ", "x-lg-login-geo-edge-token": token }, null],
+    ];
+    for (const [label, headers, expected] of cases) {
+      assert.equal(await signedIn(login, "/api/auth/login", form, headers), expected, label);
+    }
+    const social = await google(jsonRequest("GET", origin + "/api/auth/google", undefined, {
+      "user-agent": iphone, "cloudfront-viewer-country": "GB", "x-lg-login-geo-edge-token": token,
+    }));
+    assert.equal(social.status, 307);
+    const socialAccount = await store.getSettingsAccountBySessionToken(social.cookies.get(SESSION_COOKIE)!.value);
+    assert.deepEqual(socialAccount?.devices, [{ type: "mobile", system: "iPhone", browser: "Safari", countryCode: "GB" }]);
+    const persisted = JSON.stringify((await store.readProductData()).sessions);
+    assert.equal(persisted.includes(token), false);
   } finally {
     await restore();
   }

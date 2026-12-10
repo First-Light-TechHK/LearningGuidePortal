@@ -508,6 +508,18 @@ Regression coverage: `tests/unit/oauth-preflight.test.ts` and `tests/unit/live-s
 - **Message Queue**：Phase 1 不单独部署队列；只有确有异步需求的邮件/通知才使用 database outbox，发送失败可重试。
 - **AI Tutor（KS）**：Portal 不直连 LLM。App Runner 服务必须设置 `KS_TUTOR_BASE_URL`，值为 KS 的公网 HTTPS origin（443，不带 `:3000`，不能是 localhost）；`KS_TUTOR_TIMEOUT_MS` 可选。若 KS 开启 `AUTH_ENABLED=true`，Portal 的 `KS_TUTOR_API_KEY` 必须引用与 KS `AUTH_TOKEN` 相同的 Secrets Manager ARN。GitHub 源码部署只重建代码、保留服务配置，因此这些值由仓库变量 `KS_TUTOR_BASE_URL` / `KS_TUTOR_TIMEOUT_MS` / `KS_TUTOR_API_KEY_SECRET_ARN` 在部署前经 `scripts/apprunner-set-env.mjs` 合并进服务；变量为空时该步骤跳过。缺失时 `/api/health/config` 的 `studyGroup.tutorSource` 为 `none`，Portal 会隐藏 AI Tutor 入口。
 
+## Login location by IP (BUG-0428)
+
+CloudFront can resolve the viewer IP to a two-letter country/region code. Verify these conditions for an environment before setting `PORTAL_LOGIN_GEO_EDGE_TOKEN`.
+
+1. Add the CloudFront-generated `CloudFront-Viewer-Country` to the origin request policy for authentication routes. Keep authentication behaviours uncached. Verify CloudFront replaces any viewer-supplied country header. Keep the country/region at this granularity.
+2. Generate an independent random 32-byte token for each environment, encoded as Base64URL. Configure a CloudFront origin custom header named `X-LG-Login-Geo-Edge-Token` with that value for the verified origin and provide the same secret to App Runner as `PORTAL_LOGIN_GEO_EDGE_TOKEN` through Secrets Manager. Restrict access to the origin configuration and redact the custom header in request logging.
+3. Use a test account to sign in through the edge and check Personal Settings. Repeat by sending deliberately incorrect viewer country headers through the edge and directly to the public App Runner hostname. The edge result must be derived from the viewer IP. A direct request without edge proof must show Unknown. Verify an unavailable country code also shows Unknown. To disable incoming location data, remove `PORTAL_LOGIN_GEO_EDGE_TOKEN` from the application environment.
+
+AWS documents original IPv4/IPv6 forwarding for public App Runner via `X-Forwarded-For`. DEV currently points to App Runner and its repository configuration has no validated forwarded-header trust chain or approved local IP-to-country data source. A direct-DEV implementation would require both and verification of forged-header, IPv4 and IPv6 cases. The device page uses only the coarse country/region code from a trusted source.
+
+[AWS CloudFront viewer location headers](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/adding-cloudfront-headers.html#cloudfront-headers-viewer-location), [AWS CloudFront custom origin headers](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/add-origin-custom-headers.html), [AWS App Runner incoming headers](https://docs.aws.amazon.com/apprunner/latest/dg/network-incoming.html#network-incoming.headers).
+
 ## 3. CI/CD
 
 Run `npm audit --audit-level=high` before release. This was clean for the UAT dependency repair; it is not yet a CI-enforced step because changes to the protected Verify workflow require the repository maintainer. The UAT repair retains Next 15 and pins 15.5.27, Sharp 0.35.5 and Nodemailer 10.0.13; PostCSS is overridden to 8.5.28 because Next 15 otherwise pins an affected version. These replace dependencies affected by published image-processing, mail and parser advisories without changing the deployment architecture. Re-run the image decode/upload, local SMTP, hydration and authentication regressions when updating them. A clean audit is a point-in-time dependency check, not a claim that the application is vulnerability-free. See the [Next.js image-processing advisory](https://github.com/vercel/next.js/security/advisories/GHSA-2xp9-vwfh-vxw4).

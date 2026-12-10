@@ -26,6 +26,7 @@ test.beforeAll(async () => {
   process.env.WECHAT_APP_SECRET = "test-only-secret";
   process.env.SESSION_SECRET = "test-session-secret-with-at-least-32-characters";
   process.env.NEXT_PUBLIC_APP_URL = "https://login.example.test";
+  process.env.PORTAL_LOGIN_GEO_EDGE_TOKEN = "dev-case-wechat-location-proof-2026";
   store = await import("../../services/productStore");
   oauth = await import("../../services/oauthService");
   callback = wechatCallback;
@@ -48,9 +49,9 @@ function provider(openid: string, unionid?: string) {
       : { openid, nickname: "Learner", ...(unionid ? { unionid } : {}) });
   };
 }
-function request(transaction: ReturnType<typeof oauth.makeOAuthState>, query = "code=test-code") {
+function request(transaction: ReturnType<typeof oauth.makeOAuthState>, query = "code=test-code", headers: Record<string, string> = {}) {
   return new NextRequest(`https://login.example.test/api/auth/wechat/callback?state=${transaction.state}&${query}`, {
-    headers: { cookie: `${oauth.OAUTH_STATE_COOKIE}=${transaction.cookieValue}` },
+    headers: { cookie: `${oauth.OAUTH_STATE_COOKIE}=${transaction.cookieValue}`, ...headers },
   });
 }
 function transaction() { return oauth.makeOAuthState("zh-CN", "/zh-CN/account/my-learning", "wechat"); }
@@ -131,12 +132,19 @@ test("provider rejects HTTP/business errors, malformed data, mismatched identity
 
 test("callback establishes usable session and clears cookie; replay without transaction fails", async () => {
   provider("callback-user");
-  const response = await callback.GET(request(transaction()));
+  const response = await callback.GET(request(transaction(), "code=test-code", {
+    "cloudfront-viewer-country": "CN",
+    "x-lg-login-geo-edge-token": "dev-case-wechat-location-proof-2026",
+    "user-agent": "Mozilla/5.0 (iPhone) Version/18.0 Mobile/15E148 Safari/604.1 MicroMessenger/8.0",
+  }));
   expectCleared(response);
   expect(response.headers.get("location")).toBe("https://login.example.test/zh-CN/portal/bind-email?returnTo=%2Fzh-CN%2Faccount%2Fmy-learning");
   const cookie = response.cookies.get("learning_guide_session");
   expect(cookie).toMatchObject({ httpOnly: true, secure: true, sameSite: "lax" });
-  expect((await store.getUserBySessionToken(cookie?.value, true))?.email).toBeNull();
+  const user = await store.getUserBySessionToken(cookie?.value, true);
+  expect(user?.email).toBeNull();
+  const rows = (await store.ensureProductData()).sessions.filter(row => row.userId === user?.id);
+  expect(rows.map(row => row.device)).toEqual([{ type: "mobile", system: "iPhone", browser: "WeChat", countryCode: "CN" }]);
   const replay = await callback.GET(new NextRequest("https://login.example.test/api/auth/wechat/callback?code=test-code&state=old"));
   expectCleared(replay);
   expect(replay.cookies.has("learning_guide_session")).toBe(false);
