@@ -2,7 +2,7 @@ import { orderRecordsAvailable } from "@/modules/reporting/orders";
 import { StudentProblem } from "@/contracts/student-management";
 import { requireStudentIntegration, studentJson, studentProblem } from "@/modules/student-management/http";
 import { reportSelection, courseSummary } from "@/modules/reporting/analytics";
-import type { ReportingPeriod } from "@/modules/reporting/registrations";
+import type { ReportingPeriod } from "@/modules/reporting/window";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export async function GET(request: Request) {

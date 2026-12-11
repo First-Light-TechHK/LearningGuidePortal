@@ -106,6 +106,8 @@ test("Reporting preserves source integrity and historical course identity", {
       const response = await getOrders(request("orders"));
       assert.equal(response.status, 200);
       const report = await response.json();
+      assert.equal(Object.hasOwn(report, "todayDate"), false);
+      assert.equal(Object.hasOwn(report, "todayRegistrations"), false);
       assert.equal(report.recordedOrders, 2);
       assert.equal(report.currency, "USD");
       assert.equal(report.recordedAmountMinor, 13800);
@@ -149,6 +151,8 @@ test("Reporting preserves source integrity and historical course identity", {
       await assertProductUnchanged();
       assert.equal(response.status, 200);
       const report = await response.json();
+      assert.equal(Object.hasOwn(report, "todayDate"), false);
+      assert.equal(Object.hasOwn(report, "todayRegistrations"), false);
       assert.equal(report.totalViews, 1);
       assert.deepEqual(report.courses, [{ courseId: "historical-course", courseName: "historical-course", totalViews: 1, uniqueViewers: 1 }]);
     });

@@ -1,6 +1,6 @@
 import { readPersistedProductSnapshot, type ProductOrder } from "@/services/productStore";
 import { appEnvironment } from "@/services/runtimeConfig";
-import { registrationReport, type ReportingPeriod } from "./registrations";
+import { REPORTING_DAY_MS, reportingWindow, type ReportingPeriod } from "./window";
 
 // This report presents the USD slice of the stored order records.
 export const orderCurrency = "USD";
@@ -15,9 +15,8 @@ type RecordedOrder = Pick<ProductOrder, "id" | "status" | "paymentMode" | "kind"
  * cannot establish when money was returned or whether a transaction was live.
  */
 export function recordedOrderSummary(orders: RecordedOrder[], period: ReportingPeriod, now = new Date()) {
-  const { startDate, endDate, timeZone, daily: days } = registrationReport([], period, now);
-  const start = Date.parse(startDate + "T00:00:00+08:00");
-  const daily = days.map(({ date }) => ({
+  const { start, startDate, endDate, timeZone, dates } = reportingWindow(period, now);
+  const daily = dates.map(date => ({
     date, recordedOrders: 0, paidOrders: null, netCollectedMinor: null,
   }));
   const seen = new Map<string, RecordedOrder>();
@@ -46,7 +45,7 @@ export function recordedOrderSummary(orders: RecordedOrder[], period: ReportingP
       undatedOrders++;
       continue;
     }
-    const day = daily[Math.floor((paidAt - start) / 86400000)];
+    const day = daily[Math.floor((paidAt - start) / REPORTING_DAY_MS)];
     if (!day) continue;
     recordedOrders++;
     recordedAmountMinor += order.amountMinor;

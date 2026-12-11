@@ -1,5 +1,5 @@
 import { analyticsConfigured, stableCourseId } from "./events";
-import { registrationReport, type ReportingPeriod } from "./registrations";
+import { reportingWindow, type ReportingPeriod } from "./window";
 import { query } from "@/services/persistence/db";
 import { readPersistedProductSnapshot } from "@/services/productStore";
 
@@ -18,7 +18,7 @@ export function reportSelection(period: ReportingPeriod, request: Request): Sele
 function range(selection: Selection, now: Date) {
   const strict = typeof selection === "number";
   const period = strict ? selection : selection.period;
-  const { startDate, endDate, timeZone, daily } = registrationReport([], period, now);
+  const { startDate, endDate, timeZone, dates } = reportingWindow(period, now);
   const coverageStartDate = analyticsConfigured() ? process.env.REPORTING_ANALYTICS_START_DATE! : null;
   const through = process.env.REPORTING_ANALYTICS_VERIFIED_THROUGH || "";
   const instant = Date.parse(`${through}T00:00:00Z`);
@@ -30,7 +30,6 @@ function range(selection: Selection, now: Date) {
 
   const from = coverageStartDate && coverageStartDate <= endDate
     ? (coverageStartDate > startDate ? coverageStartDate : startDate) : null;
-  const dates = daily.map(item => item.date);
   const verified = (date: string) => from !== null && coverageVerifiedThrough !== null && date >= from && date <= coverageVerifiedThrough;
   function coverage(hasEvents: boolean) {
     let coverageStatus = "unverified";
