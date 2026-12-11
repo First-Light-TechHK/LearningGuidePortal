@@ -110,6 +110,92 @@ test("the progress clock runs only for visible, advancing video and clears media
       } finally { await page.close(); }
     });
 
+    await t.test("a recovery preserves the seek bar and a relative seek supersedes the saved position", async () => {
+      const page = await openPlayer();
+      try {
+        const video = page.locator("video");
+        const seek = page.getByRole("slider", { name: "Seek" });
+        await video.evaluate(node => {
+          const media = node as HTMLVideoElement;
+          let duration = 120;
+          let ready = 4;
+          let seeking = false;
+          let error: object | null = { code: 2 };
+          Object.defineProperties(media, {
+            duration: { get: () => duration },
+            readyState: { get: () => ready },
+            seeking: { get: () => seeking },
+            error: { get: () => error },
+            currentTime: {
+              get: () => seeking ? 0 : 40,
+              set: (position: number) => { media.dataset.lastSeek = String(position); },
+            },
+            paused: { get: () => false },
+            play: { value: async () => {} },
+            load: { value: () => {
+              seeking = true;
+              duration = Number.NaN;
+              ready = 0;
+              error = null;
+              queueMicrotask(() => {
+                for (const event of ["emptied", "durationchange", "timeupdate"]) media.dispatchEvent(new Event(event));
+                media.dataset.waitingForMetadata = "true";
+              });
+            } },
+          });
+          media.dispatchEvent(new Event("loadedmetadata"));
+        });
+        await expect(seek).toHaveValue("40");
+        const previous = await video.elementHandle();
+        await page.getByRole("button", { name: "Play", exact: true }).click();
+
+        await expect(video).toHaveAttribute("data-waiting-for-metadata", "true");
+        await expect(seek).toHaveAttribute("max", "120");
+        await expect(seek).toHaveValue("40");
+        await seek.press("ArrowRight");
+        await expect(video).toHaveAttribute("data-last-seek", "45");
+
+        await mount(page, "replacement");
+        await previous?.evaluate(media => {
+          for (const event of ["emptied", "loadedmetadata", "seeked"]) media.dispatchEvent(new Event(event));
+        });
+        await expect(seek).toHaveValue("0");
+        assert.ok(Number(await seek.getAttribute("max")) < 120);
+      } finally { await page.close(); }
+    });
+
+    await t.test("advancing playback releases a zero-second recovery target without a seeked event", async () => {
+      const page = await openPlayer();
+      try {
+        const video = page.locator("video");
+        const seek = page.getByRole("slider", { name: "Seek" });
+        await video.evaluate(node => {
+          const media = node as HTMLVideoElement;
+          let error: object | null = { code: 2 };
+          Object.defineProperties(media, {
+            error: { get: () => error },
+            currentTime: {
+              get: () => Number(media.dataset.clock || 0),
+              set: (position: number) => { media.dataset.clock = String(position); },
+            },
+            paused: { get: () => false },
+            play: { value: async () => {} },
+            load: { value: () => {
+              error = null;
+              media.dataset.reopened = "true";
+            } },
+          });
+        });
+        await page.getByRole("button", { name: "Play", exact: true }).click();
+        await expect(video).toHaveAttribute("data-reopened", "true");
+        await video.evaluate(node => {
+          (node as HTMLVideoElement).dataset.clock = "2";
+          node.dispatchEvent(new Event("timeupdate"));
+        });
+        await expect(seek).toHaveValue("2");
+      } finally { await page.close(); }
+    });
+
     await t.test("changing the clip clears picture-in-picture without dropping native fullscreen or playback settings", async () => {
       const page = await openPlayer();
       try {
