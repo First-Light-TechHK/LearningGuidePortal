@@ -65,12 +65,16 @@ test("application evaluation uses real persistence, enforces access, replays, re
     const releaseRequests: string[]=[];
     const evaluations: { releaseId: string; question: string; requestId: string | null }[]=[];
     const fetchMock = t.mock.method(globalThis,"fetch",async (url: unknown,init: RequestInit)=>{
+      const endpoint = new URL(String(url));
       const headers=new Headers(init.headers);
       assert.equal(headers.get("X-API-Key"),process.env.KS_TUTOR_API_KEY || null);
       const requestId=headers.get("X-Request-Id");
       assert.match(requestId ?? "",/^[a-f0-9-]{36}$/);
+      if (endpoint.searchParams.get("source") !== "legacy" || endpoint.searchParams.get("courseKey") !== courseId) {
+        return Response.json({ error: { code: "NOT_FOUND", message: "COURSE_NOT_FOUND" } }, { status: 404 });
+      }
       if(init.method==="GET"){
-        assert.match(String(url),/application-assessment\/release\/modeling-life$/);
+        assert.match(endpoint.pathname,/application-assessment\/release\/modeling-life$/);
         releaseRequests.push(requestId!);
         if (lookupError) {
           const message = lookupError === "missing-route" ? `Cannot GET ${new URL(String(url)).pathname}` : "COURSE_NOT_FOUND";
