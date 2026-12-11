@@ -1,5 +1,6 @@
 import type Stripe from "stripe";
 import { applyVerifiedStripeEvent, readProductData } from "./productStore";
+import { requireStripeObjectMode } from "./stripeOrderSettlement";
 import { getStripe } from "./stripeClient";
 
 const identity = (value: string | { id: string } | null) => typeof value === "string" ? value : value?.id;
@@ -15,7 +16,8 @@ export async function reconcileStripeRefund(event: Stripe.Event) {
   }
   if (!chargeId) throw new Error("Refund charge unavailable.");
   const charge = await stripe.charges.retrieve(chargeId);
-  if (charge.id !== chargeId || process.env.STRIPE_SANDBOX === "1" && charge.livemode) throw new Error("Refund charge mismatch.");
+  requireStripeObjectMode(charge.livemode, event.livemode);
+  if (charge.id !== chargeId) throw new Error("Refund charge mismatch.");
   const paymentIntentId = identity(charge.payment_intent);
   if (!paymentIntentId) throw new Error("Refund payment unavailable.");
   const orders = (await readProductData()).orders.filter(order => order.paymentMode === "stripe" && order.stripePaymentIntentId === paymentIntentId);

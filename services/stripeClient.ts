@@ -1,5 +1,6 @@
 import { PaymentError, type StripePriceSnapshot } from "@/contracts/payment";
 import Stripe from "stripe";
+import { configuredStripeMode, deploymentStripeMode, isProductionEnvironment } from "./runtimeConfig";
 import { configuredStripePrice, validateStripePrice } from "./stripePrices";
 
 let stripe: Stripe | null = null;
@@ -11,7 +12,8 @@ function sandboxCheckoutOptions(): Pick<Stripe.Checkout.SessionCreateParams, "ma
 export function getStripe() {
   const secret = process.env.STRIPE_SECRET_KEY?.trim();
   if (!secret) throw new Error("STRIPE_SECRET_KEY is not configured.");
-  if (process.env.STRIPE_SANDBOX === "1" && !secret.startsWith("sk_test_")) throw new Error("This sandbox requires a Stripe test key.");
+  const mode = configuredStripeMode(), expected = deploymentStripeMode();
+  if (!mode || expected && mode !== expected || isProductionEnvironment() && process.env.STRIPE_SANDBOX === "1") throw new Error("Stripe configuration mode mismatch.");
   if (!stripe) stripe = new Stripe(secret, { maxNetworkRetries: 2, timeout: 20000 });
   return stripe;
 }

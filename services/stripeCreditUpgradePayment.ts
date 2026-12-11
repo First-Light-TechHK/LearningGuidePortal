@@ -1,4 +1,5 @@
 import type Stripe from "stripe";
+import { invoiceOrderSettlement } from "./stripeOrderSettlement";
 import { isDeepStrictEqual } from "node:util";
 import { PaymentError } from "@/contracts/payment";
 import { getStripe } from "./stripeClient";
@@ -84,11 +85,12 @@ export async function reconcileCreditUpgradeCheckout(event: { id: string; type: 
     || discounts.length !== 1 || typeof discounts[0] === "string" || stripeIdentity(discounts[0].source.coupon) !== credit.couponId
     || !line || invoice.lines.has_more || invoice.lines.data.length !== 1 || line.pricing?.price_details?.price !== order.price?.stripePriceId
     || !line.period.start || line.period.end <= line.period.start) throw new Error("Upgrade invoice mismatch.");
-  const paymentIntentId = (await stripe.invoicePayments.list({ invoice: invoice.id, status: "paid", limit: 10 })).data
-    .map(item => stripeIdentity(item.payment.payment_intent)).find(Boolean);
-  const result = order.status === "paid" ? { duplicate: true } : await applyVerifiedStripeEvent({ ...event, action: "credit_upgrade", orderId: order.id,
+  const settlement = await invoiceOrderSettlement(invoice, { invoiceId, subscriptionId, customerId: credit.customerId,
+    amountMinor: invoice.amount_paid, currency: invoice.currency, livemode: session.livemode });
+  const paymentIntentId = settlement?.paymentIntentId;
+  const result = await applyVerifiedStripeEvent({ ...event, action: "credit_upgrade", orderId: order.id,
     sessionId, subscriptionId, invoiceId, customerId: credit.customerId, amountMinor: invoice.amount_paid, currency: invoice.currency,
-    paidAt: invoice.status_transitions?.paid_at ? new Date(invoice.status_transitions.paid_at * 1000).toISOString() : undefined,
+    settlement,
     taxAmountMinor: exclusiveTax, subscriptionStatus: subscription.status,
     paymentIntentId, periodStart: new Date(line.period.start * 1000).toISOString(), periodEnd: new Date(line.period.end * 1000).toISOString() });
   const latest = await stripeOrderContext(order.id);

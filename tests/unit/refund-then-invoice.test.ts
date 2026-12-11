@@ -1,3 +1,4 @@
+import { testInvoiceSettlement } from "../fixtures/stripe-settlement";
 // ORDER-02 service lock: "Operator refund then later invoice.paid must not
 // revive" (suites/order/cases.md). The renewal below is the live delivery
 // shape: billing_reason subscription_cycle for the SAME Stripe subscription
@@ -89,6 +90,7 @@ test("ORDER-02: a refunded purchase stays revoked when a later renewal invoice.p
     action: "invoice",
     subscriptionId: STRIPE_SUBSCRIPTION_ID,
     invoiceId: "in_order02_renewal",
+    settlement: testInvoiceSettlement("in_order02_renewal", 4900, CHECKOUT_PERIOD_END, "pi_order02_renewal"),
     amountMinor: 4900,
     currency: "usd",
     status: "paid",

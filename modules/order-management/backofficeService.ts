@@ -1,10 +1,12 @@
 import { BackofficeOrderProblem, type BackofficeOrder, type BackofficeOrderDetail, type BackofficeOrderQuery, type BackofficeOrdersPage } from "@/contracts/backoffice-orders";
+import { isLocalRenewalSubscription } from "@/contracts/subscription-records";
+import { isProductionEnvironment } from "@/services/runtimeConfig";
 import { ADMIN_COURSE_CATEGORIES } from "@/lib/adminCourseAdapter";
 import { stripeOrderReceipt } from "@/services/paymentService";
 import { confirmBackofficeOrderRefund, readProductData, type ProductOrder, type ProductPlan } from "@/services/productStore";
 
 function paymentStatus(order: ProductOrder): BackofficeOrder["status"] | undefined {
-  if (order.paymentMode !== "stripe" || order.kind === "trial_activation" || order.amountMinor <= 0) return undefined;
+  if (order.paymentMode !== "stripe" || isLocalRenewalSubscription(order.sourceSubscriptionId) || order.kind === "trial_activation" || order.amountMinor <= 0) return undefined;
   if (order.status === "paid" || order.status === "refunded" || order.status === "failed") return order.status;
   if (order.status === "pending" && (order.lastStripeStatus === "processing" ||
     order.paymentReview?.state === "processing" || order.paymentReview?.state === "synchronising")) return "processing";
@@ -15,7 +17,9 @@ function project(order: ProductOrder, status: BackofficeOrder["status"], email: 
   return {
     id: order.id, studentEmail: email, product: plan?.name || order.planId,
     productScope: plan?.scope === "category" ? plan.scopeId || plan.category || null : null,
-    paymentDate: paid ? order.paidAt || null : null,
+    paymentDate: paid && (!isProductionEnvironment() || order.settlement?.mode === "live") ? order.paidAt || null : null,
+    ...(paid ? { paymentVerification: order.settlement?.mode === "live" ? "verified_live"
+      : order.settlement?.mode === "test" ? "verified_test" : "unverified" } : {}),
     amountMinor: order.amountMinor, currency: order.currency, status,
     validFrom: paid ? order.servicePeriodStart || null : null,
     validTo: paid ? order.servicePeriodEnd || null : null,

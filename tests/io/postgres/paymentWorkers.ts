@@ -1,3 +1,4 @@
+import { testInvoiceSettlement } from "../../fixtures/stripe-settlement";
 // Worker process entry for the Payment PostgreSQL io proofs. The parent
 // harness spawns this file once per role with a shared barrier, a per-worker
 // cwd and the PostgreSQL backend forced on; every worker builds its own
@@ -73,12 +74,13 @@ function invoiceEvent(): VerifiedStripeEvent {
     subscriptionId: required("LG_IO_SUBSCRIPTION"),
     invoiceId: required("LG_IO_INVOICE"),
     amountMinor: Number(process.env.LG_IO_AMOUNT_MINOR || "4900"),
+    settlement: testInvoiceSettlement(required("LG_IO_INVOICE"), Number(process.env.LG_IO_AMOUNT_MINOR || "4900"), required("LG_IO_PERIOD_START"), process.env.LG_IO_PAYMENT_INTENT || `pi_${required("LG_IO_INVOICE")}`),
     currency: "usd",
     status: "paid",
     billingReason: process.env.LG_IO_BILLING_REASON || "subscription_cycle",
     subscriptionStatus: process.env.LG_IO_SUB_STATUS || "active",
     cancelAtPeriodEnd: false,
-    paymentIntentId: process.env.LG_IO_PAYMENT_INTENT || `pi_${eventId}`,
+    paymentIntentId: process.env.LG_IO_PAYMENT_INTENT || `pi_${required("LG_IO_INVOICE")}`,
     periodStart: required("LG_IO_PERIOD_START"),
     periodEnd: required("LG_IO_PERIOD_END")
   };

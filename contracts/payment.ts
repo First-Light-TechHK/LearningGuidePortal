@@ -35,12 +35,22 @@ export class PaymentError extends Error {
   }
 }
 
+/** Provider-confirmed payment allocated to an invoice, or a standalone captured charge. */
+export type StripeOrderSettlement = {
+  mode: "test" | "live";
+  amountMinor: number;
+  currency: "usd";
+  paidAt: string;
+} & ({ kind: "invoice_payment"; invoiceId: string; invoicePaymentId?: string; paymentIntentId: string; chargeId: string; invoiceSettledAt: string }
+  | { kind: "stripe_charge"; paymentIntentId: string; chargeId: string; balanceTransactionId: string });
+
 export type VerifiedStripeEvent = {
   id: string;
   type: string;
   action: "checkout" | "invoice" | "subscription" | "processing_checkout" | "failed_checkout" | "upgrade_invoice" | "credit_upgrade" | "refund";
   chargeId?: string;
   refundedAmountMinor?: number;
+  settlement?: StripeOrderSettlement;
   paidAt?: string;
   taxAmountMinor?: number;
   orderId?: string;

@@ -1,4 +1,5 @@
 import { readPersistedProductSnapshot, type ProductOrder } from "@/services/productStore";
+import { isLocalRenewalSubscription } from "@/contracts/subscription-records";
 import { appEnvironment } from "@/services/runtimeConfig";
 import { registrationReport, type ReportingPeriod } from "./registrations";
 
@@ -8,6 +9,7 @@ const orderCurrencies = new Set(Intl.supportedValuesOf("currency"));
 
 type RecordedOrder = Pick<ProductOrder, "id" | "status" | "paymentMode" | "kind" | "amountMinor" | "paidAt"> & {
   currency: unknown;
+  sourceSubscriptionId?: ProductOrder["sourceSubscriptionId"];
 };
 
 /** Only dated, positive Stripe payments appear on the original payment day.
@@ -25,7 +27,7 @@ export function recordedOrderSummary(orders: RecordedOrder[], period: ReportingP
   let recordedOrders = 0;
   let recordedAmountMinor = 0;
   for (const order of orders) {
-    if (order.paymentMode !== "stripe" || order.kind === "trial_activation" ||
+    if (order.paymentMode !== "stripe" || isLocalRenewalSubscription(order.sourceSubscriptionId) || order.kind === "trial_activation" ||
         (order.status !== "paid" && order.status !== "refunded") || order.amountMinor === 0) continue;
     if (typeof order.currency !== "string" || !/^[a-zA-Z]{3}$/.test(order.currency))
       throw new Error("Invalid order currency");

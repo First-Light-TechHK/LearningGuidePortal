@@ -1,4 +1,5 @@
 import type Stripe from "stripe";
+import { invoiceOrderSettlement } from "./stripeOrderSettlement";
 import { isDeepStrictEqual } from "node:util";
 import { PaymentError } from "@/contracts/payment";
 import type { StripeUpgradeProration } from "@/contracts/stripe-upgrade";
@@ -25,10 +26,12 @@ export async function reconcileStripeUpgradeInvoice(event: { id: string; type: s
   if (!order?.upgradeProration || !order.price) return null;
   const snapshot = order.upgradeProration;
   validateInvoice(invoice, snapshot);
+  const settlement = invoice.status === "paid" ? await invoiceOrderSettlement(invoice, { invoiceId: invoice.id, subscriptionId,
+    customerId: snapshot.customerId, amountMinor: snapshot.amountDueMinor, currency: invoice.currency }) : undefined;
   // A paid invoice may be replayed after a later renewal has advanced the
   // subscription period. Its recorded order must stay idempotent then too.
-  if (order.status === "paid" && invoice.status === "paid") return applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "upgrade_invoice", orderId: order.id,
-    invoiceId: invoice.id, subscriptionId, customerId: snapshot.customerId, currency: invoice.currency, amountMinor: invoice.amount_due, status: "paid",
+  if (["paid", "refunded"].includes(order.status) && invoice.status === "paid") return applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "upgrade_invoice", orderId: order.id,
+    invoiceId: invoice.id, subscriptionId, customerId: snapshot.customerId, currency: invoice.currency, amountMinor: invoice.amount_due, status: "paid", settlement,
     periodStart: new Date(snapshot.periodStart * 1000).toISOString(), periodEnd: new Date(snapshot.periodEnd * 1000).toISOString() });
   const subscription = await getStripe().subscriptions.retrieve(subscriptionId);
   if (stripeIdentity(subscription.customer) !== snapshot.customerId) throw new Error("Upgrade subscription mismatch.");
@@ -38,11 +41,10 @@ export async function reconcileStripeUpgradeInvoice(event: { id: string; type: s
   const currentPrice = subscription.items.data[0].price.id;
   if (invoice.status === "paid" && (subscription.pending_update || subscription.status !== "active" || currentPrice !== order.price.stripePriceId || invoice.amount_paid !== snapshot.amountDueMinor)) throw new Error("Upgrade subscription is not applied yet.");
   if (invoice.status === "paid") await assertStripeUpgradeAllowed(order.id);
-  const paymentIntentId = invoice.status === "paid" ? (await getStripe().invoicePayments.list({ invoice: invoice.id, status: "paid", limit: 10 })).data
-    .map(payment => stripeIdentity(payment.payment.payment_intent)).find(Boolean) : undefined;
+  const paymentIntentId = settlement?.paymentIntentId;
   return applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "upgrade_invoice", orderId: order.id,
     invoiceId: invoice.id, subscriptionId, customerId: snapshot.customerId, currency: invoice.currency, amountMinor: invoice.amount_due,
-    paidAt: invoice.status_transitions?.paid_at ? new Date(invoice.status_transitions.paid_at * 1000).toISOString() : undefined,
+    settlement,
     status: invoice.status || undefined, subscriptionStatus: subscription.status, cancelAtPeriodEnd: subscription.cancel_at_period_end, paymentIntentId,
     periodStart: new Date(snapshot.periodStart * 1000).toISOString(), periodEnd: new Date(snapshot.periodEnd * 1000).toISOString() });
 }

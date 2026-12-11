@@ -3,10 +3,12 @@ import { OrderManagementError, type ManagedOrder, type OrderAction, type OrderAc
 import { PaymentError } from "@/contracts/payment";
 import { getStripe } from "./stripeClient";
 import { validateCreditCheckoutIdentity } from "./stripeCreditUpgradePayment";
+import { reconcileLegacyStripeCheckout } from "./stripeLegacyWebhookService";
+import { invoiceOrderSettlement } from "./stripeOrderSettlement";
 import { reconcileStripeCheckout } from "./stripeCheckoutPayment";
 import { reconcileStripeUpgradeInvoice, validateInvoice } from "./stripeUpgradePayment";
 import { getOrderForUser, listOrdersForUser, recordOrderPaymentReview, updateDemoOrderStatus, attachStripeUpgradeInvoice,
-  listPendingUpgradesAfterSecondCategory, listStripeCheckoutConflicts, matchesStripeCheckoutQuote,
+  listPendingUpgradesAfterSecondCategory, listStripeCheckoutConflicts, matchesStripeCheckoutQuote, readProductData, applyVerifiedStripeEvent,
   type ProductOrder, type ProductPlan, type ProductQuote } from "./productStore";
 
 type OwnedOrder = ProductOrder & { plan: ProductPlan | null };
@@ -43,10 +45,12 @@ function hostedUrl(value: string | null | undefined, kind: "checkout" | "invoice
 function validateCheckout(order: OwnedOrder, session: Stripe.Checkout.Session) {
   if (order.upgradeCredit) return validateCreditCheckoutIdentity(order, session);
   const metadata = session.metadata;
-  if (session.id !== order.stripeCheckoutSessionId || metadata?.app !== "learning_guide"
-    || metadata.orderId !== order.id || metadata.userId !== order.userId || metadata.planId !== order.planId || metadata.quoteId !== order.quoteId
+  if (session.id !== order.stripeCheckoutSessionId
+    || !metadata || (metadata.app === "learning_guide" || order.price ? metadata.orderId !== order.id : metadata.orderId && metadata.orderId !== order.id)
+    || metadata.userId !== order.userId || metadata.planId !== order.planId || metadata.quoteId !== order.quoteId
     || session.currency !== order.currency || session.amount_total !== order.amountMinor
     || session.mode !== (order.kind === "upgrade" ? "payment" : "subscription")) throw new IdentityMismatch();
+  if (!order.price && metadata.app !== "learning_guide") return;
   const price = order.kind === "upgrade" ? order.upgradePrice : order.price;
   const lines = session.line_items;
   if (!price || !lines || lines.has_more || lines.data.length !== 1 || lines.data[0].quantity !== 1 || lines.data[0].price?.id !== price.stripePriceId) throw new IdentityMismatch();
@@ -72,13 +76,47 @@ async function checkoutProcessing(session: Stripe.Checkout.Session) {
   return invoice.status === "paid" || await invoiceProcessing(invoice.id);
 }
 
+async function repairRecordedSettlement(order: OwnedOrder) {
+  const stripe = getStripe();
+  if (order.stripeInvoiceId && order.stripeSubscriptionId) {
+    const subscriptionId = order.stripeSubscriptionId;
+    const subscription = (await readProductData()).subscriptions.find(item => item.stripeSubscriptionId === subscriptionId && item.userId === order.userId);
+    if (!subscription) throw new IdentityMismatch();
+    const invoice = await stripe.invoices.retrieve(order.stripeInvoiceId);
+    const settlement = await invoiceOrderSettlement(invoice, { invoiceId: order.stripeInvoiceId, subscriptionId,
+      customerId: subscription.stripeCustomerId || undefined, amountMinor: order.amountMinor, currency: order.currency });
+    await applyVerifiedStripeEvent({ id: "order-settlement-review:" + order.id, type: "order.invoice.retrieved",
+      action: "invoice", status: "paid", orderId: order.id, invoiceId: order.stripeInvoiceId, subscriptionId,
+      currency: order.currency, amountMinor: order.amountMinor, settlement });
+  } else if (order.stripeCheckoutSessionId) {
+    const session = await stripe.checkout.sessions.retrieve(order.stripeCheckoutSessionId, { expand: ["line_items"] });
+    validateCheckout(order, session);
+    const event = { id: "order-settlement-review:" + order.id, type: "order.checkout.retrieved" };
+    if (session.metadata?.app === "learning_guide") await reconcileStripeCheckout(event, session.id);
+    else await reconcileLegacyStripeCheckout(event, session.id);
+  } else {
+    throw new IdentityMismatch();
+  }
+}
+
 /** These actions always operate on the account-owned provider identity, never a Quote or client price. */
 export async function manageOrderPayment(userId: string, orderId: string, action: OrderAction,
   options?: { locale?: "en-GB" | "zh-CN"; actor?: { id: string; role: "operator" }; resumeOnly?: boolean }): Promise<OrderActionResult> {
   const actor = options?.actor;
   let order = await getOrderForUser(userId, orderId);
   if (!order) throw new OrderManagementError("not_found", 404);
-  if (order.status !== "pending") return { order: projectManagedOrder(order) };
+  if (order.status !== "pending") {
+    if (actor && action === "check" && order.paymentMode === "stripe" && order.amountMinor > 0 && !order.settlement
+      && ["paid", "refunded"].includes(order.status)) {
+      try {
+        await repairRecordedSettlement(order);
+        order = await getOrderForUser(userId, orderId) ?? order;
+      } catch {
+        throw new OrderManagementError("payment_unavailable", 503);
+      }
+    }
+    return { order: projectManagedOrder(order) };
+  }
   if (order.kind === "upgrade" && action !== "cancel" && (await listPendingUpgradesAfterSecondCategory(userId)).some(item => item.id === orderId)) {
     if (options?.resumeOnly) return { order: { ...projectManagedOrder(order), canResume: false, canCancel: false } };
     action = "cancel";
@@ -156,8 +194,13 @@ export async function manageOrderPayment(userId: string, orderId: string, action
         } else if (action === "resume") checkoutUrl = hostedUrl(session.url, "checkout");
       } else review.state = session.status === "complete" && session.payment_status !== "unpaid" ? "synchronising" : "processing";
       try {
-        const result = await reconcileStripeCheckout({ id: `order-review:${order.id}:${session.id}:${session.status}:${session.payment_status}`, type: "order.checkout.retrieved" }, session.id);
-        if ("categoryBuyerId" in result) categoryBuyerId = result.categoryBuyerId;
+        const event = { id: `order-review:${order.id}:${session.id}:${session.status}:${session.payment_status}`, type: "order.checkout.retrieved" };
+        if (session.metadata?.app === "learning_guide") {
+          const result = await reconcileStripeCheckout(event, session.id);
+          if ("categoryBuyerId" in result) categoryBuyerId = result.categoryBuyerId;
+        } else if (session.status === "complete" && session.payment_status !== "unpaid") {
+          await reconcileLegacyStripeCheckout(event, session.id);
+        }
       } catch {
         if (session.status !== "complete" || session.payment_status === "unpaid") throw new IdentityMismatch();
         review.state = "synchronising"; review.reason = "fulfilment_pending";

@@ -1,3 +1,4 @@
+import { testCapturedPayment, testInvoiceSettlement } from "../fixtures/stripe-settlement";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -226,14 +227,14 @@ test("confirming a prior billing period preserves the current period and a late 
 
   await store.applyVerifiedStripeEvent({
     id: "evt_late_order_invoice", type: "invoice.paid", action: "invoice", subscriptionId: "sub_active",
-    invoiceId: "in_late_same_period", status: "paid", amountMinor: 7800, currency: "usd",
+    invoiceId: "in_late_same_period", settlement: testInvoiceSettlement("in_late_same_period", 7800, current.servicePeriodStart!), status: "paid", amountMinor: 7800, currency: "usd",
     periodStart: current.servicePeriodStart!, periodEnd: current.servicePeriodEnd!,
   });
   assert.equal((await store.checkEntitlement(old.userId, COURSE_ID)).allowed, false);
 
   await store.applyVerifiedStripeEvent({
     id: "evt_next_order_invoice", type: "invoice.paid", action: "invoice", subscriptionId: "sub_active",
-    invoiceId: "in_next_period", status: "paid", amountMinor: 7800, currency: "usd",
+    invoiceId: "in_next_period", settlement: testInvoiceSettlement("in_next_period", 7800, current.servicePeriodEnd!), status: "paid", amountMinor: 7800, currency: "usd",
     periodStart: current.servicePeriodEnd!, periodEnd: date(60),
   });
   const next = await store.readProductData();
@@ -262,14 +263,17 @@ test("ambiguous historical access keeps the order and permissions intact until a
 
 test("legacy Stripe renewals reuse a failed order and ignore a late failure", async () => {
   const initial = order("legacy-initial", "sub_legacy");
-  const active = subscription("legacy-subscription", initial);
+  const active = { ...subscription("legacy-subscription", initial), stripeCustomerId: "cus_legacy" };
   await seed([initial], [active], [grant("legacy-access", active, initial.id)]);
-  const invoice = { id: "in_legacy_renewal", billing_reason: "subscription_cycle", subscription: "sub_legacy", status: "open",
+  const invoice = { id: "in_legacy_renewal", livemode: false, customer: active.stripeCustomerId, billing_reason: "subscription_cycle", subscription: "sub_legacy", status: "open",
     currency: "usd", amount_due: 7900, amount_paid: 0, payment_intent: "pi_failed" };
   const originalInvoice = stripe.invoices.retrieve;
   const originalSubscription = stripe.subscriptions.retrieve;
+  const originalIntent = stripe.paymentIntents.retrieve;
+  stripe.paymentIntents.retrieve = (async (id: string) =>
+    testCapturedPayment(id, active.stripeCustomerId || undefined, invoice.amount_paid, Math.floor(Date.now() / 1000))) as unknown as typeof originalIntent;
   stripe.invoices.retrieve = (async () => invoice) as unknown as typeof originalInvoice;
-  stripe.subscriptions.retrieve = (async () => ({ status: "active", items: { data: [{ current_period_start: Math.floor(Date.now() / 1000),
+  stripe.subscriptions.retrieve = (async () => ({ id: "sub_legacy", customer: active.stripeCustomerId, status: "active", items: { data: [{ current_period_start: Math.floor(Date.now() / 1000),
     current_period_end: Math.floor(Date.now() / 1000) + 180 * 86_400 }] } })) as unknown as typeof originalSubscription;
   const deliver = (type: string, id: string) => {
     const payload = JSON.stringify({ id, type, livemode: false, data: { object: invoice } });
@@ -299,5 +303,6 @@ test("legacy Stripe renewals reuse a failed order and ignore a late failure", as
   } finally {
     stripe.invoices.retrieve = originalInvoice;
     stripe.subscriptions.retrieve = originalSubscription;
+    stripe.paymentIntents.retrieve = originalIntent;
   }
 });

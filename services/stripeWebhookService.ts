@@ -1,5 +1,6 @@
 import { processLegacyStripeEvent } from "./stripeLegacyWebhookService";
 import type Stripe from "stripe";
+import { invoiceOrderSettlement, requireStripeObjectMode, StripeSettlementNeedsReview } from "./stripeOrderSettlement";
 import { applyVerifiedStripeEvent, isLegacyStripeSubscription, isSnapshotStripeCheckout, readProductData, stripeCategoryOwner } from "./productStore";
 import { getStripe } from "./stripeClient";
 import { reconcileStripeUpgradeInvoice } from "./stripeUpgradePayment";
@@ -15,7 +16,7 @@ async function closeStaleUpgrades(categoryBuyerId: string | undefined) {
   if (categoryBuyerId && !await closeUpgradesAfterSecondCategory(categoryBuyerId)) throw new Error("Pending upgrade payment could not be closed yet.");
 }
 
-async function reconcileCheckout(event: { id: string; type: string; created?: number }, sessionId: string) {
+async function reconcileCheckout(event: { id: string; type: string; livemode?: boolean }, sessionId: string) {
   const result = await reconcileStripeCheckout(event, sessionId);
   if (!("categoryBuyerId" in result)) return result;
   const { categoryBuyerId, ...response } = result;
@@ -34,7 +35,18 @@ export async function processStripeWebhook(rawBody: string, signature: string) {
   if (!secret) throw new Error("Webhook unavailable.");
   const stripe = getStripe();
   const event = stripe.webhooks.constructEvent(rawBody, signature, secret);
-  if (process.env.STRIPE_SANDBOX === "1" && event.livemode) throw new Error("Live events are not allowed in this sandbox.");
+  try {
+    return await applyStripeWebhookEvent(event);
+  } catch (error) {
+    if (!(error instanceof StripeSettlementNeedsReview)) throw error;
+    console.warn(JSON.stringify({ type: "payment", event: "settlement_review_required", stripeEventId: event.id, reason: error.reason }));
+    return { reviewRequired: true };
+  }
+}
+
+async function applyStripeWebhookEvent(event: Stripe.Event) {
+  const stripe = getStripe();
+  requireStripeObjectMode(event.livemode);
   // Reset Sandbox objects remain quarantined when old events are delivered after local cleanup.
   if (!event.livemode && process.env.APP_ENV === "DEV" && process.env.STORAGE_BACKEND === "local" && process.env.STRIPE_SANDBOX === "1") {
     const references = (await readProductData()).stripeResetReferences;
@@ -72,6 +84,8 @@ export async function processStripeWebhook(rawBody: string, signature: string) {
       }
       throw new Error("Invoice is not available yet.");
     }
+    if (invoice.id !== incoming.id || typeof event.livemode === "boolean" && invoice.livemode !== event.livemode)
+      throw new Error("Invoice identity mismatch.");
     const upgraded = await reconcileStripeUpgradeInvoice(event, invoice);
     if (upgraded) return upgraded;
     if (event.type === "invoice.voided") return { ignored: true };
@@ -79,19 +93,27 @@ export async function processStripeWebhook(rawBody: string, signature: string) {
     const subscriptionId = identifier(invoice.parent?.subscription_details?.subscription) || identifier(legacy.subscription);
     if (!subscriptionId) return { ignored: true };
     const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+    const settlement = invoice.status === "paid" ? await invoiceOrderSettlement(invoice, {
+      invoiceId: incoming.id, subscriptionId, customerId: identifier(subscription.customer),
+      amountMinor: invoice.amount_paid, currency: invoice.currency, livemode: event.livemode,
+    }) : undefined;
     if (subscription.metadata.app !== "learning_guide") return processLegacyPayment(event, invoice.status === "paid" ? subscriptionId : undefined);
     // An invoice can arrive before Checkout: reconcile the trusted Checkout first.
-    const sessions = await stripe.checkout.sessions.list({ subscription: subscriptionId, limit: 1 });
-    if (!sessions.data[0]) throw new Error("Checkout not available yet.");
-    await reconcileCheckout({ id: "checkout:" + sessions.data[0].id, type: "checkout.session.completed" }, sessions.data[0].id);
+    const local = (await readProductData()).subscriptions.find(item => item.stripeSubscriptionId === subscriptionId);
+    if (local?.stripeCustomerId && local.stripeCustomerId !== identifier(subscription.customer))
+      throw new Error("Invoice subscription customer mismatch.");
+    if (!local) {
+      const sessions = await stripe.checkout.sessions.list({ subscription: subscriptionId, limit: 1 });
+      if (!sessions.data[0]) throw new Error("Checkout not available yet.");
+      await reconcileCheckout({ id: "checkout:" + sessions.data[0].id, type: "checkout.session.completed" }, sessions.data[0].id);
+    }
     if (invoice.currency !== "usd") throw new Error("Invoice currency mismatch.");
     const line = invoice.lines.data.find(item => item.pricing?.price_details?.price === subscription.items.data[0]?.price.id) || invoice.lines.data[0];
     if (!line || invoice.lines.has_more) throw new Error("Invoice period unavailable.");
-    const paymentIntentId = identifier(legacy.payment_intent) || (invoice.status === "paid" ? (await stripe.invoicePayments.list({ invoice: invoice.id, status: "paid", limit: 10 })).data
-      .map(item => identifier(item.payment.payment_intent)).find(Boolean) : undefined);
+    const paymentIntentId = settlement?.paymentIntentId ?? identifier(legacy.payment_intent);
     const result = await applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "invoice", subscriptionId, invoiceId: invoice.id,
       amountMinor: invoice.amount_paid, amountDueMinor: invoice.amount_due, currency: invoice.currency, status: invoice.status || undefined, billingReason: invoice.billing_reason,
-      paidAt: iso(invoice.status_transitions?.paid_at ?? undefined),
+      settlement,
       subscriptionStatus: subscription.status, cancelAtPeriodEnd: subscription.cancel_at_period_end,
       paymentIntentId, periodStart: iso(line.period.start), periodEnd: iso(line.period.end) });
     if (invoice.status === "paid") await closeStaleUpgrades(await stripeCategoryOwner(subscriptionId));

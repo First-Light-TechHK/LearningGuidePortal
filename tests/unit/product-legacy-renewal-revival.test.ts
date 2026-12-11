@@ -1,3 +1,4 @@
+import { testInvoiceSettlement } from "../fixtures/stripe-settlement";
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -67,6 +68,7 @@ test("a paid legacy renewal keeps the entitlement alive alongside the revived su
   await store.applyStripePaidInvoice({
     subscriptionId: STRIPE_SUBSCRIPTION_ID,
     invoiceId: "in_legacy_1",
+    settlement: testInvoiceSettlement("in_legacy_1", 4900, now, "pi_legacy_1"),
     billingReason: "subscription_cycle",
     amountMinor: 4900,
     paymentIntentId: "pi_legacy_1",
@@ -92,11 +94,11 @@ test("a paid legacy renewal keeps the entitlement alive alongside the revived su
   assert.equal(check.validTo, periodEnd);
 
   const nextPeriodEnd = iso(330 * DAY);
-  await store.applyStripePaidInvoice({ subscriptionId: STRIPE_SUBSCRIPTION_ID, invoiceId: "in_legacy_2", amountMinor: 4900,
+  await store.applyStripePaidInvoice({ subscriptionId: STRIPE_SUBSCRIPTION_ID, invoiceId: "in_legacy_2", amountMinor: 4900, settlement: testInvoiceSettlement("in_legacy_2", 4900, periodEnd),
     currentPeriodStart: periodEnd, currentPeriodEnd: nextPeriodEnd, billingReason: "subscription_cycle" });
   assert.equal((await store.readProductData()).notifications.filter((item) => item.userId === USER_ID && item.templateId === "SUB_RENEWAL_SUCCESS").length, 2);
 
-  await store.applyStripePaidInvoice({ subscriptionId: STRIPE_SUBSCRIPTION_ID, invoiceId: "in_legacy_initial_late", amountMinor: 4900,
+  await store.applyStripePaidInvoice({ subscriptionId: STRIPE_SUBSCRIPTION_ID, invoiceId: "in_legacy_initial_late", amountMinor: 4900, settlement: testInvoiceSettlement("in_legacy_initial_late", 4900, initialPeriodStart),
     currentPeriodStart: initialPeriodStart, currentPeriodEnd: initialPeriodEnd, billingReason: "subscription_create" });
   const afterLateInitial = await store.readProductData();
   const original = afterLateInitial.orders.find((item) => item.id === "o-legacy");

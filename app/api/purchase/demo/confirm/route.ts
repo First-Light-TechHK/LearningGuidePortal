@@ -1,8 +1,10 @@
+import { isProductionEnvironment } from "@/services/runtimeConfig";
 import { NextResponse } from "next/server";
 import { currentProductUser } from "@/services/productAuth";
 import { completeDemoOrder, completeDemoTrialOrder, getOrderForUser, updateDemoOrderStatus } from "@/services/productStore";
 
 export async function POST(request: Request) {
+  if (isProductionEnvironment()) return NextResponse.json({ ok: false, error: "Local payment is unavailable." }, { status: 503 });
   const user = await currentProductUser();
   if (!user) return NextResponse.json({ ok: false, error: "Sign in is required." }, { status: 401 });
   try {

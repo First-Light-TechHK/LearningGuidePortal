@@ -8,6 +8,7 @@ export type BackofficeOrder = {
   productScope: string | null;
   purchaseScope?: { kind: "category"; name: string } | { kind: "everything" } | null;
   paymentDate: string | null;
+  paymentVerification?: "verified_live" | "verified_test" | "unverified";
   amountMinor: number;
   currency: string;
   status: BackofficeOrderStatus;

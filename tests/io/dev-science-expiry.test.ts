@@ -1,3 +1,4 @@
+import { testInvoiceSettlement } from "../fixtures/stripe-settlement";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
@@ -48,7 +49,8 @@ test("shortened Science purchase expires at Shanghai midnight and paid renewal r
     const event = { id: "evt_expiry_renewal", type: "invoice.paid", action: "invoice" as const,
       subscriptionId: "sub_expiry_fixture", invoiceId: "in_expiry_renewal", amountMinor: 4900,
       currency: "usd", periodStart: migration.validTo, periodEnd: "2027-04-26T16:00:00.000Z",
-      status: "paid", subscriptionStatus: "active", billingReason: "subscription_cycle" };
+      status: "paid", subscriptionStatus: "active", billingReason: "subscription_cycle",
+      settlement: testInvoiceSettlement("in_expiry_renewal", 4900, migration.validTo) };
     await store.applyVerifiedStripeEvent(event);
     assert.equal((await (await route.GET(request())).json()).entitlement.allowed, true);
     assert.equal((await store.checkEntitlement(user.id, course.id)).validTo, event.periodEnd);
