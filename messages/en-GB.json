@@ -1664,12 +1664,12 @@
     "preview": "Preview"
   },
   "subscriptionSelection": {
-    "expand": "Expand your access",
+    "expand": "Expand your knowledge",
     "lastHeading": "Unlock your last category",
-    "alreadyHave": "You already have",
+    "alreadyHave": "You already have subscribed to",
     "details": "View subscription details",
     "owned": "Owned",
-    "upgrade": "Upgrade to Everything",
+    "upgrade": "Upgrade to all courses",
     "upgradeDescription": "Unlock {count} more categories. Everything starts a new billing period after successful payment.",
     "extraCategories": "+{count} categories",
     "estimate": "A one-time full Category credit is applied. Taxes, if applicable, are shown at Checkout.",

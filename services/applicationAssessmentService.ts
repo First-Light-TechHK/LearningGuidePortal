@@ -33,7 +33,7 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   }
   if (existing?.evaluation?.status === "pending" && Date.now() - Date.parse(existing.evaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
   const signal = AbortSignal.timeout(EVALUATION_REQUEST_MS);
-  const courseRef = course.origin === "admin" || course.tutorKnowledgeCourseId ? tutorCourseRef(course) : undefined;
+  const courseRef = tutorCourseRef(course);
   const resolveRelease = () => resolveApplicationRelease(course.slug, requestId, AbortSignal.any([signal, AbortSignal.timeout(5_000)]), courseRef);
   let releaseId = previous?.releaseId;
   if (input.attempt.answer.length > APPLICATION_TEST_LEGACY_EVALUATION_LIMIT && !releaseId) {
