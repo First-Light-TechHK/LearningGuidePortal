@@ -38,7 +38,7 @@ import { cache } from "react";
 import { query } from "./persistence/db";
 import { hydrateOrmFromSql } from "./ormRuntime";
 import type { SocialUserInput } from "@/contracts/wechat";
-import { configuredStripeMode, deploymentStripeMode, isProductionEnvironment, paymentMode } from "./runtimeConfig";
+import { demoPaymentsAllowed, isProductionEnvironment, paymentMode, stripePaymentConfiguration } from "./runtimeConfig";
 import { defaultPortalContent, mergePortalBannerEdits, PortalContentValidationError, withCurrentBannerDefaults, withSharedBannerImages, type PortalContent, type PortalTranslation } from "@/lib/portalContent";
 import {
   accessStateFromSubscriptions,
@@ -2117,7 +2117,7 @@ export async function getQuoteForUser(userId: string, quoteId: string) {
 }
 
 function requireDemoOrdersAllowed() {
-  if (isProductionEnvironment()) throw new PaymentError("payment_unavailable", 503);
+  if (!demoPaymentsAllowed()) throw new PaymentError("payment_unavailable", 503);
 }
 
 export async function completeDemoCheckout(userId: string, quoteId: string) {
@@ -3585,8 +3585,11 @@ export function simulateLocalRenewalInData(data: ProductData, subscription: Prod
 }
 
 function orderSettlement(event: VerifiedStripeEvent, amountMinor: number | undefined, currency: string | undefined) {
+  const config = stripePaymentConfiguration();
+  if (!config.environment || !config.mode && (config.environment !== "local" || process.env.STRIPE_SECRET_KEY?.trim()))
+    throw new Error("Stripe settlement environment mismatch.");
   return requireStripeOrderSettlement(event.settlement, { amountMinor, currency, invoiceId: event.invoiceId,
-    paymentIntentId: event.paymentIntentId, mode: deploymentStripeMode() ?? configuredStripeMode() });
+    paymentIntentId: event.paymentIntentId, mode: config.expectedMode ?? config.mode });
 }
 
 function repairSettledOrder(data: ProductData, order: ProductOrder, event: VerifiedStripeEvent) {

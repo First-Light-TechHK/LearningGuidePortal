@@ -190,17 +190,28 @@ test("an invoice without an explicit subscription_create reason cannot claim the
 test("official payment rejects test and unknown modes, and the sandbox rejects live events", async () => {
   const saved = { ...process.env };
   const f = await fixture();
+  const signing = client.getStripe().webhooks;
   const signed = (livemode: boolean | undefined) => {
     const payload = JSON.stringify({ id: "evt_mode_boundary", type: "unhandled", livemode, data: { object: { id: "object_mode_boundary" } } });
-    const signature = client.getStripe().webhooks.generateTestHeaderString({ payload, secret: "whsec_fixture" });
+    const signature = signing.generateTestHeaderString({ payload, secret: "whsec_fixture" });
     return handler.POST(new Request("http://localhost/api/payment/webhook", { method: "POST", body: payload, headers: { "stripe-signature": signature } }));
   };
   try {
     assert.equal((await signed(true)).status, 400);
     assert.equal((await signed(undefined)).status, 400);
+    for (const environment of ["SIT", "UAT", "SANDBOX"]) {
+      process.env.APP_ENV = environment;
+      assert.equal((await signed(false)).status, 200);
+      assert.equal((await signed(true)).status, 400);
+      await assert.rejects(store.completeDemoCheckout("user_fake", "quote_fake"), /payment_unavailable/);
+      process.env.STRIPE_SANDBOX = "0";
+      assert.equal((await signed(false)).status, 400);
+      process.env.STRIPE_SANDBOX = "1";
+    }
     process.env.APP_ENV = "PROD";
     process.env.STRIPE_SANDBOX = "0";
     assert.throws(() => client.getStripe(), /mode mismatch/i);
+    assert.equal((await signed(false)).status, 400);
     process.env.STRIPE_SECRET_KEY = "sk_live_fixture_no_network";
     assert.equal((await signed(false)).status, 400);
     assert.equal((await signed(undefined)).status, 400);
@@ -215,6 +226,9 @@ test("official payment rejects test and unknown modes, and the sandbox rejects l
     await assert.rejects(store.completeDemoOrder("user_fake", "order_fake"), /payment_unavailable/);
     await assert.rejects(store.completeDemoTrialOrder("user_fake", "order_fake"), /payment_unavailable/);
     const demoRoute = await import("../../app/api/purchase/demo/confirm/route");
+    assert.equal((await demoRoute.POST(new Request("http://localhost/api/purchase/demo/confirm", { method: "POST" }))).status, 503);
+    process.env.APP_ENV = "PRODD";
+    assert.equal((await signed(true)).status, 400);
     assert.equal((await demoRoute.POST(new Request("http://localhost/api/purchase/demo/confirm", { method: "POST" }))).status, 503);
   } finally { process.env = saved; }
 });

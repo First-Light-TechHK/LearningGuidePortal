@@ -1,6 +1,6 @@
 import type Stripe from "stripe";
 import type { StripeOrderSettlement } from "@/contracts/payment";
-import { configuredStripeMode, deploymentStripeMode } from "./runtimeConfig";
+import { stripePaymentConfiguration } from "./runtimeConfig";
 import { getStripe } from "./stripeClient";
 import { invoiceSubscription, stripeIdentity } from "./stripeUpgradeProration";
 
@@ -27,9 +27,7 @@ function providerDate(timestamp: number | null | undefined) {
 
 export function requireStripeObjectMode(livemode: boolean, expected?: boolean) {
   const mode = livemode ? "live" : "test";
-  const configured = configuredStripeMode(), deployment = deploymentStripeMode();
-  if (typeof livemode !== "boolean" || expected !== undefined && livemode !== expected
-    || configured && configured !== mode || deployment && deployment !== mode)
+  if (typeof livemode !== "boolean" || expected !== undefined && livemode !== expected || stripePaymentConfiguration().mode !== mode)
     throw new Error("Stripe settlement mode mismatch.");
   return mode;
 }

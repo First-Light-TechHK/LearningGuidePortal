@@ -3,7 +3,7 @@ import { attachStripeCheckoutSession, createPendingDemoOrder, createPendingDemoT
 import { createHostedCheckout, createHostedTrialCheckout, getStripe } from "./stripeClient";
 import { validateSubscriptionPrice } from "./stripePriceService";
 import { PaymentError, type StripePriceSnapshot } from "@/contracts/payment";
-import { appEnvironment, isProductionEnvironment, paymentMode, publicAppOrigin, runtimeConfiguration } from "./runtimeConfig";
+import { appEnvironment, paymentMode, publicAppOrigin, runtimeConfiguration } from "./runtimeConfig";
 import { invoiceSubscription, stripeIdentity } from "./stripeUpgradeProration";
 import { startStripeUpgradePayment } from "./stripeUpgradePayment";
 import { assertCreditUpgradeQuoteCurrent, createCreditUpgradeCheckout } from "./stripeCreditUpgradePayment";
@@ -103,9 +103,8 @@ export function checkoutRequestOrigin(request: Request) {
 }
 
 export async function startPayment(user: ProductUser, body: CheckoutRequest, request: Request, trial = false) {
-  const mode = paymentMode();
-  if (!["demo", "stripe"].includes(mode) || (isProductionEnvironment() && mode !== "stripe")) throw new PaymentError("payment_unavailable", 503);
-  if (mode === "stripe" && !runtimeConfiguration().payment.configured) throw new PaymentError("payment_unavailable", 503);
+  const { mode, configured } = runtimeConfiguration().payment;
+  if (!configured) throw new PaymentError("payment_unavailable", 503);
   const origin = checkoutRequestOrigin(request);
   if (body.consents?.renewal !== true || body.consents.terms !== true || body.consents.refund !== true) throw new PaymentError("consent_required");
   const locale = body.locale === "zh-CN" ? "zh-CN" : "en-GB";

@@ -17,6 +17,7 @@ import {
  */
 const controlledKeys = [
   "APP_ENV",
+  "NODE_ENV",
   "NEXT_PUBLIC_APP_URL",
   "LOCAL_SOCIAL_LOGIN",
   "GOOGLE_CLIENT_ID",
@@ -170,5 +171,47 @@ test("other managed environments still require OpenRouter", () => {
       configuration.missing.includes("OPENROUTER_API_KEY"),
       "Sandbox's optional AI config must not waive the requirement for UAT/SIT/PROD"
     );
+  });
+});
+
+test("payments recognise managed test, true production, local and invalid environments separately", () => {
+  const production = { ...sandboxConfiguration(), APP_ENV: "PROD", STRIPE_SANDBOX: "0", OPENROUTER_API_KEY: "test-only" };
+  withEnvironment(production, () => {
+    const failed = runtimeConfiguration();
+    assert.equal(failed.production, true);
+    assert.equal(failed.payment.configured, false);
+    assert.ok(failed.missing.includes("Stripe live credentials"));
+    process.env.STRIPE_SECRET_KEY = "sk_live_fixture_no_network";
+    assert.equal(runtimeConfiguration().ready, true);
+    assert.equal(runtimeConfiguration().payment.configured, true);
+    process.env.STRIPE_SANDBOX = "1";
+    assert.equal(runtimeConfiguration().payment.configured, false);
+    process.env.PAYMENT_MODE = "demo";
+    assert.equal(runtimeConfiguration().payment.configured, false);
+    assert.ok(runtimeConfiguration().missing.includes("PAYMENT_MODE=stripe"));
+  });
+  for (const environment of ["SIT", "UAT", "SANDBOX"]) {
+    withEnvironment({ ...sandboxConfiguration(), APP_ENV: environment, OPENROUTER_API_KEY: "test-only" }, () => {
+      assert.equal(runtimeConfiguration().production, false);
+      assert.equal(runtimeConfiguration().ready, true);
+      assert.equal(runtimeConfiguration().payment.configured, true);
+      process.env.STRIPE_SANDBOX = "0";
+      assert.equal(runtimeConfiguration().payment.configured, false);
+      assert.ok(runtimeConfiguration().missing.includes("Stripe sandbox test credentials"));
+    });
+  }
+  withEnvironment({ ...production, APP_ENV: "PRODD", STRIPE_SECRET_KEY: "sk_live_fixture_no_network" }, () => {
+    assert.equal(runtimeConfiguration().ready, false);
+    assert.equal(runtimeConfiguration().payment.configured, false);
+    assert.ok(runtimeConfiguration().missing.includes("Recognised APP_ENV for payments"));
+  });
+  withEnvironment({ ...production, NODE_ENV: "production" }, () => {
+    delete process.env.APP_ENV;
+    assert.equal(runtimeConfiguration().production, true);
+    assert.equal(runtimeConfiguration().payment.configured, false);
+  });
+  withEnvironment({ ...sandboxConfiguration(), APP_ENV: "DEV", NODE_ENV: "production" }, () => {
+    assert.equal(runtimeConfiguration().production, false);
+    assert.equal(runtimeConfiguration().payment.configured, true);
   });
 });

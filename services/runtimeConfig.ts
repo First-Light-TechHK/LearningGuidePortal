@@ -45,17 +45,37 @@ export function paymentMode() {
   return (process.env.PAYMENT_MODE || "demo").trim().toLowerCase();
 }
 
-export function deploymentStripeMode() {
+function paymentEnvironment() {
+  const environment = appEnvironment();
   if (isProductionEnvironment()) return "live";
-  if (["SIT", "UAT", "SANDBOX"].includes(appEnvironment()) || process.env.STRIPE_SANDBOX === "1") return "test";
-  return undefined;
+  if (["SIT", "UAT", "SANDBOX"].includes(environment)) return "test";
+  if (["DEV", "DEVELOPMENT", "TEST"].includes(environment)) return "local";
+  return null;
 }
 
-export function configuredStripeMode() {
+export function demoPaymentsAllowed() {
+  return paymentEnvironment() === "local";
+}
+
+export function stripePaymentConfiguration(): {
+  environment: ReturnType<typeof paymentEnvironment>;
+  expectedMode?: "test" | "live";
+  mode?: "test" | "live";
+  problem?: string;
+} {
+  const environment = paymentEnvironment();
+  const sandbox = process.env.STRIPE_SANDBOX === "1";
   const key = process.env.STRIPE_SECRET_KEY?.trim() || "";
-  if (/^(?:sk|rk)_live_/.test(key)) return "live";
-  if (/^(?:sk|rk)_test_/.test(key)) return "test";
-  return undefined;
+  const keyMode = /^(?:sk|rk)_live_/.test(key) ? "live" : /^(?:sk|rk)_test_/.test(key) ? "test" : undefined;
+  const expectedMode = environment === "local" ? (sandbox ? "test" : undefined) : environment ?? undefined;
+  if (environment === null) return { environment, expectedMode, mode: undefined, problem: "Recognised APP_ENV for payments" };
+  if (expectedMode === "live" && (sandbox || keyMode !== "live")) {
+    return { environment, expectedMode, mode: undefined, problem: "Stripe live credentials" };
+  }
+  if (expectedMode === "test" && (!sandbox || keyMode !== "test")) {
+    return { environment, expectedMode, mode: undefined, problem: "Stripe sandbox test credentials" };
+  }
+  return { environment, expectedMode, mode: keyMode, problem: keyMode ? undefined : "STRIPE_SECRET_KEY" };
 }
 
 export function backofficeOrderIntegrationEnabled() {
@@ -94,7 +114,7 @@ function hasEnv(name: string) {
 }
 
 export function runtimeConfiguration() {
-  const production = isManagedEnvironment();
+  const managed = isManagedEnvironment();
   const socialLocal = appEnvironment() === "DEV" && process.env.LOCAL_SOCIAL_LOGIN !== "0";
   const google = hasEnv("GOOGLE_CLIENT_ID") && hasEnv("GOOGLE_CLIENT_SECRET");
   const wechat = hasEnv("WECHAT_APP_ID") && hasEnv("WECHAT_APP_SECRET");
@@ -110,6 +130,7 @@ export function runtimeConfiguration() {
   const openRouter = hasEnv("OPENROUTER_API_KEY");
   const sessionSecret = Boolean(process.env.SESSION_SECRET?.trim() && (process.env.SESSION_SECRET?.trim().length || 0) >= 32);
   const payment = paymentMode();
+  const stripePayment = stripePaymentConfiguration();
   // Read-only course projection status (Sandbox plan §4.5). This never gates
   // readiness: a temporarily unreachable Admin must not make App Runner kill Sandbox.
   const adminBaseConfigured = hasEnv("ADMIN_PORTAL_BASE_URL");
@@ -119,37 +140,36 @@ export function runtimeConfiguration() {
     ? "admin"
     : "store";
   const required: string[] = [];
-  if (production && !publicUrl) required.push("NEXT_PUBLIC_APP_URL");
-  if (production && publicUrl && !/^https:\/\//i.test(process.env.NEXT_PUBLIC_APP_URL || "")) required.push("HTTPS NEXT_PUBLIC_APP_URL");
-  if (production && process.env.LOCAL_SOCIAL_LOGIN !== "0") required.push("LOCAL_SOCIAL_LOGIN=0");
-  if (production && !sessionSecret) required.push("SESSION_SECRET (at least 32 characters)");
-  // Sandbox runs the complete payment flow against Stripe test mode (PRD v2.0 §3.1).
-  // A live key or a missing key must fail readiness instead of reporting green.
-  if (["SIT", "UAT", "SANDBOX"].includes(appEnvironment()) && (process.env.STRIPE_SANDBOX !== "1" || !process.env.STRIPE_SECRET_KEY?.startsWith("sk_test_"))) required.push("Stripe sandbox test credentials");
-  if (production && !persistentStorage) required.push("DATABASE_URL + DATA_S3_BUCKET (and STORAGE_BACKEND must not be local)");
-  if (production && payment !== "stripe") required.push("PAYMENT_MODE=stripe");
-  if (production && payment === "stripe" && (configuredStripeMode() !== "live" || process.env.STRIPE_SANDBOX === "1")) required.push("Stripe live credentials");
-  if (production && payment === "stripe" && !stripeWebhook) required.push("STRIPE_WEBHOOK_SECRET");
+  if (managed && !publicUrl) required.push("NEXT_PUBLIC_APP_URL");
+  if (managed && publicUrl && !/^https:\/\//i.test(process.env.NEXT_PUBLIC_APP_URL || "")) required.push("HTTPS NEXT_PUBLIC_APP_URL");
+  if (managed && process.env.LOCAL_SOCIAL_LOGIN !== "0") required.push("LOCAL_SOCIAL_LOGIN=0");
+  if (managed && !sessionSecret) required.push("SESSION_SECRET (at least 32 characters)");
+  if (stripePayment.problem && (stripePayment.environment === null || stripePayment.environment === "test" || payment === "stripe")) {
+    required.push(stripePayment.problem);
+  }
+  if (managed && !persistentStorage) required.push("DATABASE_URL + DATA_S3_BUCKET (and STORAGE_BACKEND must not be local)");
+  if (managed && payment !== "stripe") required.push("PAYMENT_MODE=stripe");
+  if (managed && payment === "stripe" && !stripeWebhook) required.push("STRIPE_WEBHOOK_SECRET");
   if (payment === "stripe") for (const price of subscriptionPrices) if (!hasEnv(price.env)) required.push(price.env);
-  if (production && !google) required.push("GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET");
-  if (production && !wechat) required.push("WECHAT_APP_ID + WECHAT_APP_SECRET");
+  if (managed && !google) required.push("GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET");
+  if (managed && !wechat) required.push("WECHAT_APP_ID + WECHAT_APP_SECRET");
   if (emailVerification && !email) required.push("SMTP_HOST + SMTP_USER + SMTP_PASS");
   // Sandbox open-all (owner 2026-11-24): Sandbox may carry the AI Tutor / OpenRouter
   // configuration and it takes effect when present (see aiTutor below). Provider keys
   // are installed by ops after provisioning, so a missing key must degrade the AI
   // Tutor rather than gate /api/health (App Runner's health check) and take the whole
   // Sandbox down. SIT/UAT/PROD keep the hard readiness requirement.
-  if (production && appEnvironment() !== "SANDBOX" && !openRouter) required.push("OPENROUTER_API_KEY");
+  if (managed && appEnvironment() !== "SANDBOX" && !openRouter) required.push("OPENROUTER_API_KEY");
   if ((google || wechat) && !sessionSecret) required.push("SESSION_SECRET (at least 32 characters)");
   return {
     environment: appEnvironment(),
     production: isProductionEnvironment(),
-    managed: production,
+    managed,
     publicUrl: publicUrl ? "configured" : "missing",
     storage: persistentStorage ? "postgresql+s3" : "local",
     payment: {
       mode: payment,
-      configured: payment === "demo" ? !production : Boolean(configuredStripeMode() && (!deploymentStripeMode() || configuredStripeMode() === deploymentStripeMode()) && !(production && process.env.STRIPE_SANDBOX === "1") && stripeWebhook && publicUrl),
+      configured: payment === "demo" ? demoPaymentsAllowed() : Boolean(payment === "stripe" && stripePayment.mode && stripeWebhook && publicUrl),
       stripeSecret: stripeSecret ? "configured" : "missing",
       stripeWebhook: stripeWebhook ? "configured" : "missing",
       lookupKeys: Object.fromEntries(subscriptionPrices.map(price => [price.id, hasEnv(price.env) ? "configured" : "missing"]))

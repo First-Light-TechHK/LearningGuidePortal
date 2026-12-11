@@ -2,7 +2,7 @@
 
 ## 正额支付确认
 
-订单金额使用买家实际支付的最小货币单位和原交易币种。签名 Stripe 事件负责唤起核对。Portal 从已绑定的 Checkout、发票或订阅查回 Stripe 当前对象，核对订单、套餐、客户、订阅、价格及交易身份。发票全额付款必须对应一笔已分配、已成功捕获的真实 Charge。同一 PaymentIntent 或 Charge 只能确认一笔订单。生产接受 live，SIT、UAT 和 Sandbox 接受 test。本地 Stripe 路径依据明确密钥模式核对每一层对象。
+订单金额使用买家实际支付的最小货币单位和原交易币种。签名 Stripe 事件负责唤起核对。Portal 从已绑定的 Checkout、发票或订阅查回 Stripe 当前对象，核对订单、套餐、客户、订阅、价格及交易身份。发票全额付款必须对应一笔已分配、已成功捕获的真实 Charge。同一 PaymentIntent 或 Charge 只能确认一笔订单。生产接受 live。SIT、UAT 和 Sandbox 要求 test 密钥与 Sandbox 标记。本地 Stripe 路径依据明确密钥模式核对每一层对象。就绪检查、签名回调和结算读取共用该环境判定。未知环境拒绝确认。
 
 `InvoicePayment.status_transitions.paid_at` 记录该款被支付的时间。`Invoice.status_transitions.paid_at` 另存为账单结清时间。旧版发票直接关联 PaymentIntent 的路径与一次性 Checkout 使用已绑定 Charge 的 Stripe BalanceTransaction 时间。Stripe 可将买家的 USD 扣款换汇入账。原订单金额来自已验证 Charge，换汇记录只提供有来源的时间。香港报表用 UTC+08:00 判断实际付款日。
 
