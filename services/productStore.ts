@@ -3,7 +3,7 @@ import type { LoginDevice, LoginDeviceLabels } from "@/contracts/login-devices";
 import { lessonPreviewLimit, previewVideoAllowed, videoSegmentRoots } from "@/lib/lessonVideoSegments";
 import { lessonBookmarkInput, LessonBookmarkError, type LessonBookmarks, type LessonBookmarksByLanguage } from "@/contracts/lesson-bookmark";
 import { lessonBookmarkSnapshot, localizedStudyPosition, resolveBookmarkLp, studyBookmarkSlots } from "./lessonBookmarkPolicy";
-import { PaymentError, subscriptionPrices, type StripePriceSnapshot, type VerifiedStripeEvent, type PlanPurchaseAvailability } from "@/contracts/payment";
+import { PaymentError, subscriptionPrices, type CheckoutPaymentAttempt, type StripePriceSnapshot, type VerifiedStripeEvent, type PlanPurchaseAvailability } from "@/contracts/payment";
 import { BackofficeOrderProblem } from "@/contracts/backoffice-orders";
 import type { PaymentReview, OrderAction } from "@/contracts/order-management";
 import { courseStudyDurationSeconds, entitledStudyHistory } from "@/lib/entitledStudyHistory";
@@ -229,6 +229,7 @@ export type ProductOrder = {
   listAmountMinor?: number;
   taxAmountMinor?: number;
   paymentReview?: PaymentReview;
+  checkoutPaymentAttempt?: CheckoutPaymentAttempt;
   cancellation?: { actorId: string; actorRole: "learner" | "operator"; createdAt: string };
   upgradeProration?: StripeUpgradeProration;
   upgradePrice?: StripePriceSnapshot;
@@ -3874,11 +3875,40 @@ export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
         order.lastStripeStatus = "paid";
         order.lastSyncedAt = now();
       }
+    } else if (event.action === "checkout_attempt") {
+      if (!order || !event.sessionId || !event.checkoutAttempt || order.stripeCheckoutSessionId !== event.sessionId) {
+        throw new Error("Checkout attempt does not match the order.");
+      }
+      if (order.status === "pending") {
+        if (order.checkoutPaymentAttempt?.eventId !== event.previousCheckoutAttemptId) {
+          throw new Error("Checkout attempt changed during verification.");
+        }
+        order.checkoutPaymentAttempt = { ...event.checkoutAttempt, eventId: event.id };
+      }
     } else if (event.action === "processing_checkout") {
-      if (order?.status === "pending") order.lastStripeStatus = "processing";
+      if (order?.status === "pending" && !order.checkoutPaymentAttempt) {
+        order.lastStripeStatus = "processing";
+        order.lastSyncedAt = event.attemptedAt || order.lastSyncedAt || now();
+      }
+      // A synthetic read can be followed by a paid reconciliation using the same key.
+      if (event.id.startsWith("evt_")) data.stripeEvents.push({ id: event.id, type: event.type, processedAt: now() });
       return { pending: true };
     } else if (event.action === "failed_checkout") {
-      if (order?.status === "pending") { order.status = event.status === "expired" ? "canceled" : "failed"; order.lastStripeStatus = event.status; }
+      if (order?.status === "pending") {
+        if (event.sessionId && order.stripeCheckoutSessionId && event.sessionId !== order.stripeCheckoutSessionId) {
+          throw new Error("Checkout failure does not match the order.");
+        }
+        if (event.sessionId && order.checkoutPaymentAttempt?.eventId !== event.previousCheckoutAttemptId && event.status !== "expired") {
+          throw new Error("Checkout attempt changed during verification.");
+        }
+        order.status = event.status === "expired" ? "canceled" : "failed";
+        order.lastStripeStatus = event.status;
+        order.lastSyncedAt = event.attemptedAt || now();
+        if (event.status === "failed") {
+          order.checkoutPaymentAttempt = { eventId: event.id, state: "failed", attemptedAt: order.lastSyncedAt,
+            paymentIntentId: event.paymentIntentId, failureReason: "payment_failed", canRetry: false };
+        }
+      }
     } else if (event.action === "invoice") {
       if (!subscription) throw new Error("Subscription cannot be reconciled yet.");
       reconcileStripeInvoiceInData(data, event, subscription);

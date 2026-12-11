@@ -35,7 +35,7 @@ Object.assign(process.env, { APP_ENV: "DEV", STORAGE_BACKEND: "local", PAYMENT_M
 if (!smoke && !paymentE2e) applyLocalPortalIntegrations(process.env);
 if (smoke || paymentE2e) process.env.ADMIN_HOSTS = "admin.example.test";
 if (paymentE2e) Object.assign(process.env, { EMAIL_VERIFICATION_REQUIRED: "0", LOCAL_SOCIAL_LOGIN: "0" });
-const events = "checkout.session.completed,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed,checkout.session.expired,invoice.paid,invoice.payment_failed,invoice.voided,customer.subscription.updated,customer.subscription.deleted,charge.refunded,charge.refund.updated,refund.created,refund.updated,refund.failed";
+const events = "checkout.session.completed,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed,checkout.session.expired,payment_intent.payment_failed,payment_intent.processing,invoice.paid,invoice.payment_failed,invoice.voided,customer.subscription.updated,customer.subscription.deleted,charge.refunded,charge.refund.updated,refund.created,refund.updated,refund.failed";
 const delivered = new Set();
 const stripeEnv = { ...process.env, STRIPE_API_KEY: process.env.STRIPE_SECRET_KEY };
 for (const name of [

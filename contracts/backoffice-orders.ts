@@ -8,6 +8,7 @@ export type BackofficeOrder = {
   productScope: string | null;
   purchaseScope?: { kind: "category"; name: string } | { kind: "everything" } | null;
   paymentDate: string | null;
+  paymentAttemptAt?: string | null;
   amountMinor: number;
   currency: string;
   status: BackofficeOrderStatus;
@@ -19,6 +20,11 @@ export type BackofficeOrderDetail = BackofficeOrder & {
   stripeInvoiceId: string | null;
   stripePaymentIntentId: string | null;
   receiptAvailable: boolean;
+  paymentAttempt?: {
+    reason: "insufficient_funds" | "card_declined" | "payment_failed" | null;
+    canRetry: boolean | null;
+    processingStage: "provider" | "synchronising" | null;
+  };
 };
 
 export type BackofficeOrderQuery = {
@@ -27,6 +33,7 @@ export type BackofficeOrderQuery = {
   product?: string;
   from?: string;
   to?: string;
+  dateBasis?: "paid" | "attempt";
   page: number;
   pageSize: number;
 };
@@ -83,12 +90,14 @@ export function parseBackofficeOrderQuery(params: URLSearchParams): BackofficeOr
   const product = params.get("product") || undefined;
   const from = readDay(params.get("from"));
   const to = readDay(params.get("to"));
+  const dateBasis = params.get("dateBasis") || "paid";
   if (search.length > 254 || (product && product.length > 160) ||
-    (status && !backofficeOrderStatuses.some(value => value === status)) || (from && to && from > to)) {
+    (status && !backofficeOrderStatuses.some(value => value === status)) || (from && to && from > to) ||
+    (dateBasis !== "paid" && dateBasis !== "attempt")) {
     throw new BackofficeOrderProblem("invalid_input");
   }
   return {
-    search: search.toLowerCase(), status: status as BackofficeOrderStatus | undefined, product, from, to,
+    search: search.toLowerCase(), status: status as BackofficeOrderStatus | undefined, product, from, to, dateBasis,
     page: readPage(params.get("page"), 1, 1_000_000), pageSize: readPage(params.get("pageSize"), 20, 100),
   };
 }
