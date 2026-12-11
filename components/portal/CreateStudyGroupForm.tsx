@@ -40,7 +40,9 @@ export function CreateStudyGroupForm({ locale, nickname, courses, creating, erro
             }
           }}
           fieldNames={{ value: "id", label: "title" }} options={courses ?? []}
-          onChange={onCourseChange} onSelect={(_id, course) => {
+          onChange={(_id, course) => {
+            onCourseChange?.();
+            if (!course || Array.isArray(course)) return;
             if (nickname?.trim() && !hasCustomTitle.current) {
               // Reserve space for the separator, parentheses and at least one course character.
               const name = nickname.trim().slice(0, 45).replace(/[\uD800-\uDBFF]$/, "").trimEnd();

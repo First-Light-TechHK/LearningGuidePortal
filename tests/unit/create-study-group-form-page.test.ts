@@ -67,6 +67,16 @@ test("Ant Design create-group form validates, counts, selects inside the modal a
     assert.equal(await about.inputValue(), 'See how mathematics models life, from population growth to neural activity and disease. Simulate real biological systems with Euler’s method, no prior background in differential equations required.');
     await title.fill('My own group');
     await about.fill('My own introduction');
+    await selectCourse('Modeling life');
+    assert.equal(await title.inputValue(), 'My own group');
+    assert.equal(await about.inputValue(), 'My own introduction', 'reselecting the current course by mouse preserves About');
+    const course = dialog.getByRole('combobox');
+    await course.press('Enter');
+    await dialog.locator('.lg-ant-select-dropdown').waitFor({state: 'visible'});
+    await course.press('Enter');
+    await dialog.locator('.lg-ant-select-dropdown').waitFor({state: 'hidden'});
+    assert.equal(await title.inputValue(), 'My own group');
+    assert.equal(await about.inputValue(), 'My own introduction', 'reselecting the current course by keyboard preserves About');
     await selectCourse('Stoicism');
     assert.equal(await title.inputValue(), 'My own group', 'changing course preserves a title edited by the learner');
     assert.equal(await about.inputValue(), 'A guided introduction to judgement, impression and the Stoic distinction between what is up to us and what is not.');
