@@ -135,6 +135,22 @@ async function useActivationLink(mail: VerificationMail) {
   return response.status;
 }
 
+test("email verification does not record a login device until the password sign-in", async () => withMockVerificationMail(async mails => {
+  const { email, userId } = await registerPending("device-after-verification", mails);
+  const store = await import("../../services/productStore");
+  assert.equal((await store.readProductData()).sessions.some(session => session.userId === userId), false);
+  assert.equal(await useActivationLink(mails[0]), 200);
+  assert.equal((await store.readProductData()).sessions.some(session => session.userId === userId), false);
+  const loginResponse = await login.POST(jsonRequest("POST", "http://localhost/api/auth/login", {
+    email, password: PASSWORD, browserDevice: { type: "pc", system: "Mac", browser: "Chrome" },
+  }, { "user-agent": "Amazon CloudFront", "cloudfront-viewer-country": "CN" }));
+  assert.equal(loginResponse.status, 200);
+  const token = loginResponse.cookies.get(SESSION_COOKIE)?.value;
+  assert.ok(token);
+  assert.deepEqual((await store.getSettingsAccountBySessionToken(token))?.devices,
+    [{ type: "pc", system: "Mac", browser: "Chrome", countryCode: null }]);
+}));
+
 function resendActivation(email: string) {
   return resend.POST(jsonRequest("POST", "http://localhost/api/auth/resend-verification", { email }));
 }

@@ -1,20 +1,20 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { classifyLoginDevice, hasLoginDeviceLabels } from "@/lib/loginDeviceLabels";
+import { classifyLoginDevice, hasMissingLoginDeviceLabels, mergeLoginDeviceLabels } from "@/lib/loginDeviceLabels";
 import type { LoginDevice, LoginDeviceLabels } from "@/contracts/login-devices";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import styles from "./login-devices.module.css";
 
 export function LoginDevices({ devices, currentDeviceIndex, locale }: { devices: LoginDevice[]; currentDeviceIndex: number; locale: Locale }) {
-  const currentNeedsLabels = currentDeviceIndex >= 0 && !hasLoginDeviceLabels(devices[currentDeviceIndex]);
+  const currentNeedsLabels = currentDeviceIndex >= 0 && hasMissingLoginDeviceLabels(devices[currentDeviceIndex]);
   const [currentLabels, setCurrentLabels] = useState<LoginDeviceLabels>();
   useEffect(() => {
     if (currentNeedsLabels) setCurrentLabels(classifyLoginDevice(navigator.userAgent));
   }, [currentNeedsLabels]);
   const visibleDevices = currentNeedsLabels && currentLabels
-    ? devices.map((device, index) => index === currentDeviceIndex ? { ...device, ...currentLabels } : device)
+    ? devices.map((device, index) => index === currentDeviceIndex ? { ...device, ...mergeLoginDeviceLabels(device, currentLabels) } : device)
     : devices;
   const messages = getMessages(locale);
   const copy = messages.settingsDesign.loginDevices;

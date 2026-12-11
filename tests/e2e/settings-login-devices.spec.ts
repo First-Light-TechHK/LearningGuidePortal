@@ -109,3 +109,28 @@ test("Personal Settings recovers the current browser when the edge strips User-A
   await expect(devices.getByRole("row").filter({ hasText: "Mac · Chrome" })).toContainText("Unknown");
   expect((await page.request.post("/api/auth/logout")).ok()).toBe(true);
 });
+
+test("Google OAuth landing completes a proxied device before opening Personal Settings", async ({ page, browser, baseURL }) => {
+  const proxy = { "user-agent": "Amazon CloudFront", "cloudfront-viewer-country": "CN" };
+  await page.route(url => url.origin === baseURL, async route => {
+    await route.continue({ headers: { ...route.request().headers(), ...proxy } });
+  });
+  const completion = page.waitForResponse(response =>
+    response.url().endsWith("/api/auth/me") && response.request().method() === "PATCH" && response.status() === 204);
+  await page.goto("/api/auth/google?locale=en-GB&returnTo=%2Fen-GB%2Fportal%2Fstudy-groups", { waitUntil: "domcontentloaded" });
+  await expect(page).toHaveURL(/\/en-GB\/portal\/study-groups$/);
+  await completion;
+
+  const second = await browser.newContext({ baseURL, userAgent: "Mozilla/5.0 (iPhone) Version/18.0 Mobile/15E148 Safari/604.1" });
+  try {
+    const login = await second.request.get("/api/auth/google?locale=en-GB", { maxRedirects: 0 });
+    expect(login.status()).toBe(307);
+    const settings = await second.request.get("/en-GB/account/my-learning/settings");
+    expect(await settings.text()).toContain("Mac · Chrome");
+    expect(await settings.text()).toContain("iPhone · Safari");
+    expect((await second.request.post("/api/auth/logout")).ok()).toBe(true);
+  } finally {
+    await second.close();
+  }
+  expect((await page.request.post("/api/auth/logout")).ok()).toBe(true);
+});

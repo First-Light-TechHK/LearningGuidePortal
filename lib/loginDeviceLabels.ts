@@ -34,8 +34,29 @@ export function classifyLoginDevice(userAgent: string | null | undefined): Login
   };
 }
 
-export function hasLoginDeviceLabels(device: LoginDeviceLabels | undefined) {
-  return Boolean(device && (device.type || device.system || device.browser));
+export function hasMissingLoginDeviceLabels(device: LoginDeviceLabels | undefined) {
+  return !device?.type || !device.system || !device.browser;
+}
+
+export function mergeLoginDeviceLabels(
+  primary: LoginDeviceLabels | undefined,
+  fallback: LoginDeviceLabels | undefined,
+): LoginDeviceLabels {
+  const type = primary?.type ?? null;
+  const system = primary?.system ?? null;
+  const browser = primary?.browser ?? null;
+  if (!fallback || (type && fallback.type && type !== fallback.type)
+    || (system && fallback.system && system !== fallback.system)
+    || (browser && fallback.browser && browser !== fallback.browser)) return { type, system, browser };
+  return {
+    type: type ?? fallback.type,
+    system: system ?? fallback.system,
+    browser: browser ?? fallback.browser,
+  };
+}
+
+export function sameLoginDeviceLabels(a: LoginDeviceLabels, b: LoginDeviceLabels) {
+  return a.type === b.type && a.system === b.system && a.browser === b.browser;
 }
 
 export function readLoginDeviceLabels(value: unknown): LoginDeviceLabels | undefined {

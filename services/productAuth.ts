@@ -2,9 +2,10 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { NextResponse } from "next/server";
 import { classifyLoginDevice } from "@/lib/loginDeviceLabels";
+import type { LoginDeviceLabels } from "@/contracts/login-devices";
 import type { Locale } from "@/lib/i18n/config";
 import { adminHosts, isAdminHost, isKnowledgeAdminPath, requestOriginMatches } from "./adminHost";
-import { getSettingsAccountBySessionToken, getUserBySessionToken, isOperator, type ProductData, type ProductUser } from "./productStore";
+import { completePortalSessionDevice, getPortalSessionByToken, getSettingsAccountBySessionToken, getUserBySessionToken, isOperator, type ProductData, type ProductUser } from "./productStore";
 import { canAuthorCourses } from "./backofficeAccess";
 
 export const SESSION_COOKIE = "learning_guide_session";
@@ -21,6 +22,14 @@ async function headerHostname() {
 export async function currentProductUser(): Promise<ProductUser | null> {
   const cookieStore = await cookies();
   return getUserBySessionToken(cookieStore.get(SESSION_COOKIE)?.value);
+}
+
+export async function currentPortalSession() {
+  return getPortalSessionByToken((await cookies()).get(SESSION_COOKIE)?.value);
+}
+
+export function completeCurrentPortalSessionDevice(request: Request, proof: string, browserDevice: LoginDeviceLabels) {
+  return completePortalSessionDevice(requestCookie(request, SESSION_COOKIE), proof, browserDevice);
 }
 
 export async function currentSettingsAccount() {

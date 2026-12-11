@@ -132,3 +132,50 @@ test("the proxy fallback stores allowlisted display labels at sign-in without ac
   assert.deepEqual((await signIn(mobile, { ...proxy, "user-agent": mac }))?.devices, [macDevice]);
   assert.deepEqual((await signIn({ type: "pc", system: "x".repeat(1025), browser: "arbitrary" }))?.devices, [unknown]);
 });
+
+test("the authenticated portal refresh completes only its own session and only missing device fields", async () => {
+  const { GET: me, PATCH: recordDevice } = await import("../../../app/api/auth/me/route");
+  const { createSession, editProductData, getSettingsAccountBySessionToken } = await import("../../../services/productStore");
+  const registered = await registerDevice({
+    "user-agent": "Chrome/131.0", "cloudfront-viewer-country": "HK", "x-lg-login-geo-edge-token": geoProof,
+  });
+  const other = await createSession(registered.userId);
+  const endpoint = origin + "/api/auth/me";
+  const meFor = async (token: string) => {
+    clearCookies();
+    setCookie(SESSION_COOKIE, token);
+    return (await me()).json();
+  };
+  const { deviceCompletion } = await meFor(registered.token);
+  assert.deepEqual(deviceCompletion?.labels, { type: null, system: null, browser: "Chrome" });
+  const macLabels = { type: "pc", system: "Mac", browser: "Chrome" };
+  const iphoneLabels = { type: "mobile", system: "iPhone", browser: "Safari" };
+  const save = async (token: string, browserDevice: object, requestOrigin = origin) => {
+    clearCookies();
+    setCookie(SESSION_COOKIE, token);
+    return recordDevice(jsonRequest("PATCH", endpoint, { proof: deviceCompletion.proof, browserDevice }, { origin: requestOrigin }));
+  };
+  assert.equal((await save(other.token, macLabels)).status, 409);
+  assert.equal((await save(registered.token, macLabels, "https://different.example.test")).status, 403);
+  assert.equal((await save(registered.token, iphoneLabels)).status, 204);
+  assert.equal((await meFor(registered.token)).deviceCompletion.labels.browser, "Chrome", "an inconsistent browser cannot override saved labels");
+  assert.equal((await save(registered.token, { ...macLabels, countryCode: "CN" })).status, 204);
+  const savedAt = async () => (await getPool().query<{ updated_at: Date }>(
+    "SELECT updated_at FROM orm_rows WHERE table_name = 'sessions' AND payload->>'userId' = $1 AND payload->'device'->>'countryCode' = 'HK'",
+    [registered.userId],
+  )).rows[0].updated_at;
+  const firstWrite = await savedAt();
+  assert.equal((await save(registered.token, macLabels)).status, 204);
+  assert.deepEqual(await savedAt(), firstWrite, "a retried completion does not rewrite persistence");
+  assert.equal((await meFor(registered.token)).deviceCompletion, undefined);
+  assert.deepEqual((await getSettingsAccountBySessionToken(other.token))?.devices,
+    [{ ...macDevice, countryCode: "HK" }, unknown]);
+
+  await editProductData(data => {
+    const own = data.sessions.find(session => session.userId === registered.userId && session.device?.countryCode === "HK");
+    assert.ok(own);
+    own.expiresAt = "2000-01-01T00:00:00.000Z";
+  });
+  assert.equal((await save(registered.token, macLabels)).status, 409);
+  assert.equal((await meFor(registered.token)).user, null);
+});

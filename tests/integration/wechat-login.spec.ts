@@ -234,3 +234,31 @@ test("paid, trial and upgrade Checkout omit absent email and retain user identit
     expect(captured).toHaveLength(3);
   } finally { sessions.create = original; }
 });
+
+test("an email-verified WeChat callback can complete its proxied device in the Portal", async () => {
+  const openid = "device-completion";
+  provider(openid);
+  const user = await store.getOrCreateSocialUser({
+    provider: "wechat", providerSubject: `wx-test:${openid}`, wechat: { appId: "wx-test", openId: openid },
+  });
+  const binding = await store.issueEmailBinding(user.id, "wechat-device@example.test");
+  await store.confirmEmailBinding(binding.token, { confirmed: true });
+  const second = await store.createSession(user.id);
+  const response = await callback.GET(request(transaction(), "code=test-code", { "user-agent": "Amazon CloudFront" }));
+  expectCleared(response);
+  expect(response.headers.get("location")).toBe("https://login.example.test/zh-CN/account/my-learning");
+  const token = response.cookies.get("learning_guide_session")?.value;
+  const completion = (await store.getPortalSessionByToken(token))?.deviceCompletion;
+  expect(completion?.labels).toEqual({ type: null, system: null, browser: null });
+  const { PATCH: completeDevice } = await import("../../app/api/auth/me/route");
+  const browserDevice = { type: "mobile", system: "iPhone", browser: "WeChat" };
+  const saved = await completeDevice(new Request("https://login.example.test/api/auth/me", {
+    method: "PATCH",
+    headers: { origin: "https://login.example.test", cookie: `learning_guide_session=${token}` },
+    body: JSON.stringify({ proof: completion?.proof, browserDevice }),
+  }));
+  expect(saved.status).toBe(204);
+  expect((await store.getSettingsAccountBySessionToken(second.token))?.devices).toContainEqual({
+    ...browserDevice, countryCode: null,
+  });
+});

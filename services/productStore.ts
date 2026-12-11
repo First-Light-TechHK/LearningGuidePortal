@@ -1,4 +1,4 @@
-import { hasLoginDeviceLabels } from "@/lib/loginDeviceLabels";
+import { hasMissingLoginDeviceLabels, mergeLoginDeviceLabels, sameLoginDeviceLabels } from "@/lib/loginDeviceLabels";
 import type { LoginDevice, LoginDeviceLabels } from "@/contracts/login-devices";
 import { lessonPreviewLimit, previewVideoAllowed, videoSegmentRoots } from "@/lib/lessonVideoSegments";
 import { lessonBookmarkInput, LessonBookmarkError, type LessonBookmarks, type LessonBookmarksByLanguage } from "@/contracts/lesson-bookmark";
@@ -1447,10 +1447,12 @@ export async function createSession(userId: string, options?: {
   const expiresAt = options?.maxAgeSeconds !== undefined
     ? new Date(Date.parse(createdAt) + Math.max(1, options.maxAgeSeconds) * 1000).toISOString()
     : addMonths(createdAt, 1);
+  const primary = mergeLoginDeviceLabels(options?.device, undefined);
+  const display = mergeLoginDeviceLabels(primary, options?.browserDevice);
   const session: ProductSession = {
     id: id("session"), tokenHash: hashToken(token), userId, expiresAt, createdAt, device: options?.device,
     // Browser-reported labels only fill the display. Replacement still uses the request-derived device.
-    ...(!hasLoginDeviceLabels(options?.device) && options?.browserDevice ? { browserDevice: options.browserDevice } : {}),
+    ...(!sameLoginDeviceLabels(primary, display) ? { browserDevice: display } : {}),
   };
   await editData((data) => {
     const at = Date.now();
@@ -1487,6 +1489,44 @@ export async function getUserBySessionToken(token: string | undefined, allowEmai
   return sessionUser(data, sessionForToken(data, token, Date.now()), allowEmailBinding);
 }
 
+function loginDeviceProof(token: string) {
+  // This receipt is scoped to display completion and never used to authenticate.
+  return createHash("sha256").update("portal-login-device\0").update(token).digest("base64url");
+}
+
+export async function getPortalSessionByToken(token: string | undefined) {
+  if (!token) return null;
+  const data = await ensureProductData();
+  const session = sessionForToken(data, token, Date.now());
+  const user = sessionUser(data, session);
+  if (!user || !session) return null;
+  const labels = mergeLoginDeviceLabels(session.device, session.browserDevice);
+  const deviceCompletion = hasMissingLoginDeviceLabels(labels) ? { proof: loginDeviceProof(token), labels } : undefined;
+  return { user, deviceCompletion };
+}
+
+export async function completePortalSessionDevice(token: string | undefined, proof: string, browserDevice: LoginDeviceLabels) {
+  if (!token || proof !== loginDeviceProof(token)) return false;
+  const invalidSession = Symbol();
+  const unchanged = Symbol();
+  try {
+    await editData(data => {
+      const session = sessionForToken(data, token, Date.now());
+      if (!session || !sessionUser(data, session)) throw invalidSession;
+      const current = mergeLoginDeviceLabels(session.device, session.browserDevice);
+      const labels = mergeLoginDeviceLabels(current, browserDevice);
+      // Abort the transaction on retries and conflicts to avoid rewriting rows.
+      if (sameLoginDeviceLabels(current, labels)) throw unchanged;
+      session.browserDevice = labels;
+    });
+    return true;
+  } catch (error) {
+    if (error === invalidSession) return false;
+    if (error === unchanged) return true;
+    throw error;
+  }
+}
+
 export async function getSettingsAccountBySessionToken(token: string | undefined, currentBrowser?: LoginDeviceLabels) {
   if (!token) return null;
   const data = await ensureProductData();
@@ -1499,13 +1539,9 @@ export async function getSettingsAccountBySessionToken(token: string | undefined
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const devices = sessions.map((session): LoginDevice => {
     const { device, browserDevice } = session;
-    const labels = hasLoginDeviceLabels(device) ? device : browserDevice ?? (session === current ? currentBrowser : undefined);
-    return {
-      type: labels?.type ?? null,
-      system: labels?.system ?? null,
-      browser: labels?.browser ?? null,
-      countryCode: device?.countryCode ?? null,
-    };
+    const saved = mergeLoginDeviceLabels(device, browserDevice);
+    const labels = session === current ? mergeLoginDeviceLabels(saved, currentBrowser) : saved;
+    return { ...labels, countryCode: device?.countryCode ?? null };
   });
   return { user, devices, currentDeviceIndex: sessions.findIndex(session => session === current) };
 }
