@@ -65,6 +65,7 @@ jobs:
         run: |
           NOTIFICATION_QA_DATABASE_URL="$DATABASE_URL" bash scripts/pg-io-postgres.sh \
             tests/io/postgres/notification-interactions.test.ts \
+            tests/io/postgres/login-device-persistence.test.ts \
             tests/io/postgres/product-lock-directory.test.ts \
             tests/io/postgres/schema-fresh-vs-migrations.test.ts
 
