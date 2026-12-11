@@ -1,3 +1,4 @@
+import { readLoginDeviceLabels } from "@/lib/loginDeviceLabels";
 import { loginDeviceFromRequest } from "@/services/loginDevice";
 import { safeReturnTo, secureAuthCookie } from "@/services/runtimeConfig";
 import { randomUUID } from "crypto";
@@ -45,7 +46,10 @@ export async function POST(request: Request) {
     }
     const verificationToken = await issueEmailVerificationToken(user.id, true);
     const activatedUser = await verifyEmailToken(verificationToken);
-    const session = await createSession(user.id, { device: loginDeviceFromRequest(request) });
+    const session = await createSession(user.id, {
+      device: loginDeviceFromRequest(request),
+      browserDevice: readLoginDeviceLabels(body.browserDevice),
+    });
     const response = NextResponse.json({ ok: true, data: { user: publicUser(activatedUser), verificationRequired: false }, requestId });
     response.cookies.set(SESSION_COOKIE, session.token, { httpOnly: true, sameSite: "lax", secure: secureAuthCookie(request), path: "/", maxAge: SESSION_MAX_AGE });
     return response;

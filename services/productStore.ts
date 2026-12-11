@@ -1,4 +1,5 @@
-import type { LoginDevice } from "@/contracts/login-devices";
+import { hasLoginDeviceLabels } from "@/lib/loginDeviceLabels";
+import type { LoginDevice, LoginDeviceLabels } from "@/contracts/login-devices";
 import { lessonPreviewLimit, previewVideoAllowed, videoSegmentRoots } from "@/lib/lessonVideoSegments";
 import { lessonBookmarkInput, LessonBookmarkError, type LessonBookmarks, type LessonBookmarksByLanguage } from "@/contracts/lesson-bookmark";
 import { lessonBookmarkSnapshot, localizedStudyPosition, resolveBookmarkLp, studyBookmarkSlots } from "./lessonBookmarkPolicy";
@@ -368,7 +369,15 @@ export type ProductNotification = {
   // contain only title and body. Delivery logs keep the original row fields.
   copies?: Partial<Record<Locale, { title: string; body: string; buttonText?: string | null; buttonLink?: string | null; language?: "en" | "zh" }>>;
 };
-export type ProductSession = { id: string; tokenHash: string; userId: string; expiresAt: string; createdAt: string; device?: LoginDevice };
+export type ProductSession = {
+  id: string;
+  tokenHash: string;
+  userId: string;
+  expiresAt: string;
+  createdAt: string;
+  device?: LoginDevice;
+  browserDevice?: LoginDeviceLabels;
+};
 export type ProductToken = { id: string; userId: string; tokenHash: string; expiresAt: string; usedAt: string | null; createdAt: string };
 export type ProductAccount = { id: string; userId: string; provider: "google" | "wechat"; providerSubject: string; wechatAppId?: string; wechatOpenId?: string; wechatUnionId?: string; createdAt: string };
 
@@ -1431,13 +1440,18 @@ export async function createSession(userId: string, options?: {
   replaceExisting?: boolean | "preserve-other-device-type";
   maxAgeSeconds?: number;
   device?: LoginDevice;
+  browserDevice?: LoginDeviceLabels;
 }) {
   const token = randomBytes(32).toString("base64url");
   const createdAt = now();
   const expiresAt = options?.maxAgeSeconds !== undefined
     ? new Date(Date.parse(createdAt) + Math.max(1, options.maxAgeSeconds) * 1000).toISOString()
     : addMonths(createdAt, 1);
-  const session: ProductSession = { id: id("session"), tokenHash: hashToken(token), userId, expiresAt, createdAt, device: options?.device };
+  const session: ProductSession = {
+    id: id("session"), tokenHash: hashToken(token), userId, expiresAt, createdAt, device: options?.device,
+    // Browser-reported labels only fill the display. Replacement still uses the request-derived device.
+    ...(!hasLoginDeviceLabels(options?.device) && options?.browserDevice ? { browserDevice: options.browserDevice } : {}),
+  };
   await editData((data) => {
     const at = Date.now();
     data.sessions = data.sessions.filter((item) => {
@@ -1457,9 +1471,12 @@ function activeSessionAt(session: ProductSession, at: number) {
   return Date.parse(session.expiresAt) > at;
 }
 
-function sessionUser(data: ProductData, token: string, at: number, allowEmailBinding = false) {
+function sessionForToken(data: ProductData, token: string, at: number) {
   const tokenHash = hashToken(token);
-  const session = data.sessions.find(item => item.tokenHash === tokenHash && activeSessionAt(item, at));
+  return data.sessions.find(item => item.tokenHash === tokenHash && activeSessionAt(item, at));
+}
+
+function sessionUser(data: ProductData, session: ProductSession | undefined, allowEmailBinding = false) {
   if (!session) return null;
   return data.users.find((user) => user.id === session.userId && user.status === "active" && !user.deactivatedAt && ((Boolean(user.email) && Boolean(user.emailVerifiedAt)) || (allowEmailBinding && data.accounts.some((account) => account.userId === user.id && account.provider === "wechat")))) || null;
 }
@@ -1467,25 +1484,30 @@ function sessionUser(data: ProductData, token: string, at: number, allowEmailBin
 export async function getUserBySessionToken(token: string | undefined, allowEmailBinding = false, readData = ensureProductData) {
   if (!token) return null;
   const data = await readData();
-  return sessionUser(data, token, Date.now(), allowEmailBinding);
+  return sessionUser(data, sessionForToken(data, token, Date.now()), allowEmailBinding);
 }
 
-export async function getSettingsAccountBySessionToken(token: string | undefined) {
+export async function getSettingsAccountBySessionToken(token: string | undefined, currentBrowser?: LoginDeviceLabels) {
   if (!token) return null;
   const data = await ensureProductData();
   const at = Date.now();
-  const user = sessionUser(data, token, at);
+  const current = sessionForToken(data, token, at);
+  const user = sessionUser(data, current);
   if (!user) return null;
-  const devices = data.sessions
+  const sessions = data.sessions
     .filter(session => session.userId === user.id && activeSessionAt(session, at))
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-    .map(({ device }): LoginDevice => ({
-      type: device?.type ?? null,
-      system: device?.system ?? null,
-      browser: device?.browser ?? null,
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const devices = sessions.map((session): LoginDevice => {
+    const { device, browserDevice } = session;
+    const labels = hasLoginDeviceLabels(device) ? device : browserDevice ?? (session === current ? currentBrowser : undefined);
+    return {
+      type: labels?.type ?? null,
+      system: labels?.system ?? null,
+      browser: labels?.browser ?? null,
       countryCode: device?.countryCode ?? null,
-    }));
-  return { user, devices };
+    };
+  });
+  return { user, devices, currentDeviceIndex: sessions.findIndex(session => session === current) };
 }
 
 export async function issueEmailBinding(userId: string, emailValue: string) {
@@ -1566,7 +1588,7 @@ export async function confirmEmailBinding(rawToken: string, options: { confirmed
       if (session?.userId === user.id) {
         sessionToken = randomBytes(32).toString("base64url");
         const createdAt = now();
-        data.sessions.push({ id: id("session"), tokenHash: hashToken(sessionToken), userId: target.id, createdAt, expiresAt: addMonths(createdAt, 1), device: session.device });
+        data.sessions.push({ id: id("session"), tokenHash: hashToken(sessionToken), userId: target.id, createdAt, expiresAt: addMonths(createdAt, 1), device: session.device, browserDevice: session.browserDevice });
       }
     } else {
       user.email = token.email;

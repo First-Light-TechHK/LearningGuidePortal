@@ -10,7 +10,7 @@ test("Personal Settings lists the signed-in device in both languages", async ({ 
       nickname: "Device Learner", termsAccepted: true },
   });
   expect(registration.status()).toBe(200);
-  await page.goto("/en-GB/account/my-learning/settings");
+  await page.goto("/en-GB/account/my-learning/settings", { waitUntil: "domcontentloaded" });
   await expect(page.getByRole("heading", { name: "Personal settings", exact: true })).toBeVisible();
   const devices = page.getByRole("table", { name: "Device management" });
   await expect(devices).toBeVisible();
@@ -25,7 +25,7 @@ test("Personal Settings lists the signed-in device in both languages", async ({ 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321);
 
   expect((await page.request.post("/api/auth/logout")).ok()).toBe(true);
-  await page.goto("/en-GB/account/my-learning/settings");
+  await page.goto("/en-GB/account/my-learning/settings", { waitUntil: "domcontentloaded" });
   await expect(page).toHaveURL(/\/portal\/sign-in/);
 });
 
@@ -67,5 +67,45 @@ test("IP-based country is displayed with browser location permission denied", as
   expect(forged.ok()).toBe(true);
   await page.goto(path);
   await expect(page.getByRole("table", { name: "Device management" })).toContainText("Unknown");
+  expect((await page.request.post("/api/auth/logout")).ok()).toBe(true);
+});
+
+test("Personal Settings recovers the current browser when the edge strips User-Agent", async ({ page, baseURL }) => {
+  const headers = { "user-agent": "Amazon CloudFront", "cloudfront-viewer-country": "CN" };
+  await page.route(url => url.origin === baseURL, async route => {
+    await route.continue({ headers: { ...route.request().headers(), ...headers } });
+  });
+  const path = "/en-GB/account/my-learning/settings";
+  const credentials = { email: `settings-proxy-${Date.now()}@example.test`, password: "Passw0rd!123" };
+  const registration = await page.request.post("/api/auth/register", {
+    data: { ...credentials, nickname: "Proxy Learner", termsAccepted: true }, headers,
+  });
+  expect(registration.ok()).toBe(true);
+  await page.goto(path);
+  const devices = page.getByRole("table", { name: "Device management" });
+  await expect(devices.getByRole("row").filter({ hasText: "Mac · Chrome" })).toContainText("Unknown");
+  expect(await page.evaluate(() => navigator.userAgent)).toBe(mac);
+  expect((await page.request.post("/api/auth/logout")).ok()).toBe(true);
+
+  const login = `/en-GB/portal/sign-in?${new URLSearchParams({ step: "password", email: credentials.email, returnTo: path })}`;
+  await page.goto(login);
+  await page.locator('input[autocomplete="current-password"]').fill(credentials.password);
+  await page.locator('button[type="submit"]').click();
+  await expect(page).toHaveURL(new RegExp(path + "$"));
+  const persistedLogin = await page.request.get(path, { headers });
+  expect(await persistedLogin.text()).toContain("Mac · Chrome");
+  await expect(devices.getByRole("row").filter({ hasText: "Mac · Chrome" })).toContainText("Unknown");
+  expect((await page.request.post("/api/auth/logout")).ok()).toBe(true);
+
+  await page.goto(`/en-GB/portal/sign-up?${new URLSearchParams({ returnTo: path })}`);
+  await page.locator('input[autocomplete="name"]').fill("Proxy Register");
+  await page.locator('input[autocomplete="email"]').fill(`settings-signup-proxy-${Date.now()}@example.test`);
+  await page.locator('input[autocomplete="new-password"]').fill(credentials.password);
+  await page.locator('input[name="termsAccepted"]').check();
+  await page.locator('button[type="submit"]').click();
+  await expect(page).toHaveURL(new RegExp(path + "$"));
+  const persistedSignup = await page.request.get(path, { headers });
+  expect(await persistedSignup.text()).toContain("Mac · Chrome");
+  await expect(devices.getByRole("row").filter({ hasText: "Mac · Chrome" })).toContainText("Unknown");
   expect((await page.request.post("/api/auth/logout")).ok()).toBe(true);
 });

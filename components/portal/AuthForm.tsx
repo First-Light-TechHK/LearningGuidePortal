@@ -1,5 +1,6 @@
 "use client";
 
+import { classifyLoginDevice } from "@/lib/loginDeviceLabels";
 import { PortalProvider } from "./ui/PortalProvider";
 
 import { Input } from "antd";
@@ -108,7 +109,15 @@ function AuthFormContent({ locale, mode, copy, returnTo, googleEnabled, wechatEn
       setBusy(false);
     };
     try {
-      const response = await fetch(`/api/auth/${mode === "sign-in" ? "login" : "register"}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password, nickname, locale, rememberMe, ...(!signIn ? { termsAccepted, returnTo } : {}) }) });
+      const response = await fetch(`/api/auth/${mode === "sign-in" ? "login" : "register"}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email, password, nickname, locale, rememberMe,
+          browserDevice: classifyLoginDevice(navigator.userAgent),
+          ...(!signIn ? { termsAccepted, returnTo } : {}),
+        }),
+      });
       const data = await response.json() as { ok?: boolean; code?: string; data?: { verificationRequired?: boolean; existingActiveEmail?: boolean; email?: string } };
       const checkEmailUrl = `/${locale}/portal/check-email?email=${encodeURIComponent(email.trim().toLowerCase())}&returnTo=${encodeURIComponent(returnTo)}`;
       if (!response.ok || !data.ok) {

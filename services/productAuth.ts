@@ -1,6 +1,7 @@
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { NextResponse } from "next/server";
+import { classifyLoginDevice } from "@/lib/loginDeviceLabels";
 import type { Locale } from "@/lib/i18n/config";
 import { adminHosts, isAdminHost, isKnowledgeAdminPath, requestOriginMatches } from "./adminHost";
 import { getSettingsAccountBySessionToken, getUserBySessionToken, isOperator, type ProductData, type ProductUser } from "./productStore";
@@ -24,7 +25,8 @@ export async function currentProductUser(): Promise<ProductUser | null> {
 
 export async function currentSettingsAccount() {
   const cookieStore = await cookies();
-  return getSettingsAccountBySessionToken(cookieStore.get(SESSION_COOKIE)?.value);
+  const requestHeaders = await headers();
+  return getSettingsAccountBySessionToken(cookieStore.get(SESSION_COOKIE)?.value, classifyLoginDevice(requestHeaders.get("user-agent")));
 }
 
 export async function currentOperatorUser(): Promise<ProductUser | null> {

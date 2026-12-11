@@ -1,16 +1,28 @@
-import type { LoginDevice } from "@/contracts/login-devices";
+"use client";
+
+import { useEffect, useState } from "react";
+import { classifyLoginDevice, hasLoginDeviceLabels } from "@/lib/loginDeviceLabels";
+import type { LoginDevice, LoginDeviceLabels } from "@/contracts/login-devices";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import styles from "./login-devices.module.css";
 
-export function LoginDevices({ devices, locale }: { devices: LoginDevice[]; locale: Locale }) {
+export function LoginDevices({ devices, currentDeviceIndex, locale }: { devices: LoginDevice[]; currentDeviceIndex: number; locale: Locale }) {
+  const currentNeedsLabels = currentDeviceIndex >= 0 && !hasLoginDeviceLabels(devices[currentDeviceIndex]);
+  const [currentLabels, setCurrentLabels] = useState<LoginDeviceLabels>();
+  useEffect(() => {
+    if (currentNeedsLabels) setCurrentLabels(classifyLoginDevice(navigator.userAgent));
+  }, [currentNeedsLabels]);
+  const visibleDevices = currentNeedsLabels && currentLabels
+    ? devices.map((device, index) => index === currentDeviceIndex ? { ...device, ...currentLabels } : device)
+    : devices;
   const messages = getMessages(locale);
   const copy = messages.settingsDesign.loginDevices;
   const regions = new Intl.DisplayNames(locale, { type: "region", fallback: "none" });
   const groups = (["pc", "mobile", null] as const).map(type => ({
     type,
     label: type === null ? copy.unknown : copy[type],
-    devices: devices.filter(device => device.type === type),
+    devices: visibleDevices.filter(device => device.type === type),
   }));
 
   function regionName(countryCode: string | null) {
