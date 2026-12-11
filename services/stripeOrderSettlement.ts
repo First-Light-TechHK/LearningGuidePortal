@@ -39,8 +39,10 @@ async function capturedPayment(intentId: string, amountMinor: number, livemode: 
   const intent = await stripe.paymentIntents.retrieve(intentId, { expand: ["latest_charge.balance_transaction"] });
   requireStripeObjectMode(intent.livemode, livemode);
   const charge = typeof intent.latest_charge === "string" ? await stripe.charges.retrieve(intent.latest_charge, { expand: ["balance_transaction"] }) : intent.latest_charge;
-  if (intent.id !== intentId || intent.status !== "succeeded" || intent.currency !== "usd" || intent.amount_received !== amountMinor
-    || customerId && stripeIdentity(intent.customer) !== customerId || !charge || stripeIdentity(charge.payment_intent) !== intentId
+  if (intent.object !== "payment_intent" || intent.id !== intentId || intent.status !== "succeeded" || intent.currency !== "usd" || intent.amount_received !== amountMinor
+    || customerId && stripeIdentity(intent.customer) !== customerId || !charge || charge.object !== "charge"
+    || typeof charge.id !== "string" || !charge.id.trim() || typeof intent.latest_charge === "string" && charge.id !== intent.latest_charge
+    || stripeIdentity(charge.payment_intent) !== intentId
     || charge.status !== "succeeded" || !charge.paid || !charge.captured || charge.currency !== "usd" || charge.amount_captured !== amountMinor
     || stripeIdentity(charge.customer) !== stripeIdentity(intent.customer)) throw new Error("Stripe payment does not match a captured charge.");
   requireStripeObjectMode(charge.livemode, livemode);
@@ -92,7 +94,9 @@ async function capturedBalanceTransaction(charge: Stripe.Charge, amountMinor: nu
   const balance = typeof charge.balance_transaction === "string"
     ? await stripe.balanceTransactions.retrieve(charge.balance_transaction) : charge.balance_transaction;
   const paidAt = providerDate(balance?.created);
-  if (!balance) throw new Error("Stripe charge settlement record is unavailable.");
+  if (!balance || typeof balance.id !== "string" || !balance.id.trim()
+    || typeof charge.balance_transaction === "string" && balance.id !== charge.balance_transaction)
+    throw new Error("Stripe charge settlement record is unavailable.");
   const validBookingAmount = balance.currency === charge.currency ? balance.amount === amountMinor
     : Number.isSafeInteger(balance.amount) && balance.amount > 0 && typeof balance.exchange_rate === "number"
       && Number.isFinite(balance.exchange_rate) && balance.exchange_rate > 0;

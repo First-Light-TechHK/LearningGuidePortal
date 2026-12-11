@@ -189,6 +189,7 @@ test("an invoice without an explicit subscription_create reason cannot claim the
 
 test("official payment rejects test and unknown modes, and the sandbox rejects live events", async () => {
   const saved = { ...process.env };
+  const f = await fixture();
   const signed = (livemode: boolean | undefined) => {
     const payload = JSON.stringify({ id: "evt_mode_boundary", type: "unhandled", livemode, data: { object: { id: "object_mode_boundary" } } });
     const signature = client.getStripe().webhooks.generateTestHeaderString({ payload, secret: "whsec_fixture" });
@@ -204,6 +205,12 @@ test("official payment rejects test and unknown modes, and the sandbox rejects l
     assert.equal((await signed(false)).status, 400);
     assert.equal((await signed(undefined)).status, 400);
     assert.equal((await signed(true)).status, 200);
+    const id = "evt_forged_livemode_checkout";
+    assert.equal((await event("checkout.session.completed", f.object, id, true)).status, 400);
+    const data = await store.readProductData();
+    assert.equal(data.orders.find(order => order.id === f.order.id)?.status, "pending");
+    assert.equal(data.entitlements.some(item => item.userId === f.user.id), false);
+    assert.equal(data.stripeEvents.some(item => item.id === id), false);
     await assert.rejects(store.completeDemoCheckout("user_fake", "quote_fake"), /payment_unavailable/);
     await assert.rejects(store.completeDemoOrder("user_fake", "order_fake"), /payment_unavailable/);
     await assert.rejects(store.completeDemoTrialOrder("user_fake", "order_fake"), /payment_unavailable/);

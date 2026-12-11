@@ -8,9 +8,9 @@ export function testInvoiceSettlement(invoiceId: string, amountMinor: number, pa
 export function testCapturedPayment(intent: string, customer: string | undefined, amountMinor: number, capturedAt: number) {
   const chargeId = "ch_" + intent;
   return {
-    id: intent, status: "succeeded", livemode: false, currency: "usd", amount_received: amountMinor, customer,
+    id: intent, object: "payment_intent", status: "succeeded", livemode: false, currency: "usd", amount_received: amountMinor, customer,
     latest_charge: {
-      id: chargeId, payment_intent: intent, customer, livemode: false, status: "succeeded", paid: true, captured: true, payment_method_details: { type: "card" },
+      id: chargeId, object: "charge", payment_intent: intent, customer, livemode: false, status: "succeeded", paid: true, captured: true, payment_method_details: { type: "card" },
       currency: "usd", amount_captured: amountMinor,
       balance_transaction: { id: "txn_" + intent, source: chargeId, currency: "usd", amount: amountMinor, type: "charge", created: capturedAt },
     },

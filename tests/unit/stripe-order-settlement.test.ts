@@ -64,7 +64,26 @@ test("a positive invoice waits for verified settlement, repairs historical evide
   await assert.rejects(store.applyVerifiedStripeEvent({ ...renewal, id: "evt_conflicting",
     settlement: { ...settlement, paidAt: start } }), /settlement/i);
 
-  // Existing rows and receipts can pre-date the evidence contract.
+  // An older refunded row can still bind the original PI even without canonical evidence.
+  await store.editProductData(snapshot => {
+    const existing = snapshot.orders.find(item => item.id === confirmed.id)!;
+    existing.status = "refunded";
+    delete existing.settlement;
+    delete existing.paidAt;
+  });
+  const contestedInvoice = "in_contested_historical_pi";
+  await assert.rejects(store.applyVerifiedStripeEvent({ ...renewal, id: "evt_contested_historical_pi", invoiceId: contestedInvoice,
+    settlement: { ...settlement, invoiceId: contestedInvoice } as StripeOrderSettlement }), /already assigned/i);
+  let afterConflict = await store.readProductAggregate();
+  assert.ok(!afterConflict.orders.some(item => item.stripeInvoiceId === contestedInvoice));
+  assert.ok(!afterConflict.stripeEvents.some(item => item.id === "evt_contested_historical_pi"));
+  assert.equal((await store.applyVerifiedStripeEvent({ ...renewal, settlement })).duplicate, true);
+  afterConflict = await store.readProductAggregate();
+  assert.equal(afterConflict.orders.find(item => item.id === confirmed.id)?.status, "refunded");
+  assert.deepEqual(afterConflict.entitlements, data.entitlements);
+  assert.deepEqual(afterConflict.notifications, data.notifications);
+
+  // A different legacy row can lack the normalized PI as well as its evidence.
   await store.editProductData(snapshot => {
     const existing = snapshot.orders.find(item => item.id === confirmed.id)!;
     delete existing.settlement;

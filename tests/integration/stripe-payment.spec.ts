@@ -1706,6 +1706,8 @@ test("a paid webhook confirms only the current provider capture and retries with
   const invalid: Array<(fact: ReturnType<typeof testCapturedPayment>) => void> = [
     fact => { fact.status = "requires_capture"; fact.latest_charge.captured = false; },
     fact => { fact.latest_charge.captured = false; },
+    fact => { fact.latest_charge.id = ""; },
+    fact => { fact.latest_charge.object = "refund"; },
     fact => { fact.amount_received--; },
     fact => { fact.latest_charge.currency = "hkd"; },
     fact => { fact.customer = "cus_someone_else"; },
