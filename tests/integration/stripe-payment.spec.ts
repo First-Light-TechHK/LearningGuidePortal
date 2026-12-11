@@ -1738,3 +1738,38 @@ test("a paid webhook confirms only the current provider capture and retries with
   expect(settled.entitlements.filter(item => item.userId === result.buyer.id)).toHaveLength(1);
   expect(settled.notifications.filter(item => item.userId === result.buyer.id && item.templateId === "SUB_SUCCESS")).toHaveLength(1);
 });
+
+test("an operator can recover a genuinely paid failed renewal when the success webhook is missing", async () => {
+  const result = await checkout();
+  const { session, subscription, end } = paidSession(result.order);
+  expect((await send("checkout.session.completed", "evt_operator_renewal_start", session.id)).status).toBe(200);
+  subscription.status = "past_due";
+  const invoice = { id: "in_operator_recovery", parent: { subscription_details: { subscription: subscription.id } },
+    currency: "usd", amount_paid: 0, amount_due: result.order.amountMinor, status: "open", billing_reason: "subscription_cycle",
+    lines: { has_more: false, data: [{ period: { start: end, end: end + 180 * 86400 } }] }, status_transitions: { paid_at: null } } as unknown as Stripe.Invoice;
+  invoices.set(invoice.id, invoice);
+  expect((await send("invoice.payment_failed", "evt_operator_renewal_failure", invoice.id)).status).toBe(200);
+  const before = await store.readProductData();
+  const failed = before.orders.find(order => order.stripeInvoiceId === invoice.id)!;
+  const operator = { ...result.buyer, role: "operator" as const, status: "active" as const };
+  const resynchronise = () => actOnOperatorOrder(operator, { orderId: failed.id, action: "resynchronise" });
+  expect((await resynchronise()).order?.status).toBe("failed");
+  expect((await store.readProductData()).entitlements).toEqual(before.entitlements);
+
+  subscription.status = "active";
+  invoice.status = "paid";
+  invoice.amount_paid = result.order.amountMinor;
+  await expect(resynchronise()).rejects.toMatchObject({ code: "payment_unavailable" });
+  expect((await store.readProductData()).orders.find(order => order.id === failed.id)?.status).toBe("failed");
+  expect((await store.readProductData()).notifications).toEqual(before.notifications);
+  invoice.status_transitions.paid_at = end;
+  expect((await resynchronise()).order?.status).toBe("paid");
+  expect((await resynchronise()).order?.status).toBe("paid");
+  expect((await send("invoice.paid", "evt_operator_renewal_late", invoice.id)).status).toBe(200);
+  const after = await store.readProductData();
+  expect(after.orders.filter(order => order.stripeInvoiceId === invoice.id)).toMatchObject([{ id: failed.id, status: "paid",
+    paidAt: new Date(end * 1000).toISOString(), settlement: { paymentIntentId: "pi_" + invoice.id } }]);
+  expect(after.entitlements.filter(item => item.sourceOrderId === failed.id && item.state === "active")).toHaveLength(1);
+  expect(after.notifications.filter(item => item.userId === result.buyer.id && item.templateId === "SUB_RENEWAL_SUCCESS")).toHaveLength(1);
+  expect(after.stripeEvents.filter(item => item.id === "order-settlement-review:" + failed.id)).toHaveLength(1);
+});

@@ -4,7 +4,8 @@ import { PaymentError } from "@/contracts/payment";
 import { getStripe } from "./stripeClient";
 import { validateCreditCheckoutIdentity } from "./stripeCreditUpgradePayment";
 import { reconcileLegacyStripeCheckout } from "./stripeLegacyWebhookService";
-import { invoiceOrderSettlement } from "./stripeOrderSettlement";
+import { invoiceOrderSettlement, requireStripeObjectMode } from "./stripeOrderSettlement";
+import { invoiceSubscription } from "./stripeUpgradeProration";
 import { reconcileStripeCheckout } from "./stripeCheckoutPayment";
 import { reconcileStripeUpgradeInvoice, validateInvoice } from "./stripeUpgradePayment";
 import { getOrderForUser, listOrdersForUser, recordOrderPaymentReview, updateDemoOrderStatus, attachStripeUpgradeInvoice,
@@ -80,14 +81,30 @@ async function repairRecordedSettlement(order: OwnedOrder) {
   const stripe = getStripe();
   if (order.stripeInvoiceId && order.stripeSubscriptionId) {
     const subscriptionId = order.stripeSubscriptionId;
-    const subscription = (await readProductData()).subscriptions.find(item => item.stripeSubscriptionId === subscriptionId && item.userId === order.userId);
-    if (!subscription) throw new IdentityMismatch();
+    const local = (await readProductData()).subscriptions.find(item => item.stripeSubscriptionId === subscriptionId && item.userId === order.userId);
+    if (!local) throw new IdentityMismatch();
     const invoice = await stripe.invoices.retrieve(order.stripeInvoiceId);
+    requireStripeObjectMode(invoice.livemode);
+    if (invoice.id !== order.stripeInvoiceId || invoiceSubscription(invoice) !== subscriptionId || invoice.currency !== order.currency)
+      throw new IdentityMismatch();
+    const failedRenewal = order.status === "failed";
+    if (failedRenewal && invoice.billing_reason !== "subscription_cycle") throw new IdentityMismatch();
+    if (failedRenewal && invoice.status !== "paid") return;
+    const remote = failedRenewal || !local.stripeCustomerId ? await stripe.subscriptions.retrieve(subscriptionId) : null;
+    const customerId = local.stripeCustomerId || identity(remote?.customer);
+    if (!customerId || remote && (remote.id !== subscriptionId || identity(remote.customer) !== customerId))
+      throw new IdentityMismatch();
+    const amountMinor = failedRenewal ? invoice.amount_paid : order.amountMinor;
     const settlement = await invoiceOrderSettlement(invoice, { invoiceId: order.stripeInvoiceId, subscriptionId,
-      customerId: subscription.stripeCustomerId || undefined, amountMinor: order.amountMinor, currency: order.currency });
+      customerId, amountMinor, currency: order.currency });
+    if (!settlement) throw new IdentityMismatch();
+    const line = invoice.lines?.data.find(item => item.pricing?.price_details?.price === remote?.items.data[0]?.price.id) || invoice.lines?.data[0];
+    if (failedRenewal && (!line?.period || invoice.lines.has_more)) throw new IdentityMismatch();
     await applyVerifiedStripeEvent({ id: "order-settlement-review:" + order.id, type: "order.invoice.retrieved",
       action: "invoice", status: "paid", orderId: order.id, invoiceId: order.stripeInvoiceId, subscriptionId,
-      currency: order.currency, amountMinor: order.amountMinor, settlement });
+      currency: order.currency, amountMinor, settlement, billingReason: invoice.billing_reason,
+      subscriptionStatus: remote?.status, cancelAtPeriodEnd: remote?.cancel_at_period_end,
+      periodStart: deadline(line?.period.start) || undefined, periodEnd: deadline(line?.period.end) || undefined });
   } else if (order.stripeCheckoutSessionId) {
     const session = await stripe.checkout.sessions.retrieve(order.stripeCheckoutSessionId, { expand: ["line_items"] });
     validateCheckout(order, session);
@@ -107,7 +124,7 @@ export async function manageOrderPayment(userId: string, orderId: string, action
   if (!order) throw new OrderManagementError("not_found", 404);
   if (order.status !== "pending") {
     if (actor && action === "check" && order.paymentMode === "stripe" && order.amountMinor > 0 && !order.settlement
-      && ["paid", "refunded"].includes(order.status)) {
+      && (["paid", "refunded"].includes(order.status) || order.status === "failed" && order.stripeInvoiceId && order.stripeSubscriptionId)) {
       try {
         await repairRecordedSettlement(order);
         order = await getOrderForUser(userId, orderId) ?? order;

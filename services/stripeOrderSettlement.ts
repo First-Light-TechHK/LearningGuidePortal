@@ -62,10 +62,10 @@ export async function invoiceOrderSettlement(invoice: Stripe.Invoice, reference:
     throw new Error("Stripe invoice settlement mismatch.");
   }
   if (amountMinor === 0) return undefined;
-  const invoiceSettledAt = providerDate(invoice.status_transitions?.paid_at);
-  if (!invoiceSettledAt) throw new Error("Stripe invoice settlement time is unavailable.");
   const legacy = invoice as Stripe.Invoice & { payment_intent?: string | Stripe.PaymentIntent | null; paid_out_of_band?: boolean };
   if (legacy.paid_out_of_band) throw new StripeSettlementNeedsReview("out_of_band");
+  const invoiceSettledAt = providerDate(invoice.status_transitions?.paid_at);
+  if (!invoiceSettledAt) throw new Error("Stripe invoice settlement time is unavailable.");
   if (!customerId || !invoiceCustomerId || invoice.amount_remaining !== undefined && invoice.amount_remaining !== 0)
     throw new Error("Stripe invoice payment evidence is unavailable.");
   const stripe = getStripe();

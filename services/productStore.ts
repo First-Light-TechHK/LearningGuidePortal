@@ -3614,6 +3614,7 @@ export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
     let subscription = data.subscriptions.find(item => item.stripeSubscriptionId === event.subscriptionId && item.state !== "expired")
       || data.subscriptions.find(item => item.stripeSubscriptionId === event.subscriptionId);
     const invoiceOrder = event.action === "invoice" && event.invoiceId && subscription ? stripeInvoiceOrder(data, subscription, event.invoiceId) : undefined;
+    if (event.action === "invoice" && event.orderId && (!order || invoiceOrder !== order)) throw new Error("Invoice order identity mismatch.");
     if (data.stripeEvents.some(item => item.id === event.id)) {
       const settled = invoiceOrder ?? order;
       if (event.settlement && settled && ["paid", "refunded"].includes(settled.status)) repairSettledOrder(data, settled, event);

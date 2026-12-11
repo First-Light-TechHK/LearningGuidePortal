@@ -160,7 +160,7 @@ test("a renewal without paid_at retries, while known out-of-band invoices requir
     const persisted = await store.readProductData();
     assert.equal(persisted.orders.filter(item => item.stripeInvoiceId === invoice.id).length, 1);
     const outOfBandId = id + "_outside";
-    const outside = await event("invoice.paid", { ...invoice, id: invoice.id + "_outside", paid_out_of_band: true }, outOfBandId);
+    const outside = await event("invoice.paid", { ...invoice, id: invoice.id + "_outside", paid_out_of_band: true, status_transitions: { paid_at: null } }, outOfBandId);
     assert.equal(outside.status, 202);
     assert.equal((await outside.json()).reviewRequired, true);
     assert.equal((await store.readProductData()).stripeEvents.some(item => item.id === outOfBandId), false);
