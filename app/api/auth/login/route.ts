@@ -1,3 +1,4 @@
+import { loginDeviceFromRequest } from "@/services/loginDevice";
 import { secureAuthCookie } from "@/services/runtimeConfig";
 import { randomUUID } from "crypto";
 import { NextResponse } from "next/server";
@@ -9,7 +10,11 @@ export async function POST(request: Request) {
   try {
     const body = await request.json() as { email?: string; password?: string; rememberMe?: boolean };
     const user = await authenticateUser(body.email || "", body.password || "");
-    const session = await createSession(user.id, { replaceExisting: true, maxAgeSeconds: AUTH_SESSION_MAX_AGE });
+    const session = await createSession(user.id, {
+      replaceExisting: "preserve-other-device-type",
+      maxAgeSeconds: AUTH_SESSION_MAX_AGE,
+      device: loginDeviceFromRequest(request),
+    });
     const response = NextResponse.json({ ok: true, data: { user: publicUser(user) }, requestId }, { headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } });
     response.cookies.set(SESSION_COOKIE, session.token, { httpOnly: true, sameSite: "lax", secure: secureAuthCookie(request), path: "/", ...(body.rememberMe === true ? { maxAge: AUTH_SESSION_MAX_AGE } : {}) });
     return response;

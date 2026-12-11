@@ -1,6 +1,7 @@
+import { orderRecordsAvailable } from "@/modules/reporting/orders";
 import { StudentProblem } from "@/contracts/student-management";
 import { requireStudentIntegration, studentJson, studentProblem } from "@/modules/student-management/http";
-import { visitorSummary } from "@/modules/reporting/analytics";
+import { reportSelection, visitorSummary } from "@/modules/reporting/analytics";
 import { registrationReport, type ReportingPeriod } from "@/modules/reporting/registrations";
 import { readPersistedProductSnapshot } from "@/services/productStore";
 
@@ -16,11 +17,11 @@ export async function GET(request: Request) {
     const now = new Date();
     const [accounts, visits] = await Promise.allSettled([
       readPersistedProductSnapshot().then(data => registrationReport(data.users, period, now)),
-      visitorSummary(period, undefined, now),
+      visitorSummary(reportSelection(period, request), undefined, now),
     ]);
     const registrations = accounts.status === "fulfilled" ? accounts.value : null;
     const visitors = visits.status === "fulfilled" ? visits.value : null;
-    if (!registrations && !visitors) {
+    if (!registrations && (!visitors || visitors.coverageStatus === "unavailable")) {
       return studentJson({ code: "students_unavailable", message: "Student data is unavailable." }, 503);
     }
     const window = registrations ?? registrationReport([], period, now);
@@ -28,7 +29,10 @@ export async function GET(request: Request) {
       ...window,
       newRegistrations: registrations?.newRegistrations ?? null,
       totalRegisteredStudents: registrations?.totalRegisteredStudents ?? null,
+      ordersAvailable: orderRecordsAvailable(),
       coverageStartDate: visitors?.coverageStartDate ?? null,
+      coverageVerifiedThrough: visitors?.coverageVerifiedThrough ?? null,
+      coverageStatus: visitors?.coverageStatus ?? "unavailable",
       uniqueVisitors: visitors?.uniqueVisitors ?? null,
       daily: window.daily.map((day, index) => ({
         ...day,

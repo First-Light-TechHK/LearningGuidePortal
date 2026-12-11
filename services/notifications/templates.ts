@@ -10,8 +10,11 @@ import type { NotificationTemplate } from "./types";
  * channel is incomplete.
  */
 
+export const COURSE_CATALOGUE_PATH = "/portal/courses";
+export const MANAGE_SUBSCRIPTION_PATH = "/my-learning/subscription";
+
 const LINK = {
-  subscription: "{{app_url}}/my-learning/subscription",
+  subscription: `{{app_url}}${MANAGE_SUBSCRIPTION_PATH}`,
   ticket: "{{ticket_link}}",
   course: "{{course_link}}",
   session: "{{session_link}}",
@@ -48,7 +51,7 @@ export const NOTIFICATION_TEMPLATES: NotificationTemplate[] = [
     triggerText: "A new subscription to any plan is paid and activated, including an extra Course or Category. Not renewals or upgrades. Sent immediately.",
     recipientText: "The subscriber",
     sendsText: "Once per subscription order",
-    buttonLink: LINK.subscription,
+    buttonLink: COURSE_CATALOGUE_PATH,
     en: {
       title: "Subscription successful",
       message: "Your {{plan_name}} subscription is now active until {{valid_to}}. {{ai_points}} AI points have been added to your account.",

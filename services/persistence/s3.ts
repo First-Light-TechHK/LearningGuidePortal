@@ -1,4 +1,5 @@
-import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { Readable } from "node:stream";
+import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { awsRegion, dataS3Bucket, dataS3Prefix } from "./config";
 import { courseMediaVersion } from './courseMediaRelease';
@@ -54,6 +55,53 @@ export async function s3GetRange(s3Key: string, start: number, end: number) {
   const bytes = await response.Body?.transformToByteArray();
   if (!bytes) throw new Error(`S3 object empty: ${s3Key}`);
   return Buffer.from(bytes);
+}
+
+export function isS3ObjectMissing(error: unknown) {
+  return typeof error === "object" && error !== null && "name" in error && error.name === "NoSuchKey";
+}
+
+export async function s3MediaMetadata(key: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const bucket = dataS3Bucket();
+  try {
+    const metadata = await getClient().send(new HeadObjectCommand({ Bucket: bucket, Key: key }), { abortSignal: signal });
+    if (typeof metadata.ContentLength !== "number" || !Number.isSafeInteger(metadata.ContentLength) || metadata.ContentLength < 0) {
+      throw new Error("Invalid stored media length.");
+    }
+    return { bucket, key, size: metadata.ContentLength, etag: metadata.ETag };
+  } catch (error) {
+    if (isS3ObjectMissing(error)) return null;
+    // HeadObject uses a generic 404 for both missing keys and missing buckets.
+    if (typeof error === "object" && error !== null && "name" in error && error.name === "NotFound") {
+      await getClient().send(new HeadBucketCommand({ Bucket: bucket }), { abortSignal: signal });
+      return null;
+    }
+    throw error;
+  }
+}
+
+export async function s3OpenMediaRange(
+  source: NonNullable<Awaited<ReturnType<typeof s3MediaMetadata>>>,
+  start: number,
+  end: number,
+  signal?: AbortSignal,
+): Promise<Readable> {
+  signal?.throwIfAborted();
+  const response = await getClient().send(new GetObjectCommand({
+    Bucket: source.bucket,
+    Key: source.key,
+    Range: `bytes=${start}-${end}`,
+    IfMatch: source.etag,
+  }), { abortSignal: signal });
+  const body = response.Body;
+  if (!(body instanceof Readable)) throw new Error("Missing S3 media stream.");
+  if (signal?.aborted || response.ContentLength !== end - start + 1 || response.ContentRange !== `bytes ${start}-${end}/${source.size}`) {
+    body.destroy();
+    signal?.throwIfAborted();
+    throw new Error("S3 media response does not match the requested bytes.");
+  }
+  return body;
 }
 
 const COURSE_MEDIA_HOST = "aitutor-data-851987565851.s3.ap-southeast-1.amazonaws.com";
@@ -115,15 +163,19 @@ export function rawMediaKey(key: string) {
   return toS3Key(key);
 }
 
-export async function s3HeadRaw(key: string) {
+export async function s3HeadRaw(key: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   try {
-    await getClient().send(new HeadObjectCommand({ Bucket: dataS3Bucket(), Key: rawMediaKey(key) }));
+    await getClient().send(new HeadObjectCommand({ Bucket: dataS3Bucket(), Key: rawMediaKey(key) }), { abortSignal: signal });
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (isS3ObjectMissing(error) || (typeof error === "object" && error !== null && "name" in error && error.name === "NotFound")) return false;
+    throw error;
   }
 }
 
-export async function s3PresignRaw(key: string, expiresIn = 6 * 60 * 60) {
-  return getSignedUrl(getClient(), new GetObjectCommand({ Bucket: dataS3Bucket(), Key: rawMediaKey(key) }), { expiresIn });
+export async function s3PresignRaw(key: string, expiresIn = 6 * 60 * 60, method = "GET") {
+  const target = { Bucket: dataS3Bucket(), Key: rawMediaKey(key) };
+  const command = method === "HEAD" ? new HeadObjectCommand(target) : new GetObjectCommand(target);
+  return getSignedUrl(getClient(), command, { expiresIn });
 }

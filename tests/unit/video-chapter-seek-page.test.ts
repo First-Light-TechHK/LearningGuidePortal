@@ -60,7 +60,7 @@ test("video point selection plays real media across same/different sources while
       });
       await page.goto("http://chapter.test");
       await page.addScriptTag({ content: "window.__name=value=>value" });
-      for (const file of ["app/styles.css", "app/portal-design.css", "components/portal/lesson-authoring.css"]) await page.addStyleTag({ content: await readFile(file, "utf8") });
+      for (const file of ["app/styles.css", "app/portal-design.css", "components/portal/lesson-authoring.css", "components/video-player/video-player.css"]) await page.addStyleTag({ content: await readFile(file, "utf8") });
       await page.addStyleTag({content:bundle.outputFiles.find(file=>file.path.endsWith("css"))!.text});
       await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith("js"))!.text });
       const lesson = {

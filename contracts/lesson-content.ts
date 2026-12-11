@@ -15,6 +15,13 @@ export type LessonNode = {
   correctOptions?: number[];
 };
 
+export type VideoSegmentIdentity = {
+  id: string;
+  index: number;
+  offsetSeconds: number;
+  durationSeconds: number | null;
+};
+
 export type LessonContent = {
   id: string;
   title: string;
@@ -23,9 +30,12 @@ export type LessonContent = {
   active?: boolean;
   /** Authored text can place top-level div[data-exhibit-card] markers for its own nodes. */
   html?: string;
+  /** Admin-selected preview excerpt; absent from authorised learner responses. */
+  previewHtml?: string;
   url?: string;
   nodes: LessonNode[];
-  /** Absolute position in the shared source video, in seconds. */
+  videoSegment?: VideoSegmentIdentity;
+  /** Position within the source video, in seconds. */
   startSeconds?: number;
   exhibitMode?: "authored" | "samples";
 };

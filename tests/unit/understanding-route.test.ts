@@ -5,11 +5,11 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
 test("Understanding page validates login, published course, lesson ownership and server Entitlement before reading personal records",async()=>{
-  const state={user:{id:"user",nickname:"Student",avatarPath:null} as unknown,allowed:true,course:{id:"course & one",title:"Actual Course",category:"Art",status:"published",sections:[{lessons:[{id:"lesson & one"}]}]} as unknown,calls:[] as string[]};
+  const state={user:{id:"user",nickname:"Student",avatarPath:null} as unknown,allowed:true,course:{id:"course & one",title:"Actual Course",category:"Art",status:"published",sections:[{lessons:[{id:"lesson & one"}]}]} as unknown,calls:[] as string[],enrolledCourse:null as unknown,enrolledReads:[] as string[]};
   (globalThis as unknown as {understandingState:unknown}).understandingState=state;
   const bundle=await build({entryPoints:["app/[locale]/portal/courses/[slug]/understanding/page.tsx"],bundle:true,write:false,platform:"node",format:"cjs",jsx:"automatic",plugins:[{name:"route-dependencies",setup(b){
     b.onResolve({filter:/next\/navigation|services\/(product(Store|Auth)|understandingOverview)$|components\/portal\/(PortalHeader|UnderstandingOverview)$/},args=>({path:args.path,namespace:"mock"}));
-    b.onLoad({filter:/.*/,namespace:"mock"},args=>({contents:args.path==="next/navigation" ? "export function redirect(url){throw new Error('redirect:'+url)};export function notFound(){throw new Error('not-found')}" : args.path.endsWith("productStore") ? "export async function getProductCourse(){return globalThis.understandingState.course};export async function checkEntitlement(user,course){globalThis.understandingState.calls.push(user+':'+course);return {allowed:globalThis.understandingState.allowed}}" : args.path.endsWith("understandingOverview") ? "export async function getUnderstandingOverview(userId,courseId){globalThis.understandingState.calls.push('records:'+userId+':'+courseId);return {lessons:[],completed:0,total:0,percent:0}}" : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.understandingState.user}" : "export const PortalHeader=()=>null;export const UnderstandingOverview=()=>null;"}));
+    b.onLoad({filter:/.*/,namespace:"mock"},args=>({contents:args.path==="next/navigation" ? "export function redirect(url){throw new Error('redirect:'+url)};export function notFound(){throw new Error('not-found')}" : args.path.endsWith("productStore") ? "export async function getProductCourse(){return globalThis.understandingState.course};export async function getEnrolledCourse(slug,userId){globalThis.understandingState.enrolledReads.push(userId+':'+slug);return globalThis.understandingState.enrolledCourse};export async function checkEntitlement(user,course){globalThis.understandingState.calls.push(user+':'+course);return {allowed:globalThis.understandingState.allowed}}" : args.path.endsWith("understandingOverview") ? "export async function getUnderstandingOverview(userId,courseId){globalThis.understandingState.calls.push('records:'+userId+':'+courseId);return {lessons:[],completed:0,total:0,percent:0}}" : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.understandingState.user}" : "export const PortalHeader=()=>null;export const UnderstandingOverview=()=>null;"}));
   }}]});
   await mkdir("test-results/understanding",{recursive:true});const filename=path.resolve("test-results/understanding/route.cjs");await writeFile(filename,bundle.outputFiles[0].text);
   const route=createRequire(import.meta.url)(filename).default;
@@ -22,4 +22,12 @@ test("Understanding page validates login, published course, lesson ownership and
   state.user={id:"user"};state.allowed=false;await assert.rejects(invoke(),/redirect:\/en-GB\/portal\/courses\/course%20%26%20one$/);
   state.allowed=true;await assert.rejects(invoke({lessonId:"another-course-lesson"}),/not-found/);
   state.course={id:"course",status:"draft"};await assert.rejects(invoke(),/not-found/);state.course=null;await assert.rejects(invoke(),/not-found/);
+  state.enrolledCourse={id:"hidden",status:"published",adminHidden:true,sections:[{lessons:[{id:"lesson & one"}]}]};
+  const hidden=await invoke();
+  assert.equal(hidden.props.children[1].props.courseId,"hidden");
+  assert.equal(state.enrolledReads.at(-1),"user:course-slug");
+  state.user=null;
+  const attempts=state.enrolledReads.length;
+  await assert.rejects(invoke(),/not-found/);
+  assert.equal(state.enrolledReads.length,attempts);
 });

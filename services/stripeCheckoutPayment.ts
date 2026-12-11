@@ -6,7 +6,7 @@ import { reconcileCreditUpgradeCheckout } from "./stripeCreditUpgradePayment";
 const identifier = (value: string | { id: string } | null | undefined) => typeof value === "string" ? value : value?.id;
 const iso = (value: number | null | undefined) => value ? new Date(value * 1000).toISOString() : undefined;
 
-export async function reconcileStripeCheckout(event: { id: string; type: string }, sessionId: string) {
+export async function reconcileStripeCheckout(event: { id: string; type: string; created?: number }, sessionId: string) {
   const stripe = getStripe();
   const session = await stripe.checkout.sessions.retrieve(sessionId, { expand: ["line_items", "subscription"] });
   if (session.metadata?.app !== "learning_guide") return { ignored: true };
@@ -20,6 +20,10 @@ export async function reconcileStripeCheckout(event: { id: string; type: string 
     return applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "failed_checkout", orderId: order.id, status: session.status === "expired" ? "expired" : "failed" });
   }
   const upgrade = order.kind === "upgrade";
+  if (session.status === "complete" && session.payment_status === "unpaid") {
+    await applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "processing_checkout", orderId: order.id });
+    return { pending: true };
+  }
   if (session.status !== "complete" || !["paid", "no_payment_required"].includes(session.payment_status)) return { pending: true };
   if (!order.price || session.currency !== order.currency || session.amount_total !== order.amountMinor) throw new Error("Checkout amount mismatch.");
   const lines = session.line_items;
@@ -45,17 +49,19 @@ export async function reconcileStripeCheckout(event: { id: string; type: string 
   const item = subscription.items.data[0];
   let periodStart = iso(item.current_period_start);
   let periodEnd = iso(order.kind === "trial_activation" ? subscription.trial_end : item.current_period_end);
+  let paidAt = iso(event.created);
   if (!upgrade && order.kind !== "trial_activation" && session.invoice) {
     const initialInvoice = typeof session.invoice === "string" ? await stripe.invoices.retrieve(session.invoice) : session.invoice;
     const line = initialInvoice.lines.data.find(item => item.pricing?.price_details?.price === order.price!.stripePriceId);
     if (!line || initialInvoice.lines.has_more) throw new Error("Initial invoice period unavailable.");
     periodStart = iso(line.period.start);
     periodEnd = iso(line.period.end);
+    paidAt = iso(initialInvoice.status_transitions?.paid_at) ?? paidAt;
   }
   const result = await applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "checkout", orderId: order.id, sessionId: session.id,
     subscriptionId: subscription.id, customerId: identifier(subscription.customer), paymentIntentId: identifier(session.payment_intent),
     trial: order.kind === "trial_activation", subscriptionStatus: subscription.status, cancelAtPeriodEnd: subscription.cancel_at_period_end,
-    periodStart, periodEnd });
+    periodStart, periodEnd, paidAt });
   return context.plan?.scope === "category" && order.kind === "purchase"
     ? { ...result, categoryBuyerId: order.userId } : result;
 }

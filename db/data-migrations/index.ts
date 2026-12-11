@@ -17,12 +17,13 @@ import * as addModelingLifeLesson1TextExhibits from "./016_add_modeling_life_les
 import * as fixModelingLifeVideoStarts from "./017_fix_modeling_life_video_starts";
 import * as addModelingLifeLesson2Readings from "./018_add_modeling_life_lesson2_readings";
 import * as addModelingLifeLesson2Exhibits from "./019_add_modeling_life_lesson2_exhibits";
+import * as restoreLesson2Exhibits from "./021_restore_modeling_life_exhibit_ownership";
 
-// Keep shipped ledger identities. Their pending media-copy work is superseded
-// by 008's repository images and logical course-media URLs, including on fresh SIT.
-function supersededMediaImport(migration: DataMigration): DataMigration {
-  return { ...migration, touches: ["courses"], apply: () => [{ action: "skip", kind: "course", id: "modeling-life", reason: "superseded-by-008_upgrade_modeling_life" }] };
+// Keep shipped ledger identities without repeating obsolete imports or reinserting
+// Lesson 1 copies when an older ledger is incomplete.
+function supersededCourseMigration(migration: DataMigration, replacement: DataMigration): DataMigration {
+  return { ...migration, touches: ["courses"], apply: () => [{ action: "skip", kind: "course", id: "modeling-life", reason: `superseded-by-${replacement.id}` }] };
 }
 
-export const dataMigrations: DataMigration[] = [addStoicism, gitDevRdsProbe, addQuintusHoratiusFlaccus, migrateMvpMediaToAws, backfillLessonSummaries, supersededMediaImport(addModelingLifeCourse), supersededMediaImport(repairModelingLifeMedia), upgradeModelingLife, fixModelingLifeExhibits, fixModelingLifeMediaUrls, logicalModelingLifeMedia, shortenDevScienceSubscription, addModelingLifeLesson2Assessments, addModelingLifeLesson1TextExhibits, fixModelingLifeVideoStarts, addModelingLifeLesson2Readings, addModelingLifeLesson2Exhibits, lessonBookmarks];
+export const dataMigrations: DataMigration[] = [addStoicism, gitDevRdsProbe, addQuintusHoratiusFlaccus, migrateMvpMediaToAws, backfillLessonSummaries, supersededCourseMigration(addModelingLifeCourse, upgradeModelingLife), supersededCourseMigration(repairModelingLifeMedia, upgradeModelingLife), upgradeModelingLife, fixModelingLifeExhibits, fixModelingLifeMediaUrls, logicalModelingLifeMedia, shortenDevScienceSubscription, addModelingLifeLesson2Assessments, addModelingLifeLesson1TextExhibits, fixModelingLifeVideoStarts, addModelingLifeLesson2Readings, supersededCourseMigration(addModelingLifeLesson2Exhibits, restoreLesson2Exhibits), lessonBookmarks, restoreLesson2Exhibits];
 export { type DataChange, type DataMigration, type DataMigrationContext, type DataMigrationDomain } from "./types";

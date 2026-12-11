@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import type { Locale } from "@/lib/i18n/config";
 import { useRouter } from "next/navigation";
 import { isCourseLearningMode, type CourseModeSnapshot } from "@/contracts/course-learning-mode";
 
@@ -12,7 +13,7 @@ const modeKey = (courses: CourseModeSnapshot[]) => JSON.stringify([...courses].s
 ]));
 
 /** Reconcile cached cards after study in another lesson, mode or browser tab. */
-export function OverviewModeSync({ userId, courses }: { userId: string; courses: CourseModeSnapshot[] }) {
+export function OverviewModeSync({ locale, userId, courses }: { locale: Locale; userId: string; courses: CourseModeSnapshot[] }) {
   const router = useRouter(), snapshot = modeKey(courses);
   useEffect(() => {
     let controller: AbortController | undefined, requested = false, disposed = false, pending = false;
@@ -39,7 +40,7 @@ export function OverviewModeSync({ userId, courses }: { userId: string; courses:
       if (controller) { pending = true; return; }
       const request = controller = new AbortController();
       try {
-        const response = await fetch("/api/my-learning/overview", { cache: "no-store", credentials: "same-origin", signal: request.signal });
+        const response = await fetch(`/api/my-learning/overview?locale=${locale}`, { cache: "no-store", credentials: "same-origin", signal: request.signal });
         if (request.signal.aborted || !active()) return;
         if (response.status === 401) { refresh();return; }
         if (!response.ok) return;
@@ -83,6 +84,6 @@ export function OverviewModeSync({ userId, courses }: { userId: string; courses:
     const visible = () => { if (document.visibilityState === "visible") restore(); };
     window.addEventListener("pageshow", pageshow);window.addEventListener("pagehide", leave);window.addEventListener("popstate", restore);window.addEventListener("focus", restore);document.addEventListener("visibilitychange", visible);
     return () => { disposed = true;leave();window.removeEventListener("pageshow", pageshow);window.removeEventListener("pagehide", leave);window.removeEventListener("popstate", restore);window.removeEventListener("focus", restore);document.removeEventListener("visibilitychange", visible); };
-  }, [userId, snapshot, router]);
+  }, [locale, userId, snapshot, router]);
   return null;
 }

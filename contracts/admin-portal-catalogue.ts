@@ -18,6 +18,9 @@ export type AdminCourseSummary = {
   id: string;
   slug?: string;
   code?: string;
+  /** Opaque identity for the published snapshot. Omitted by older Admin versions. */
+  publishedVersionId?: string;
+  liveStatus?: "ONLINE" | "HIDDEN";
   title?: string;
   /** Published title per content language; older projections may omit it. */
   titlesByLanguage?: Record<string, string>;
@@ -51,6 +54,7 @@ export type AdminProjectionNode = {
 };
 
 export type AdminProjectionContent = {
+  videoSegment?: unknown;
   id?: string;
   title?: string;
   type?: string;
@@ -58,6 +62,7 @@ export type AdminProjectionContent = {
   url?: string;
   startSeconds?: number | null;
   html?: string;
+  previewHtml?: string;
   nodes?: unknown;
 };
 
@@ -70,6 +75,7 @@ export type AdminProjectionLesson = {
   isPublic?: boolean;
   trial?: AdminProjectionTrial | null;
   contents?: unknown;
+  assessmentByLanguage?: Record<string, unknown>;
   mediaByLanguage?: Record<string, {
     contents?: unknown;
     durationSeconds?: number | null;
@@ -89,6 +95,14 @@ export type AdminCourseDetail = AdminCourseSummary & {
   defaultContentLanguage?: string;
   whatYouLearn?: unknown;
   provides?: unknown;
+  detailByLanguage?: Record<string, {
+    shortDescription?: string | null;
+    overview?: string | null;
+    whatYouLearn?: unknown;
+    provides?: unknown;
+  }>;
+  professor?: string | null;
+  teacherName?: string | null;
   trial?: { enabled?: boolean; lessonIds?: unknown } | null;
   plans?: unknown;
   sections?: unknown;

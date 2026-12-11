@@ -13,7 +13,8 @@ async function respond(request: Request, context: Context, write: boolean) {
     if (kind !== "knowledge" && kind !== "application") throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
     let input: unknown;
     if (write) { try { input = await request.json(); } catch { throw new AssessmentError("ASSESSMENT_INVALID"); } }
-    const result = write ? { data: await writeAssessment(user.id, courseId, lessonId, kind, input) } : await readAssessmentBundle(user.id, courseId, lessonId, kind);
+    const locale = request.headers.get("x-learning-content-language") ?? undefined;
+    const result = write ? { data: await writeAssessment(user.id, courseId, lessonId, kind, input, locale) } : await readAssessmentBundle(user.id, courseId, lessonId, kind, locale);
     return NextResponse.json({ ok: true, ...result, requestId }, { headers });
   } catch (error) {
     const failure = error instanceof AssessmentError ? error : new AssessmentError("ASSESSMENT_UNAVAILABLE", 503);

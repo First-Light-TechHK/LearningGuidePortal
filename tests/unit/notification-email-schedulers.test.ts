@@ -8,12 +8,9 @@ import { purchaseCourse, verifiedUser } from "./helpers/my-learning";
 
 /**
  * Notification P0 Phase 2 (design §6/§7): the three transactional emails,
- * their fixed HTML layout, SMTP Sent/Failed logging, the daily renewal
+ * their fixed HTML layout, delivery without email logs, the daily renewal
  * reminder, the deferred email dispatcher, the T-10 Live Session email
  * wrapper and the 180-day clean-up job.
- *
- * Red-first: written before services/notifications/{email,emailLayout,emailLog,scheduler}.ts
- * existed, so the module imports below failed with MODULE_NOT_FOUND.
  */
 
 const originalCwd = process.cwd();
@@ -155,10 +152,37 @@ test("a missing variable blocks the email and is reported as missing data", () =
 });
 
 /* ------------------------------------------------------------------ *
- * §6 SMTP Sent / Failed logging (never Delivered without a provider receipt)
+ * §6 Delivery results without email logs
  * ------------------------------------------------------------------ */
 
-test("a successful SMTP send records Sent, never Delivered", async () => {
+test("template test mail reports success and failure without recording either attempt", async (t) => {
+  const input = {
+    templateId: "SUB_RENEWAL_REMINDER",
+    operator: "ops",
+    operatorEmail: "qa@example.test",
+    channel: "email",
+    language: "en",
+  } as const;
+  const before = await store.readProductData();
+  const info = t.mock.method(console, "info", () => {});
+  const success = await notifications.sendTemplateTest(input);
+  assert.equal(success.ok, true);
+  assert.equal("logId" in success, false);
+  assert.equal(mails.length, 1);
+  assert.equal(mails[0].to, input.operatorEmail);
+  assert.ok(mails[0].subject.startsWith("[TEST] "));
+  transportMode = "fail";
+  const failure = await notifications.sendTemplateTest(input);
+  assert.equal(failure.ok, false);
+  if (!failure.ok) assert.equal(failure.code, "email_failed");
+  assert.equal("logId" in failure, false);
+  const after = await store.readProductData();
+  assert.deepEqual(after.notificationLog, before.notificationLog);
+  assert.deepEqual(after.notifications, before.notifications);
+  assert.equal(info.mock.calls.some(({ arguments: args }) => String(args[0]).includes('"type":"mail"')), false);
+});
+
+test("a successful SMTP send creates no email log", async () => {
   const user = await cleanUser("email-sent@example.test");
   const result = await email.sendNotificationEmailForUser({
     userId: user.id,
@@ -172,13 +196,11 @@ test("a successful SMTP send records Sent, never Delivered", async () => {
   assert.match(String(mails[0].html), /data-email-layout="notification-p0"/);
   const data = await store.ensureProductData();
   const logs = (data.notificationLog || []).filter((item) => item.userId === user.id && item.channel === "email");
-  assert.equal(logs.length, 1);
-  assert.equal(logs[0].status, "sent");
-  assert.equal(logs[0].templateId, "SUB_RENEWAL_REMINDER");
-  assert.notEqual(String(logs[0].status), "delivered", "SMTP has no delivery receipt");
+  assert.equal(logs.length, 0);
+  assert.equal("logId" in result, false);
 });
 
-test("an SMTP failure records Failed with the provider reason and keeps the in-app message", async () => {
+test("an SMTP failure keeps the in-app message without logging or resending the email", async () => {
   const user = await cleanUser("email-failed@example.test");
   const event = await notifications.emitNotificationEvent({
     eventType: "SUB_RENEWAL_FAILED",
@@ -200,12 +222,12 @@ test("an SMTP failure records Failed with the provider reason and keeps the in-a
   const data = await store.ensureProductData();
   assert.equal(data.notifications.some((item) => item.userId === user.id && item.templateId === "SUB_RENEWAL_FAILED"), true);
   const failed = (data.notificationLog || []).filter((item) => item.userId === user.id && item.channel === "email");
-  assert.equal(failed.length, 1);
-  assert.equal(failed[0].status, "failed");
-  assert.equal(failed[0].failureReason, "provider error");
+  assert.equal(failed.length, 0);
+  const afterLease = new Date(Date.now() + 11 * 60_000);
+  assert.equal((await email.dispatchPendingNotificationEmails({ now: afterLease })).attempted, 0);
 });
 
-test("an unverified email is not sent and is logged as Failed email not verified", async () => {
+test("an unverified address is neither emailed nor logged", async () => {
   const user = await store.registerUser({ email: "email-unverified@example.test", password: "password1", nickname: "Margaret" });
   const result = await email.sendNotificationEmailForUser({
     userId: user.id,
@@ -218,8 +240,7 @@ test("an unverified email is not sent and is logged as Failed email not verified
   assert.equal(mails.length, 0);
   const data = await store.ensureProductData();
   const log = (data.notificationLog || []).find((item) => item.userId === user.id && item.channel === "email");
-  assert.equal(log?.status, "failed");
-  assert.equal(log?.failureReason, "email not verified");
+  assert.equal(log, undefined);
 });
 
 /* ------------------------------------------------------------------ *
@@ -252,8 +273,7 @@ test("renewal reminder job creates one in-app message and one email per billing 
   assert.equal(rows[0].eventKey, `${subscription.id}:2026-12-16T02:00:00.000Z:SUB_RENEWAL_REMINDER`);
   assert.equal(rows[0].category, "subscription");
   const emailLogs = (data.notificationLog || []).filter((item) => item.notificationId === rows[0].id && item.channel === "email");
-  assert.equal(emailLogs.length, 1);
-  assert.equal(emailLogs[0].status, "sent");
+  assert.equal(emailLogs.length, 0);
 
   const second = await scheduler.runRenewalReminderJob({ now, force: true, appUrl: APP_URL });
   assert.equal(second.created, 0, "the billing period is idempotent");
@@ -278,7 +298,7 @@ test("a second instance's dispatcher does not mail a renewal row the job is alre
   assert.equal(calls, 1, "one send in total");
   const data = await store.ensureProductData();
   const row = data.notifications.find((item) => item.userId === user.id && item.templateId === "SUB_RENEWAL_REMINDER")!;
-  assert.equal((data.notificationLog || []).filter((item) => item.notificationId === row.id && item.channel === "email").length, 1);
+  assert.equal((data.notificationLog || []).filter((item) => item.notificationId === row.id && item.channel === "email").length, 0);
 });
 
 test("renewal reminder is skipped when auto-renewal is off, six days out, or before 10:00 HKT", async () => {
@@ -368,17 +388,17 @@ test("the dispatcher sends the renewal-failed email written by the subscription 
   assert.equal(mails[0].subject, "Action needed: your renewal payment didn't go through");
   assert.match(String(mails[0].html), /19 Dec 2026/);
   assert.match(String(mails[0].html), /US\$149\.00/);
-  const second = await email.dispatchPendingNotificationEmails({ appUrl: APP_URL });
+  const second = await email.dispatchPendingNotificationEmails({ appUrl: APP_URL, now: new Date(Date.now() + 11 * 60_000) });
   assert.equal(second.attempted, 0);
   assert.equal(mails.length, 1);
 });
 
 /* ------------------------------------------------------------------ *
  * §7 Live Session reminder: the existing T-10 write point's email gets the
- * fixed layout and a Sent/Failed record.
+ * fixed layout without writing a send log.
  * ------------------------------------------------------------------ */
 
-test("the T-10 Live Session email uses the fixed layout, app deep link and records Sent", async () => {
+test("the T-10 Live Session email uses the fixed layout, app deep link and leaves no email log", async () => {
   const user = await cleanUser("live-session-mail@example.test");
   const notification = await store.recordUserNotification(
     user.id,
@@ -402,11 +422,10 @@ test("the T-10 Live Session email uses the fixed layout, app deep link and recor
   assert.match(String(mails[0].html), /href="https:\/\/learningguide\.test\/portal\/study-groups\/sessions\/session-1"/);
   const data = await store.ensureProductData();
   const log = (data.notificationLog || []).find((item) => item.notificationId === notification.id && item.channel === "email");
-  assert.equal(log?.status, "sent");
-  assert.equal(log?.templateId, "LIVE_SESSION_REMINDER");
+  assert.equal(log, undefined);
 });
 
-test("a Live Session email failure is recorded as Failed and re-thrown to the caller", async () => {
+test("a Live Session email failure reaches the caller without writing a send log", async () => {
   const user = await cleanUser("live-session-mail-fail@example.test");
   const notification = await store.recordUserNotification(user.id, "Live Session reminder", "Starts in 10 minutes.", "session-2");
   transportMode = "fail";
@@ -416,8 +435,7 @@ test("a Live Session email failure is recorded as Failed and re-thrown to the ca
   );
   const data = await store.ensureProductData();
   const log = (data.notificationLog || []).find((item) => item.notificationId === notification.id && item.channel === "email");
-  assert.equal(log?.status, "failed");
-  assert.equal(log?.failureReason, "provider error");
+  assert.equal(log, undefined);
 });
 
 /* ------------------------------------------------------------------ *

@@ -11,6 +11,7 @@ import * as addTextExhibits from "../../db/data-migrations/016_add_modeling_life
 import * as fixVideoStarts from "../../db/data-migrations/017_fix_modeling_life_video_starts";
 import * as addLesson2Readings from "../../db/data-migrations/018_add_modeling_life_lesson2_readings";
 import * as addLesson2Exhibits from "../../db/data-migrations/019_add_modeling_life_lesson2_exhibits";
+import * as restoreLesson2Exhibits from "../../db/data-migrations/021_restore_modeling_life_exhibit_ownership";
 import { modelingLifeCourse as legacyModelingLifeCourse } from "../../db/data-migrations/006_add_modeling_life_course";
 import { dataMigrations } from "../../db/data-migrations";
 import { applyOrmMigrations, createMemoryOrm, assertMigrationRegistry } from "../../services/dataMigrations";
@@ -64,11 +65,11 @@ test("shipped whole-Lesson courses upgrade without user writes and fresh registr
   assert.equal(migration.apply(orm,{now:createdAt,store:"memory",dryRun:true})[0].action,"skip");
   const fresh=createMemoryOrm(),recorded=recordOrm(fresh);
   const report=await applyOrmMigrations(recorded.orm,dataMigrations.filter(item=>Number(item.id.slice(0,3))>=6),{now:createdAt});
-  assert.deepEqual(report.applied,[migration.id,addLesson2Assessments.id,addTextExhibits.id,fixVideoStarts.id,addLesson2Readings.id,addLesson2Exhibits.id]);assert.ok(report.skipped.includes("006_add_modeling_life_course"));assert.ok(report.skipped.includes("007_repair_modeling_life_media"));assert.ok(report.skipped.includes("013_logical_modeling_life_media"));
+  assert.deepEqual(report.applied,[migration.id,addLesson2Assessments.id,addTextExhibits.id,fixVideoStarts.id,addLesson2Readings.id]);assert.ok(report.skipped.includes(addLesson2Exhibits.id));assert.ok(report.skipped.includes(restoreLesson2Exhibits.id));assert.ok(report.skipped.includes("006_add_modeling_life_course"));assert.ok(report.skipped.includes("007_repair_modeling_life_media"));assert.ok(report.skipped.includes("013_logical_modeling_life_media"));
   assert.equal(compileOrmOps(recorded.ops).objects.length,0,"fresh DEV/SIT needs no legacy S3 media copy");
   assert.equal(fresh.table<ProductCourse>("courses").findById(course.id)!.sections[0].lessons[0].contents!.length,10);
   assert.deepEqual(fresh.table<ProductCourse>("courses").findById(course.id)!.sections[0].lessons.map(lesson=>lesson.exploration!.readings.length),[3,3]);
-  assert.deepEqual(fresh.table<ProductCourse>("courses").findById(course.id)!.sections[0].lessons.map(lesson=>lesson.exploration!.exhibits.length),[2,2]);
+  assert.deepEqual(fresh.table<ProductCourse>("courses").findById(course.id)!.sections[0].lessons.map(lesson=>lesson.exploration!.exhibits.length),[2,0]);
 });
 
 test("013 rewrites leftover staging and exhibit files to course-media ids without touching users",async()=>{
@@ -108,9 +109,12 @@ test("exhibit correction migrates existing four-item imports without changing re
 });
 
 test("all 34 source images are copied exactly and all 29 Word images survive rich-text sanitisation",async()=>{
+  assert.equal(migration.modelingLifeImport.images.length,34);
   for(const image of migration.modelingLifeImport.images){
-    const bytes=await readFile(path.join(process.cwd(),"public/courses/modeling-life",image.file));
-    assert.equal(createHash("sha256").update(bytes).digest("hex"),image.sha256,image.file);
+    // The original import cover was retained as thumbcover.png when the public cover was replaced.
+    const sourceFile=image.file==="cover.png"?"thumbcover.png":image.file;
+    const bytes=await readFile(path.join(process.cwd(),"public/courses/modeling-life",sourceFile));
+    assert.equal(createHash("sha256").update(bytes).digest("hex"),image.sha256,sourceFile);
     assert.equal(bytes.length,image.bytes);assert.equal(bytes.subarray(0,8).toString("hex"),"89504e470d0a1a0a");
   }
   const text=course.sections.flatMap(s=>s.lessons.flatMap(l=>l.contents!.filter(c=>c.type==="text")));

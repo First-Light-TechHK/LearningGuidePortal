@@ -93,7 +93,8 @@ async function main() {
       await page.goto(`${origin}/${locale}/account/my-learning/settings`);
       const settings = page.locator('.settings-design-form');
       await settings.waitFor();
-      assert.equal(await page.locator('#settings-device-heading,#settings-email-heading').count(), 0);
+      assert.equal(await page.locator('#settings-device-heading').count(), 1);
+      assert.equal(await page.locator('#settings-email-heading').count(), 0);
       let release: (() => void) | undefined;
       const gate = new Promise<void>(resolve => { release = resolve; });
       const target = `${origin}/${locale}/account/my-learning/subscription`;

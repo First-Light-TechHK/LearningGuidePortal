@@ -1,14 +1,16 @@
 import { getLessonBookmarks } from "@/services/productStore";
 import { latestLessonBookmark, lessonModeBookmark } from "@/lib/lessonBookmarkDisplay";
-import { availableLessonMode, lessonLearningModes } from "@/lib/previewLessonPresentation";
+import { availableLessonMode, localizedLessonModes } from "@/lib/previewLessonPresentation";
 import Image from "next/image";
 import Link from "next/link";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { getMessages } from "@/lib/i18n/messages";
-import { localeFrom } from "@/lib/i18n/config";
+import { isLocale, localeFrom } from "@/lib/i18n/config";
+import { fillCount } from "@/lib/i18n/count";
+import { catalogueCategories } from "@/lib/catalogueCategories";
 import { courseCategoryPlan, courseDurationParts, coursePrimaryLessonId } from "@/lib/courseDetailPresentation";
 import { formatPlanPrice } from "@/lib/planPricing";
-import { getCoursePage, getProductCourse, getCourseLearningMode, listPlans } from "@/services/productStore";
+import { getCoursePage, getProductCourse, getCourseLearningMode, getPortalContent, isHiddenAdminCourse, listPlans } from "@/services/productStore";
 import { CourseLearningModeDialog } from "@/components/portal/CourseLearningModeDialog";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
 import { CourseThumbnail } from "@/components/portal/CourseThumbnail";
@@ -26,21 +28,30 @@ const asset = (name: string) => `/portal/course-detail/${name}.svg`;
 
 export default async function CourseDetailPage({ params, searchParams }: {
   params: Promise<{ locale: string; slug: string }>;
-  searchParams?: Promise<{ lessonEntry?: string }>;
+  searchParams?: Promise<{ lessonEntry?: string; adminCourseId?: string | string[] }>;
 }) {
   const { locale: rawLocale, slug } = await params;
   const locale = localeFrom(rawLocale);
+  const query = await searchParams;
+  if (query?.adminCourseId !== undefined) {
+    const { courseNoticeTarget } = await import("@/services/adminCourseMirror");
+    const target = await courseNoticeTarget(query.adminCourseId);
+    if (target !== undefined) {
+      redirect(target ? `/${locale}/portal/courses/${encodeURIComponent(target)}` : `/${locale}/portal/courses`);
+    }
+  }
   const user = await currentProductUser();
-  const [page, course] = await Promise.all([getCoursePage(slug, user?.id, locale), getProductCourse(slug)]);
+  const [page, course, portal] = await Promise.all([getCoursePage(slug, user?.id, locale), getProductCourse(slug), getPortalContent()]);
+  if (!course && await isHiddenAdminCourse(slug)) notFound();
   const savedMode = user && course ? await getCourseLearningMode(user.id, course.id) : null;
   // A visitor signs in to return to the course detail, not to replay the
   // unauthenticated lesson-entry redirect. Preview remains an explicit action.
   const courseDetailHref = `/${locale}/portal/courses/${encodeURIComponent(slug)}`;
   const signInHref = `/${locale}/portal/sign-in?returnTo=${encodeURIComponent(courseDetailHref)}`;
-  const entryLessonId = (await searchParams)?.lessonEntry;
+  const entryLessonId = query?.lessonEntry;
   const hasCourseAccess = page.cta === "continue_learning";
   const primaryLessonId = coursePrimaryLessonId(page);
-  const needsMode = !savedMode && Boolean(course && availableCourseLearningModes(course).length > 1);
+  const needsMode = !savedMode && Boolean(course && availableCourseLearningModes(course, locale).length > 1);
   const entryLesson = page.pageState === "available" && entryLessonId
     ? page.syllabus.find(lesson => lesson.lessonId === entryLessonId && lesson.openable)
     : null;
@@ -53,8 +64,17 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const copy = messages.portal;
   const detail = messages.courseDetailDesign;
   const identity = page.identity;
+  const learningLanguage = course?.learningLanguages?.length === 1 ? course.learningLanguages[0] : undefined;
+  const licensor = course?.professor?.trim() || course?.teacherName?.trim() || "-";
+  const trackLabel = catalogueCategories(portal.categories, course ? [course] : [], course?.origin === "admin")
+    .find(category => category.id === identity?.track)?.labels[locale] ?? identity?.track;
+  const localizedDetail = course?.detailByLanguage?.[locale];
+  const defaultDetail = course?.detailByLanguage?.[course.defaultContentLanguage ?? "en-GB"];
+  const features = (localizedDetail?.features ?? defaultDetail?.features ?? (course?.features?.length ? course.features : detail.features))
+    .filter(feature => !/^(?:AI-guided deep comprehension|AI\s*引导的深度理解)$/i.test(feature.trim()));
+  const featureIcons = ["video", "exhibits", "assistant", "readings", "bilingual"];
   const catalogHref = `/${locale}/portal/courses`;
-  const bookmarkSnapshot = user && course && hasCourseAccess ? await getLessonBookmarks(user.id, course.id) : undefined;
+  const bookmarkSnapshot = user && course && hasCourseAccess ? await getLessonBookmarks(user.id, course.id, locale) : undefined;
   const plans = page.pageState === "available" && !hasCourseAccess ? await listPlans() : [];
   const plan = courseCategoryPlan(plans, identity?.track || "");
   const pricingHref = `/${locale}/subscription?courseId=${encodeURIComponent(course?.id || slug)}${plan ? `&planId=${encodeURIComponent(plan.id)}` : ""}`;
@@ -66,13 +86,13 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const lessonMetadata = new Map(course?.sections.flatMap(section => section.lessons.map(lesson => [lesson.id, {
     // Only public syllabus metadata, never protected lesson body/content.
     description: lesson.summary?.trim() || "",
-    modes: lessonLearningModes(lesson),
+    modes: localizedLessonModes(lesson, locale, course.defaultContentLanguage),
   }] as const)) || []);
 
   return (
     <main className={`portal-page ${styles.page}`} data-page-state={page.pageState} data-course-cta={page.cta || "none"} data-access-state={page.accessState}>
       <StreamedContent>
-      {course && (user || page.pageState === "available") && <CourseDetailSync slug={slug} courseId={page.pageState === "available" ? course.id : undefined} syncEnabled={Boolean(user)} snapshot={{ bookmarkRevision: page.bookmarkRevision, preferredMode: page.preferredMode, pageState: page.pageState, cta: page.cta, actionLessonId: page.actionLessonId, progress: page.progress, openedLearningPointCount: page.openedLearningPointCount, continuableLessonIds: page.syllabus.filter(lesson => lesson.continuable).map(lesson => lesson.lessonId), completedLessonIds: page.syllabus.filter(lesson => lesson.completed).map(lesson => lesson.lessonId) }}/>}
+      {course && (user || page.pageState === "available") && <CourseDetailSync locale={locale} slug={slug} courseId={page.pageState === "available" ? course.id : undefined} syncEnabled={Boolean(user)} snapshot={{ bookmarkRevision: page.bookmarkRevision, preferredMode: page.preferredMode, pageState: page.pageState, cta: page.cta, actionLessonId: page.actionLessonId, progress: page.progress, openedLearningPointCount: page.openedLearningPointCount, continuableLessonIds: page.syllabus.filter(lesson => lesson.continuable).map(lesson => lesson.lessonId), completedLessonIds: page.syllabus.filter(lesson => lesson.completed).map(lesson => lesson.lessonId) }}/>}
       <PortalHeader locale={locale} active="courses" signedIn={Boolean(user)} displayName={user?.nickname} avatarUrl={user?.avatarPath ? "/api/my-learning/avatar" : undefined} serverUserId={user?.id ?? null} />
       {page.pageState === "failed" || !identity ? (
         <section className="portal-section portal-section-first" data-course-failed="true">
@@ -84,19 +104,22 @@ export default async function CourseDetailPage({ params, searchParams }: {
         <nav className={styles.breadcrumb} aria-label={detail.breadcrumb}>
           <Link href={`/${locale}/portal`}>{detail.home}</Link><Image src={asset("chevron-right")} alt="" width={12} height={12} />
           <Link href={catalogHref}>{copy.navigation.courses}</Link><Image src={asset("chevron-right")} alt="" width={12} height={12} />
-          <Link href={`${catalogHref}?category=${encodeURIComponent(identity.track)}`}>{identity.track}</Link><Image src={asset("chevron-right")} alt="" width={12} height={12} />
+          <Link href={`${catalogHref}?category=${encodeURIComponent(identity.track)}`}>{trackLabel}</Link><Image src={asset("chevron-right")} alt="" width={12} height={12} />
           <span aria-current="page">{identity.title}</span>
         </nav>
         <section className={styles.hero}>
           <div className={styles.cover}><CourseThumbnail slug={course?.slug || slug} title={identity.title} src={signedCover} /></div>
           <div className={styles.heroCopy}>
-            <p className={styles.tag} data-course-track={identity.track}>{identity.track}</p>
+            <p className={styles.tag} data-course-track={identity.track}>{trackLabel}</p>
             <h1 data-course-title={identity.title}>{identity.title}</h1>
-            <p className={styles.summary}>{course?.subtitle || course?.description || ""}</p>
-            <div className={styles.stats} data-preview-available={identity.previewAvailable ? "true" : "false"}>
-              <span data-lesson-count={identity.lessonCount}>{identity.lessonCount} {detail.lessons}</span>
-              <span data-total-minutes={identity.totalMinutes}>{durationLabel}</span>
-            </div>
+            <p className={styles.summary}>{localizedDetail?.shortDescription ?? (course?.subtitle || course?.description || "")}</p>
+            {learningLanguage && learningLanguage !== locale && isLocale(learningLanguage) && (
+              <p className={styles.learningLanguage} data-course-learning-language={learningLanguage}>{detail.taughtIn[learningLanguage]}</p>
+            )}
+            <p className={styles.heroCredit} data-preview-available={identity.previewAvailable ? "true" : "false"}>
+              <Image src={asset("book")} alt="" width={18} height={18} />
+              <span>{detail.inCollaborationWith} <strong>{licensor}</strong></span>
+            </p>
           </div>
         </section>
         {page.pageState === "withdrawn" ? (
@@ -106,17 +129,17 @@ export default async function CourseDetailPage({ params, searchParams }: {
             <div className={styles.mainColumn}>
               <section className={`${styles.card} ${styles.overview}`}>
                 <h2>{detail.overview}</h2>
-                <p className={styles.description}>{course?.description || ""}</p>
+                <p className={styles.description}>{localizedDetail?.overview ?? course?.overview ?? course?.description ?? ""}</p>
                 <div className={styles.outcomes}>
                   <h3>{detail.outcomesTitle}</h3>
-                  <ul>{(course?.outcomes || detail.outcomes).map(outcome => <li key={outcome}>{outcome}</li>)}</ul>
+                  <ul>{(localizedDetail?.outcomes ?? course?.outcomes ?? detail.outcomes).map(outcome => <li key={outcome}>{outcome}</li>)}</ul>
                 </div>
               </section>
               <section className={`${styles.card} ${styles.curriculum}`} data-syllabus="true">
                 <h2>{detail.curriculum}</h2>
                 <CourseCurriculumDisclosure summary={<>
                     <span className={styles.meta}>
-                      <span><Image src={asset("lessons")} alt="" width={20} height={20} />{identity.lessonCount} {detail.lessons}</span>
+                      <span><Image src={asset("lessons")} alt="" width={20} height={20} />{fillCount(locale, detail.lessons, identity.lessonCount)}</span>
                       <span><Image src={asset("clock")} alt="" width={20} height={20} />{durationLabel}</span>
                     </span>
                     <span className={styles.toggle}><span className={styles.less}>{detail.less}</span><span className={styles.more}>{detail.more}</span><Image src={asset("chevron-up")} alt="" width={16} height={16} /></span>
@@ -151,7 +174,10 @@ export default async function CourseDetailPage({ params, searchParams }: {
             <aside className={styles.aside}>
               <section className={`${styles.card} ${styles.provides}`}>
                 <h2>{detail.provides}</h2>
-                <ul>{(course?.features?.length ? course.features : detail.features).map((feature, index) => <li key={feature}><Image src={asset(["video", "exhibits", "assistant", "comprehension", "readings", "bilingual"][index % 6])} alt="" width={20} height={20} />{feature}</li>)}</ul>
+                <ul>
+                  <li className={styles.licensor}><Image src={asset("professor")} alt="" width={20} height={20} /><div><span>{detail.licensedFrom}</span>{licensor}</div></li>
+                  {features.map((feature, index) => <li key={feature}><Image src={asset(featureIcons[index % featureIcons.length])} alt="" width={20} height={20} />{feature}</li>)}
+                </ul>
               </section>
               {!hasCourseAccess && <section className={styles.subscription} data-course-plan-status="purchase">
                 <h2>{detail.included}</h2>

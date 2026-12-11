@@ -52,7 +52,7 @@ export function tutorAvailabilityFromKs(ks: { online: boolean; reason?: "not-con
 }
 type TutorAnswerFailure = "busy" | "provider" | "offline";
 
-export type CourseSummary = { id: string; title: string; slug: string };
+export type CourseSummary = { id: string; title: string; slug: string; shortDescription?: string };
 export type UserProfile = { id: string; displayName: string; email: string | null; locale: "en-GB" | "zh-CN" };
 
 /** A Live Session notice routed through the Notification P0 catalogue. */
@@ -85,8 +85,9 @@ export type StudyGroupDeps = {
   now: () => Date;
   hasCourseAccess: (userId: string, courseId: string) => Promise<boolean>;
   courseSummary: (courseId: string) => Promise<CourseSummary | null>;
+  listCourseSummaries?: () => Promise<CourseSummary[]>;
   courseLessons?: (courseId: string) => Promise<Array<{ id: string; title: string }>>;
-  accessibleCourses: (userId: string) => Promise<CourseSummary[]>;
+  accessibleCourses: (userId: string) => Promise<Array<CourseSummary & { shortDescription?: string }>>;
   userProfile: (userId: string) => Promise<UserProfile | null>;
   notify: (input: StudyGroupNotifyInput) => Promise<void>;
   /**
@@ -332,10 +333,15 @@ function clean(value: unknown) {
   return value.trim();
 }
 
-function requireText(value: unknown, label: string, max: number) {
+function boundedText(value: unknown, label: string, max: number) {
   const text = clean(value);
-  if (!text) throw new StudyGroupError("validation", `${label} is required.`);
   if (text.length > max) throw new StudyGroupError("validation", `${label} is too long.`);
+  return text;
+}
+
+function requireText(value: unknown, label: string, max: number) {
+  const text = boundedText(value, label, max);
+  if (!text) throw new StudyGroupError("validation", `${label} is required.`);
   return text;
 }
 
@@ -676,9 +682,17 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     return store.sessions.some((session) => session.groupId === groupId && effectiveSessionState(session, deps.now()) === "live");
   }
 
-  // One course lookup per course for a whole list, not one per group: a list
-  // of many groups on few courses stays as fast as the store read.
+  // A list shares one lazy snapshot, indexed by canonical course ID. Single
+  // lookups remain available for adapters that do not expose a bulk read.
   function courseSummaries() {
+    const load = deps.listCourseSummaries;
+    if (load) {
+      let courses: Promise<Map<string, CourseSummary>> | undefined;
+      return async (courseId: string) => {
+        courses ??= load().then(rows => new Map(rows.map(row => [row.id, row])));
+        return (await courses).get(courseId) ?? null;
+      };
+    }
     const cache = new Map<string, ReturnType<StudyGroupDeps["courseSummary"]>>();
     return (courseId: string) => {
       let summary = cache.get(courseId);
@@ -1237,9 +1251,9 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
   }
 
   return {
-    async createGroup(input: { actorUserId: string; title: string; courseId: string; about: string }) {
+    async createGroup(input: { actorUserId: string; title: string; courseId: string; about?: string }) {
       const title = requireText(input.title, "Study Group Title", 50);
-      const about = requireText(input.about, "About this Study Group", 200);
+      const about = boundedText(input.about, "About this Study Group", 200);
       const courseId = clean(input.courseId || "");
       if (!courseId) throw new StudyGroupError("validation", "Related Course is required.");
       if (!await deps.hasCourseAccess(input.actorUserId, courseId)) {
@@ -1249,8 +1263,9 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       if (!course) throw new StudyGroupError("validation", "Related Course is required.");
       const now = deps.now().toISOString();
       const group = await deps.repository.update((store) => {
-        const duplicate = store.groups.find((item) => item.status === "active" && item.hostUserId === input.actorUserId && item.title === title && item.courseId === courseId && item.about === about && sameSubmitWindow(item.createdAt, now));
-        if (duplicate) return duplicate;
+        if (store.groups.some(item => item.status === "active" && item.hostUserId === input.actorUserId && item.courseId === courseId)) {
+          throw new StudyGroupError("group_already_exists", "You already have a Study Group for this course.");
+        }
         const row: StudyGroupRow = {
           id: randomUUID(),
           title,
@@ -1439,9 +1454,9 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       return views;
     },
 
-    async editGroup(input: { actorUserId: string; groupId: string; title: string; about: string; courseId?: string }) {
+    async editGroup(input: { actorUserId: string; groupId: string; title: string; about?: string | null; courseId?: string }) {
       const title = requireText(input.title, "Study Group Title", 50);
-      const about = requireText(input.about, "About this Study Group", 200);
+      const about = input.about === undefined ? undefined : boundedText(input.about, "About this Study Group", 200);
       const now = deps.now().toISOString();
       const group = await deps.repository.update((store) => {
         const row = store.groups.find((item) => item.id === input.groupId && item.status === "active");
@@ -1450,7 +1465,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         if (membership?.role !== "host") throw new StudyGroupError("forbidden", "Only the Host can edit the Study Group.");
         if (input.courseId && input.courseId !== row.courseId) throw new StudyGroupError("conflict", "Related Course cannot be changed.");
         row.title = title;
-        row.about = about;
+        if (about !== undefined) row.about = about;
         row.updatedAt = now;
         return row;
       }, { group: input.groupId });

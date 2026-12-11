@@ -31,16 +31,19 @@ export async function saveLessonAssessment(userId: string, courseId: string, les
     if ((existing?.record.version || 0) !== expectedVersion) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
     return null;
   }
+  // Authored alternate languages share a lesson UUID, but their attempts and
+  // optimistic versions are independent. Existing default/legacy rows retain their key.
+  const storageLessonId = record.contentLanguage ? JSON.stringify([lessonId, record.contentLanguage]) : lessonId;
   if (persistenceEnabled()) {
     await ensureSchema();
     const client = await getPool().connect();
     try {
       await client.query("BEGIN");
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [JSON.stringify([userId, courseId, lessonId, kind])]);
-      const rows = await client.query<Stored>('SELECT record, last_event_id AS "lastEventId", payload_hash AS "payloadHash" FROM lesson_assessments WHERE user_id=$1 AND course_id=$2 AND lesson_id=$3 AND kind=$4', [userId, courseId, lessonId, kind]);
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [JSON.stringify([userId, courseId, storageLessonId, kind])]);
+      const rows = await client.query<Stored>('SELECT record, last_event_id AS "lastEventId", payload_hash AS "payloadHash" FROM lesson_assessments WHERE user_id=$1 AND course_id=$2 AND lesson_id=$3 AND kind=$4', [userId, courseId, storageLessonId, kind]);
       const duplicate = validate(rows.rows[0]);
       if (!duplicate) await client.query(`INSERT INTO lesson_assessments (user_id,course_id,lesson_id,kind,version,last_event_id,payload_hash,record) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)
-        ON CONFLICT (user_id,course_id,lesson_id,kind) DO UPDATE SET version=EXCLUDED.version,last_event_id=EXCLUDED.last_event_id,payload_hash=EXCLUDED.payload_hash,record=EXCLUDED.record`, [userId, courseId, lessonId, kind, record.version, clientEventId, payloadHash, JSON.stringify(record)]);
+        ON CONFLICT (user_id,course_id,lesson_id,kind) DO UPDATE SET version=EXCLUDED.version,last_event_id=EXCLUDED.last_event_id,payload_hash=EXCLUDED.payload_hash,record=EXCLUDED.record`, [userId, courseId, storageLessonId, kind, record.version, clientEventId, payloadHash, JSON.stringify(record)]);
       await client.query("COMMIT"); return duplicate || record;
     } catch (error) { await client.query("ROLLBACK"); throw error; }
     finally { client.release(); }
@@ -53,7 +56,7 @@ export async function saveLessonAssessment(userId: string, courseId: string, les
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST" || Date.now() - started > 5000) throw error; await new Promise(resolve => setTimeout(resolve, 20)); }
   }
   try {
-    const all = await localRead(file), index = all.findIndex(row => row.record.lessonId === lessonId && row.record.kind === kind);
+    const all = await localRead(file), index = all.findIndex(row => row.record.lessonId === lessonId && row.record.kind === kind && row.record.contentLanguage === record.contentLanguage);
     const duplicate = validate(all[index]); if (duplicate) return duplicate;
     const stored = { record, lastEventId: clientEventId, payloadHash };
     if (index < 0) all.push(stored); else all[index] = stored;

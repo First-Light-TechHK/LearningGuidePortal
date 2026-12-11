@@ -273,6 +273,10 @@ textarea:not(:where([class*="lg-ant-"])):focus, input:not(:where([class*="lg-ant
 .tutor-close:hover { background:#f4f6fa; }
 .tutor-messages { display:flex; flex-direction:column; gap:17px; flex:1 1 auto; min-height:0; overflow:auto; padding:22px 25px; scrollbar-width:thin; }
 .tutor-message-row { display:flex; flex-direction:column; }
+.tutor-message-row > section[aria-label] { margin-inline-start: 42px; }
+.tutor-courseware-focus { flex-basis: 100%; margin: 0; color: #38577a; font-size: 12px; }
+.tutor-composer:has(.tutor-courseware-focus) { flex-wrap: wrap; }
+.tutor-composer .tutor-courseware-focus button { min-width: auto; min-height: auto; padding: 3px 6px; color: #164985; background: #eef3ff; }
 .tutor-message-line { display:flex; min-width:0; }
 .tutor-message-row.user .tutor-message-line { justify-content:flex-end; }
 .tutor-message-actions { display:flex; gap:4px; margin-left:42px; }
@@ -280,6 +284,7 @@ textarea:not(:where([class*="lg-ant-"])):focus, input:not(:where([class*="lg-ant
 .tutor-message-actions button { border:0; border-radius:4px; background:transparent; color:#667085; cursor:pointer; font-size:11px; padding:3px 5px; }
 .tutor-message-actions button:hover:not(:disabled) { color:#005cff; background:#eef3ff; }
 .tutor-message-actions button:disabled { opacity:.45; cursor:not-allowed; }
+.tutor-message-actions .tutor-feedback-action { display:flex; align-items:center; }
 .tutor-message-actions details { position:relative; }
 .tutor-message-actions summary { display:flex; align-items:center; padding:3px 5px; border-radius:4px; color:#667085; cursor:pointer; list-style:none; }
 .tutor-message-actions summary:hover { color:#005cff; background:#eef3ff; }

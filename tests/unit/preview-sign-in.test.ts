@@ -39,7 +39,7 @@ test("Preview login returns an authenticated visitor to the original course deta
       await assert.rejects(() => render("https://external.test/"), { message: `redirect:/${locale}/portal` });
       state.user = { email: null, emailVerifiedAt: null };
       await assert.rejects(() => render(), { message: `redirect:/${locale}/portal/bind-email?returnTo=${encodeURIComponent(returnTo)}` });
-      assert.equal(getMessages(locale).portal.navigation.pricing, locale === "en-GB" ? "Subscription" : "订阅");
+      assert.equal(getMessages(locale).portal.navigation.pricing, locale === "en-GB" ? "Subscriptions" : "订阅");
     }
   } finally { delete (globalThis as any).previewSignInState; }
 });

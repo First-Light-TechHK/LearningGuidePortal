@@ -1,10 +1,11 @@
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "fs/promises";
+import { mkdir, open, readFile, readdir, rm, stat, writeFile, type FileHandle } from "fs/promises";
 import path from "path";
 import crypto from "crypto";
+import { addAbortSignal, Readable } from "node:stream";
 import { persistenceEnabled } from "./config";
 import { replaceLocalFile } from "./localRename";
 import { query } from "./db";
-import { s3DeleteMany, s3Get, s3GetRange, s3Put } from "./s3";
+import { s3DeleteMany, s3Get, s3GetRange, s3MediaMetadata, s3OpenMediaRange, s3Put } from "./s3";
 
 const TEXT_DB_MAX_BYTES = 512 * 1024;
 const BINARY_EXT = new Set([".pdf", ".doc", ".docx", ".png", ".jpg", ".jpeg", ".gif", ".zip", ".bin"]);
@@ -154,12 +155,95 @@ export async function vfsReadBuffer(systemRoot: string, absolutePath: string) {
   return s3Get(row.s3_key);
 }
 
+async function readFileRange(file: FileHandle, start: number, end: number, signal?: AbortSignal): Promise<Buffer> {
+  const bytes = Buffer.allocUnsafe(end - start + 1);
+  let offset = 0;
+  while (offset < bytes.length) {
+    signal?.throwIfAborted();
+    const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, start + offset);
+    if (!bytesRead) break;
+    offset += bytesRead;
+  }
+  signal?.throwIfAborted();
+  return bytes.subarray(0, offset);
+}
+
+export interface VfsMediaSource {
+  size: number;
+  identity: string | null;
+  read(start: number, end: number): Promise<Buffer>;
+  stream(start: number, end: number): Promise<Readable>;
+  close?(): Promise<void>;
+}
+
+/** Open one immutable view of the wrapper for its header and response bytes. */
+export async function openVfsMedia(systemRoot: string, absolutePath: string, signal?: AbortSignal): Promise<VfsMediaSource> {
+  signal?.throwIfAborted();
+  const relativePath = toRelativeDataPath(systemRoot, absolutePath);
+  if (!persistenceEnabled()) {
+    const file = await open(absolutePath, "r");
+    try {
+      const info = await file.stat();
+      signal?.throwIfAborted();
+      if (!info.isFile()) throw new Error("Stored media is not a file.");
+      return {
+        size: info.size,
+        identity: JSON.stringify([info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs]),
+        read: (start, end) => readFileRange(file, start, end, signal),
+        stream: async (start, end) => file.createReadStream({ start, end }),
+        close: () => file.close(),
+      };
+    } catch (error) {
+      await file.close();
+      throw error;
+    }
+  }
+  const result = await query<{ storage: string; content: string | null; s3_key: string | null; byte_size: number | string }>(
+    `SELECT storage, content, s3_key, byte_size FROM app_files WHERE path = $1`,
+    [relativePath]
+  );
+  signal?.throwIfAborted();
+  const row = result.rows[0];
+  const missing = () => Object.assign(new Error(`ENOENT: ${relativePath}`), { code: "ENOENT" });
+  if (!row) throw missing();
+  if (row.storage === "db") {
+    const bytes = Buffer.from(row.content || "", "utf8");
+    return {
+      size: bytes.length,
+      identity: null,
+      read: async (start, end) => bytes.subarray(start, end + 1),
+      stream: async (start, end) => Readable.from([bytes.subarray(start, end + 1)], { objectMode: false }),
+    };
+  }
+  if (!row.s3_key) throw new Error(`Missing s3_key for ${relativePath}`);
+  const metadata = await s3MediaMetadata(row.s3_key, signal);
+  if (!metadata) throw missing();
+  if (metadata.size !== Number(row.byte_size)) throw new Error("Stored media length does not match its index.");
+  const stream = (start: number, end: number) => s3OpenMediaRange(metadata, start, end, signal);
+  return {
+    size: metadata.size,
+    identity: metadata.etag ? JSON.stringify([metadata.bucket, metadata.key, metadata.size, metadata.etag]) : null,
+    stream,
+    read: async (start, end) => {
+      const source = await stream(start, end);
+      if (signal) addAbortSignal(signal, source);
+      const bytes = await source.toArray();
+      return Buffer.concat(bytes);
+    },
+  };
+}
+
 /** Read only [start, end] (inclusive) of a stored buffer; S3 objects use a Range GET. */
 export async function vfsReadBufferRange(systemRoot: string, absolutePath: string, start: number, end: number) {
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start) throw new Error("Invalid byte range.");
   if (!persistenceEnabled()) {
-    const bytes = await readFile(absolutePath);
-    return bytes.subarray(start, end + 1);
+    const file = await open(absolutePath, "r");
+    try {
+      const info = await file.stat();
+      return start >= info.size ? Buffer.alloc(0) : await readFileRange(file, start, Math.min(end, info.size - 1));
+    } finally {
+      await file.close();
+    }
   }
   const relativePath = toRelativeDataPath(systemRoot, absolutePath);
   const result = await query<{ storage: string; content: string | null; s3_key: string | null; byte_size: number | string }>(

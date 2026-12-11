@@ -6,9 +6,15 @@ import http from "node:http";
 import { parseEnv } from "node:util";
 import Stripe from "stripe";
 import next from "next";
+import { applyLocalPortalIntegrations } from "./local-integration-env.mjs";
 
 // One process keeps the app and CLI on the same ephemeral signing secret.
 // Both verification modes use disposable local data.
+let closeLocalSession;
+process.once("disconnect", async () => {
+  await closeLocalSession?.();
+  process.exit();
+});
 const repo = process.cwd();
 const localEnv = await readFile(path.join(repo, ".env.local"), "utf8").catch(error => {
   if (error.code !== "ENOENT") throw error;
@@ -26,12 +32,18 @@ const port = Number(process.env.STRIPE_LOCAL_PORT || 3014);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid local port.");
 const origin = `http://127.0.0.1:${port}`;
 Object.assign(process.env, { APP_ENV: "DEV", STORAGE_BACKEND: "local", PAYMENT_MODE: "stripe", NEXT_PUBLIC_APP_URL: origin, STRIPE_NO_AUTO_UPDATE: "1" });
+if (!smoke && !paymentE2e) applyLocalPortalIntegrations(process.env);
 if (smoke || paymentE2e) process.env.ADMIN_HOSTS = "admin.example.test";
 if (paymentE2e) Object.assign(process.env, { EMAIL_VERIFICATION_REQUIRED: "0", LOCAL_SOCIAL_LOGIN: "0" });
 const events = "checkout.session.completed,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed,checkout.session.expired,invoice.paid,invoice.payment_failed,invoice.voided,customer.subscription.updated,customer.subscription.deleted,charge.refunded,charge.refund.updated,refund.created,refund.updated,refund.failed";
 const delivered = new Set();
+const stripeEnv = { ...process.env, STRIPE_API_KEY: process.env.STRIPE_SECRET_KEY };
+for (const name of [
+  "TUTOR_FEEDBACK_SERVICE_TOKEN", "PORTAL_STUDENTS_TOKEN", "PORTAL_HELPDESK_TOKEN", "ADMIN_HELPDESK_TOKEN",
+  "NOTIFICATIONS_SERVICE_TOKEN", "PORTAL_ORDERS_TOKEN", "ADMIN_PORTAL_API_TOKEN", "KS_TUTOR_API_KEY", "OPENROUTER_API_KEY",
+]) delete stripeEnv[name];
 const listener = spawn(process.env.STRIPE_CLI_PATH || "stripe", ["listen", "--forward-to", `${origin}/api/payment/webhook`, "--events", events], {
-  windowsHide: true, env: { ...process.env, STRIPE_API_KEY: process.env.STRIPE_SECRET_KEY }, stdio: ["ignore", "pipe", "pipe"],
+  windowsHide: true, env: stripeEnv, stdio: ["ignore", "pipe", "pipe"],
 });
 let settleSecret, rejectSecret, secretSettled = false;
 const secret = new Promise((resolve, reject) => { settleSecret = resolve; rejectSecret = reject; });
@@ -69,6 +81,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => {
   if (verifyingPayments) verification.abort(new Error("Sandbox verification interrupted."));
   else void close().then(() => process.exit());
 });
+closeLocalSession = close;
 try {
   process.env.STRIPE_WEBHOOK_SECRET = await secret;
   if (smoke || paymentE2e) {

@@ -2,7 +2,7 @@ import path from "node:path";
 import { systemRoot } from "@/services/fileStore";
 import { isManagedEnvironment, publicAppOrigin } from "@/services/runtimeConfig";
 import { sendStudyGroupReminderEmail } from "@/services/emailService";
-import { checkEntitlement, getProductCourse, getUserById, listPublishedCourses, listStudyGroupReminders, recordUserNotification, withdrawStudyGroupReminders } from "@/services/productStore";
+import { checkEntitlement, getProductCourse, getUserById, listStudyGroupCourses, listStudyGroupReminders, recordUserNotification, withdrawStudyGroupReminders } from "@/services/productStore";
 import { createPostgresStudyGroupRepository } from "@/repositories/studyGroupRepository";
 import { STARTING_SOON_MS, type StudyGroupStore } from "./domain";
 import { createStudyGroupRepository } from "./repository";
@@ -13,7 +13,7 @@ import { createLiveKitHealthService, type LiveKitHealthProject, type LiveKitHeal
 import { createHotLiveKitProjectRegistry, parseLiveKitProjects } from "./liveKitProjectRegistry";
 import { awsRegion } from "@/services/persistence/config";
 import { createAwsLiveKitCredentialResolver, createAwsSecretValueReader, createLiveKitCredentialResolver } from "@/services/liveKitCredentials";
-import { getTutorAvailability, streamTutorText } from "@/services/ksTutorClient";
+import { getTutorAvailability, streamTutorText, tutorCourseRef } from "@/services/ksTutorClient";
 
 /**
  * The Study Group write point for learner notices. Catalogue notices (booked,
@@ -293,6 +293,12 @@ function studyGroupPersistenceBackend(): "postgres" | "file" {
   return "file";
 }
 
+// Groups persist canonical keys. A route alias can belong to a different course.
+async function groupCourseById(courseId: string) {
+  const course = await getProductCourse(courseId);
+  return course?.id === courseId && course.status === "published" ? course : null;
+}
+
 export function studyGroupService() {
   const directory = path.join(systemRoot(), "learning_guide", "study-group");
   // The cache key is the backend, not the directory: one process serves one
@@ -312,24 +318,18 @@ export function studyGroupService() {
     now: () => new Date(),
     hasCourseAccess: async (userId, courseId) => (await checkEntitlement(userId, courseId)).allowed,
     courseSummary: async (courseId) => {
-      const course = await getProductCourse(courseId);
-      return course && course.status === "published" ? { id: course.id, title: course.title, slug: course.slug } : null;
+      const course = await groupCourseById(courseId);
+      return course ? { id: course.id, title: course.title, slug: course.slug } : null;
     },
     courseLessons: async (courseId) => {
-      const course = await getProductCourse(courseId);
+      const course = await groupCourseById(courseId);
       return (course?.sections ?? []).flatMap((section) => section.lessons).flatMap((lesson) => {
         const title = lesson.title.trim();
         return title ? [{ id: lesson.id, title }] : [];
       });
     },
-    accessibleCourses: async (userId) => {
-      const courses = await listPublishedCourses();
-      const allowed = [];
-      for (const course of courses) {
-        if ((await checkEntitlement(userId, course.id)).allowed) allowed.push({ id: course.id, title: course.title, slug: course.slug });
-      }
-      return allowed;
-    },
+    listCourseSummaries: () => listStudyGroupCourses(),
+    accessibleCourses: userId => listStudyGroupCourses(userId),
     userProfile: async (userId) => {
       const user = await getUserById(userId);
       return user ? studyGroupProfile(user) : null;
@@ -373,7 +373,7 @@ export function studyGroupService() {
     // KS Lecture proxy (2026-10-23): the room Tutor uses KnowledgeSystem's
     // course AI Tutor (Lecture prompt/model/key); the welcome is not used.
     tutorKs: async ({ courseId, message, locale, history, deadline, onProgress }) => {
-      const course = await getProductCourse(courseId);
+      const course = await groupCourseById(courseId);
       if (!course || course.status !== "published") throw new Error("Course is not available.");
       let text = "";
       let progressPublishing = false;
@@ -381,11 +381,13 @@ export function studyGroupService() {
       const signal = AbortSignal.timeout(Math.max(1_000, deadline - Date.now()));
       for await (const delta of streamTutorText({
         externalCourseId: course.slug,
+        courseRef: tutorCourseRef(course),
         message,
         mode: "lecture",
         locale,
         history,
         signal,
+        requireCompletion: true,
         // The room is its own KS quota bucket, apart from the 1:1 Tutor's.
         channel: "study-group"
       })) {
@@ -403,9 +405,9 @@ export function studyGroupService() {
     // caches this read for 10 seconds). A course Portal no longer offers is
     // simply offline.
     tutorStatus: async (courseId) => {
-      const course = await getProductCourse(courseId);
+      const course = await groupCourseById(courseId);
       if (!course || course.status !== "published") return { available: false, reason: "offline" };
-      return tutorAvailabilityFromKs(await getTutorAvailability(course.slug));
+      return tutorAvailabilityFromKs(await getTutorAvailability(tutorCourseRef(course)));
     },
     publishRoomChat: async ({ room, text, projectId, messageId, mode, replyTo, reason, sequence }) => {
       if (!projectId) throw new Error("LiveKit room is not assigned to a project.");

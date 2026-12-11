@@ -236,6 +236,19 @@ async function main(): Promise<Record<string, unknown>> {
       });
       return { role: ROLE, candidate, effective, assigned: effective === candidate };
     }
+    case "service-create-group": {
+      const { service } = serviceFor(repository);
+      try {
+        const group = await service.createGroup({
+          actorUserId: required("LG_IO_USER"),
+          courseId: required("LG_IO_COURSE"),
+          title: ROLE
+        });
+        return { role: ROLE, ok: true, groupId: group.id };
+      } catch (error) {
+        return { role: ROLE, ok: false, code: (error as { code?: string }).code ?? null };
+      }
+    }
     case "service-enter": {
       const { service } = serviceFor(repository);
       try {

@@ -5,15 +5,15 @@ import Image from "next/image";
 import { useRouter } from "next/navigation";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
-import { discoverEmptyCopy, groupAnswerStep, joinGate, latestOnly, mineEmptyCopy, paneStatusAfterGroup, sessionStateLabel, studyGroupErrorPlace, studyGroupHasError, studyGroupListFailurePlace, studyGroupMutation, studyGroupPane, uniqueReminderBodies, waitingDialogStep, type StudyGroupNotice, type WaitingDialogStep } from "@/modules/group-study/uiState";
+import { discoverEmptyCopy, groupAnswerStep, joinGate, latestOnly, mineEmptyCopy, paneStatusAfterGroup, sessionStateLabel, studyGroupErrorPlace, studyGroupHasError, studyGroupListFailurePlace, studyGroupMutation, studyGroupPane, uniqueReminderBodies, waitingDialogStep, type StudyGroupDialogKind, type StudyGroupNotice, type WaitingDialogStep } from "@/modules/group-study/uiState";
 import { PortalDialog } from "./PortalDialog";
 import { CreateStudyGroupForm } from "./CreateStudyGroupForm";
 import { AiTutorSwitchRow } from "./AiTutorSwitchRow";
 import { ScheduleStudySessionForm } from "./ScheduleStudySessionForm";
 import styles from "./study-groups.module.css";
-import { clampGroupAbout, durationOptions, fill, fillCount, GROUP_ABOUT_MAX, groupCourseLabel, hostMayOpenRoom, plannedMinutes, revealOnPhone, roomSignInHref, scheduleSessionFields, SEAT_HEARTBEAT_MS, sessionFullForViewer, SESSION_FOCUS_MAX, SESSION_TITLE_MAX, sessionDateLabel, sessionNotStarted, sessionRefusal, sessionScheduleLabel, sessionTimeLabel, sessionTitleCount, studyGroupFormProblem, sessionToEnterFromQuery, studyGroupIdFromQuery, studyGroupPath, studyGroupRequest, studyGroupSignInHref, studyGroupsPageHref, studySessionHref, type SessionEntry, type StudyGroupDetail, type StudySession } from "./studyGroupClient";
+import { studyGroupCourseHref, clampGroupAbout, durationOptions, fill, fillCount, GROUP_ABOUT_MAX, groupCourseLabel, hostMayOpenRoom, plannedMinutes, revealOnPhone, roomSignInHref, scheduleSessionFields, SEAT_HEARTBEAT_MS, sessionFullForViewer, SESSION_FOCUS_MAX, SESSION_TITLE_MAX, sessionDateLabel, sessionNotStarted, sessionRefusal, sessionScheduleLabel, sessionTimeLabel, sessionTitleCount, studyGroupFormProblem, sessionToEnterFromQuery, studyGroupIdFromQuery, studyGroupPath, studyGroupRequest, studyGroupSignInHref, studyGroupsPageHref, studySessionHref, type SessionEntry, type StudyGroupDetail, type StudySession } from "./studyGroupClient";
 
-type CourseOption = { id: string; title: string; slug: string };
+type CourseOption = { id: string; title: string; slug: string; shortDescription?: string };
 
 function todayDate() {
   const date = new Date();
@@ -50,20 +50,6 @@ function HourglassIcon() {
   );
 }
 
-function LockedCard() {
-  return (
-    <div className={styles.locked} aria-hidden="true">
-      <span className={styles.lockedTitle} />
-      <span className={styles.lockedSub} />
-      <span className={styles.lockedFact1} />
-      <span className={styles.lockedFact2} />
-      <span className={styles.lockedFact3} />
-      <span className={styles.lockedFactBox} />
-      <span className={styles.lockedAvatars}><i /><i /><i /><i /><i /></span>
-    </div>
-  );
-}
-
 function localDateTime(startsAt: string) {
   const date = new Date(startsAt);
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -72,7 +58,7 @@ function localDateTime(startsAt: string) {
     time: `${pad(date.getHours())}:${pad(date.getMinutes())}`
   };
 }
-type Card = { id: string; title: string; courseTitle: string; courseAvailable?: boolean; role: "host" | "member" | null; memberCount: number; live: boolean; courseId: string };
+type Card = { id: string; title: string; about: string; courseTitle: string; courseAvailable?: boolean; role: "host" | "member" | null; memberCount: number; live: boolean; courseId: string };
 
 // Keeps the open group in the address (?group=id), so a reload, the language
 // switch and the header's Sign In come back to it (QA M6).
@@ -96,7 +82,7 @@ function dropEnterFromAddress() {
 // The search box asks the server once the typing stops (QA M3).
 const SEARCH_DEBOUNCE_MS = 300;
 
-export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn: boolean }) {
+export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale; signedIn: boolean; nickname?: string }) {
   const copy = getMessages(locale).studyGroupsPage;
   const router = useRouter();
   const [mine, setMine] = useState<Card[]>([]);
@@ -116,7 +102,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
   // What happened to the group or session that just closed under the viewer
   // (QA M9); cleared by the viewer's next choice.
   const [notice, setNotice] = useState<StudyGroupNotice | null>(null);
-  const [dialog, setDialog] = useState<"create" | "edit" | "schedule" | "edit-session" | "waiting" | "attendees" | "cancel-group" | "cancel-session" | "leave-group" | null>(null);
+  const [dialog, setDialog] = useState<StudyGroupDialogKind>(null);
   // The one in-flight write of the shared dialogs, Join and the confirms: its
   // buttons are disabled and the dialog is busy until it settles (QA N8).
   const [submitting, setSubmitting] = useState(false);
@@ -132,6 +118,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
   // The lists are on their error pane: the next good load clears its code (QA N10-d).
   const listFailed = useRef(false);
   const mainRef = useRef<HTMLElement>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
   const [createdGroup, setCreatedGroup] = useState<{ id: string; title: string; courseTitle: string } | null>(null);
   const [creating, setCreating] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -162,6 +149,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
   const [listRequests] = useState(latestOnly);
   const [groupRequests] = useState(latestOnly);
   const openGroupId = useRef<string | null>(null);
+  const initialGroupToReveal = useRef<string | null>(null);
   // The open group has been on screen: a not_found for it now means it was
   // cancelled, not that the link was wrong (QA3 groups #9).
   const shownGroupId = useRef<string | null>(null);
@@ -445,8 +433,18 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
       return;
     }
     const id = studyGroupIdFromQuery(window.location.search);
+    initialGroupToReveal.current = id;
     if (id) void openGroup(id);
   }, []);
+
+  // On phones the lists stack above the join panel. Wait for both requests to
+  // settle before revealing a direct link, and never scroll again on a poll.
+  useEffect(() => {
+    if (!listsLoaded || !selected || !initialGroupToReveal.current) return;
+    const requested = initialGroupToReveal.current;
+    initialGroupToReveal.current = null;
+    if (requested === selected.id && !selected.role) revealOnPhone(mainRef.current, window.matchMedia);
+  }, [listsLoaded, selected]);
 
   // A notice says what happened to the group or session that just closed; on a
   // phone it sits above the details, under the whole sidebar (QA3 groups #6).
@@ -496,7 +494,10 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
         body: JSON.stringify({ title: form.get("title"), courseId: form.get("courseId"), about: form.get("about") })
       });
       if (!result.ok) {
-        setErrorCode(result.code);
+        if (result.code === "group_already_exists") {
+          setErrorCode("idle");
+          setDialog("duplicate-group");
+        } else setErrorCode(result.code);
         return;
       }
       setCreatedGroup({ id: result.data.id, title: result.data.title, courseTitle: result.data.courseTitle });
@@ -506,6 +507,16 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
     } finally {
       setCreating(false);
     }
+  }
+
+  function returnToGroupList() {
+    closeDialog();
+    forgetOpenGroup();
+    setGroupError(null);
+    setMineFilter("all");
+    sidebarRef.current?.scrollIntoView({ block: "nearest" });
+    sidebarRef.current?.scrollTo(0, 0);
+    void loadLists();
   }
 
   async function submitCancelGroup() {
@@ -785,7 +796,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
 
   return (
     <div className={styles.layout}>
-      <aside className={styles.sidebar} aria-label={copy.title}>
+      <aside className={styles.sidebar} aria-label={copy.title} ref={sidebarRef}>
         <h1 className={styles.title}>{copy.title}</h1>
         {reminders.length ? <ul className={styles.reminders}>{reminders.map((item, index) => <li role="status" key={item.sessionId ?? `${item.createdAt}-${item.body}`}><span id={`study-group-reminder-${index}`}>{item.body}</span>{item.sessionId ? <button className={styles.reminderLink} type="button" aria-describedby={`study-group-reminder-${index}`} disabled={following !== null} aria-busy={following === item.sessionId} onClick={() => void followEntry(item.sessionId!)}>{item.kind === "rescheduled" ? copy.deepLink.viewSession : copy.deepLink.enterNow}</button> : null}</li>)}</ul> : null}
         {/* BUG-0130: a signed-out visitor has no "My" Study Groups — the heading, Create
@@ -803,7 +814,8 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
           <button className={styles.card} type="button" key={group.id} aria-current={selectedId === group.id} onClick={() => void openGroup(group.id, { reveal: true })}>
             <h3>{group.title}</h3>
             {group.live ? <span className={styles.live}>{copy.live}</span> : null}
-            <p className={styles.course}>{groupCourseLabel(group, copy.courseUnavailable)}</p>
+            {group.about && <p className={styles.cardAbout}>{group.about}</p>}
+            {group.courseAvailable === false ? <p className={styles.courseUnavailable}>{groupCourseLabel(group, copy.courseUnavailable)}</p> : null}
             {group.role ? <span className={`${styles.role} ${group.role === "host" ? styles.hosted : styles.joined}`}>{group.role === "host" ? copy.hosted : copy.joined}</span> : null}
             <p className={styles.count}>{fillCount(locale, copy.learners, group.memberCount)}</p>
           </button>
@@ -828,7 +840,8 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
           <button className={styles.card} type="button" key={group.id} aria-current={selectedId === group.id} onClick={() => void openGroup(group.id, { reveal: true })}>
             <h3>{group.title}</h3>
             {group.live ? <span className={styles.live}>{copy.live}</span> : null}
-            <p className={styles.course}>{groupCourseLabel(group, copy.courseUnavailable)}</p>
+            {group.about && <p className={styles.cardAbout}>{group.about}</p>}
+            {group.courseAvailable === false ? <p className={styles.courseUnavailable}>{groupCourseLabel(group, copy.courseUnavailable)}</p> : null}
             <p className={styles.openLabel}>{copy.openStudyGroup}</p>
             <p className={styles.count}>{fillCount(locale, copy.learners, group.memberCount)}</p>
           </button>
@@ -845,9 +858,20 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
         {createdGroup ? <div className={`${styles.panel} ${styles.createdPanel}`} role="status"><span className={styles.createdIcon} aria-hidden="true"><Image src="/portal/study-groups/success.svg" width={32} height={32} alt="" /><i>✓</i></span><div><strong>{copy.createdTitle}</strong><span className={styles.createdName}>{createdGroup.title}</span><span className={styles.createdBody}>{createdGroup.courseTitle}</span></div><button className={styles.primary} type="button" onClick={() => { const id = createdGroup.id; setCreatedGroup(null); setErrorCode("idle"); void openGroup(id); }}>{copy.openGroup}</button></div> : null}
         {dialog === "create" ? (
           <PortalDialog className={styles.modal} labelledBy="study-group-dialog-title" onClose={closeDialog} busy={creating}>
-            <CreateStudyGroupForm locale={locale} courses={courses} creating={creating} className={styles.createForm}
+            <CreateStudyGroupForm locale={locale} nickname={nickname} courses={courses} creating={creating} className={styles.createForm}
               error={errorPlace === "create" ? errorText : undefined} onCancel={closeDialog}
+              onCourseChange={() => { if (errorCode === "group_already_exists") setErrorCode("idle"); }}
               onInvalid={() => setErrorCode("validation")} onSubmit={submitCreate}/>
+          </PortalDialog>
+        ) : null}
+        {dialog === "duplicate-group" ? (
+          <PortalDialog className={styles.modal} labelledBy="study-group-duplicate-title" onClose={returnToGroupList}>
+            <form method="dialog" onSubmit={(event) => { event.preventDefault(); returnToGroupList(); }}>
+              <h2 id="study-group-duplicate-title">{copy.errors.group_already_exists}</h2>
+              <div className={styles.dialogActions}>
+                <button className={styles.primary} type="submit">{copy.confirmDuplicateGroup}</button>
+              </div>
+            </form>
           </PortalDialog>
         ) : null}
         {selected && pane.kind !== "loading" && pane.kind !== "error" && dialog !== "create" && !createdGroup ? (
@@ -858,7 +882,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
               {selected.role === "member" ? <span className={`${styles.hostChip} ${styles.joinedChip}`}>{copy.joined}</span> : null}
               <div className={styles.facts}>
                 <div><h3>{copy.relatedCourse}</h3><p>{groupCourseLabel(selected, copy.courseUnavailable)}</p></div>
-                <div><h3 className={styles.aboutLabel}>{copy.about}</h3><p className={styles.aboutBody}>{selected.about}</p></div>
+                {selected.about && <div><h3 className={styles.aboutLabel}>{copy.about}</h3><p className={styles.aboutBody}>{selected.about}</p></div>}
               </div>
               {/* QA M5: behind the join gate there is no count to show. */}
               <div className={styles.tabRow}><span className={styles.tab}>{copy.liveSessions}</span>{pane.kind === "sessions" ? <span className={styles.countBadge}>{(selected.sessions || []).length}</span> : null}</div>
@@ -867,10 +891,8 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
               {pane.kind === "join-gate" ? (
                 <>
                   <p className={styles.joinBanner}>{copy.joinBanner}</p>
-                  <LockedCard />
-                  <LockedCard />
                   <p className={styles.joinNote}>{gate?.note === "courseAccessRequired" ? fill(copy.courseAccessRequired, { course: selected.courseTitle }) : gate ? copy[gate.note] : null}</p>
-                  {gate?.action ? <div className={styles.joinAction}>{gate.action === "join" ? <button className={styles.primary} type="button" disabled={submitting} onClick={() => void joinGroup(selected)}>{copy.joinGroup}</button> : <a className={styles.primary} href={gate.action === "get-course" ? `/${locale}/portal/courses/${selected.courseSlug}` : signInHref}>{gate.action === "get-course" ? copy.getCourseAccess : copy.signIn}</a>}</div> : null}
+                  {gate?.action ? <div className={styles.joinAction}>{gate.action === "join" ? <button className={styles.primary} type="button" disabled={submitting} onClick={() => void joinGroup(selected)}>{copy.joinGroup}</button> : <a className={styles.primary} href={gate.action === "get-course" ? studyGroupCourseHref(locale, selected) : signInHref}>{gate.action === "get-course" ? copy.getCourseAccess : copy.signIn}</a>}</div> : null}
                 </>
               ) : null}
               {pane.kind === "sessions" && (selected.sessions || []).length === 0 ? <div className={styles.emptySessions}><p>{copy.noSessions}</p><Image src="/portal/study-groups/empty-sessions.png" width={150} height={113} alt="" /></div> : null}
@@ -940,7 +962,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
               <>
                 <label className={styles.field}><span>{copy.groupTitle} <span className={styles.req}>*</span></span><span className={styles.fieldBox}><input name="title" required maxLength={50} placeholder={copy.enterTitle} value={editTitle} onChange={(event) => setEditTitle(event.target.value.slice(0, 50))} /><span className={styles.counter}>{editTitle.length}/50</span></span></label>
                 <div className={styles.field}><span>{copy.relatedCourse}</span><span className={styles.readonlyValue}>{selected ? groupCourseLabel(selected, copy.courseUnavailable) : null}</span></div>
-                <label className={styles.field}><span>{copy.about} <span className={styles.req}>*</span></span><span className={styles.fieldBox}><textarea name="about" required maxLength={GROUP_ABOUT_MAX} placeholder={copy.enterDescription} value={editAbout} onChange={(event) => setEditAbout(clampGroupAbout(event.target.value))} /><span className={styles.counter}>{editAbout.length}/{GROUP_ABOUT_MAX}</span></span></label>
+                <label className={styles.field}><span>{copy.about}</span><span className={styles.fieldBox}><textarea name="about" maxLength={GROUP_ABOUT_MAX} placeholder={copy.enterDescription} value={editAbout} onChange={(event) => setEditAbout(clampGroupAbout(event.target.value))} /><span className={styles.counter}>{editAbout.length}/{GROUP_ABOUT_MAX}</span></span></label>
               </>
             ) : null}
             {dialog === "edit-session" ? (

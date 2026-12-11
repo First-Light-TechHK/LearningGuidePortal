@@ -1,5 +1,11 @@
 # Phase 1：七份 PRD 实施地图
 
+Personal Settings Device management (BUG-0428): the account settings server page renders the signed-in account’s active sessions through `getSettingsAccountBySessionToken` and `components/portal/LoginDevices.tsx`. Existing sessions without metadata are displayed as Unknown. Password sign-in from an identified PC or mobile preserves sessions on the other identified device type. Cross-device profile writes and explicit logout are covered by the route tests. Coverage lives in `settings-login-devices.test.ts` and `settings-login-devices.spec.ts`.
+
+Personal Settings dropdowns (2026-12-10): Country in Personal details uses a non-searchable dropdown like Age. `components/portal/settings-form-controls.module.css` removes the focus shadow from Settings dropdowns. The `settings-password-page` browser test checks Country selection and focus styling for single and multiple selects.
+
+Course access and Study Groups (BUG-0422–0424, 2026-12-08). Published courses without an individual price still belong to their mapped category. Category access requires a valid matching grant. BUG-0439/0440 supersede the older group-name rule. Selecting a course fills an editable title with its name and the learner’s nickname, and fills About with its Short Description when present. One active group per host and course is enforced in the Study Group transaction; duplicate confirmations return to the list. Both sidebar lists show the group title in bold and a one-line About excerpt. The Admin catalogue controls availability and category, while current detail controls the syllabus and public preview. My Learning builds cards and progress from one catalogue revision. Open study tabs revalidate the selected course before reading or writing positions. See `services/adminCourseMirror.ts`, `services/productStore.ts`, `components/portal/CreateStudyGroupForm.tsx` and the `admin-catalogue-withdrawal`, `admin-study-withdrawal`, `admin-overview-visibility` and `create-study-group-form-page` unit suites.
+
 My Learning Course detail navigation (2026-12-03): `services/overviewDisplay.ts` links Continue learning and Review course to the localized Course detail page. Its Course Curriculum lists every Lesson. The Overview card derives its Lesson and bookmark copy from the learner's Study history. Coverage: `overview-real-records` and `overview-design`.
 
 My Learning bookmark copy (2026-12-02): `OverviewDesign.tsx` uses `overviewV1.bookmark` for the current learning point. English Video and Text cards use “Last viewed”. The bilingual `overview-design` browser test verifies both modes.
@@ -436,7 +442,7 @@ Public-lesson trial gate: the shared text/video `TrialLimitModal` in `components
 
 The following table remains the scope map. The product code now has a runnable product path for Portal, User Registration, User Authentication, Visitor / Trial, Purchase, Payment Management, Subscription Management, My Learning, Study, AI Tutor and the protected Course Manager/Operator path. Demo mode is available for local development; Stripe and SES are activated by environment configuration for SIT/UAT/PPE/PROD.
 
-Email registration is implemented in `services/productStore.ts`, `services/emailService.ts`, `app/api/auth/register`, `app/api/auth/verify-email`, and `app/api/auth/resend-verification`. Email/password accounts remain pending until a one-time 24-hour verification token is accepted. Registration does not create a session before activation. Resend is explicit only—opening or copying a check-email URL does not send mail—and is persistently limited to once per 60 seconds and ten emails per rolling 24 hours; the page uses the server-provided remaining cooldown. The Portal check-email and verify-email pages cover resend, loading, success, invalid, expired, and already-used link states.
+Email registration is implemented in `services/productStore.ts`, `services/emailService.ts`, `app/api/auth/register`, `app/api/auth/verify-email`, and `app/api/auth/resend-verification`. Email/password accounts remain pending until a one-time 24-hour verification token is accepted. Registration does not create a session before activation. Resend is explicit only—opening or copying a check-email URL does not send mail—and is persistently limited to once per 60 seconds and ten emails per rolling 24 hours; the page uses the server-provided remaining cooldown. The Portal check-email and verify-email pages cover resend, loading, success, invalid, expired, and already-used link states. Repeated registration of a pending account keeps its existing activation link. An explicit resend replaces it only after mail submission succeeds. The check-email page displays the submission result and the server cooldown.
 
 Google registration and sign-in are implemented in `services/oauthService.ts`, `app/api/auth/google`, and `app/api/auth/google/callback`. The server-side Authorization Code flow uses signed state, OIDC nonce, PKCE and verified ID Token claims. A first-created Google account uses the verified Google email prefix as Name; this Google-only exception permits email-prefix characters otherwise disallowed for manually entered Names, and later login never overwrites the saved Name. Accounts are keyed by `(provider, providerSubject)` and are never merged automatically by email.
 
@@ -448,11 +454,13 @@ WeChat website login is implemented in `contracts/wechat.ts`, `services/wechatOA
 | Registration & Authentication | `/sign-in`、`/sign-up`、`/verify-email`、`/reset-password`、`/api/auth/*` | User Registration、User Authentication、SES、Google、WeChat | User、Account、Session、Verification Token、Password Reset Token | Email 注册/验证/登录/重置；provider subject 识别身份；Google 验证邮箱关联；微信首次登录经邮箱验证及明确确认关联已有账号；不按昵称合并 |
 | Subscription Management | `/pricing`、`/subscription/confirm`、`/my-learning/subscription` | Subscription Management、Rule Engine、Process Engine | Plan、Price、Subscription、Entitlement、Trial | 四种 plan、6/12 month term、Trial Active/Canceled、Active Subscription、Cancel at Period End、Payment Grace、Expired 的状态和 CTA 可重复计算 |
 | Payment Management | `/api/payment/webhook`、Backoffice Payment Management | Payment Management、Stripe Hosted Checkout、Stripe Customer Portal、Process Engine | Payment Gateway、Payment Attempt、Stripe Event | raw body 验签；event id 去重；同步订单/付款/订阅/权限；三天 trial 通过 Checkout payment-method collection；不在页面或浏览器提前开通 |
-| Order Management | Backoffice Orders list/detail | Order Management、Payment Management、Rule Engine | Order、Payment Attempt、Refund、Order Activity | 搜索、状态/支付方式筛选、详情、CSV；正常订单只允许全额 Refund；异常订单允许 Resynchronise Payment；显示 Stripe 关联和活动记录 |
+| Order Management | BackOffice Order Management V1.6 | Order Management、Payment Management、Entitlement | Order、Order Activity、Entitlement | Backoffice 的 Order 列表、筛选、详情和收据通过 `/api/integration/orders` 读取。`Paid` 表示支付成功，订阅到期时保留。续费失败按 Stripe Invoice ID 记录，重试成功时更新同一笔订单。Stripe 全额退款由运营在 Dashboard 完成；BackOffice 确认只更新本地订单、撤销本单权限并记审计。Portal 既有操作入口用于尚未接入 V1.6 的环境。 |
 | My Learning | `/my-learning`、`/my-learning/subscription`、`/my-learning/notifications`、`/my-learning/settings`、`/my-learning/help` | My Learning、Study、Subscription Management、User Registration | Study Record、Study Event、Notification、User、Subscription、Order、Payment Attempt | Overview 只列已开始课程，包含完成/过期历史；进度为 0–100 整数；通知逐条已读；昵称、语言和密码规则生效；订阅页显示付款记录并提供成功付款的收据入口 |
 | Visitor / Trial | Public First Lesson、sign-in/pricing/trial return | Visitor / Trial、Purchase、Subscription Management、Payment Management | Trial、Trial Activation Order、Entitlement、Subscription | 游客可看公开首课；Trial Activation 使用 Stripe payment-method setup 和 USD 0 order；取消立即移除 trial entitlement；原试用窗口内可恢复但不延长 |
 
 ## 2. Business Function 与依赖顺序
+
+AI Tutor 课时入口和 `/api/ai-tutor` 通过 `services/ksTutorClient.ts` 按课程来源查询 Tutor 状态、欢迎语、聊天和图片。课程管理课程使用商品 UUID，旧知识库课程保持原别名。回归见 `ks-tutor-client.test.ts` 和 `ai-tutor-new-chat.test.ts`。
 
 ```text
 Course Management
@@ -694,3 +702,25 @@ Text reading navigation (2026-11-19, owner-approved local revision): `components
 Understanding assessment resume (2026-11-30): opening a Knowledge or Application Test in Understanding records the selected assessment and Lesson in the URL. Reloading restores the saved test if it is still available. Exiting clears the selection and preserves the originating Lesson, return source and fragment. Bilingual coverage in tests/unit/understanding-overview-page.test.ts checks saved Knowledge progress, Application drafts and results, and explicit exit.
 
 Application Test submission and recovery: `PersistedAssessmentDialog` and `applicationAssessmentService` support 4,000 UTF-16 code units, saved-draft conflict recovery and retry with a fixed Course Release. If the evaluator lacks the release lookup route, Portal uses its existing evaluation API for answers up to 2,000 UTF-16 code units and saves longer answers as drafts with a localized message. `UnderstandingOverview` restores an open assessment after reload. Covered by `tests/unit/application-assessment-api.test.ts`, `tests/unit/application-assessment-page.test.ts` and `tests/unit/understanding-overview-page.test.ts`.
+
+### Lesson video buffering (BUG-0387 retest)
+
+`components/video-player/VideoPlayer.tsx` plays an ordinary media URL with its own controls, accessibility labels, buffering and recovery. The player preserves an active media request during buffering. A browser-reported media failure can restart the current source, with bounded backoff and the same position and rate. Pause cancels pending playback and recovery. Media time advancing completes buffering. The study page, exhibit viewer and course-media preview use this same player. Lesson policy owns exhibits, preview limits and segment transitions. Browser coverage exercises the standalone player and the lesson integration.
+
+## Multi-video Admin course lessons
+
+Choose the authored video list for the current learning language. The outline exposes video segments and their learning points, plays the next permitted segment at the end of a video, and completes the video lesson on its final segment.
+
+## Interactive Courseware
+
+已撤回或删除版本的 Tutor 历史卡片保留标题和历史对话，打开时展示对应状态。归档版本的现有课程引用继续可用。
+
+正式学习页和已获访问权限的公开课时页读取 Backoffice 已发布课件引用。课程正文上方或下方可启动实验，Tutor 对话中的课件卡可直接操作、展开、恢复。Tutor 按指定实例读取发问时的参数和操作，学生确认后可应用建议参数。实现入口为 `PreviewLessonView`、`CoursewarePlayer`、`TutorChat`、`/api/courseware` 和 `/api/ai-tutor`。
+
+## Ask AI Tutor Feedback 联调
+
+Portal 的 TutorChat 在测试环境通过输入指令开启反馈入口，TutorFeedbackDialog 负责选择和预览问答范围。`/api/ai-tutor/feedback` 负责提交并返回 Backoffice 案例编号。
+
+开启、关闭和不可用提示沿用 Ask AI Tutor 的 PortalDialog，支持中英文、关闭按钮和 Escape。`tutor-chat-error.test.ts` 覆盖三种提示。测试环境仍由服务端配置启用。
+
+`[feedback:on]` 和 `[feedback:off]` 按 Portal 用户持久化。默认关闭，重新登录或换浏览器会恢复该账号的偏好。开启后，支持反馈的 Tutor 回答在复制图标右侧显示可键盘操作的反馈图标。

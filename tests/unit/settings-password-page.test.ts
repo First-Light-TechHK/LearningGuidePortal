@@ -17,6 +17,7 @@ test("personal settings edits profile fields and offers no password change", asy
       return route.fulfill({ status: 200, json: { ok: true } });
     });
     await page.goto("http://settings.test/");
+    await page.addStyleTag({ content: bundle.outputFiles.find(file => file.path.endsWith(".css"))!.text });
     await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith(".js"))!.text });
 
     const name = page.locator('input[autocomplete="name"]');
@@ -26,6 +27,26 @@ test("personal settings edits profile fields and offers no password change", asy
     assert.equal(await page.locator(".settings-password").count(), 0);
     assert.equal(await page.getByRole("heading", { name: getMessages("en-GB").settingsPage.newPassword as string, exact: true }).count(), 0);
 
+    const country = page.locator("label").filter({ has: page.locator("#settings-country") });
+    const countrySelect = country.locator(".lg-ant-select");
+    await countrySelect.click();
+    assert.equal(await country.getByRole("combobox").isEditable(), false);
+    assert.equal(await countrySelect.evaluate(element => getComputedStyle(element).boxShadow), "none");
+    await page.locator(".lg-ant-select-item-option").filter({ hasText: /^China$/ }).click();
+
+    const interests = page.locator(".settings-interest-field");
+    await interests.locator(".lg-ant-select").click();
+    assert.equal(await interests.getByRole("combobox").isEditable(), false);
+    assert.equal(await interests.locator(".lg-ant-select").evaluate(element => getComputedStyle(element).boxShadow), "none");
+    const science = page.locator(".lg-ant-select-item-option").filter({ hasText: /^Science$/ });
+    await science.click();
+    await interests.getByText("Science", { exact: true }).waitFor();
+    await science.click();
+    assert.equal(await interests.getByText("Science", { exact: true }).count(), 0);
+
+    // Multi-select stays open while choosing options. Click the next field to dismiss it.
+    await name.click();
+    await science.waitFor({ state: "hidden" });
     await name.fill("test001");
     await page.locator(".settings-save-row button").click();
     await page.getByRole("status").waitFor();

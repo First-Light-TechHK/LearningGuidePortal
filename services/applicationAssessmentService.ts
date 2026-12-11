@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { APPLICATION_TEST_LEGACY_EVALUATION_LIMIT } from "@/contracts/application-test";
 import { APPLICATION_EVALUATION_LEASE_MS, AssessmentError, parseAssessmentWrite, type SavedAssessment } from "@/contracts/lesson-assessment";
-import { assessmentContext, readAssessment, writeAssessment } from "./lessonAssessmentService";
+import { assessmentContext, assessmentVariant, readAssessment, writeAssessment } from "./lessonAssessmentService";
 import { listLessonAssessments, saveLessonAssessment } from "@/repositories/lessonAssessmentRepository";
-import { evaluateApplication, KsTutorError, resolveApplicationRelease } from "./ksTutorClient";
+import { evaluateApplication, KsTutorError, resolveApplicationRelease, tutorCourseRef } from "./ksTutorClient";
 import { getApplicationTestSample } from "./applicationTestSample";
 
 const EVALUATION_REQUEST_MS = 70_000;
@@ -16,7 +16,7 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   const startedAt = Date.now();
   const { course } = await assessmentContext(userId, courseId);
   const requestHash = createHash("sha256").update(JSON.stringify([input.attempt.answer, locale])).digest("hex");
-  const existing = await readAssessment(userId, course.id, lessonId, "application");
+  const existing = await readAssessment(userId, course.id, lessonId, "application", locale);
   const previous = existing?.evaluation?.eventId === input.clientEventId ? existing.evaluation : undefined;
   const evaluationId = previous?.id ?? randomUUID();
   const trace = (event: string, detail: Record<string, unknown> = {}, failure = false) => {
@@ -33,16 +33,18 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   }
   if (existing?.evaluation?.status === "pending" && Date.now() - Date.parse(existing.evaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
   const signal = AbortSignal.timeout(EVALUATION_REQUEST_MS);
-  const resolveRelease = () => resolveApplicationRelease(course.slug, requestId, AbortSignal.any([signal, AbortSignal.timeout(5_000)]));
+  const courseRef = tutorCourseRef(course);
+  const resolveRelease = () => resolveApplicationRelease(course.slug, requestId, AbortSignal.any([signal, AbortSignal.timeout(5_000)]), courseRef);
   let releaseId = previous?.releaseId;
   if (input.attempt.answer.length > APPLICATION_TEST_LEGACY_EVALUATION_LIMIT && !releaseId) {
     releaseId = await resolveRelease();
     if (!releaseId) {
-      await writeAssessment(userId, course.id, lessonId, "application", input);
+      await writeAssessment(userId, course.id, lessonId, "application", input, locale);
       throw new AssessmentError("ASSESSMENT_EVALUATION_LIMIT", 422);
     }
   }
-  const lesson = course.sections.flatMap(section => section.lessons).find(item => item.id === lessonId)!;
+  const sourceLesson = course.sections.flatMap(section => section.lessons).find(item => item.id === lessonId)!;
+  const { lesson, contentLanguage } = assessmentVariant(course, sourceLesson, locale);
   const questionParagraphs = previous?.questionParagraphs ?? lesson.assessments?.application?.paragraphs ?? getApplicationTestSample(locale).paragraphs;
   const timestamp = new Date().toISOString();
   const submissions = existing?.submissions ?? (existing?.evaluation?.result ? [{ id: existing.evaluation.id, answer: existing.evaluation.result.yourAnswer, submittedAt: existing.updatedAt, result: existing.evaluation.result }] : []);
@@ -51,7 +53,7 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
     startedAt: timestamp, questionParagraphs, releaseId: previous?.releaseId,
   };
   const pending: SavedAssessment = {
-    ...existing, lessonId, kind: "application", version: input.expectedVersion + 1,
+    ...existing, ...(contentLanguage ? { contentLanguage } : {}), lessonId, kind: "application", version: input.expectedVersion + 1,
     submissions: submissions.some(item => item.id === evaluationId) ? submissions : [...submissions, { id: evaluationId, answer: input.attempt.answer, submittedAt: timestamp }],
     attempt: { ...input.attempt, phase: "evaluating" }, updatedAt: timestamp,
     completedAt: existing?.completedAt ?? null, evaluation: claim,
@@ -61,7 +63,7 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
     saveLessonAssessment(userId, course.id, lessonId, "application", version, eventId, hash, record);
   const readCurrent = async () => {
     const records = await listLessonAssessments(userId, course.id);
-    return records.find(item => item.lessonId === lessonId && item.kind === "application");
+    return records.find(item => item.lessonId === lessonId && item.kind === "application" && item.contentLanguage === contentLanguage);
   };
 
   let stored: SavedAssessment;
@@ -88,7 +90,7 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
     const result = await evaluateApplication({
       externalCourseId: course.slug, question: questionParagraphs.join("\n\n"), answer: input.attempt.answer,
       locale, userId, evaluationId, releaseId,
-    }, requestId, signal);
+    }, requestId, signal, courseRef);
     stage = "save_result";
     const completedAt = new Date().toISOString();
     finished = {

@@ -5,11 +5,11 @@ import { chromium } from "playwright";
 import { readFile } from "node:fs/promises";
 
 test("video toolbar reveals on hover or keyboard focus during playback and preserves mouse/touch seeking", async () => {
-  const bundle=await build({stdin:{contents:`import React from 'react';import {createRoot} from 'react-dom/client';import {ControlledVideo} from './components/portal/ControlledVideo';window.mount=locale=>createRoot(document.getElementById('root')).render(<div className="la" style={{width:'100%'}}><ControlledVideo locale={locale}/></div>);`,resolveDir:process.cwd(),loader:"tsx"},bundle:true,write:false,platform:"browser",jsx:"automatic"});
+  const bundle=await build({stdin:{contents:`import React from 'react';import {createRoot} from 'react-dom/client';import {VideoPlayer} from './components/video-player/VideoPlayer'; import {videoPlayerLabels} from './components/portal/videoPlayerLabels';window.mount=locale=>createRoot(document.getElementById('root')).render(<div className="la" style={{width:'100%'}}><VideoPlayer labels={videoPlayerLabels(locale)}/></div>);`,resolveDir:process.cwd(),loader:"tsx"},bundle:true,write:false,outfile:"video-test.js",platform:"browser",jsx:"automatic"});
   const browser=await chromium.launch();
   try{for(const locale of ["en-GB","zh-CN"]) for(const touch of [false,true]){
     const context=await browser.newContext({viewport:{width:touch?390:1100,height:800},hasTouch:touch});const page=await context.newPage();
-    await page.setContent('<div id="root"></div>');await page.addScriptTag({content:'window.__name=value=>value'});for(const file of ["app/styles.css","app/portal-design.css","components/portal/lesson-authoring.css"])await page.addStyleTag({content:await readFile(file,"utf8")});
+    await page.setContent('<div id="root"></div>');await page.addScriptTag({content:'window.__name=value=>value'});for(const file of ["app/styles.css","app/portal-design.css","components/portal/lesson-authoring.css", "components/video-player/video-player.css"])await page.addStyleTag({content:await readFile(file,"utf8")});
     await page.addScriptTag({content:bundle.outputFiles[0].text});await page.evaluate(locale=>(window as any).mount(locale),locale);
     const seek=page.locator(".la-video-seek");await seek.waitFor();assert.equal(await seek.isDisabled(),true);
     await page.locator("video").evaluate(video=>{Object.defineProperty(video,"duration",{value:120});let position=0;Object.defineProperty(video,"currentTime",{get:()=>position,set:value=>{position=value;video.dataset.seeks=String(Number(video.dataset.seeks||0)+1);},configurable:true});video.dispatchEvent(new Event("loadedmetadata"));});
@@ -23,7 +23,7 @@ test("video toolbar reveals on hover or keyboard focus during playback and prese
       assert.equal(await controls.evaluate(element=>getComputedStyle(element).pointerEvents),"none","hidden controls do not capture pointer input");
       await page.locator(".la-video-surface").hover();assert.equal(await opacity(),"1","hovering anywhere on the video reveals the controls");
       // Pointer clicks may retain focus, but leaving the video must still hide the bar.
-      await controls.getByRole("button").first().click();
+      await controls.locator(".la-video-volume > button").click();
       await page.mouse.move(0,790);assert.equal(await opacity(),"0","pointer focus does not pin the controls open");
       await page.keyboard.press("Tab");assert.equal(await opacity(),"1","keyboard navigation reveals the focused control");
       await page.locator(":focus").evaluate(element=>(element as HTMLElement).blur());

@@ -1,3 +1,4 @@
+import { loginDeviceFromRequest } from "@/services/loginDevice";
 import { secureAuthCookie } from "@/services/runtimeConfig";
 import { randomUUID } from "crypto";
 import { NextResponse } from "next/server";
@@ -14,7 +15,7 @@ export async function POST(request: Request) {
     const body = await request.json() as { email?: string; password?: string; rememberMe?: boolean };
     const user = await authenticateUser(body.email || "", body.password || "");
     if (!canAuthorCourses(user)) return NextResponse.json({ ok: false, code: "AUTHOR_REQUIRED", requestId }, { status: 403 });
-    const session = await createSession(user.id);
+    const session = await createSession(user.id, { device: loginDeviceFromRequest(request) });
     const response = NextResponse.json({ ok: true, data: { user: publicUser(user) }, requestId }, { headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } });
     response.cookies.set(ADMIN_SESSION_COOKIE, session.token, { httpOnly: true, sameSite: "lax", secure: secureAuthCookie(request), path: "/", ...(body.rememberMe === true ? { maxAge: SESSION_MAX_AGE } : {}) });
     return response;

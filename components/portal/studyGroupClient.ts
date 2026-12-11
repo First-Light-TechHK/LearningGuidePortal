@@ -1,5 +1,6 @@
 import type { SessionEntryNext } from "@/modules/group-study/entry";
 import { deadlineSignal } from "@/modules/group-study/seatIntents";
+export { fillCount } from "@/lib/i18n/count";
 export type StudyGroupMember = { userId: string; displayName: string; role: "host" | "member" };
 export type StudySession = {
   id: string;
@@ -100,6 +101,13 @@ export function studyGroupListHref(locale: string, groupId: string, enterSession
   const query = new URLSearchParams({ group: groupId });
   if (enterSessionId) query.set("enter", enterSessionId);
   return `/${locale}/portal/study-groups?${query.toString()}`;
+}
+
+// A course slug may be reused after a rename or withdrawal. A group always
+// links to its stored Portal identity, including on the session exit screen.
+export function studyGroupCourseHref(locale: string, target: Pick<StudyGroupDetail, "courseId"> | { id: string }) {
+  const id = "courseId" in target ? target.courseId : target.id;
+  return `/${locale}/portal/courses/${encodeURIComponent(id)}`;
 }
 
 // Get Course Access opens the purchase journey with the Course's category
@@ -425,12 +433,6 @@ export function sessionTitleCount(value: string) {
 
 export function fill(template: string, values: Record<string, string | number>) {
   return Object.entries(values).reduce((text, [key, value]) => text.replaceAll(`{${key}}`, String(value)), template);
-}
-
-// A counted line in the page's language: "1 learner" / "2 learners" (QA M8).
-// Chinese has one form, so its copy repeats it under both keys.
-export function fillCount(locale: string, forms: { one: string; other: string }, count: number) {
-  return fill(new Intl.PluralRules(locale).select(count) === "one" ? forms.one : forms.other, { count });
 }
 
 // The Study Groups page, with the open group in its query so a reload, the

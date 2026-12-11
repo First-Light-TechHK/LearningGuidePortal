@@ -72,13 +72,20 @@ async function registerAccount(label: string, password = PASSWORD) {
 
 type VerificationMail = { to: string; text: string };
 
-async function withMockVerificationMail<T>(run: (mails: VerificationMail[]) => Promise<T>) {
+async function withMockVerificationMail<T>(
+  run: (mails: VerificationMail[]) => Promise<T>,
+  beforeAcceptance?: (mail: VerificationMail) => Promise<void>
+) {
   const envKeys = ["EMAIL_VERIFICATION_REQUIRED", "SMTP_HOST", "SMTP_USER", "SMTP_PASS"] as const;
   const previousEnv = envKeys.map((key) => [key, process.env[key]] as const);
   const originalTransport = nodemailer.createTransport;
   const mails: VerificationMail[] = [];
   nodemailer.createTransport = (() => ({
-    sendMail: async (mail: VerificationMail) => { mails.push(mail); }
+    sendMail: async (mail: VerificationMail) => {
+      await beforeAcceptance?.(mail);
+      mails.push(mail);
+      return { accepted: [mail.to], rejected: [] };
+    }
   })) as unknown as typeof nodemailer.createTransport;
   Object.assign(process.env, {
     EMAIL_VERIFICATION_REQUIRED: "1",
@@ -117,6 +124,181 @@ async function registerPending(label: string, mails: VerificationMail[], passwor
   assert.equal(users[0].emailVerifiedAt, null);
   return { email, userId: users[0].id };
 }
+
+async function useActivationLink(mail: VerificationMail) {
+  const link = mail.text.match(/https?:\/\/\S+/)?.[0];
+  assert.ok(link);
+  const token = new URL(link).searchParams.get("token");
+  assert.ok(token);
+  const verify = await import("../../app/api/auth/verify-email/route");
+  const response = await verify.POST(jsonRequest("POST", "http://localhost/api/auth/verify-email", { token }));
+  return response.status;
+}
+
+function resendActivation(email: string) {
+  return resend.POST(jsonRequest("POST", "http://localhost/api/auth/resend-verification", { email }));
+}
+
+test("activation mail: failed resend keeps the delivered link, rejects the failed link and respects cooldown", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let failDelivery = false;
+  let rejectedMail: VerificationMail | undefined;
+  await withMockVerificationMail(async mails => {
+    const { email } = await registerPending("activation-failed", mails);
+    t.mock.timers.tick(61_000);
+    failDelivery = true;
+    const failed = await resendActivation(email);
+    const body = await failed.json();
+    assert.equal(failed.status, 503);
+    assert.equal(body.code, "EMAIL_DELIVERY_FAILED");
+    assert.ok(body.data.retryAfter > 0 && body.data.retryAfter <= 60);
+    assert.equal((await resendActivation(email)).status, 429);
+    assert.equal(mails.length, 1);
+    assert.ok(rejectedMail);
+    assert.equal(await useActivationLink(rejectedMail), 400);
+    assert.equal(await useActivationLink(mails[0]), 200);
+    assert.equal(await useActivationLink(mails[0]), 400);
+  }, async mail => {
+    if (failDelivery) {
+      rejectedMail = mail;
+      throw new Error("Simulated SMTP rejection");
+    }
+  });
+});
+
+test("activation mail: a learner can recover after the very first SMTP submission fails", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let failDelivery = true;
+  await withMockVerificationMail(async mails => {
+    const { email, response } = await registerAccount("activation-recover");
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).code, "EMAIL_DELIVERY_FAILED");
+    assert.equal(mails.length, 0);
+    assert.equal((await resendActivation(email)).status, 429);
+
+    t.mock.timers.tick(61_000);
+    failDelivery = false;
+    assert.equal((await resendActivation(email)).status, 200);
+    assert.equal(mails.length, 1);
+    assert.equal(await useActivationLink(mails[0]), 200);
+  }, async () => {
+    if (failDelivery) throw new Error("Simulated SMTP rejection");
+  });
+});
+
+test("activation mail: rejected sends count toward the daily limit without revoking a delivered link", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let failDelivery = false;
+  let attempts = 0;
+  await withMockVerificationMail(async mails => {
+    const { email } = await registerPending("activation-limits", mails);
+    failDelivery = true;
+    for (let n = 0; n < 9; n++) {
+      t.mock.timers.tick(61_000);
+      assert.equal((await resendActivation(email)).status, 503);
+    }
+    t.mock.timers.tick(61_000);
+    const limited = await resendActivation(email);
+    assert.equal(limited.status, 429);
+    assert.equal((await limited.json()).code, "VERIFICATION_DAILY_LIMIT");
+    assert.equal(attempts, 10);
+    assert.equal(mails.length, 1);
+    assert.equal(await useActivationLink(mails[0]), 200);
+  }, async () => {
+    attempts++;
+    if (failDelivery) throw new Error("Simulated SMTP rejection");
+  });
+});
+
+test("activation mail: simultaneous resends deliver one replacement that supersedes the first link", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  await withMockVerificationMail(async mails => {
+    const { email } = await registerPending("activation-simultaneous", mails);
+    t.mock.timers.tick(61_000);
+    const responses = await Promise.all([resendActivation(email), resendActivation(email)]);
+    assert.deepEqual(responses.map(response => response.status).sort(), [200, 429]);
+    assert.equal(mails.length, 2);
+    assert.equal(await useActivationLink(mails[0]), 400);
+    assert.equal(await useActivationLink(mails[1]), 200);
+    assert.equal(await useActivationLink(mails[1]), 400);
+  });
+});
+
+test("activation mail: a ten-second SMTP send returns the remaining cooldown", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let delayDelivery = false;
+  await withMockVerificationMail(async mails => {
+    const { email } = await registerPending("activation-smtp-latency", mails);
+    t.mock.timers.tick(61_000);
+    delayDelivery = true;
+    const response = await resendActivation(email);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).data.retryAfter, 50);
+    const state = await checkEmail.POST(jsonRequest("POST", "http://localhost/api/auth/check-email", { email }));
+    assert.equal((await state.json()).data.retryAfter, 50);
+  }, async () => { if (delayDelivery) t.mock.timers.tick(10_000); });
+});
+
+test("activation mail: a late SMTP acknowledgement cannot replace a newer accepted link", { timeout: 30_000 }, async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let sendNumber = 0;
+  const startedOlder = Promise.withResolvers<void>();
+  const finishOlder = Promise.withResolvers<void>();
+  await withMockVerificationMail(async mails => {
+    const { email } = await registerPending("activation-out-of-order", mails);
+    t.mock.timers.tick(61_000);
+    const older = resendActivation(email);
+    try {
+      await startedOlder.promise;
+      t.mock.timers.tick(61_000);
+      assert.equal((await resendActivation(email)).status, 200);
+    } finally {
+      finishOlder.resolve();
+      await older;
+    }
+    assert.equal(mails.length, 3);
+    // The newer submission reached the mailbox before the older delayed one.
+    const [original, newestAccepted, lateAcknowledgement] = mails;
+    assert.equal(await useActivationLink(original), 400);
+    assert.equal(await useActivationLink(lateAcknowledgement), 400);
+    assert.equal(await useActivationLink(newestAccepted), 200);
+  }, async () => {
+    sendNumber++;
+    if (sendNumber === 2) {
+      startedOlder.resolve();
+      await finishOlder.promise;
+    }
+  });
+});
+
+test("activation mail: using the delivered link during SMTP submission keeps the account active", { timeout: 30_000 }, async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let holdResend = false;
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await withMockVerificationMail(async mails => {
+    const { email } = await registerPending("activation-in-flight", mails);
+    t.mock.timers.tick(61_000);
+    holdResend = true;
+    const resending = resendActivation(email);
+    try {
+      await started.promise;
+      assert.equal(await useActivationLink(mails[0]), 200);
+    } finally {
+      release.resolve();
+      await resending;
+    }
+    assert.equal(mails.length, 2);
+    assert.equal(await useActivationLink(mails[1]), 400);
+    const state = await checkEmail.POST(jsonRequest("POST", "http://localhost/api/auth/check-email", { email }));
+    assert.equal((await state.json()).data.pending, false);
+  }, async () => {
+    if (holdResend) {
+      started.resolve();
+      await release.promise;
+    }
+  });
+});
 
 test("AUTH-01 functional: check-email identifies known and unknown addresses", async () => {
   const { email } = await registerAccount("auth01-check");

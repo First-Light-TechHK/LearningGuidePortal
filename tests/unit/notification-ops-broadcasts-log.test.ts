@@ -367,6 +367,18 @@ test("send-log category scope filters before pagination and scopes both detail r
     }
     for (let index = 0; index < 25; index++) {
       data.notificationLog.push({
+        id: `scope-email-${index}`,
+        notificationId: null,
+        userId: user.id,
+        category: "subscription",
+        templateId: "SUB_RENEWAL_FAILED",
+        channel: "email",
+        status: "failed",
+        failureReason: "provider error",
+        occurredAt: new Date(now + 300 + index).toISOString(),
+        isTest: false,
+      });
+      data.notificationLog.push({
         id: `scope-support-${index}`,
         notificationId: null,
         userId: user.id,
@@ -408,6 +420,9 @@ test("send-log category scope filters before pagination and scopes both detail r
   assert.deepEqual([scopedFirst.total, scopedFirst.items.length, scopedSecond.total, scopedSecond.items.length], [22, 20, 22, 2]);
   assert.ok([...scopedFirst.items, ...scopedSecond.items].every((item: { id: string }) => item.id.startsWith("scope-sub-")));
 
+  assert.ok(scopedFirst.items.every((item: { category: string }) => item.category === "subscription"));
+  const failures = await (await sendLogRoute.GET(request(`${base}&category=subscription&status=failed`, TOKEN))).json();
+  assert.equal(failures.total, 0);
   const unscoped = await (await sendLogRoute.GET(request(`${base}&from=2020-01-01`, TOKEN))).json();
   assert.equal(unscoped.total, 49);
   for (const id of ["scope-broadcast", "scope-idless-test-broadcast", "scope-support-0"]) {
@@ -421,7 +436,7 @@ test("send-log category scope filters before pagination and scopes both detail r
   assert.equal((await sendLogRoute.GET(request(`${base}&category=not-a-category`, TOKEN))).status, 400);
 });
 
-test("send log shows one row per channel for the same notification (REV-04)", async () => {
+test("send log hides legacy email rows from lists, direct lookups and in-app history", async () => {
   const user = await verifiedUser(store, "send-log-channels@example.test");
   const event = await service.emitNotificationEvent({
     eventType: "HELPDESK_TICKET_REPLIED", eventKey: "sendlog:channels", userId: user.id,
@@ -437,13 +452,23 @@ test("send log shows one row per channel for the same notification (REV-04)", as
   });
   await service.setNotificationRead(user.id, notificationId, true);
   const list = async (query = "") => (await (await sendLogRoute.GET(request(`/api/integration/notifications/send-log?recipient=${encodeURIComponent(user.email)}${query}`, TOKEN))).json());
-  const both = await list();
-  assert.equal(both.total, 2);
-  assert.deepEqual(both.items.map((item: { channel: string; status: string }) => `${item.channel}/${item.status}`).sort(), ["email/sent", "in_app/read"]);
-  assert.deepEqual((await list("&channel=email")).items.map((item: { status: string }) => item.status), ["sent"]);
+  const first = await list();
+  assert.equal(first.total, 1);
+  assert.equal(first.items[0].channel, "in_app");
+  assert.equal(first.items[0].status, "read");
+  assert.equal((await list("&channel=email")).total, 0);
+  const url = "/api/integration/notifications/send-log";
+  const emailId = "nlog_channel_email";
+  assert.equal((await sendLogDetailRoute.GET(request(`${url}/${emailId}`, TOKEN), params(emailId))).status, 404);
+  assert.equal((await sendLogRoute.GET(request(`${url}?id=${emailId}`, TOKEN))).status, 404);
+  const detail = await (await sendLogRoute.GET(request(`${url}?id=${first.items[0].id}`, TOKEN))).json();
+  assert.deepEqual(detail.timeline.map((item: { channel: string; status: string }) => [item.channel, item.status]),
+    [["in_app", "delivered"], ["in_app", "read"]]);
   await service.setNotificationRead(user.id, notificationId, false);
   const after = await list();
-  assert.deepEqual(after.items.map((item: { channel: string; status: string }) => `${item.channel}/${item.status}`).sort(), ["email/sent", "in_app/delivered"]);
+  assert.equal(after.total, 1);
+  assert.equal(after.items[0].status, "delivered");
+  assert.ok((await store.readProductData()).notificationLog?.some((entry) => entry.id === emailId));
 });
 
 test("send log names a system notification by its fixed catalogue name, not its editable title (REV-08)", async () => {
@@ -500,7 +525,7 @@ test("send log detail shows failure reason, related record and Test tag", async 
     data.notificationLog ||= [];
     data.notificationLog.push({
       id: "nlog_failed_detail", notificationId: null, userId: user.id, templateId: "SUB_RENEWAL_FAILED",
-      channel: "email", status: "failed", failureReason: "missing data", occurredAt: now, isTest: true, related: "subscription:sub_1",
+      channel: "in_app", status: "failed", failureReason: "missing data", occurredAt: now, isTest: true, related: "subscription:sub_1",
     });
   });
   const detail = await sendLogDetailRoute.GET(request("/api/integration/notifications/send-log/nlog_failed_detail", TOKEN), params("nlog_failed_detail"));

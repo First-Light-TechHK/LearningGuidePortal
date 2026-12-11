@@ -78,11 +78,18 @@ test("r4-N12-a: on a phone the details scroll into view before the group request
 });
 
 test("M1: long unbroken titles wrap on the groups page and About keeps its line breaks", () => {
-  for (const selector of [".card h3", ".course", ".groupTitle", ".facts p", ".sessionBody", ".waitingTitle", ".waitingFocus + p", ".memberCol li", ".attendeeList"]) {
+  for (const selector of [".card h3", ".groupTitle", ".facts p", ".sessionBody", ".waitingTitle", ".waitingFocus + p", ".memberCol li", ".attendeeList"]) {
     const rule = new RegExp(`(?:^|\\n)${selector.replace(/[.+]/g, (char) => `\\${char}`)} \\{[^}]*overflow-wrap: anywhere[^}]*\\}`);
     assert.match(css, rule, selector);
   }
+  assert.match(css, /\.cardAbout \{[^}]*white-space: nowrap;[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;/);
   assert.match(css, /\.aboutBody \{[^}]*overflow-wrap: anywhere;[^}]*white-space: pre-line;[^}]*\}/);
+});
+
+test("BUG-0440: both sidebar lists use the About excerpt with single-line ellipsis", () => {
+  assert.equal((app.match(/className=\{styles\.cardAbout\}>\{group\.about\}/g) || []).length, 2);
+  assert.match(css, /\.cardAbout \{[^}]*white-space: nowrap;[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;/);
+  assert.match(css, /\.card h3 \{[^}]*font-weight: 700;/);
 });
 
 test("M2: Hosted by Me has its own empty line, and no empty line shows before the lists load", () => {
@@ -190,7 +197,10 @@ test("M24: the attendees dialog says Nobody yet when empty and its button closes
 
 test("M25: Edit Group uses the create form's fields with a title counter; Session Focus has its own placeholder", () => {
   assert.match(app, /<label className=\{styles\.field\}><span>\{copy\.groupTitle\} <span className=\{styles\.req\}>\*<\/span><\/span><span className=\{styles\.fieldBox\}><input name="title" required maxLength=\{50\} placeholder=\{copy\.enterTitle\} value=\{editTitle\}[^\n]*<span className=\{styles\.counter\}>\{editTitle\.length\}\/50<\/span>/);
-  assert.match(app, /<label className=\{styles\.field\}><span>\{copy\.about\} <span className=\{styles\.req\}>\*<\/span><\/span><span className=\{styles\.fieldBox\}><textarea name="about"/);
+  const editAboutField = Array.from(app.matchAll(/<label\b[\s\S]*?<\/label>/g), ([label]) => label)
+    .find(label => label.includes('name="about"'));
+  assert.ok(editAboutField, "the edit form exposes an About field");
+  assert.doesNotMatch(editAboutField, /\srequired\b|aria-required=(?:"true"|\{true\})|styles\.req\b/, "About is optional, including its visible label");
   // Owner request 2026-10-30: Session Focus allows 300 characters (was 50).
   assert.match(app, /<textarea name="focus" disabled=\{timeOnly\} maxLength=\{SESSION_FOCUS_MAX\} placeholder=\{copy\.enterFocus\}[^\n]*\.slice\(0, SESSION_FOCUS_MAX\)[^\n]*\{sessionFocus\.length\}\/\{SESSION_FOCUS_MAX\}/);
   assert.equal(en.studyGroupsPage.enterFocus, "Enter the session focus...");
@@ -299,8 +309,10 @@ test("QA3 #8: every Related Course line names an unavailable Course instead of g
   assert.equal(groupCourseLabel({ courseTitle: "", courseAvailable: false }, en.studyGroupsPage.courseUnavailable), "This Course is no longer available.");
   assert.equal(groupCourseLabel({ courseTitle: "German History", courseAvailable: true }, "x"), "German History");
   assert.equal(groupCourseLabel({ courseTitle: "German History" }, "x"), "German History");
-  // The two cards, the sheet and the Edit Group dialog.
-  assert.equal((app.match(/groupCourseLabel\(/g) || []).length, 4);
+  // The sheet and edit dialog show Related Course, and both cards show the unavailable label.
+  assert.equal((app.match(/groupCourseLabel\(selected,/g) || []).length, 2);
+  assert.equal((app.match(/className=\{styles\.courseUnavailable\}>\{groupCourseLabel\(group,/g) || []).length, 2);
+  assert.equal((app.match(/className=\{styles\.cardAbout\}>\{group\.about\}/g) || []).length, 2);
   assert.equal(app.includes("{selected?.courseTitle}"), false);
 });
 

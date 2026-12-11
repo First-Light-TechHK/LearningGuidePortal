@@ -1,11 +1,11 @@
 import type { CourseLearningMode, CourseModePosition } from "@/contracts/course-learning-mode";
 import type { LessonContent } from "@/contracts/lesson-content";
 import type { ProductCourse } from "@/services/productStore";
-import { lessonLearningModes } from "@/lib/previewLessonPresentation";
+import { localizedLessonModes } from "@/lib/previewLessonPresentation";
 
 /** Course-wide availability uses active content metadata, without exposing media. */
-export function availableCourseLearningModes(course: Pick<ProductCourse, "sections">): CourseLearningMode[] {
-  const available = new Set(course.sections.flatMap(section => section.lessons.flatMap(lessonLearningModes)));
+export function availableCourseLearningModes(course: Pick<ProductCourse, "sections" | "defaultContentLanguage">, language?: string): CourseLearningMode[] {
+  const available = new Set(course.sections.flatMap(section => section.lessons.flatMap(lesson => localizedLessonModes(lesson, language, course.defaultContentLanguage))));
   return (["video", "text"] as const).filter(mode => available.has(mode));
 }
 

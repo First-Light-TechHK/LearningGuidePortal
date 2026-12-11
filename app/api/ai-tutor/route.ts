@@ -1,18 +1,23 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
-import { currentProductUser, currentProductUserFromRequest } from "@/services/productAuth";
+import { currentProductUserFromRequest } from "@/services/productAuth";
 import {
   checkEntitlement,
   deleteConversation,
   getConversation,
-  getProductCourse,
+  getEnrolledCourse,
+  resetTutorConversation,
   saveTutorReplyIfUnchanged,
   trimLastTutorTurn,
   type ProductConversation,
+  type TutorRunMetadata,
 } from "@/services/productStore";
-import { getTutorAvailability, getTutorWelcome, KsTutorError, streamTutorText } from "@/services/ksTutorClient";
+import { getTutorAvailability, getTutorWelcome, KsTutorError, streamTutorText, tutorCourseRef } from "@/services/ksTutorClient";
 import type { Locale } from "@/lib/i18n/config";
 import { requestOriginMatches } from "@/services/adminHost";
+import { publishedCourseware, tutorCoursewareContext, validatedCoursewareQuestion } from "@/services/courseware";
+import { parseCoursewareReply } from "@/modules/ai-tutor/courseware-reply";
+import type { CoursewareCard, CoursewareSuggestion, TutorCoursewareEvent } from "@/contracts/courseware";
 
 export const dynamic = "force-dynamic";
 
@@ -21,18 +26,22 @@ function jsonError(message: string, status: number, code?: string) {
 }
 
 export async function GET(request: Request) {
-  const user = await currentProductUser();
+  const user = await currentProductUserFromRequest(request);
   if (!user) return jsonError("Sign in is required.", 401);
   const url = new URL(request.url);
   const courseId = url.searchParams.get("courseId") || "";
   const lessonId = url.searchParams.get("lessonId") || undefined;
   const mode = url.searchParams.get("mode") === "socratic" ? "socratic" : "lecture";
-  const course = await getProductCourse(courseId);
+  const course = await getEnrolledCourse(courseId, user.id);
   if (!course || course.status !== "published") return jsonError("Course not found.", 404);
   const access = await checkEntitlement(user.id, course.id);
   if (!access.allowed) return jsonError("Course access is required.", 403);
 
-  const availability = await getTutorAvailability(course.slug, request.signal);
+  const ref = tutorCourseRef(course);
+  const availability = await getTutorAvailability(ref, request.signal);
+  if (availability.status === 409) {
+    return jsonError("AI Tutor course mapping is ambiguous.", 409, "TUTOR_COURSE_MAPPING_CONFLICT");
+  }
   if (!availability.reachable) {
     return jsonError("AI Tutor is currently unavailable.", 503, "AI_TUTOR_UNAVAILABLE");
   }
@@ -43,11 +52,11 @@ export async function GET(request: Request) {
   const locale: Locale = url.searchParams.get("locale") === "zh-CN" ? "zh-CN" : "en-GB";
   const [conversation, welcome] = await Promise.all([
     getConversation(user.id, undefined, course.id, lessonId, mode),
-    getTutorWelcome(course.slug, locale, request.signal),
+    getTutorWelcome(ref, locale, request.signal),
   ]);
   return NextResponse.json({
     ok: true,
-    conversation: { id: conversation.id, mode: conversation.mode, messages: conversation.messages },
+    conversation: { id: conversation.id, mode: conversation.mode, coursewareStates: conversation.coursewareStates, messages: conversation.messages.map(({ id, role, content, createdAt, courseware, coursewareSuggestion }) => ({ id, role, content, createdAt, courseware, coursewareSuggestion })) },
     welcome: welcome.welcome,
   });
 }
@@ -55,26 +64,30 @@ export async function GET(request: Request) {
 /** New chat：删除当前用户在该课程/课时下的对话记录（2026-10-27：不再按模式隔离，幂等）。 */
 export async function DELETE(request: Request) {
   if (!requestOriginMatches(request)) return jsonError("Invalid origin.", 403);
-  const user = await currentProductUser();
+  const user = await currentProductUserFromRequest(request);
   if (!user) return jsonError("Sign in is required.", 401);
   const url = new URL(request.url);
   const courseId = url.searchParams.get("courseId") || "";
   const lessonId = url.searchParams.get("lessonId") || undefined;
   const mode = url.searchParams.get("mode") === "socratic" ? "socratic" : "lecture";
-  const course = await getProductCourse(courseId);
+  const course = await getEnrolledCourse(courseId, user.id);
   if (!course || course.status !== "published") return jsonError("Course not found.", 404);
   const access = await checkEntitlement(user.id, course.id);
   if (!access.allowed) return jsonError("Course access is required.", 403);
+  if (url.searchParams.get("reset") === "1") {
+    const conversationId = await resetTutorConversation(user.id, course.id, lessonId, mode);
+    return NextResponse.json({ ok: true, conversationId });
+  }
   await deleteConversation(user.id, course.id, lessonId, mode);
   return NextResponse.json({ ok: true });
 }
 
 export async function PATCH(request: Request) {
   if (!requestOriginMatches(request)) return jsonError("Invalid origin.", 403);
-  const user = await currentProductUser();
+  const user = await currentProductUserFromRequest(request);
   if (!user) return jsonError("Sign in is required.", 401);
   const body = await request.json() as { courseId?: string; lessonId?: string; conversationId?: string; lastUserAt?: string };
-  const course = await getProductCourse(body.courseId || "");
+  const course = await getEnrolledCourse(body.courseId || "", user.id);
   if (!course || course.status !== "published") return jsonError("Course not found.", 404);
   if (!(await checkEntitlement(user.id, course.id)).allowed) return jsonError("Course access is required.", 403);
   const result = await trimLastTutorTurn(user.id, body.conversationId || "", course.id, body.lessonId || "", body.lastUserAt || "");
@@ -96,25 +109,36 @@ export async function POST(request: Request) {
       locale?: "en-GB" | "zh-CN";
       action?: "retry";
       lastUserAt?: string;
+      courseware?: unknown;
     };
-    const course = await getProductCourse(body.courseId || "");
+    const course = await getEnrolledCourse(body.courseId || "", user.id);
     if (!course || course.status !== "published") return jsonError("Course not found.", 404);
     const access = await checkEntitlement(user.id, course.id);
     if (!access.allowed) return jsonError("Course access is required.", 403);
 
     const lesson = course.sections.flatMap((section) => section.lessons).find((item) => item.id === body.lessonId) || course.sections[0]?.lessons[0];
     if (!lesson) return jsonError("Lesson not found.", 404);
-    const mode = body.mode === "socratic" ? "socratic" : "lecture";
-    const conversation = await getConversation(user.id, body.conversationId, course.id, lesson.id, mode);
+    const requestedMode = body.mode === "socratic" || body.mode === "lecture" ? body.mode : undefined;
+    const conversation = await getConversation(user.id, body.conversationId, course.id, lesson.id, requestedMode ?? "lecture");
     const lastUser = conversation.messages.findLastIndex((item) => item.role === "user");
-    if (body.action === "retry" && (conversation.id !== body.conversationId || lastUser < 0 || conversation.messages[lastUser].createdAt !== body.lastUserAt)) return jsonError("Conversation changed.", 409);
+    if (body.action === "retry" && (conversation.id !== body.conversationId || lastUser < 0 || conversation.messages[lastUser].createdAt !== body.lastUserAt)) {
+      return jsonError("Conversation changed.", 409, "AI_TUTOR_CONVERSATION_CHANGED");
+    }
+    const previousReply = body.action === "retry" ? conversation.messages[lastUser + 1] : undefined;
+    const mode = body.action === "retry"
+      ? (previousReply?.role === "assistant" ? previousReply.mode : undefined) ?? conversation.mode
+      : requestedMode ?? conversation.mode;
     const message = (body.action === "retry" ? conversation.messages[lastUser].content : body.message)?.trim();
     if (!message || message.length > 4000) {
       return jsonError("Enter a message of up to 4,000 characters.", 400);
     }
 
     // Online 状态实时读取：KS 关闭开关后，即使页面未刷新也会阻止新消息。
-    const availability = await getTutorAvailability(course.slug, request.signal);
+    const ref = tutorCourseRef(course);
+    const availability = await getTutorAvailability(ref, request.signal);
+    if (availability.status === 409) {
+      return jsonError("AI Tutor course mapping is ambiguous.", 409, "TUTOR_COURSE_MAPPING_CONFLICT");
+    }
     if (!availability.reachable) {
       return jsonError("AI Tutor is currently unavailable.", 503, "AI_TUTOR_UNAVAILABLE");
     }
@@ -126,69 +150,111 @@ export async function POST(request: Request) {
     const previousTurn = body.action === "retry" ? conversation.messages[lastUser] : undefined;
     // Keep the old turn until the replacement has streamed successfully.
     const history = previousTurn ? conversation.messages.slice(0, lastUser) : conversation.messages;
-    const answerId = randomUUID();
+    const structured = request.headers.get("Accept") === "application/x-ndjson";
+    const refs = structured && body.lessonId === lesson.id
+      ? await publishedCourseware(course.slug, lesson.id, request.signal).catch(() => [])
+      : [];
+    const candidates = refs.filter((item) => item.recommend).slice(0, 8);
+    const question = body.action === "retry" ? previousTurn?.coursewareQuestion
+      : structured && body.lessonId === lesson.id ? validatedCoursewareQuestion(body.courseware, refs, conversation) : null;
+    const coursewareContext = structured ? tutorCoursewareContext(candidates, question ?? null) : undefined;
 
+    const answerId = randomUUID();
+    let runtime: TutorRunMetadata | undefined;
     const generator = streamTutorText({
       externalCourseId: course.slug,
+      courseRef: ref,
       message,
       mode,
       locale,
-      history: history.map((item) => ({ role: item.role, content: item.content })),
+      history: (structured ? history : history.slice(-10)).map((item) => ({
+        role: item.role,
+        content: item.content,
+        ...(item.role === "assistant" && typeof item.runtime?.lectureTrace === "string"
+          ? { lectureTrace: item.runtime.lectureTrace } : {}),
+        ...(mode === "socratic" && item.role === "assistant" && item.mode === "socratic" && typeof item.runtime?.socraticTrace === "string"
+          ? { socraticTrace: item.runtime.socraticTrace } : {}),
+      })),
       signal: request.signal,
       userId: user.id,
+      ...(mode === "socratic" ? { conversationId: conversation.id } : {}),
       requireCompletion: true,
+      ...(coursewareContext ? { coursewareContext } : {}),
+      onComplete: (metadata) => { runtime = metadata; },
     });
+    const events = parseCoursewareReply(generator, candidates, question?.instanceId
+      ? { instanceId: question.instanceId, reference: question.reference }
+      : undefined);
     // 首字节前失败仍可返回标准错误状态；流开始后只能结束响应。
-    const first = await generator.next();
+    const first = await events.next();
 
     const encoder = new TextEncoder();
     let answer = "";
+    let courseware: CoursewareCard | undefined;
+    let coursewareSuggestion: CoursewareSuggestion | undefined;
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         try {
-          if (!first.done) {
-            answer += first.value;
-            controller.enqueue(encoder.encode(first.value));
-          }
-          for await (const delta of generator) {
-            answer += delta;
-            controller.enqueue(encoder.encode(delta));
-          }
-          if (!answer.trim()) throw new KsTutorError("AI Tutor returned an empty reply.", 502, "KS_TUTOR_STREAM_ERROR");
+          const send = (event: TutorCoursewareEvent) => controller.enqueue(encoder.encode(
+            structured ? JSON.stringify(event) + "\n" : "delta" in event ? event.delta : "",
+          ));
+          const consume = (event: Exclude<Awaited<ReturnType<typeof events.next>>, { done: true }>["value"]) => {
+            if ("delta" in event) {
+              answer += event.delta;
+              send(event);
+            } else if ("suggestion" in event) {
+              coursewareSuggestion = event.suggestion;
+            } else if (structured) {
+              courseware = { instanceId: randomUUID(), reference: event.reference, initialInputs: event.inputs };
+            }
+          };
+          if (!first.done) consume(first.value);
+          for await (const event of events) consume(event);
+          if (!answer.trim() && !courseware && !coursewareSuggestion) throw new KsTutorError("AI Tutor returned an empty reply.", 502, "KS_TUTOR_STREAM_ERROR");
           request.signal.throwIfAborted();
-          const timestamp = new Date().toISOString();
+          const userMessage = {
+            id: previousTurn?.id ?? randomUUID(),
+            role: "user" as const,
+            content: message,
+            createdAt: previousTurn?.createdAt ?? new Date().toISOString(),
+            ...(question ? { coursewareQuestion: question } : {}),
+          };
           const messages: ProductConversation["messages"] = [
             ...history,
-            { id: previousTurn?.id ?? randomUUID(), role: "user", content: message, createdAt: previousTurn?.createdAt ?? timestamp },
-            { id: answerId, role: "assistant", content: answer, createdAt: timestamp },
+            userMessage,
+            { id: answerId, mode, runtime, role: "assistant", content: answer, createdAt: new Date().toISOString(), ...(courseware ? { courseware } : {}), ...(coursewareSuggestion ? { coursewareSuggestion } : {}) },
           ];
-          const saved = await saveTutorReplyIfUnchanged(
-            { ...conversation, mode, messages },
-            conversation.messages,
-            conversation.messages.length > 0,
-          );
+          const saved = await saveTutorReplyIfUnchanged({ ...conversation, mode, messages }, conversation.messages, conversation.messages.length > 0);
           if (!saved) throw new Error("AI Tutor conversation changed.");
+          if (structured) {
+            if (courseware) send({ courseware });
+            if (coursewareSuggestion) send({ coursewareSuggestion });
+            send({ done: true, userCreatedAt: userMessage.createdAt });
+          }
           controller.close();
         } catch (error) {
           controller.error(error);
         }
       },
       cancel() {
-        void generator.return(undefined);
+        void events.return(undefined);
       },
     });
 
     return new Response(stream, {
       headers: {
-        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Type": structured ? "application/x-ndjson; charset=utf-8" : "text/plain; charset=utf-8",
         "Cache-Control": "no-store",
         "X-Conversation-Id": conversation.id,
-      "X-Tutor-Answer-Id": answerId,
+        "X-Tutor-Answer-Id": answerId,
         "X-Tutor-Provider": "ks",
       },
     });
   } catch (error) {
     if (error instanceof KsTutorError) {
+      if (error.status === 504 && error.code === "AI_TUTOR_UPSTREAM_TIMEOUT") {
+        return jsonError(error.message, 504, error.code);
+      }
       const status = error.status === 403 ? 403 : error.status === 404 ? 404 : error.status === 409 ? 409 : error.status === 429 ? 429 : 502;
       return jsonError(error.message, status, error.code);
     }

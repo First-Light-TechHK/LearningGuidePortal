@@ -1,4 +1,4 @@
-import Image from "next/image";
+import { CourseCoverImage } from "./CourseCoverImage";
 
 export function courseImageFor(slug: string) {
   const value = slug.toLowerCase();
@@ -9,5 +9,5 @@ export function courseImageFor(slug: string) {
 export function CourseThumbnail({ slug, title, src, className = "" }: { slug: string; title: string; src?: string | null; className?: string }) {
   const cover = src && !/[\\\s]/.test(src) && (/^\/(?!\/)/.test(src) || /^https:\/\//.test(src)) ? src : null;
   // Course media authorisation must run for the browser, not the public image cache.
-  return <Image className={`course-thumbnail ${className}`.trim()} src={cover || courseImageFor(slug)} unoptimized={Boolean(cover)} referrerPolicy="no-referrer" alt={title} width={825} height={550} sizes="(max-width: 720px) 100vw, (max-width: 1100px) 50vw, 33vw" />;
+  return <CourseCoverImage key={cover} cover={cover} fallback={courseImageFor(slug)} title={title} className={className} />;
 }

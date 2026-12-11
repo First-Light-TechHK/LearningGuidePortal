@@ -1,3 +1,4 @@
+import { awsRegion, dataS3Prefix } from "./persistence/config";
 import { s3HeadRaw } from "./persistence/s3";
 
 export const RAW_MEDIA_EXTENSIONS = ["mp4", "webm", "mov", "png", "jpg", "jpeg", "pdf", "mp3", "m4a"] as const;
@@ -7,8 +8,14 @@ export const RAW_MEDIA_HIT_TTL_MS = 10 * 60 * 1000;
 const CONTENT_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 const ASSET_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-type RawMediaCacheEntry = { promise: Promise<string | null>; expiresAt: number };
-type RawMediaDeps = { head?: (key: string) => Promise<boolean>; now?: () => number };
+type RawMediaCacheEntry = {
+  promise: Promise<string | null>;
+  expiresAt: number;
+  pending: boolean;
+  waiters: number;
+  controller: AbortController;
+};
+type RawMediaDeps = { head?: (key: string, signal?: AbortSignal) => Promise<boolean>; now?: () => number; signal?: AbortSignal };
 
 const rawMediaKeys = new Map<string, RawMediaCacheEntry>();
 
@@ -17,39 +24,65 @@ export function resetRawCourseMediaCache() {
   rawMediaKeys.clear();
 }
 
+async function awaitRawLookup(entry: RawMediaCacheEntry, cacheKey: string, signal?: AbortSignal) {
+  if (!entry.pending) return entry.promise;
+  entry.waiters++;
+  let abort: (() => void) | undefined;
+  try {
+    signal?.throwIfAborted();
+    if (!signal) return await entry.promise;
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+    });
+    return await Promise.race([entry.promise, cancelled]);
+  } finally {
+    if (abort) signal?.removeEventListener("abort", abort);
+    entry.waiters--;
+    if (entry.pending && entry.waiters === 0) {
+      if (rawMediaKeys.get(cacheKey) === entry) rawMediaKeys.delete(cacheKey);
+      entry.controller.abort();
+    }
+  }
+}
+
 /**
- * Both hits and misses expire. A deleted/replaced raw object must be
- * re-discovered, and a stalled HEAD must not pin the asset forever. The first
- * extension is checked alone (the common hit), then the rest in parallel so a
- * stored-only upload pays one extra round trip, not nine.
+ * Both hits and misses expire. The first extension is checked alone (the
+ * common hit), then the rest in parallel. Each caller can stop waiting without
+ * cancelling an active lookup the other callers still need.
  */
 export async function findRawCourseMediaKey(courseId: string, assetId: string, deps: RawMediaDeps = {}): Promise<string | null> {
   if (!CONTENT_ID.test(courseId) || !ASSET_ID.test(assetId)) return null;
-  const cacheKey = `${courseId}/${assetId}`;
+  deps.signal?.throwIfAborted();
+  const cacheKey = JSON.stringify([awsRegion(), process.env.DATA_S3_BUCKET, dataS3Prefix(), courseId, assetId]);
   const clock = deps.now || Date.now;
   const now = clock();
   const cached = rawMediaKeys.get(cacheKey);
-  if (cached && cached.expiresAt > now) return cached.promise;
-  if (cached) rawMediaKeys.delete(cacheKey);
+  if (cached && cached.expiresAt > now) return awaitRawLookup(cached, cacheKey, deps.signal);
   const head = deps.head || s3HeadRaw;
   const keyFor = (extension: string) => `course-media/${courseId}/${assetId}.${extension}`;
+  const controller = new AbortController();
   const promise = (async () => {
     const first = keyFor(RAW_MEDIA_EXTENSIONS[0]);
-    if (await head(first)) return first;
+    if (await head(first, controller.signal)) return first;
     const rest = await Promise.all(RAW_MEDIA_EXTENSIONS.slice(1).map(async extension => {
       const key = keyFor(extension);
-      return (await head(key)) ? key : null;
+      return (await head(key, controller.signal)) ? key : null;
     }));
     return rest.find((key): key is string => Boolean(key)) ?? null;
   })();
-  const entry: RawMediaCacheEntry = { promise, expiresAt: now + RAW_MEDIA_HIT_TTL_MS };
+  const entry = { promise, expiresAt: now + RAW_MEDIA_HIT_TTL_MS, pending: true, waiters: 0, controller };
   rawMediaKeys.set(cacheKey, entry);
   promise.then(
     key => {
-      if (rawMediaKeys.get(cacheKey) !== entry) return;
+      entry.pending = false;
       if (!key) entry.expiresAt = clock() + RAW_MEDIA_MISS_TTL_MS;
     },
-    () => { if (rawMediaKeys.get(cacheKey) === entry) rawMediaKeys.delete(cacheKey); },
+    () => {
+      entry.pending = false;
+      if (rawMediaKeys.get(cacheKey) === entry) rawMediaKeys.delete(cacheKey);
+      controller.abort();
+    },
   );
-  return promise;
+  return awaitRawLookup(entry, cacheKey, deps.signal);
 }

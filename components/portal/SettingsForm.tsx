@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, type ReactNode, useEffect, useState } from "react";
 import { ConfigProvider, Input, Select } from "antd";
 import { PortalProvider } from "./ui/PortalProvider";
 import { PortalButton } from "./ui/PortalButton";
@@ -21,7 +21,7 @@ const ageRanges = ["Under 18", "18–24", "25–34", "35–44", "45–54", "55�
 const educationLevels = ["Secondary education", "Undergraduate", "Postgraduate", "Doctorate", "Other"];
 const interestOptions = ["Humanities", "Science", "History", "Philosophy", "Mathematics", "Literature", "Arts"];
 
-export function SettingsForm({ countries, uiLocale, initialNickname, initialEmail, initialLocale, initialCountry, initialAgeRange, initialEducation, initialAreasOfInterest, hasAvatar, copy }: { countries: string[]; uiLocale: "en-GB" | "zh-CN"; initialNickname: string; initialEmail: string; initialLocale: "en-GB" | "zh-CN"; initialCountry?: string | null; initialAgeRange?: string | null; initialEducation?: string | null; initialAreasOfInterest?: string[]; hasAvatar: boolean; copy: Copy }) {
+export function SettingsForm({ countries, uiLocale, initialNickname, initialEmail, initialLocale, initialCountry, initialAgeRange, initialEducation, initialAreasOfInterest, hasAvatar, copy, children }: { countries: string[]; uiLocale: "en-GB" | "zh-CN"; initialNickname: string; initialEmail: string; initialLocale: "en-GB" | "zh-CN"; initialCountry?: string | null; initialAgeRange?: string | null; initialEducation?: string | null; initialAreasOfInterest?: string[]; hasAvatar: boolean; copy: Copy; children?: ReactNode }) {
   const design = getMessages(uiLocale).settingsDesign;
   const nameCopy = getMessages(uiLocale).auth;
   const [nickname, setNickname] = useState(initialNickname);
@@ -118,10 +118,10 @@ export function SettingsForm({ countries, uiLocale, initialNickname, initialEmai
       <h2 id="settings-details-heading">{design.personalDetails}</h2>
       <p className="settings-section-intro">{design.detailsIntro}</p>
       <div className="settings-details-grid">
-        <label htmlFor="settings-country">{copy.country}<Select id="settings-country" aria-label={copy.country} style={{ width: "100%", height: 38 }} value={country || undefined} onChange={setCountry} showSearch optionFilterProp="label" placeholder={copy.countryPlaceholder} options={countries.map(item => ({ value: item, label: item }))}/></label>
+        <label htmlFor="settings-country">{copy.country}<Select id="settings-country" aria-label={copy.country} style={{ width: "100%", height: 38 }} value={country || undefined} onChange={setCountry} showSearch={false} placeholder={copy.countryPlaceholder} options={countries.map(item => ({ value: item, label: item }))}/></label>
         <div className="settings-interest-field">
           <span id="settings-interests-label">{copy.areasOfInterest}</span>
-          <Select aria-labelledby="settings-interests-label" style={{ width: "100%", minHeight: 38 }} mode="multiple" maxCount={5} maxTagCount="responsive"
+          <Select aria-labelledby="settings-interests-label" style={{ width: "100%", minHeight: 38 }} mode="multiple" showSearch={false} maxCount={5} maxTagCount="responsive"
             value={areasOfInterest} onChange={values => setAreasOfInterest(values.slice(0, 5))} placeholder={copy.areasHint}
             options={interestOptions.map((item, index) => ({ value: item, label: design.interestLabels[index] }))}/>
         </div>
@@ -129,6 +129,7 @@ export function SettingsForm({ countries, uiLocale, initialNickname, initialEmai
         <label htmlFor="settings-education">{copy.education}<Select id="settings-education" aria-label={copy.education} style={{ width: "100%", height: 38 }} allowClear value={education || undefined} onChange={value => setEducation(value || "")} placeholder={copy.educationPlaceholder} options={educationLevels.map((item, index) => ({ value: item, label: design.educationLabels[index] }))}/></label>
       </div>
     </section>
+    {children}
     <section className="settings-design-section" aria-labelledby="settings-preferences-heading">
       <h2 id="settings-preferences-heading">{copy.language}</h2>
       <label htmlFor="settings-language"><span className="sr-only">{copy.language}</span><Select id="settings-language" aria-label={copy.language} style={{ width: "100%", height: 38 }} value={locale} onChange={setLocale} options={[{ value: "en-GB", label: copy.english }, { value: "zh-CN", label: copy.chinese }]}/></label>

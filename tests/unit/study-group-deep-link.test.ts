@@ -204,7 +204,7 @@ test("a Course no longer offered is never sold or joined, while a member who hol
 });
 
 test("an ended session says so to members and non-members alike, including one that was never started", async () => {
-  const { session } = await groupWithSession("2026-09-19T02:05:00.000Z");
+  const { group, session } = await groupWithSession("2026-09-19T02:05:00.000Z");
   clock = "2026-09-19T02:26:00.000Z";
   for (const userId of ["m1", "outsider", "host"]) {
     const entry = await service.sessionEntry({ actorUserId: userId, sessionId: session.id });
@@ -213,7 +213,7 @@ test("an ended session says so to members and non-members alike, including one t
     assert.equal(entry.session?.state, "starting_soon", userId);
     assert.equal(entry.session?.occupancy, userId === "outsider" ? null : 0, userId);
   }
-  const { session: held } = await groupWithSession("2026-09-19T02:30:00.000Z");
+  const held = await service.scheduleSession({ actorUserId: "host", groupId: group.id, title: "Started lesson", startsAt: "2026-09-19T02:30:00.000Z", durationSeconds: 1200, maxParticipants: 4 });
   await service.startSession({ actorUserId: "host", sessionId: held.id });
   // The last one out ends a live session.
   await service.leaveSession({ actorUserId: "host", sessionId: held.id });

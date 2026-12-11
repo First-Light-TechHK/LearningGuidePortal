@@ -19,7 +19,7 @@ test("shared Header keeps mobile navigation compact without overflow in both loc
     for(const locale of ["en-GB","zh-CN"]) for(const signedIn of [false,true]) {
       const page=await browser.newPage();
       await page.route("http://header.test/**",async route=>{
-        if(route.request().url().endsWith("/portal/figma-logo.svg")) return route.fulfill({contentType:"image/svg+xml",body:await readFile("public/portal/figma-logo.svg")});
+        if(route.request().url().endsWith("/portal/logo.png")) return route.fulfill({contentType:"image/png",body:await readFile("public/portal/logo.png")});
         if(route.request().url().includes("/api/auth/me")) {
           const signed=await page.evaluate(()=>Boolean((window as unknown as {headerSignedIn:boolean}).headerSignedIn));
           return route.fulfill({json:{ok:true,user:signed?{id:"user",nickname:"Guide"}:null}});
@@ -38,6 +38,7 @@ test("shared Header keeps mobile navigation compact without overflow in both loc
         await page.setViewportSize({width,height:844});
         await page.evaluate(props=>(window as unknown as {mount:(props:unknown)=>void}).mount(props),{locale,signedIn});
         await page.locator(signedIn?".account-menu-trigger":".portal-header-link").waitFor();
+        await page.locator('.portal-brand-mark img[src="/portal/logo.png"]').evaluate(image => (image as HTMLImageElement).decode());
         const metrics=await page.locator(".portal-header").evaluate(element=>{
           const nav=element.querySelector<HTMLElement>(".portal-nav")!,links=Array.from(nav.querySelectorAll("a"));
           const headerBox=element.getBoundingClientRect(),navBox=nav.getBoundingClientRect();

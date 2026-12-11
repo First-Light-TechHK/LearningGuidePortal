@@ -406,8 +406,6 @@ test("the final design tokens pin the join gate, session chips, and secondary bu
   assert.match(css, /\.empty \{[^}]*padding-top: 130px; \}/); // 599:8 rhythm: title 218, art 395, h2 573, body 614
   assert.match(css, /\.empty img \{ width: 250px; height: 150px; margin-top: 160px/);
   assert.match(css, /\.joinBanner \{[^}]*margin: 0 0 12px;[^}]*\}/);
-  assert.match(css, /\.locked \{ position: relative; height: 175px; background: #fff; border: 1px solid #e4e7ec; border-radius: 8px/); // 599:932 Rectangle 112 642x175 r8
-  assert.match(css, /\.lockedAvatars i \{ width: 26px; height: 26px;[^}]*background: #ebedf2/);
   assert.match(css, /\.session \{ display: grid; grid-template-columns: minmax\(0, 1fr\) 152px; column-gap: 16px; align-items: center;[^}]*padding: 16px 25px 16px 16px/); // 599:315 action column
   assert.match(css, /\.row \{ display: flex; flex-direction: column; align-items: stretch; gap: 8px; \}/);
   assert.match(css, /\.modal \.waitingBanner \{[^}]*border: 1px solid #1d6bff;[^}]*background: #f1f7ff;/); // 599:752
@@ -422,7 +420,7 @@ test("the final design tokens pin the join gate, session chips, and secondary bu
   assert.match(css, /\.divider \{ display: inline-block; width: 1px; height: 10px; background: #d0d5dd/); // 599:503/475/516/1454 divider rules
   assert.match(css, /\.crumb \{[^}]*font-weight: 400; color: #7c7c7c; \}/); // 599:1156 breadcrumb items
   assert.match(css, /\.crumbChevron \{ width: 12px; height: 12px/); // 599:1157/1160/1163 chevrons
-  assert.match(css, /\.joinNote \{[^}]*margin: 40px 0 20px/); // 599:930/1457 cards->note 40, note->CTA 20
+  assert.match(css, /\.joinNote \{[^}]*margin: 40px 0 20px/); // 599:930/1457 banner->note 40, note->CTA 20
   assert.match(css, /\.endMark \{ width: 60px; height: 60px;[^}]*background: #f6f9fd; color: #1d6bff;[^}]*font-size: 32px/); // 599:1445
   assert.match(css, /\.meta \{ display: inline-flex; align-items: center; gap: 8px; \}/); // 599:1454 end-card meta divider
   assert.match(css, /\.sessionState\[data-state="scheduled"\] \{ padding: 4px 10px;/); // 599:685 px-10
@@ -432,7 +430,7 @@ test("the final design tokens pin the join gate, session chips, and secondary bu
   assert.match(app, /<FactIcon kind="date" \/>\{sessionDateLabel\(locale, session\.startsAt\)\}<span className=\{styles\.divider\} aria-hidden="true" \/>\{sessionTimeLabel\(locale, session\)\}/); // 599:693-4 date | time one row
   assert.match(app, /styles\.hostFoot\}><button className=\{styles\.ghost\} type="button"/); // member Leave Study Group sits in the Members column
   assert.match(app, /study-groups\/\$\{selected\.id\}\/leave/);
-  assert.match(app, /<LockedCard \/>/); // 599:930 skeletons keep fact rows + avatar row
+  assert.match(app, /\{copy\.joinBanner\}<\/p>\s*<p className=\{styles\.joinNote\}>/);
   assert.match(app, /styles\.createdPanel/); // BUG-0097 success state takes the whole panel over
   assert.equal(app.includes('className={styles.created}'), false);
   assert.equal(app.includes("waitingSession.occupancy"), false); // 599:531 shows no occupancy line
@@ -772,7 +770,7 @@ test("editing a Study Group clamps About to the create form's 200 character limi
   assert.match(app, /const \[editAbout, setEditAbout\] = useState\(""\)/);
   assert.match(app, /function openEditGroup\(\) \{\s*setErrorCode\("idle"\);\s*setEditTitle\(\(selected\?\.title \|\| ""\)\.slice\(0, 50\)\);\s*setEditAbout\(clampGroupAbout\(selected\?\.about \|\| ""\)\);\s*setDialog\("edit"\);\s*\}/);
   assert.match(app, /onClick=\{openEditGroup\}>\{copy\.editGroup\}<\/button>/);
-  assert.match(app, /<textarea name="about" required maxLength=\{GROUP_ABOUT_MAX\} placeholder=\{copy\.enterDescription\} value=\{editAbout\} onChange=\{\(event\) => setEditAbout\(clampGroupAbout\(event\.target\.value\)\)\} \/>/);
+  assert.match(app, /<textarea name="about" maxLength=\{GROUP_ABOUT_MAX\} placeholder=\{copy\.enterDescription\} value=\{editAbout\} onChange=\{\(event\) => setEditAbout\(clampGroupAbout\(event\.target\.value\)\)\} \/>/);
   assert.match(app, /\{editAbout\.length\}\/\{GROUP_ABOUT_MAX\}/);
   assert.equal(/<textarea name="about"[^>]*defaultValue=/.test(app), false);
   // The create form keeps the same 200 boundary through the shared helper.

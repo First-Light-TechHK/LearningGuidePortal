@@ -6,13 +6,13 @@ import { chromium } from 'playwright';
 import { mkdir, readFile } from 'node:fs/promises';
 
 test('shared video toolbar keeps controls usable without playback or picture-in-picture notices', async () => {
-  const bundle = await build({ stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import {ControlledVideo} from './components/portal/ControlledVideo'; window.mount = locale => createRoot(document.getElementById('root')).render(React.createElement(ControlledVideo, {locale}));`, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, platform: 'browser', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' }, tsconfig: 'tsconfig.json' });
+  const bundle = await build({ stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import {VideoPlayer} from './components/video-player/VideoPlayer'; import {videoPlayerLabels} from './components/portal/videoPlayerLabels'; window.mount = locale => createRoot(document.getElementById('root')).render(React.createElement(VideoPlayer, {labels:videoPlayerLabels(locale)}));`, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, outfile: "video-test.js", platform: 'browser', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' }, tsconfig: 'tsconfig.json' });
   const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || undefined });
   try {
     for (const locale of ['en-GB', 'zh-CN']) {
       const page = await browser.newPage();
       await page.setContent('<div class="la" id="root"></div>');
-      await page.addStyleTag({ content: await readFile('components/portal/lesson-authoring.css', 'utf8') });
+      await page.addStyleTag({ content: await readFile('components/video-player/video-player.css', 'utf8') });
       await page.evaluate(() => {
         Object.defineProperty(document, 'pictureInPictureEnabled', { value: true, configurable: true });
         HTMLVideoElement.prototype.requestPictureInPicture = async function () {
@@ -116,7 +116,7 @@ test('shared video toolbar keeps controls usable without playback or picture-in-
 });
 
 test('volume hover opens a separated vertical slider with zero mute, keyboard/touch control and media state synchronisation', async () => {
-  const bundle = await build({ stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import {ControlledVideo} from './components/portal/ControlledVideo'; window.mount = locale => createRoot(document.getElementById('root')).render(<div className="la"><ControlledVideo locale={locale} muted onVolumeChange={() => {window.volumeEvents = (window.volumeEvents || 0) + 1;}} style={{width:'100%',aspectRatio:'16/9'}}/></div>);`, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, platform: 'browser', jsx: 'automatic' });
+  const bundle = await build({ stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import {VideoPlayer} from './components/video-player/VideoPlayer'; import {videoPlayerLabels} from './components/portal/videoPlayerLabels'; window.mount = locale => createRoot(document.getElementById('root')).render(<div className="la"><VideoPlayer labels={videoPlayerLabels(locale)} muted onVolumeChange={() => {window.volumeEvents = (window.volumeEvents || 0) + 1;}} style={{width:'100%',aspectRatio:'16/9'}}/></div>);`, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, outfile: "video-test.js", platform: 'browser', jsx: 'automatic' });
   const browser = await chromium.launch();
   await mkdir('test-results/video-volume', { recursive: true });
   try {
@@ -126,7 +126,7 @@ test('volume hover opens a separated vertical slider with zero mute, keyboard/to
       const page = await context.newPage();
       await page.setContent('<div id="root"></div>');
       await page.addScriptTag({ content: 'window.__name=value=>value' });
-      await page.addStyleTag({ content: await readFile('components/portal/lesson-authoring.css', 'utf8') });
+      await page.addStyleTag({ content: await readFile('components/video-player/video-player.css', 'utf8') });
       await page.addScriptTag({ content: bundle.outputFiles[0].text });
       await page.evaluate(locale => (window as any).mount(locale), locale);
       const name = locale === 'zh-CN' ? '音量' : 'Volume';

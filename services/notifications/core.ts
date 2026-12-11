@@ -5,12 +5,13 @@ import type {
   ProductNotification,
   ProductUser,
 } from "../productStore";
+import { historicalSubscriptionCopy, inboxCopies, localizedSubscriptionSnapshotBody, renderInbox } from "./inboxCopy";
 import { formatRelativeTime } from "./format";
 import {
   FIELD_LABELS,
   localiseLink,
   MissingNotificationDataError,
-  renderTemplate,
+  subscriptionSuccessLink,
   templateFieldLimit,
   UnknownTemplateVariableError,
   validateTemplateCopy,
@@ -130,7 +131,7 @@ function normaliseCopy(value: NotificationCopy | undefined | null): Notification
   return copy;
 }
 
-function issueMessage(issue: TemplateValidationIssue, channel: NotificationChannel): string {
+function issueMessage(issue: TemplateValidationIssue, channel: NotificationChannel, language: NotificationLanguage): string {
   const label = FIELD_LABELS[issue.field as keyof NotificationCopy] || issue.field;
   if (issue.code === "unknown_variable") {
     const base = `Unknown variable {{${issue.variable}}}.`;
@@ -140,18 +141,19 @@ function issueMessage(issue: TemplateValidationIssue, channel: NotificationChann
     const max = templateFieldLimit(channel, issue.field as keyof NotificationCopy);
     return max ? `${label} must be ${max} characters or fewer.` : `${label} is too long.`;
   }
+  if (issue.code === "missing_required" && language === "en") return `English ${label.toLowerCase()} is required.`;
   if (issue.code === "zh_incomplete" || issue.code === "missing_required") {
     return `${label} is required. Fill in every required Chinese field, or clear the Chinese copy.`;
   }
   return `${label} is invalid.`;
 }
 
-function validateLanguageCopy(template: NotificationTemplate, language: NotificationLanguage, copy: NotificationCopy): TemplateIssue[] {
+function validateLanguageCopy(template: NotificationTemplate, language: NotificationLanguage, copy: NotificationCopy, enabled: boolean): TemplateIssue[] {
   const issues: TemplateIssue[] = [];
   for (const channel of template.channels) {
     const channelIssues = validateTemplateCopy(template.id, channel, copy, language === "zh"
       ? { language: "zh", requireChinese: true }
-      : { language: "en" });
+      : { language: "en", requireEnglish: enabled });
     for (const issue of channelIssues) {
       issues.push({
         code: issue.code,
@@ -161,7 +163,7 @@ function validateLanguageCopy(template: NotificationTemplate, language: Notifica
         ...(issue.variable ? { variable: issue.variable } : {}),
         ...(issue.suggestion ? { suggestion: issue.suggestion } : {}),
         ...(issue.code === "too_long" ? { maxLength: templateFieldLimit(channel, issue.field as keyof NotificationCopy) || undefined } : {}),
-        message: issueMessage(issue, channel),
+        message: issueMessage(issue, channel, language),
       });
     }
   }
@@ -212,9 +214,11 @@ export function updateTemplateInData(data: ProductData, input: TemplateUpdateInp
 
   const en = input.en === undefined ? undefined : normaliseCopy(input.en);
   const zh = input.zh === undefined ? undefined : normaliseCopy(input.zh);
+  const enabled = input.enabled ?? template.enabled;
+  const englishToValidate = en ?? (enabled && !template.enabled ? template.en : undefined);
   const issues = [
-    ...(en ? validateLanguageCopy(template, "en", en) : []),
-    ...(zh ? validateLanguageCopy(template, "zh", zh) : []),
+    ...(englishToValidate ? validateLanguageCopy(template, "en", englishToValidate, enabled) : []),
+    ...(zh ? validateLanguageCopy(template, "zh", zh, enabled) : []),
   ];
   if (issues.length) {
     return { ok: false, code: "validation_failed", message: issues[0].message, issues };
@@ -235,11 +239,6 @@ export function updateTemplateInData(data: ProductData, input: TemplateUpdateInp
     : { enabled: template.enabled };
   appendAudit(template, action, input.operator, now, before, after);
   return { ok: true, template };
-}
-
-/** Appends one delivery-log row; exported for the test-send path in service.ts. */
-export function appendNotificationLogInData(data: ProductData, entry: Omit<NotificationLogEntry, "id">): NotificationLogEntry {
-  return appendLog(data, entry);
 }
 
 export type RenderedTestNotificationInput = {
@@ -277,7 +276,6 @@ export function insertTestNotificationInData(data: ProductData, input: RenderedT
     notificationId: notification.id,
     userId: input.userId,
     templateId: input.templateId,
-    channel: "in_app",
     status: "delivered",
     failureReason: null,
     occurredAt: now,
@@ -339,13 +337,8 @@ export type CreateNotificationResult =
   | { created: true; notification: ProductNotification; log: NotificationLogEntry }
   | { created: false; reason: "duplicate" | "disabled" | "missing_data" | "unknown_template" | "unknown_user" | "invalid_template"; variables?: string[] };
 
-function appendLog(data: ProductData, entry: Omit<NotificationLogEntry, "id">): NotificationLogEntry {
-  const event = entry.channel === "email" && entry.status === "sent" ? "email_sent"
-    : entry.channel === "email" && entry.status === "failed" ? "email_failed"
-    : entry.channel === "email" && entry.status === "delivered" ? "email_delivered" : undefined;
-  const notification = event && entry.notificationId ? data.notifications.find(item => item.id === entry.notificationId) : undefined;
-  const row: NotificationLogEntry = { ...entry, ...(event ? {analyticsEvent:event} : {}),
-    ...(notification ? {category:notification.category,language:notification.language} : {}), id: makeId("nlog") };
+function appendLog(data: ProductData, entry: Omit<NotificationLogEntry, "id" | "channel">): NotificationLogEntry {
+  const row: NotificationLogEntry = { ...entry, channel: "in_app", id: makeId("nlog") };
   notificationTables(data).log.unshift(row);
   return row;
 }
@@ -360,6 +353,14 @@ export function buildSeenEventKeys(data: ProductData): Set<string> {
   for (const item of data.notifications) if (item.eventKey && !item.isTest) seen.add(`${item.userId}\u0000${item.eventKey}`);
   for (const entry of notificationTables(data).log) if (entry.eventKey && !entry.isTest) seen.add(`${entry.userId}\u0000${entry.eventKey}`);
   return seen;
+}
+
+/** In-app Live Session CTAs follow the Portal host that holds the learner's session cookie. */
+function liveSessionInboxLink(templateId: string | undefined, sessionId: string | undefined, link: string | null, language: NotificationLanguage) {
+  if (!link || !sessionId || !templateId?.startsWith("LIVE_SESSION_")) return link;
+  const parts = /^(?:https?:\/\/[^/?#]+)?\/(?:(?:en-GB|zh-CN)\/)?(portal\/study-groups\/sessions\/[^/?#]+)([?#].*)?$/.exec(link);
+  if (parts?.[1] !== `portal/study-groups/sessions/${encodeURIComponent(sessionId)}`) return link;
+  return localiseLink(`/${parts[1]}${parts[2] ?? ""}`, language);
 }
 
 /**
@@ -391,7 +392,6 @@ export function createNotificationInData(data: ProductData, input: CreateNotific
       notificationId: null,
       userId: input.userId,
       templateId: template.id,
-      channel: "in_app",
       status: "failed",
       failureReason: "notification disabled",
       occurredAt: now,
@@ -402,16 +402,16 @@ export function createNotificationInData(data: ProductData, input: CreateNotific
     return { created: false, reason: "disabled" };
   }
 
+  const primaryLanguage = user.locale.toLowerCase().startsWith("zh") ? "zh" : "en";
   let rendered;
   try {
-    rendered = renderTemplate(template, { locale: user.locale, channel: "in_app", params: input.params, now });
+    rendered = renderInbox(template, primaryLanguage, input.params);
   } catch (error) {
     if (error instanceof MissingNotificationDataError) {
       appendLog(data, {
         notificationId: null,
         userId: input.userId,
         templateId: template.id,
-        channel: "in_app",
         status: "failed",
         failureReason: "missing data",
         occurredAt: now,
@@ -426,7 +426,6 @@ export function createNotificationInData(data: ProductData, input: CreateNotific
         notificationId: null,
         userId: input.userId,
         templateId: template.id,
-        channel: "in_app",
         status: "failed",
         failureReason: "invalid template variable",
         occurredAt: now,
@@ -440,6 +439,7 @@ export function createNotificationInData(data: ProductData, input: CreateNotific
   }
 
   const title = input.isTest ? `[TEST] ${rendered.title}` : rendered.title;
+  const inboxLink = liveSessionInboxLink(template.id, input.sessionId, rendered.link, primaryLanguage);
   // One unread row per HelpDesk ticket: a new reply refreshes it rather than
   // stacking a second message (PRD §5). The event key moves to the newest
   // reply so a replay of that reply is still a duplicate.
@@ -456,7 +456,7 @@ export function createNotificationInData(data: ProductData, input: CreateNotific
     replaceable.createdAt = now;
     replaceable.category = categoryForTemplate(template);
     replaceable.buttonText = rendered.buttonText || undefined;
-    replaceable.buttonLink = rendered.link || undefined;
+    replaceable.buttonLink = inboxLink || undefined;
     replaceable.language = rendered.language;
     replaceable.eventKey = input.eventKey;
     if (input.sessionId) replaceable.sessionId = input.sessionId;
@@ -472,7 +472,7 @@ export function createNotificationInData(data: ProductData, input: CreateNotific
       category: categoryForTemplate(template),
       templateId: template.id,
       buttonText: rendered.buttonText || undefined,
-      buttonLink: rendered.link || undefined,
+      buttonLink: inboxLink || undefined,
       language: rendered.language,
       withdrawnAt: null,
       eventKey: input.eventKey,
@@ -481,7 +481,12 @@ export function createNotificationInData(data: ProductData, input: CreateNotific
     };
     data.notifications.unshift(notification);
   }
-  if (template.channels.includes("email") && input.freezeEmailParams !== false) {
+  notification.copies = inboxCopies(template, primaryLanguage, rendered, input.params, Boolean(input.isTest));
+  for (const locale of ["en-GB", "zh-CN"] as const) {
+    const copy = notification.copies[locale];
+    if (copy?.buttonLink) copy.buttonLink = liveSessionInboxLink(template.id, input.sessionId, copy.buttonLink, locale === "zh-CN" ? "zh" : "en");
+  }
+  if (!input.isTest && template.channels.includes("email") && input.freezeEmailParams !== false) {
     // Frozen variable values for the deferred email channel. Only the three
     // P0 email templates carry this; in-app-only rows stay as they are.
     notificationEmailRow(notification).params = { ...input.params };
@@ -491,7 +496,6 @@ export function createNotificationInData(data: ProductData, input: CreateNotific
     notificationId: notification.id,
     userId: input.userId,
     templateId: template.id,
-    channel: "in_app",
     status: "delivered",
     failureReason: null,
     occurredAt: now,
@@ -580,7 +584,7 @@ export function recordLegacyNotificationInData(data: ProductData, input: LegacyN
       existing.buttonText = buttonText;
       existing.buttonLink = buttonLink;
       appendLog(data, {
-        notificationId: existing.id, userId: input.userId, templateId, channel: "in_app",
+        notificationId: existing.id, userId: input.userId, templateId,
         status: "delivered", failureReason: null, occurredAt: now, isTest: false, related: number || null,
       });
       return existing;
@@ -609,7 +613,6 @@ export function recordLegacyNotificationInData(data: ProductData, input: LegacyN
     notificationId: notification.id,
     userId: input.userId,
     templateId: templateId || null,
-    channel: "in_app",
     status: "delivered",
     failureReason: null,
     occurredAt: now,
@@ -651,17 +654,23 @@ function learnerItems(data: ProductData, userId: string, language: NotificationL
     .map((item) => {
       const isTest = Boolean(item.isTest);
       const category = item.category || (item.broadcastId ? "announcement" : "subscription");
+      const snapshot = item.copies?.[language === "zh" ? "zh-CN" : "en-GB"];
+      const copy = snapshot || historicalSubscriptionCopy(item, language,
+        item.templateId === "SUB_SUCCESS" ? data.notificationTemplates?.find(row => row.id === item.templateId) : undefined);
+      const buttonText = copy?.buttonText === undefined ? item.buttonText || null : copy.buttonText;
+      const buttonLink = snapshot?.buttonLink === undefined ? item.buttonLink || null : snapshot.buttonLink;
       return {
         id: item.id,
         category,
         categoryLabel: categoryLabel(category, language),
         templateId: item.templateId || null,
         broadcastId: item.broadcastId || null,
-        title: item.title,
-        body: item.body,
-        buttonText: item.buttonText || null,
-        buttonLink: item.buttonLink || null,
-        language: item.language || language,
+        title: copy?.title ?? item.title,
+        body: localizedSubscriptionSnapshotBody(item, language) ?? copy?.body ?? item.body,
+        buttonText,
+        buttonLink: subscriptionSuccessLink(item.templateId, buttonText,
+          liveSessionInboxLink(item.templateId, item.sessionId, buttonLink, language), language),
+        language: copy?.language ?? (snapshot ? language : item.language || language),
         // A test message is shown to its recipient but is never "unread".
         read: isTest || Boolean(item.readAt),
         unread: !isTest && !item.readAt,
@@ -736,7 +745,7 @@ export function setNotificationReadInData(data: ProductData, userId: string, not
   item.readAt = read ? now : null;
   appendLog(data, {
     notificationId: item.id, userId, templateId: item.templateId || null, broadcastId: item.broadcastId || null,
-    channel: "in_app", status: read ? "read" : "delivered", failureReason: null, occurredAt: now, isTest: Boolean(item.isTest),
+    status: read ? "read" : "delivered", failureReason: null, occurredAt: now, isTest: Boolean(item.isTest),
     analyticsEvent: read ? "notification_marked_read" : "notification_marked_unread", category: item.category, language: item.language,
   });
   return item;
@@ -944,7 +953,7 @@ export function sendBroadcastInData(data: ProductData, broadcastId: string, acto
     appendLog(data, {
       analyticsEvent: "message_created", category: notification.category, language: notification.language,
       notificationId: notification.id, userId: user.id, templateId: null, broadcastId: broadcast.id,
-      channel: "in_app", status: "delivered", failureReason: null, occurredAt: now, isTest: false,
+      status: "delivered", failureReason: null, occurredAt: now, isTest: false,
     });
   }
   broadcast.status = "sent";
@@ -1002,7 +1011,7 @@ export function withdrawBroadcastInData(data: ProductData, broadcastId: string, 
     withdrawn += 1;
     appendLog(data, {
       notificationId: notification.id, userId: notification.userId, templateId: null, broadcastId: broadcast.id,
-      channel: "in_app", status: "withdrawn", failureReason: null, occurredAt: now, isTest: Boolean(notification.isTest),
+      status: "withdrawn", failureReason: null, occurredAt: now, isTest: Boolean(notification.isTest),
     });
   }
   appendAudit(broadcast, "broadcast_withdrawn", actor, now, { status: "sent" }, { status: "withdrawn", withdrawn });
@@ -1074,6 +1083,7 @@ export type SendLogItem = {
   templateId: string | null;
   broadcastId: string | null;
   notificationName: string;
+  category?: NotificationCategory;
   channel: NotificationChannel;
   status: NotificationLogEntry["status"];
   failureReason: string | null;
@@ -1092,12 +1102,12 @@ function parseFilterBound(value: string | undefined, endOfDay: boolean): number 
 }
 
 function sendLogItem(
-  data: ProductData,
   entry: NotificationLogEntry,
   lookups: {
     users: Map<string, ProductUser>;
     broadcasts: Map<string, NotificationBroadcast>;
     templates: Map<string, NotificationTemplate>;
+    notifications: Map<string, ProductNotification>;
   },
 ): SendLogItem {
   const user = lookups.users.get(entry.userId);
@@ -1112,6 +1122,7 @@ function sendLogItem(
     templateId: entry.templateId || null,
     broadcastId: entry.broadcastId || null,
     notificationName: template ? TEMPLATE_NAMES[template.id] || template.id : broadcast?.titleEn || "Broadcast",
+    category: sendLogCategory(entry, lookups.templates, lookups.notifications),
     channel: entry.channel,
     status: entry.status,
     failureReason: entry.failureReason || null,
@@ -1131,6 +1142,11 @@ function sendLogCategory(
     || (entry.broadcastId ? "announcement" : undefined);
 }
 
+// Legacy email rows still protect against re-sends. Keep them out of every operator view.
+function inAppSendLogs(data: ProductData) {
+  return notificationTables(data).log.filter((entry) => entry.channel === "in_app");
+}
+
 export function querySendLogInData(data: ProductData, filters: SendLogFilters = {}, now = new Date()) {
   const pageSize = 20;
   const page = Math.max(1, Math.floor(filters.page || 1));
@@ -1145,10 +1161,10 @@ export function querySendLogInData(data: ProductData, filters: SendLogFilters = 
   const broadcasts = new Map(notificationTables(data).broadcasts.map((item) => [item.id, item]));
   const templates = new Map(notificationTables(data).templates.map((item) => [item.id, item]));
   const notifications = new Map(data.notifications.map((item) => [item.id, item]));
-  // One row per message per channel: the newest status of each channel wins.
+  // A later email event must never replace the newest in-app status.
   const latest = new Map<string, NotificationLogEntry>();
-  for (const entry of [...notificationTables(data).log].sort((left, right) => right.occurredAt.localeCompare(left.occurredAt))) {
-    const key = `${entry.notificationId || entry.id}:${entry.channel}`;
+  for (const entry of inAppSendLogs(data).sort((left, right) => right.occurredAt.localeCompare(left.occurredAt))) {
+    const key = entry.notificationId || entry.id;
     if (!latest.has(key)) latest.set(key, entry);
   }
   const rows: SendLogItem[] = [...latest.values()].flatMap((entry) => {
@@ -1156,8 +1172,8 @@ export function querySendLogInData(data: ProductData, filters: SendLogFilters = 
     if (Number.isNaN(time) || time < from || time > to || time < cutoff) return [];
     if (filters.channel && entry.channel !== filters.channel) return [];
     if (filters.status && entry.status !== filters.status) return [];
-    const item = sendLogItem(data, entry, { users, broadcasts, templates });
-    if (filters.category && sendLogCategory(entry, templates, notifications) !== filters.category) return [];
+    const item = sendLogItem(entry, { users, broadcasts, templates, notifications });
+    if (filters.category && item.category !== filters.category) return [];
     if (filters.recipient) {
       const needle = filters.recipient.toLowerCase();
       if (!item.recipientEmail.toLowerCase().includes(needle) && !item.recipientName.toLowerCase().includes(needle)) return [];
@@ -1188,7 +1204,7 @@ export type SendLogDetail = {
     readAt: string | null;
     withdrawnAt: string | null;
   } | null;
-  timeline: Array<{ status: NotificationLogEntry["status"]; occurredAt: string; failureReason: string | null }>;
+  timeline: Array<{ channel: NotificationChannel; status: NotificationLogEntry["status"]; occurredAt: string; failureReason: string | null }>;
   isTest: boolean;
 };
 
@@ -1199,18 +1215,19 @@ export function sendLogDetailInData(
   now = new Date(),
   category?: NotificationCategory,
 ): SendLogDetail | null {
-  const log = notificationTables(data).log.find((entry) => entry.id === logId);
+  const logs = inAppSendLogs(data);
+  const log = logs.find((entry) => entry.id === logId);
   if (!log) return null;
   if (Date.parse(log.occurredAt) < now.getTime() - RETENTION_DAYS * DAY_MS) return null;
   const users = new Map(data.users.map((user) => [user.id, user]));
   const broadcasts = new Map(notificationTables(data).broadcasts.map((item) => [item.id, item]));
   const templates = new Map(notificationTables(data).templates.map((item) => [item.id, item]));
   const notifications = new Map(data.notifications.map((item) => [item.id, item]));
-  if (category && sendLogCategory(log, templates, notifications) !== category) return null;
-  const entry = sendLogItem(data, log, { users, broadcasts, templates });
-  const notification = log.notificationId ? data.notifications.find((item) => item.id === log.notificationId) : undefined;
+  const entry = sendLogItem(log, { users, broadcasts, templates, notifications });
+  if (category && entry.category !== category) return null;
+  const notification = log.notificationId ? notifications.get(log.notificationId) : undefined;
   const relatedLogs = log.notificationId
-    ? notificationTables(data).log.filter((item) => item.notificationId === log.notificationId)
+    ? logs.filter((item) => item.notificationId === log.notificationId)
     : [log];
   return {
     entry,
@@ -1228,7 +1245,7 @@ export function sendLogDetailInData(
     } : null,
     timeline: [...relatedLogs]
       .sort((left, right) => left.occurredAt.localeCompare(right.occurredAt))
-      .map((item) => ({ status: item.status, occurredAt: item.occurredAt, failureReason: item.failureReason || null })),
+      .map((item) => ({ channel: item.channel, status: item.status, occurredAt: item.occurredAt, failureReason: item.failureReason || null })),
     isTest: log.isTest,
   };
 }

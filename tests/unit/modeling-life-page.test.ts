@@ -81,7 +81,7 @@ test("Modeling life renders authored bilingual text, timed video points, resourc
         return route.fulfill({contentType:"text/html",body:'<!doctype html><div id="root"></div>'});
       });
       await page.goto("http://modeling.test");
-      for(const file of ["app/styles.css","app/portal-design.css","components/portal/lesson-authoring.css"])await page.addStyleTag({content:await readFile(path.join(cwd,file),"utf8")});
+      for(const file of ["app/styles.css","app/portal-design.css","components/portal/lesson-authoring.css","components/video-player/video-player.css"])await page.addStyleTag({content:await readFile(path.join(cwd,file),"utf8")});
       await page.addStyleTag({content:bundle.outputFiles.find(file=>file.path.endsWith("css"))!.text});
       await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith("js"))!.text});
       const messages=getMessages(locale),mount=(p:unknown)=>page.evaluate(props=>(window as unknown as {mount:(p:unknown)=>void}).mount(props),p);

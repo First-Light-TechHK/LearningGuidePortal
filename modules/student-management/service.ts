@@ -26,7 +26,7 @@ import { emailDeliveryConfigured, sendPasswordResetEmail, sendVerificationEmail,
 import { withPlanAiPoints } from "@/services/planAiPoints";
 import {
   editProductData,
-  issueEmailVerificationToken,
+  prepareVerificationEmail,
   issuePasswordResetToken,
   readProductData,
   type ProductData,
@@ -415,9 +415,9 @@ export async function runStudentAction(userId: string, input: StudentActionInput
         email = await boundedEmailSend(() => sendHelpdeskUpdateEmail({ to: input.email, subject: locale === "zh-CN" ? "Learning Guide 账号邮箱已更新" : "Your Learning Guide email was updated", text: locale === "zh-CN" ? "您好：\n\n您的 Learning Guide 账号联系邮箱已由客服更新为这个地址。如果这不是您申请的，请联系我们。\n\nLearning Guide" : "Hello,\n\nOur support team updated the contact email of your Learning Guide account to this address. If you did not ask for this, please contact us.\n\nLearning Guide" }), "change_email", userId);
       } else {
         // The change is already saved: a delivery problem is reported as not sent (the drawer offers Resend), never as an error.
-        // The verification token is minted before the response; only the SMTP wait is bounded.
-        const token = await issueEmailVerificationToken(userId).catch(() => null);
-        email = token === null ? { sent: false } : await boundedEmailSend(() => sendVerificationEmail({ to: input.email, url: verifyUrl(origin, locale, token), locale }), "change_email", userId);
+        // The verification attempt is reserved before the response; only the SMTP wait is bounded.
+        const deliver = await prepareVerificationEmail(userId, input.email, false).catch(() => null);
+        email = deliver === null ? { sent: false } : await boundedEmailSend(() => deliver(token => sendVerificationEmail({ to: input.email, url: verifyUrl(origin, locale, token), locale })), "change_email", userId);
       }
       return { student, email };
     }
@@ -429,10 +429,10 @@ export async function runStudentAction(userId: string, input: StudentActionInput
       if (user.deactivatedAt) throw new StudentProblem("account_inactive", "Reactivate the account first.");
       if (!user.email) throw new StudentProblem("validation_failed", "This account has no email address.");
       if (user.emailVerifiedAt) throw new StudentProblem("validation_failed", "This email is already verified.");
-      const token = await issueEmailVerificationToken(userId, true).catch(cooldown);
+      const deliver = await prepareVerificationEmail(userId, user.email).catch(cooldown);
       const locale = user.locale === "zh-CN" ? "zh-CN" : "en-GB";
-      // The token is issued above; a delivery problem is a result, not a failed action.
-      const email = await boundedEmailSend(() => sendVerificationEmail({ to: user.email!, url: verifyUrl(origin, locale, token), locale }), "resend_verification", userId);
+      // The attempt is reserved above; a delivery problem is a result, not a failed action.
+      const email = await boundedEmailSend(() => deliver(token => sendVerificationEmail({ to: user.email!, url: verifyUrl(origin, locale, token), locale })), "resend_verification", userId);
       const student = await editProductData((current) => {
         const target = findLearner(current, userId);
         recordEvent(current, { userId, action: "email.verification_sent", actor: input.actor, before: null, after: { email: target.email, emailSent: email.sent } });
@@ -453,7 +453,7 @@ export async function runStudentAction(userId: string, input: StudentActionInput
       const token = await issuePasswordResetToken(userId).catch(cooldown);
       const locale = user.locale === "zh-CN" ? "zh-CN" : "en-GB";
       const url = `${origin}/${locale}/portal/reset-password?${new URLSearchParams({ token, returnTo: `/${locale}/account/my-learning` })}`;
-      // The token is issued above; a delivery problem is a result, not a failed action.
+      // The attempt is reserved above; a delivery problem is a result, not a failed action.
       const email = await boundedEmailSend(() => sendPasswordResetEmail({ to: user.email!, url, locale }), "send_password_link", userId);
       const student = await editProductData((current) => {
         const target = findLearner(current, userId);

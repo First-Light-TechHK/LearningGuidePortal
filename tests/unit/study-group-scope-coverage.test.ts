@@ -20,7 +20,7 @@ const SOON = "2026-09-19T02:05:00.000Z";
 const SOON_2 = "2026-09-19T02:06:00.000Z";
 const LATER = "2026-09-19T02:20:00.000Z";
 const COURSE = "course-1";
-const USERS = ["host", "host2", "anna", "ben", "cleo", "dan", "zed"] as const;
+const USERS = ["host", "host2", "host3", "new-host", "anna", "ben", "cleo", "dan", "zed"] as const;
 
 let directory: string;
 let repository: StudyGroupRepository;
@@ -361,7 +361,7 @@ test("H2 scope table: every per-session method reads and writes { session }, eve
   only(await seen(() => schedule("host", g1.id, "D", LATER))(), ["read:session", "update:group"]);
   only(await seen(() => service.leaveGroup({ actorUserId: "zed", groupId: g1.id }))(), ["read:group", "update:group"]);
   only(await seen(() => service.evictUser({ userId: "anna" }))(), ["update:seatsOf"]);
-  only(await seen(() => service.createGroup({ actorUserId: "host", title: "New", courseId: COURSE, about: "Another." }))(), ["read:group", "update:whole"], "the duplicate-submit check spans all the Host's groups");
+  only(await seen(() => service.createGroup({ actorUserId: "dan", title: "New", courseId: COURSE, about: "Another." }))(), ["read:group", "update:whole"], "the duplicate-submit check spans all the Host's groups");
   only(await seen(() => service.cancelGroup({ actorUserId: "host", groupId: g1.id }))(), ["update:group"]);
   only(await seen(() => service.listMine("anna"))(), ["read:whole"]);
   only(await seen(() => service.listDiscover({ actorUserId: "zed" }))(), ["read:whole"]);
@@ -376,8 +376,8 @@ test("H3 TOCTOU: what changes between the precheck and the queued admission is j
   const { g1 } = await twoGroups();
   const a = await schedule("host", g1.id, "A", SOON);
   const b = await schedule("host", g1.id, "B", SOON_2);
-  const g3 = await service.createGroup({ actorUserId: "host", title: "Group three", courseId: COURSE, about: "Third group." });
-  const d = await schedule("host", g3.id, "D", SOON);
+  const g3 = await service.createGroup({ actorUserId: "dan", title: "Group three", courseId: COURSE, about: "Third group." });
+  const d = await schedule("dan", g3.id, "D", SOON);
   await service.joinGroup({ actorUserId: "anna", groupId: g3.id });
   // The course-access check is the last step of the precheck: a change landing there lands between the precheck and the queue.
   let during: (() => Promise<unknown>) | null = null;
@@ -386,7 +386,7 @@ test("H3 TOCTOU: what changes between the precheck and the queued admission is j
   await assert.rejects(() => racing.enterSession({ actorUserId: "anna", sessionId: a.id, requestedAt: NOW }), code("not_found"));
   during = () => service.leaveGroup({ actorUserId: "anna", groupId: g1.id });
   await assert.rejects(() => racing.enterSession({ actorUserId: "anna", sessionId: b.id, requestedAt: NOW }), code("forbidden"));
-  during = () => service.cancelGroup({ actorUserId: "host", groupId: g3.id });
+  during = () => service.cancelGroup({ actorUserId: "dan", groupId: g3.id });
   await assert.rejects(() => racing.enterSession({ actorUserId: "anna", sessionId: d.id, requestedAt: NOW }), code("not_found"));
   const store = await repository.read();
   assert.equal(store.presences.filter((row) => row.userId === "anna").length, 0, "no seat was written by any of the three");

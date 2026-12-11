@@ -7,9 +7,9 @@ import { tutorAnswerParts } from "../../lib/tutorAnswer";
 // The component file uses the automatic JSX runtime under Next; the test
 // loader compiles it with the classic one, which reads a global React.
 (globalThis as { React?: typeof React }).React = React;
-async function render(text: string, courseId?: string) {
+async function render(text: string, courseId?: string, locale: "zh-CN" | "en-GB" = "en-GB") {
   const { TutorAnswer } = await import("../../components/portal/TutorAnswer");
-  return renderToStaticMarkup(createElement(TutorAnswer, { text, courseId, sourcesLabel: "Sources" }));
+  return renderToStaticMarkup(createElement(TutorAnswer, { text, courseId, sourcesLabel: "Sources", locale }));
 }
 
 // Owner 2026-10-29: the room AI Tutor's LaTeX renders, and the answer stays tidy.
@@ -81,10 +81,16 @@ test("TutorAnswer renders only course images through the Portal proxy", async ()
   assert.doesNotMatch(html, /src="https:\/\/example\.test/);
 });
 
+test("TutorAnswer localises its accessible label for an image without author alt text", async () => {
+  const markdown = "![](/api/user/courses/modeling-life/images/22222222-2222-4222-8222-222222222222.png)";
+  assert.match(await render(markdown, "course-1", "en-GB"), /alt="Tutor figure"/);
+  assert.match(await render(markdown, "course-1", "zh-CN"), /alt="导师配图"/);
+});
+
 test("Tutor copy action stays outside the answer bubble with an accessible icon", async () => {
   const { TutorAnswer, TutorCopyButton } = await import("../../components/portal/TutorAnswer");
   const html = renderToStaticMarkup(createElement("div", null,
-    createElement("div", { className: "bubble" }, createElement(TutorAnswer, { text: "The answer.", sourcesLabel: "Sources" })),
+    createElement("div", { className: "bubble" }, createElement(TutorAnswer, { text: "The answer.", sourcesLabel: "Sources", locale: "en-GB" })),
     createElement(TutorCopyButton, { text: "The answer.", copyLabel: "Copy AI answer", copiedLabel: "Copied" })
   ));
   assert.match(html, /class="bubble"[^>]*>[\s\S]*The answer\.<\/p><\/div><\/div><button/);

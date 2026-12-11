@@ -1,7 +1,8 @@
+import { loginDeviceFromRequest } from "@/services/loginDevice";
 import { safeReturnTo, secureAuthCookie } from "@/services/runtimeConfig";
 import { randomUUID } from "crypto";
 import { NextResponse } from "next/server";
-import { createSession, issueEmailVerificationToken, publicUser, registerUserAttempt, verifyEmailToken } from "@/services/productStore";
+import { createSession, issueEmailVerificationToken, prepareVerificationEmail, publicUser, registerUserAttempt, verifyEmailToken } from "@/services/productStore";
 import { SESSION_COOKIE, SESSION_MAX_AGE } from "@/services/productAuth";
 import { EmailDeliveryError, emailDeliveryConfigured, sendVerificationEmail } from "@/services/emailService";
 import { emailVerificationRequired, publicAppOrigin } from "@/services/runtimeConfig";
@@ -19,9 +20,11 @@ export async function POST(request: Request) {
     const locale = body.locale === "zh-CN" ? "zh-CN" : "en-GB";
     const destination = safeReturnTo(typeof body.returnTo === "string" ? body.returnTo : undefined, `/${locale}/portal`);
     const deliverVerification = async () => {
-      const verificationToken = await issueEmailVerificationToken(user.id, true);
-      const verificationUrl = `${publicAppOrigin(request)}/${locale}/portal/verify-email?token=${encodeURIComponent(verificationToken)}&returnTo=${encodeURIComponent(destination)}`;
-      await sendVerificationEmail({ to: user.email, url: verificationUrl, locale });
+      const deliver = await prepareVerificationEmail(user.id, user.email);
+      await deliver(async verificationToken => {
+        const verificationUrl = `${publicAppOrigin(request)}/${locale}/portal/verify-email?token=${encodeURIComponent(verificationToken)}&returnTo=${encodeURIComponent(destination)}`;
+        await sendVerificationEmail({ to: user.email, url: verificationUrl, locale });
+      });
     };
     if (!created) {
       if (user.status === "active" && user.emailVerifiedAt) return NextResponse.json({ ok: true, data: { existingActiveEmail: true, email: user.email }, requestId });
@@ -42,7 +45,7 @@ export async function POST(request: Request) {
     }
     const verificationToken = await issueEmailVerificationToken(user.id, true);
     const activatedUser = await verifyEmailToken(verificationToken);
-    const session = await createSession(user.id);
+    const session = await createSession(user.id, { device: loginDeviceFromRequest(request) });
     const response = NextResponse.json({ ok: true, data: { user: publicUser(activatedUser), verificationRequired: false }, requestId });
     response.cookies.set(SESSION_COOKIE, session.token, { httpOnly: true, sameSite: "lax", secure: secureAuthCookie(request), path: "/", maxAge: SESSION_MAX_AGE });
     return response;

@@ -4,10 +4,11 @@
   "private": true,
   "scripts": {
     "dev": "node --dns-result-order=ipv4first node_modules/next/dist/bin/next dev",
-    "build": "next build && node scripts/write-build-identity.mjs",
+    "build": "node scripts/write-build-identity.mjs --build",
     "start": "node scripts/start-with-data-migrations.cjs",
     "typecheck": "tsc --noEmit",
     "typecheck:io": "tsc --noEmit -p tsconfig.io.json",
+    "audit:i18n": "node scripts/i18n-audit.cjs",
     "lint": "eslint .",
     "test:auth": "NODE_OPTIONS=\"--require ./scripts/register-tsconfig-paths.cjs\" playwright test --config=playwright.auth.config.ts",
     "test:unit": "node --import tsx --require ./scripts/register-tsconfig-paths.cjs --test --test-concurrency=1 $(ls tests/unit/*.test.ts tests/unit/*.test.mjs | grep -v 'tests/unit/exhibit-dialog-page.test.ts')",

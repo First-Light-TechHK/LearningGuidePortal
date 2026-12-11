@@ -5,10 +5,16 @@ import { PortalDialog } from "./PortalDialog";
 import { TutorAnswer } from "./TutorAnswer";
 import { tutorAnswerPlainText } from "@/lib/tutorAnswer";
 import { getMessages } from "@/lib/i18n/messages";
-import { Copy as CopyIcon, RotateCw, Undo2 } from "lucide-react";
+import { Copy as CopyIcon, MessageSquarePlus, RotateCw, Undo2 } from "lucide-react";
 import { TutorRequestError, tutorErrorMessage } from "./tutorChatError";
+import { TutorFeedbackDialog, feedbackCopy } from "./TutorFeedbackDialog";
+import { feedbackCommand } from "@/modules/tutor-feedback/feedback";
+import { CoursewarePlayer } from "./CoursewarePlayer";
+import type { CoursewareCard, CoursewareQuestion, CoursewareState, CoursewareSuggestion, TutorCoursewareEvent } from "@/contracts/courseware";
 
-type Message = { id?: string; role: "user" | "assistant"; content: string; createdAt?: string };
+type TutorMode = "lecture" | "socratic";
+type Message = { id?: string; role: "user" | "assistant"; content: string; createdAt?: string; courseware?: CoursewareCard; coursewareSuggestion?: CoursewareSuggestion; pendingRetry?: { mode: TutorMode; courseware?: CoursewareQuestion | null; answerId?: string } };
+type History = { id: string; mode?: TutorMode; messages: Message[]; coursewareStates?: Record<string, CoursewareState> };
 
 type Copy = {
   tutor: string;
@@ -40,9 +46,12 @@ function CloseIcon() {
 /** 与 CSS `.tutor-composer textarea` 的 max-height 同步；10 行后出现滚动条。 */
 const MAX_TEXTAREA_HEIGHT = 196;
 
-export function TutorChat({ locale, courseId, lessonId, copy, onClose }: { locale: "en-GB" | "zh-CN"; courseId: string; lessonId: string; copy: Copy; onClose?: () => void }) {
+export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLessonCourseware }: { locale: "en-GB" | "zh-CN"; courseId: string; lessonId: string; copy: Copy; onClose?: () => void; getLessonCourseware?: () => CoursewareQuestion | null }) {
   const actions = getMessages(locale).learning;
-  const [mode, setMode] = useState<"lecture" | "socratic">("lecture");
+  const coursewareCopy = getMessages(locale).courseware;
+  const [mode, setMode] = useState<TutorMode>("lecture");
+  const [loadingHistory, setLoadingHistory] = useState(true);
+  const modeSelection = useRef(0);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [conversationId, setConversationId] = useState("");
@@ -50,14 +59,27 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose }: { local
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [resetting, setResetting] = useState(false);
+  const [feedbackEnabled, setFeedbackEnabled] = useState(false);
+  const [feedbackNotice, setFeedbackNotice] = useState("");
+  const [feedbackTarget, setFeedbackTarget] = useState<{ id: string; messages: Message[] } | null>(null);
+  const feedbackText = feedbackCopy[locale];
+  const notice = error || feedbackNotice;
+  const closeNotice = () => error ? setError("") : setFeedbackNotice("");
   const [openedAt] = useState(() => new Date().toISOString());
-  // L3: every mode or lesson switch starts a new conversation generation. A stream that
-  // began under an older generation must not write into the new conversation — neither its
-  // late chunks nor its X-Conversation-Id — so it is aborted and its callbacks are dropped.
+  // A stream started in a previous lesson or chat must never restore its history after a reset.
   const generationRef = useRef(0);
   const requestRef = useRef<AbortController | null>(null);
+  const initialHistoryRef = useRef<AbortController | null>(null);
+  const resetRef = useRef<AbortController | null>(null);
+  const beforeSendRef = useRef<Message[] | null>(null);
+  const feedbackCommandRef = useRef(0);
+  const feedbackSaveQueue = useRef(Promise.resolve());
   const listRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const snapshots = useRef<Record<string, CoursewareState>>({});
+  const [selectedExperiment, setSelectedExperiment] = useState("");
+  const [appliedSuggestion, setAppliedSuggestion] = useState<CoursewareSuggestion>();
+  const selectedCard = messages.find((item) => item.courseware?.instanceId === selectedExperiment)?.courseware;
 
   /** textarea 自动增高，超过 10 行（max-height 196px）受 CSS 约束出现滚动条。 */
   useEffect(() => {
@@ -68,33 +90,53 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose }: { local
   }, [input]);
 
   useEffect(() => {
-    generationRef.current += 1;
-    requestRef.current?.abort();
-    requestRef.current = null;
+    const generation = ++generationRef.current;
+    const selectedBeforeLoad = modeSelection.current;
+    const history = new AbortController();
+    initialHistoryRef.current = history;
+    setLoadingHistory(true);
     setBusy(false);
+    setResetting(false);
     setError("");
-    let cancelled = false;
+    setFeedbackNotice("");
     setMessages([]);
+    snapshots.current = {};
+    setSelectedExperiment("");
+    setAppliedSuggestion(undefined);
     setConversationId("");
     setWelcome("");
-    void fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&locale=${locale}`)
+    void fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&locale=${locale}`, { signal: history.signal })
       .then(async (response) => {
         if (!response.ok) return null;
-        return await response.json() as { conversation?: { id: string; messages: Message[] }; welcome?: string };
+        return await response.json() as { conversation?: History; welcome?: string };
       })
       .then((data) => {
-        if (!cancelled && data) {
+        if (!history.signal.aborted && generationRef.current === generation && data) {
           setConversationId(data.conversation?.id || "");
+          const storedMode = data.conversation?.mode;
+          if (modeSelection.current === selectedBeforeLoad && (storedMode === "lecture" || storedMode === "socratic")) {
+            setMode(storedMode);
+          }
+          snapshots.current = data.conversation?.coursewareStates ?? {};
           setMessages(data.conversation?.messages || []);
           setWelcome(typeof data.welcome === "string" ? data.welcome : "");
         }
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (initialHistoryRef.current === history) {
+          initialHistoryRef.current = null;
+          if (generationRef.current === generation) setLoadingHistory(false);
+        }
+      });
     return () => {
-      cancelled = true;
       generationRef.current += 1;
+      history.abort();
       requestRef.current?.abort();
       requestRef.current = null;
+      resetRef.current?.abort();
+      resetRef.current = null;
+      beforeSendRef.current = null;
     };
     // 2026-10-27：mode 不再作为依赖 —— 切换 Lecture / Socratic 只影响后续请求的提示词注入，
     // 不重置当前聊天会话（对话已按 course+lesson 共享，不再按 mode 隔离）。
@@ -105,38 +147,108 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose }: { local
     if (node) node.scrollTop = node.scrollHeight;
   }, [messages, welcome, busy]);
 
-  async function sendMessage(message: string, retryAt?: string) {
-    if (!message.trim() || busy) return;
+  useEffect(() => {
+    let active = true;
+    const sequence = feedbackCommandRef.current;
+    void fetch("/api/ai-tutor/feedback", { cache: "no-store" })
+      .then(response => response.ok ? response.json() : null)
+      .then(result => {
+        if (active && sequence === feedbackCommandRef.current) setFeedbackEnabled(result?.enabled === true);
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
+  async function sendMessage(message: string, retry?: Message) {
+    if (!message.trim() || busy || initialHistoryRef.current || requestRef.current || resetRef.current) return;
+    const pendingRetry = retry?.pendingRetry;
+    const requestMode = pendingRetry?.mode ?? mode;
+    const retryAt = pendingRetry ? undefined : retry?.createdAt;
     const generation = generationRef.current;
     const controller = new AbortController();
     requestRef.current = controller;
     if (!retryAt) setInput("");
     setBusy(true); setError("");
     const createdAt = new Date().toISOString();
-    const retryIndex = retryAt ? messages.findLastIndex((item) => item.role === "user") : -1;
-    const prior = retryIndex < 0 ? messages : messages.slice(0, retryIndex);
-    const question = retryIndex < 0 ? { role: "user" as const, content: message, createdAt } : messages[retryIndex];
+    const retryIndex = retryAt || pendingRetry ? messages.findLastIndex((item) => item.role === "user") : -1;
+    const prior = retryIndex < 0 ? messages.filter((item) => !item.pendingRetry) : messages.slice(0, retryIndex);
+    const question: Message = retryAt && retryIndex >= 0 ? messages[retryIndex] : { role: "user", content: message, createdAt: retry?.createdAt ?? createdAt };
     const next = [...prior, question, { role: "assistant" as const, content: "", createdAt }];
+    beforeSendRef.current = messages;
     setMessages(next);
+    const fetchHistory = () => fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&locale=${locale}`, { signal: controller.signal });
+    let answerId = pendingRetry?.answerId;
+    let courseware = pendingRetry?.courseware;
     try {
-      const response = await fetch("/api/ai-tutor", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ courseId, lessonId, mode, message, conversationId, locale, ...(retryAt ? { action: "retry", lastUserAt: retryAt } : {}) }), signal: controller.signal });
+      if (pendingRetry?.answerId) {
+        // The stream may have failed after the server saved the answer.
+        const refreshed = await fetchHistory();
+        if (generationRef.current !== generation) return;
+        if (!refreshed.ok) throw new TutorRequestError(refreshed.status, await refreshed.text().catch(() => ""));
+        const { conversation: saved } = await refreshed.json() as { conversation?: History };
+        if (generationRef.current !== generation) return;
+        if (saved?.messages.some((item) => item.role === "assistant" && item.id === pendingRetry.answerId)) {
+          setConversationId(saved.id);
+          setMessages(saved.messages);
+          return;
+        }
+      }
+      if (!retryAt && !pendingRetry) {
+        const lessonExperiment = getLessonCourseware?.();
+        const active = selectedCard ?? (!selectedExperiment && !lessonExperiment
+          ? messages.findLast((item) => item.courseware && snapshots.current[item.courseware.instanceId])?.courseware
+          : undefined);
+        const state = active && snapshots.current[active.instanceId];
+        courseware = active && state
+          ? { referenceId: active.reference.id, instanceId: active.instanceId, state }
+          : active || selectedExperiment === "none" ? undefined : lessonExperiment;
+      }
+      const response = await fetch("/api/ai-tutor", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/x-ndjson" }, body: JSON.stringify({ courseId, lessonId, mode: requestMode, message, conversationId, locale, ...(retryAt ? { action: "retry", lastUserAt: retryAt } : { courseware }) }), signal: controller.signal });
       if (generationRef.current !== generation) return;
       if (!response.ok) throw new TutorRequestError(response.status, await response.text().catch(() => ""));
       setConversationId(response.headers.get("X-Conversation-Id") || conversationId);
-      const answerId = response.headers.get("X-Tutor-Answer-Id");
+      answerId = response.headers.get("X-Tutor-Answer-Id") ?? undefined;
       if (!response.body) throw new TutorRequestError(null, "");
       const reader = response.body.getReader(); const decoder = new TextDecoder(); let answer = "";
+      const structured = response.headers.get("Content-Type")?.startsWith("application/x-ndjson");
+      let pending = "";
+      let card: CoursewareCard | undefined;
+      let suggestion: CoursewareSuggestion | undefined;
+      let complete = false;
+      let userCreatedAt: string | undefined;
       while (true) {
         const chunk = await reader.read();
         if (generationRef.current !== generation) return;
         if (chunk.done) break;
-        answer += decoder.decode(chunk.value, { stream: true });
+        const text = decoder.decode(chunk.value, { stream: true });
+        if (structured) {
+          pending += text;
+          const lines = pending.split("\n");
+          pending = lines.pop() ?? "";
+          for (const line of lines) {
+            if (!line) continue;
+            const event = JSON.parse(line) as TutorCoursewareEvent;
+            if ("delta" in event) answer += event.delta;
+            else if ("courseware" in event) card = event.courseware;
+            else if ("coursewareSuggestion" in event) suggestion = event.coursewareSuggestion;
+            else if ("done" in event) {
+              complete = true;
+              userCreatedAt = event.userCreatedAt;
+            }
+          }
+        } else answer += text;
         setMessages([...next.slice(0, -1), { role: "assistant", content: answer, createdAt }]);
       }
-      answer += decoder.decode();
-      setMessages([...next.slice(0, -1), { id: answerId ?? undefined, role: "assistant", content: answer, createdAt }]);
-      const data = await fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&locale=${locale}`, { signal: controller.signal })
-        .then(async (refreshed) => refreshed.ok ? await refreshed.json() as { conversation?: { messages: Message[] } } : null)
+      if (structured && !complete) throw new TutorRequestError(null, "");
+      if (!structured) answer += decoder.decode();
+      if (generationRef.current === generation) {
+        const savedQuestion = userCreatedAt ? { ...question, createdAt: userCreatedAt } : question;
+        beforeSendRef.current = null;
+        setMessages([...prior, savedQuestion, { id: answerId ?? undefined, role: "assistant", content: answer, createdAt, courseware: card, coursewareSuggestion: suggestion }]);
+        if (card) setSelectedExperiment(card.instanceId);
+      }
+      const data = await fetchHistory()
+        .then(async (refreshed) => refreshed.ok ? await refreshed.json() as { conversation?: History } : null)
         .catch(() => null);
       if (generationRef.current === generation) {
         // Ignore stale history, including a previous reply with identical text.
@@ -148,26 +260,64 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose }: { local
       if (generationRef.current !== generation) return;
       // REQ-0140: never show the API body (JSON) to the learner, only a fixed localised line.
       setError(requestError instanceof TutorRequestError ? tutorErrorMessage(locale, requestError.status, requestError.body) : tutorErrorMessage(locale, null, ""));
-      setMessages(retryAt ? messages : next.slice(0, -1));
+      setMessages(retryAt ? messages : [...prior, { ...question, pendingRetry: { mode: requestMode, courseware, answerId } }]);
+    } finally {
+      if (generationRef.current === generation && requestRef.current === controller) {
+        setBusy(false);
+        requestRef.current = null;
+        beforeSendRef.current = null;
+      }
     }
-    if (generationRef.current !== generation) return;
-    setBusy(false);
-    if (requestRef.current === controller) requestRef.current = null;
   }
 
-  function send(event: FormEvent) { event.preventDefault(); void sendMessage(input.trim()); }
+  function send(event: FormEvent) {
+    event.preventDefault();
+    if (resetRef.current) return;
+    const command = feedbackCommand(input);
+    if (!command) { void sendMessage(input.trim()); return; }
+    const sequence = ++feedbackCommandRef.current;
+    setInput("");
+    feedbackSaveQueue.current = feedbackSaveQueue.current.then(async () => {
+      const result = await fetch("/api/ai-tutor/feedback", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: command === "on" }), keepalive: true,
+      }).then(response => response.ok ? response.json() : null).catch(() => null);
+      if (result?.ok === true) setFeedbackEnabled(result.enabled === true);
+      if (sequence === feedbackCommandRef.current) {
+        setFeedbackNotice(result?.ok === true
+          ? result.enabled === true ? feedbackText.enabled : feedbackText.disabled
+          : feedbackText.unavailable);
+      }
+    });
+  }
 
   async function undo(message: Message) {
+    if (resetRef.current || requestRef.current) return;
+    if (message.pendingRetry) {
+      setMessages(messages.filter((item) => item !== message));
+      setInput(message.content);
+      return;
+    }
     if (!window.confirm(actions.tutorUndoConfirm)) return;
+    const generation = generationRef.current;
+    const controller = new AbortController();
+    requestRef.current = controller;
     setBusy(true);
     try {
-      const response = await fetch("/api/ai-tutor", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ courseId, lessonId, conversationId, lastUserAt: message.createdAt }) });
+      const response = await fetch("/api/ai-tutor", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ courseId, lessonId, conversationId, lastUserAt: message.createdAt }), signal: controller.signal });
       if (!response.ok) throw new Error();
       const result = await response.json() as { question: string };
+      if (generationRef.current !== generation) return;
       setMessages((current) => current.slice(0, current.findLastIndex((item) => item.role === "user")));
       setInput(result.question);
-    } catch { setError(actions.tutorActionFailed); }
-    finally { setBusy(false); }
+    } catch {
+      if (generationRef.current === generation) setError(actions.tutorActionFailed);
+    } finally {
+      if (requestRef.current === controller) {
+        requestRef.current = null;
+        setBusy(false);
+      }
+    }
   }
 
   async function copyText(value: string) {
@@ -175,25 +325,45 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose }: { local
     catch { setError(actions.tutorActionFailed); }
   }
 
-  /** New chat：中止当前流、清空界面并删除服务端当前对话记录，下一轮从空白上下文开始。 */
+  /** New chat：等待服务端开启空对话后再清空界面，避免误删重置期间发出的消息。 */
   async function newChat() {
-    if (resetting) return;
-    generationRef.current += 1;
+    if (resetRef.current) return;
+    const controller = new AbortController();
+    resetRef.current = controller;
+    const generation = ++generationRef.current;
+    setResetting(true);
+    initialHistoryRef.current?.abort();
+    initialHistoryRef.current = null;
+    setLoadingHistory(false);
     requestRef.current?.abort();
     requestRef.current = null;
+    if (beforeSendRef.current) {
+      setMessages(beforeSendRef.current);
+      beforeSendRef.current = null;
+    }
     setBusy(false);
     setError("");
-    setInput("");
-    setMessages([]);
-    // 即使删除请求失败，也用不存在的 id 让下一次 POST 创建全新对话，避免沿用旧历史。
-    setConversationId(`tutor-new-${Date.now()}`);
-    setResetting(true);
     try {
-      await fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}`, { method: "DELETE" });
+      const response = await fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&reset=1`, { method: "DELETE", signal: controller.signal });
+      if (!response.ok) throw new Error();
+      const { conversationId: nextId } = await response.json() as { conversationId?: string };
+      if (generationRef.current !== generation) return;
+      if (!nextId) throw new Error();
+      setConversationId(nextId);
+      setInput("");
+      setMessages([]);
+      snapshots.current = {};
+      setSelectedExperiment("");
+      setAppliedSuggestion(undefined);
+      setFeedbackTarget(null);
     } catch {
-      // 界面上对话已清空；删除失败时旧记录不会再被当前会话引用。
+      if (generationRef.current === generation) setError(actions.tutorActionFailed);
+    } finally {
+      if (resetRef.current === controller) {
+        resetRef.current = null;
+        setResetting(false);
+      }
     }
-    setResetting(false);
   }
 
   return <>
@@ -203,8 +373,8 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose }: { local
         <h2 id="tutor-panel-title">{copy.tutor}</h2>
       </div>
       <div className="mode-switch" role="group" aria-label={copy.tutor}>
-        <button className={mode === "lecture" ? "selected" : ""} onClick={() => setMode("lecture")} type="button" disabled={busy}>{copy.lecture}</button>
-        <button className={mode === "socratic" ? "selected" : ""} onClick={() => setMode("socratic")} type="button" disabled={busy}>{copy.socratic}</button>
+        <button className={mode === "lecture" ? "selected" : ""} onClick={() => { modeSelection.current++; setMode("lecture"); }} type="button" disabled={busy || resetting}>{copy.lecture}</button>
+        <button className={mode === "socratic" ? "selected" : ""} onClick={() => { modeSelection.current++; setMode("socratic"); }} type="button" disabled={busy || resetting}>{copy.socratic}</button>
       </div>
       <button type="button" className="tutor-new-chat" onClick={() => void newChat()} disabled={resetting}>
         <span className="tutor-new-chat-plus" aria-hidden="true">+</span>{copy.newChat}
@@ -216,44 +386,69 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose }: { local
         <div className="tutor-message-line">
           <div className="tutor-message-bubble-wrap">
             <span className="tutor-avatar tutor-avatar-ai" aria-hidden="true">AI</span>
-            <div className="tutor-message assistant">{welcome ? <TutorAnswer text={welcome} courseId={courseId} sourcesLabel={actions.tutorSources} /> : null}</div>
+            <div className="tutor-message assistant">{welcome ? <TutorAnswer text={welcome} courseId={courseId} sourcesLabel={actions.tutorSources} locale={locale} /> : null}</div>
             <time className="tutor-message-time" dateTime={openedAt}>{formatTime(openedAt, locale)}</time>
           </div>
         </div>
       </div> : null}
-      {messages.map((message, index) => <div className={`tutor-message-row ${message.role}`} key={`${index}-${message.role}`}>
+      {messages.map((message, index) => <div className={`tutor-message-row ${message.role}`} key={message.id ?? `${index}-${message.role}`}>
         <div className="tutor-message-line">
           <div className="tutor-message-bubble-wrap">
             <span className={`tutor-avatar ${message.role === "assistant" ? "tutor-avatar-ai" : "tutor-avatar-user"}`} aria-hidden="true">
               {message.role === "assistant" ? "AI" : Array.from(copy.you)[0]}
             </span>
-            <div className={`tutor-message ${message.role}`}>{message.content ? <TutorAnswer text={message.content} courseId={courseId} sourcesLabel={actions.tutorSources} /> : (busy ? <p>...</p> : null)}</div>
+            <div className={`tutor-message ${message.role}`}>{message.content ? <TutorAnswer text={message.content} courseId={courseId} sourcesLabel={actions.tutorSources} locale={locale} /> : (busy ? <p>...</p> : null)}</div>
             <time className="tutor-message-time" dateTime={message.createdAt}>{formatTime(message.createdAt, locale)}</time>
           </div>
         </div>
+        {message.courseware && <CoursewarePlayer
+          locale={locale} courseId={courseId} lessonId={lessonId}
+          reference={message.courseware.reference} card={message.courseware}
+          conversationId={conversationId} restored={snapshots.current[message.courseware.instanceId]}
+          initialOpen={index === messages.length - 1}
+          suggestion={appliedSuggestion}
+          onState={(state) => { snapshots.current[message.courseware!.instanceId] = state; }}
+          onAsk={() => {
+            setSelectedExperiment(message.courseware!.instanceId);
+            textareaRef.current?.focus();
+          }}
+        />}
         <div className="tutor-message-actions">
+          {message.coursewareSuggestion && messages.some((row) => row.courseware?.instanceId === message.coursewareSuggestion?.instanceId) &&
+            <button type="button" onClick={() => {
+              const suggestion = message.coursewareSuggestion!;
+              setSelectedExperiment(suggestion.instanceId);
+              setAppliedSuggestion({ ...suggestion });
+            }}>{coursewareCopy.apply}</button>}
           {message.role === "assistant" ? <>
             <details><summary aria-label={actions.tutorCopy} title={actions.tutorCopy}><CopyIcon size={15} /></summary><div className="tutor-copy-menu">
               <button type="button" disabled={!message.content} onClick={() => void copyText(tutorAnswerPlainText(message.content, actions.tutorSources))}>{actions.tutorCopyPlain}</button>
               <button type="button" disabled={!message.content} onClick={() => void copyText(message.content)}>{actions.tutorCopyMarkdown}</button>
             </div></details>
+            {feedbackEnabled && message.id && message.content && !busy &&
+              <button type="button" className="tutor-feedback-action" aria-label={feedbackText.open} title={feedbackText.open} onClick={() => setFeedbackTarget({ id: message.id!, messages })}>
+                <MessageSquarePlus size={15} aria-hidden="true" />
+              </button>}
           </> : <>
             <button type="button" aria-label={actions.tutorCopy} title={actions.tutorCopy} onClick={() => void copyText(message.content)}><CopyIcon size={15} /></button>
-            <button type="button" aria-label={actions.tutorRetry} title={actions.tutorRetry} disabled={busy || index !== messages.findLastIndex((item) => item.role === "user")} onClick={() => void sendMessage(message.content, message.createdAt)}><RotateCw size={15} /></button>
-            <button type="button" aria-label={actions.tutorUndo} title={actions.tutorUndo} disabled={busy || index !== messages.findLastIndex((item) => item.role === "user")} onClick={() => void undo(message)}><Undo2 size={15} /></button>
+            <button type="button" aria-label={actions.tutorRetry} title={actions.tutorRetry} disabled={busy || resetting || index !== messages.findLastIndex((item) => item.role === "user")} onClick={() => void sendMessage(message.content, message)}><RotateCw size={15} /></button>
+            <button type="button" aria-label={actions.tutorUndo} title={actions.tutorUndo} disabled={busy || resetting || index !== messages.findLastIndex((item) => item.role === "user")} onClick={() => void undo(message)}><Undo2 size={15} /></button>
           </>}
         </div>
       </div>)}
       {!messages.length && !welcome ? <p className="tutor-empty">{copy.askTutor}</p> : null}
     </div>
     <form className="tutor-composer" onSubmit={send}>
-      <textarea ref={textareaRef} value={input} onChange={(event) => setInput(event.target.value)} placeholder={copy.askTutorPlaceholder} maxLength={4000} rows={2} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }}/>
-      <button className="portal-button portal-button-primary" disabled={busy || !input.trim()}>{copy.send}</button>
+      {selectedCard && <p className="tutor-courseware-focus">{coursewareCopy.asking} {selectedCard.reference.manifest.title} <button type="button" onClick={() => setSelectedExperiment("none")}>{coursewareCopy.clear}</button></p>}
+      <textarea ref={textareaRef} value={input} disabled={resetting} onChange={(event) => setInput(event.target.value)} placeholder={copy.askTutorPlaceholder} maxLength={4000} rows={2} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!resetRef.current) event.currentTarget.form?.requestSubmit(); } }}/>
+      <button className="portal-button portal-button-primary" disabled={loadingHistory || busy || resetting || !input.trim()}>{copy.send}</button>
     </form>
-    {error ? <PortalDialog labelledBy="tutor-error-title" onClose={() => setError("")}>
-      <h2 id="tutor-error-title">{actions.tutorErrorTitle}</h2>
-      <p role="alert">{error}</p>
-      <button type="button" onClick={() => setError("")}>{actions.tutorErrorClose}</button>
+    {feedbackTarget && <TutorFeedbackDialog locale={locale} courseId={courseId} lessonId={lessonId} conversationId={conversationId}
+      messages={feedbackTarget.messages} endId={feedbackTarget.id} onClose={() => setFeedbackTarget(null)} />}
+    {notice ? <PortalDialog labelledBy="tutor-notice-title" describedBy="tutor-notice-message" onClose={closeNotice}>
+      <h2 id="tutor-notice-title">{error ? actions.tutorErrorTitle : feedbackText.noticeTitle}</h2>
+      <p id="tutor-notice-message" role={error ? "alert" : "status"}>{notice}</p>
+      <button type="button" onClick={closeNotice}>{actions.tutorErrorClose}</button>
     </PortalDialog> : null}
   </>;
 }

@@ -88,6 +88,7 @@ export async function reconcileCreditUpgradeCheckout(event: { id: string; type: 
     .map(item => stripeIdentity(item.payment.payment_intent)).find(Boolean);
   const result = order.status === "paid" ? { duplicate: true } : await applyVerifiedStripeEvent({ ...event, action: "credit_upgrade", orderId: order.id,
     sessionId, subscriptionId, invoiceId, customerId: credit.customerId, amountMinor: invoice.amount_paid, currency: invoice.currency,
+    paidAt: invoice.status_transitions?.paid_at ? new Date(invoice.status_transitions.paid_at * 1000).toISOString() : undefined,
     taxAmountMinor: exclusiveTax, subscriptionStatus: subscription.status,
     paymentIntentId, periodStart: new Date(line.period.start * 1000).toISOString(), periodEnd: new Date(line.period.end * 1000).toISOString() });
   const latest = await stripeOrderContext(order.id);

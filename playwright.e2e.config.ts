@@ -13,6 +13,7 @@ const localEnv = {
   STORAGE_BACKEND: "local",
   EMAIL_VERIFICATION_REQUIRED: "0",
   SESSION_SECRET: sessionSecret,
+  PORTAL_LOGIN_GEO_EDGE_TOKEN: "test-only-location-edge-token-2026",
   APP_VERSION: "e2e",
   NEXT_PUBLIC_APP_URL: baseURL,
   ADMIN_HOSTS: "admin.example.test",
@@ -67,7 +68,7 @@ export default defineConfig({
           {
             name: "e2e-local-demo",
             ...chromium,
-            testMatch: ["**/E2E-B1-purchase-learn.spec.ts"],
+            testMatch: ["**/E2E-B1-purchase-learn.spec.ts", "**/catalogue-featured-course.spec.ts", "**/settings-login-devices.spec.ts"],
           },
         ]
       : []),

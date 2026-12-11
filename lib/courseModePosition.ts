@@ -1,3 +1,4 @@
+import { lessonEditionLanguage } from "./adminCourseAdapter";
 import type { CourseLearningMode, CourseModePosition } from "@/contracts/course-learning-mode";
 import type { ProductCourse, ProductStudyEvent, ProductStudyRecord } from "@/services/productStore";
 import { courseKnowledgePoints } from "@/lib/knowledgeProgress";
@@ -25,11 +26,14 @@ export function courseModePosition({ course, mode, userId, record, events, fallb
   }
   // Legacy records can recover from server-timed events. Equal timestamps use
   // their append order, matching the atomic Study cursor update.
+  const lessons = new Map(course.sections.flatMap(section => section.lessons).map(lesson => [lesson.id, lesson]));
   let latest: CourseModePosition | undefined;
   let latestAt = Number.NEGATIVE_INFINITY;
   for (const event of events) {
     if (event.userId !== userId || event.courseId !== course.id || event.learningMode !== mode) continue;
-    if (language && (event.contentLanguage || course.defaultContentLanguage) !== language) continue;
+    const lesson = lessons.get(event.lessonId);
+    if (language && lessonEditionLanguage(lesson, course.defaultContentLanguage, event.contentLanguage)
+      !== lessonEditionLanguage(lesson, course.defaultContentLanguage, language)) continue;
     const position = available({ lessonId: event.lessonId, contentId: event.contentId || null });
     if (!position) continue;
     const timestamp = Date.parse(event.createdAt);

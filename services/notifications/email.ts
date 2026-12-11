@@ -1,7 +1,6 @@
 import { MissingNotificationDataError, renderTemplate, UnknownTemplateVariableError } from "./render";
 import { notificationTemplate } from "./templates";
 import { buildNotificationEmail } from "./emailLayout";
-import { recordEmailDelivery, hasEmailLogInData } from "./emailLog";
 import { notificationEmailRow } from "./core";
 import { EmailDeliveryError, emailDeliveryConfigured, sendRenderedEmail } from "../emailService";
 import { editProductData, readProductData } from "../productStore";
@@ -14,8 +13,7 @@ import type { NotificationLanguage, NotificationTemplate } from "./types";
  *
  * The three P0 emails are rendered from the operator's stored template in the
  * learner's language with the frozen variable values, wrapped in the one fixed
- * layout, sent through the Portal SMTP path, and recorded as Sent or Failed.
- * Delivered is only set by a future provider receipt (none here).
+ * layout, and sent without creating a send-log entry.
  */
 
 export const EMAIL_TEMPLATE_IDS = ["SUB_RENEWAL_REMINDER", "SUB_RENEWAL_FAILED", "LIVE_SESSION_REMINDER"] as const;
@@ -115,8 +113,8 @@ export function renderNotificationEmail(input: {
 }
 
 export type SendNotificationEmailResult =
-  | { ok: true; logId: string; messageId: string | null; language: NotificationLanguage; subject: string }
-  | { ok: false; reason: "unknown_user" | "account_unavailable" | "email_missing" | "email_not_verified" | "disabled" | "duplicate" | "missing_data" | "invalid_template" | "email_not_configured" | "provider_error"; logId?: string };
+  | { ok: true; messageId: string | null; language: NotificationLanguage; subject: string }
+  | { ok: false; reason: "unknown_user" | "account_unavailable" | "email_missing" | "email_not_verified" | "disabled" | "duplicate" | "missing_data" | "invalid_template" | "email_not_configured" | "provider_error" };
 
 function storedTemplate(data: ProductData, templateId: string): NotificationTemplate | null {
   return (data.notificationTemplates || []).find((item) => item.id === templateId) || null;
@@ -128,113 +126,63 @@ function nameFor(user: ProductUser, language: NotificationLanguage) {
   return language === "zh" ? "你" : "there";
 }
 
-type EmailFailureReason = Extract<SendNotificationEmailResult, { ok: false }>["reason"];
-
-async function fail(input: {
-  userId: string;
-  notificationId?: string | null;
-  templateId: string;
-  reason: EmailFailureReason;
-  failureReason: string;
-  now: string;
-  related?: string | null;
-  recipientEmail?: string | null;
-  recipientName?: string | null;
-}): Promise<SendNotificationEmailResult> {
-  const recorded = await recordEmailDelivery({
-    userId: input.userId,
-    notificationId: input.notificationId || null,
-    templateId: input.templateId,
-    status: "failed",
-    failureReason: input.failureReason,
-    occurredAt: input.now,
-    related: input.related || null,
-    recipientEmail: input.recipientEmail || null,
-    recipientName: input.recipientName || null,
-  });
-  return { ok: false, reason: input.reason, ...(recorded.created ? { logId: recorded.logId } : {}) };
+// Rows processed by older releases still carry frozen params. A historical
+// email log, including a failure, already consumed that work.
+function hasLegacyEmailResult(data: ProductData, id: string) {
+  return data.notificationLog?.some((entry) => entry.channel === "email" && entry.notificationId === id);
 }
 
 export type SendNotificationEmailInput = {
   userId: string;
   templateId: string;
   params: Record<string, unknown>;
-  notificationId?: string | null;
-  related?: string | null;
+  claim?: { notificationId: string; claimedAt: string };
   now?: string | Date;
   appUrl?: string;
   send?: SendEmail;
-  isTest?: boolean;
   locale?: string;
 };
 
-/**
- * Render and send one P0 email to the learner's verified address, recording
- * the result. Missing data blocks the send (Failed "missing data"); an SMTP
- * failure is Failed "provider error". The in-app message is unaffected.
- */
+/** Only pending jobs have a lease. Immediate sends are deduplicated by the originating event. */
 export async function sendNotificationEmailForUser(input: SendNotificationEmailInput): Promise<SendNotificationEmailResult> {
-  const now = input.now ? new Date(input.now).toISOString() : new Date().toISOString();
   const data = await readProductData();
+  const { claim } = input;
+  if (claim) {
+    const notification = data.notifications.find((item) => item.id === claim.notificationId);
+    if (!notification || notification.withdrawnAt || notification.userId !== input.userId
+      || notification.templateId !== input.templateId || notificationEmailRow(notification).emailClaimedAt !== claim.claimedAt
+      || hasLegacyEmailResult(data, claim.notificationId)) return { ok: false, reason: "duplicate" };
+  }
+
+  const result = await deliverEmail(data, input);
+  // A completed attempt consumes the payload. No outcome, recipient, provider
+  // ID or timestamps are needed for deduplication. An interrupted job can
+  // still be reclaimed after the lease expires, as can a missing address.
+  if (claim && (result.ok || (result.reason !== "unknown_user" && result.reason !== "email_missing"))) {
+    await editProductData((current) => {
+      const notification = current.notifications.find((item) => item.id === claim.notificationId);
+      if (!notification) return;
+      const row = notificationEmailRow(notification);
+      if (row.emailClaimedAt !== claim.claimedAt) return;
+      delete row.params;
+      delete row.emailClaimedAt;
+    });
+  }
+  return result;
+}
+
+async function deliverEmail(data: ProductData, input: SendNotificationEmailInput): Promise<SendNotificationEmailResult> {
+  const now = input.now ? new Date(input.now).toISOString() : new Date().toISOString();
   const user = data.users.find((item) => item.id === input.userId);
   if (!user) return { ok: false, reason: "unknown_user" };
   if (!user.email?.trim()) return { ok: false, reason: "email_missing" };
-  if (!user.emailVerifiedAt) {
-    return fail({
-      userId: user.id,
-      notificationId: input.notificationId,
-      templateId: input.templateId,
-      reason: "email_not_verified",
-      failureReason: "email not verified",
-      now,
-      related: input.related,
-      recipientEmail: user.email,
-      recipientName: user.nickname,
-    });
-  }
+  if (!user.emailVerifiedAt) return { ok: false, reason: "email_not_verified" };
   if (user.status !== "active" || user.deactivatedAt || user.mergedIntoUserId) {
-    return fail({
-      userId: user.id,
-      notificationId: input.notificationId,
-      templateId: input.templateId,
-      reason: "account_unavailable",
-      failureReason: "account unavailable",
-      now,
-      related: input.related,
-      recipientEmail: user.email,
-      recipientName: user.nickname,
-    });
-  }
-  if (input.notificationId && hasEmailLogInData(data, input.notificationId)) {
-    return { ok: false, reason: "duplicate" };
+    return { ok: false, reason: "account_unavailable" };
   }
   const template = storedTemplate(data, input.templateId);
-  if (!template || !template.channels.includes("email")) {
-    return fail({
-      userId: user.id,
-      notificationId: input.notificationId,
-      templateId: input.templateId,
-      reason: "invalid_template",
-      failureReason: "invalid template",
-      now,
-      related: input.related,
-      recipientEmail: user.email,
-      recipientName: user.nickname,
-    });
-  }
-  if (!template.enabled) {
-    return fail({
-      userId: user.id,
-      notificationId: input.notificationId,
-      templateId: input.templateId,
-      reason: "disabled",
-      failureReason: "notification disabled",
-      now,
-      related: input.related,
-      recipientEmail: user.email,
-      recipientName: user.nickname,
-    });
-  }
+  if (!template?.channels.includes("email")) return { ok: false, reason: "invalid_template" };
+  if (!template.enabled) return { ok: false, reason: "disabled" };
 
   const locale = input.locale || user.locale;
   const language: NotificationLanguage = locale.toLowerCase().startsWith("zh") ? "zh" : "en";
@@ -250,83 +198,20 @@ export async function sendNotificationEmailForUser(input: SendNotificationEmailI
       appUrl: input.appUrl,
     });
   } catch (error) {
-    if (error instanceof MissingNotificationDataError) {
-      return fail({
-        userId: user.id,
-        notificationId: input.notificationId,
-        templateId: template.id,
-        reason: "missing_data",
-        failureReason: "missing data",
-        now,
-        related: input.related,
-        recipientEmail: user.email,
-        recipientName: user.nickname,
-      });
-    }
-    if (error instanceof UnknownTemplateVariableError) {
-      return fail({
-        userId: user.id,
-        notificationId: input.notificationId,
-        templateId: template.id,
-        reason: "invalid_template",
-        failureReason: "invalid template variable",
-        now,
-        related: input.related,
-        recipientEmail: user.email,
-        recipientName: user.nickname,
-      });
-    }
+    if (error instanceof MissingNotificationDataError) return { ok: false, reason: "missing_data" };
+    if (error instanceof UnknownTemplateVariableError) return { ok: false, reason: "invalid_template" };
     throw error;
   }
 
-  if (!emailDeliveryConfigured()) {
-    return fail({
-      userId: user.id,
-      notificationId: input.notificationId,
-      templateId: template.id,
-      reason: "email_not_configured",
-      failureReason: "email not configured",
-      now,
-      related: input.related,
-      recipientEmail: user.email,
-      recipientName: user.nickname,
-    });
-  }
-
+  if (!emailDeliveryConfigured()) return { ok: false, reason: "email_not_configured" };
   const send = input.send || defaultSend;
-  let messageId: string | null = null;
   try {
     const info = await send({ to: user.email, subject: rendered.subject, text: rendered.text, html: rendered.html });
-    messageId = info?.messageId || null;
+    return { ok: true, messageId: info?.messageId || null, language: rendered.language, subject: rendered.subject };
   } catch (error) {
     const notConfigured = error instanceof EmailDeliveryError && error.code === "not_configured";
-    return fail({
-      userId: user.id,
-      notificationId: input.notificationId,
-      templateId: template.id,
-      reason: notConfigured ? "email_not_configured" : "provider_error",
-      failureReason: notConfigured ? "email not configured" : "provider error",
-      now,
-      related: input.related,
-      recipientEmail: user.email,
-      recipientName: user.nickname,
-    });
+    return { ok: false, reason: notConfigured ? "email_not_configured" : "provider_error" };
   }
-
-  const recorded = await recordEmailDelivery({
-    userId: user.id,
-    notificationId: input.notificationId || null,
-    templateId: template.id,
-    status: "sent",
-    failureReason: null,
-    occurredAt: now,
-    related: input.related || null,
-    recipientEmail: user.email,
-    recipientName: user.nickname,
-    providerMessageId: messageId,
-    isTest: Boolean(input.isTest),
-  });
-  return { ok: true, logId: recorded.logId, messageId, language: rendered.language, subject: rendered.subject };
 }
 
 export type DispatchEmailSummary = {
@@ -342,10 +227,8 @@ const DISPATCH_WINDOW_DAYS = 7;
 /**
  * Deferred email dispatch for the two email events whose write points live
  * outside the notification service (the subscription webhook writes the
- * in-app row inside its own transaction). Candidates are the P0 email
- * templates with frozen params and no email log row. A short claim field
- * prevents two process ticks mailing the same row; a result row (Sent or
- * Failed) is terminal — SMTP has no resend beyond the provider's own retries.
+ * in-app row inside its own transaction). The frozen params are the queue:
+ * a lease protects work in progress, and completion consumes the params.
  */
 export async function dispatchPendingNotificationEmails(options: {
   now?: string | Date;
@@ -365,7 +248,7 @@ export async function dispatchPendingNotificationEmails(options: {
     if (Date.parse(notification.createdAt) < cutoff) return false;
     const template = (data.notificationTemplates || []).find((item) => item.id === notification.templateId);
     if (!template || !template.enabled || !template.channels.includes("email")) return false;
-    if (hasEmailLogInData(data, notification.id)) return false;
+    if (hasLegacyEmailResult(data, notification.id)) return false;
     if (row.emailClaimedAt && now.getTime() - Date.parse(row.emailClaimedAt) < EMAIL_CLAIM_LEASE_MS) return false;
     return true;
   };
@@ -386,7 +269,6 @@ export async function dispatchPendingNotificationEmails(options: {
           userId: notification.userId,
           templateId: notification.templateId!,
           params: { ...(row.params || {}) },
-          related: notification.sessionId || null,
         };
       });
     return candidates;
@@ -400,8 +282,7 @@ export async function dispatchPendingNotificationEmails(options: {
       userId: job.userId,
       templateId: job.templateId,
       params: job.params,
-      notificationId: job.notificationId,
-      related: job.related,
+      claim: { notificationId: job.notificationId, claimedAt: nowIso },
       now: nowIso,
       appUrl: options.appUrl,
       send: options.send,

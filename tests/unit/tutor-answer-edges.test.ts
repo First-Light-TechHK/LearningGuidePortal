@@ -12,7 +12,7 @@ import { tutorAnswerParts, tutorAnswerPlainText, tutorAnswerSegments } from "../
 (globalThis as { React?: typeof React }).React = React;
 async function render(text: string, courseId = "course-1") {
   const { TutorAnswer } = await import("../../components/portal/TutorAnswer");
-  return renderToStaticMarkup(createElement(TutorAnswer, { text, courseId, sourcesLabel: "Sources" }));
+  return renderToStaticMarkup(createElement(TutorAnswer, { text, courseId, sourcesLabel: "Sources", locale: "en-GB" }));
 }
 const katexCount = (html: string) => (html.match(/class="katex"/g) || []).length;
 const IMAGE = "![图](/api/user/courses/modeling-life/images/22222222-2222-4222-8222-222222222222.png)";

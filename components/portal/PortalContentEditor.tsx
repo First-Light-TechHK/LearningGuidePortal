@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { LoaderCircle, RotateCcw, Upload } from "lucide-react";
-import type { Banner, PortalContent } from "@/lib/portalContent";
+import type { Banner, PortalContent, PortalContentValidationCode } from "@/lib/portalContent";
 import { otherLocale, translationIsCurrent } from "@/lib/portalContent";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
@@ -18,6 +18,7 @@ export function PortalContentEditor({ initial, locale }: { initial: PortalConten
   const copy = getMessages(locale).portalEditor;
   const feedback = lessonMessages(locale);
   const [content, setContent] = useState(initial);
+  const baseBanners = useRef(initial.banners);
   const [source, setSource] = useState<Locale>("en-GB");
   const [library, setLibrary] = useState<PortalLibraryItem[]>([]);
   const [picker, setPicker] = useState<number | null>(null);
@@ -112,14 +113,19 @@ export function PortalContentEditor({ initial, locale }: { initial: PortalConten
     setError("");
     setMessage("");
     try {
-      const response = await fetch("/api/backoffice/portal", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(content), signal: request.controller.signal });
+      const response = await fetch("/api/backoffice/portal", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...content, baseBanners: baseBanners.current }), signal: request.controller.signal });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error);
       if (operation.current !== request || request.controller.signal.aborted) return;
+      if (!response.ok) {
+        const code = result.code as PortalContentValidationCode | undefined;
+        setError(code && Object.hasOwn(copy.validation, code) ? copy.validation[code] : copy.failed);
+        return;
+      }
+      baseBanners.current = result.content.banners;
       setContent(result.content);
       setMessage(copy.saved);
-    } catch (caught) {
-      if (!request.controller.signal.aborted) setError(caught instanceof Error ? caught.message : copy.failed);
+    } catch {
+      if (!request.controller.signal.aborted) setError(copy.failed);
     } finally {
       finish(request);
     }

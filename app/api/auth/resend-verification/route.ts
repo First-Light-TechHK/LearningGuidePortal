@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import { NextResponse } from "next/server";
 import { emailDeliveryConfigured, sendVerificationEmail } from "@/services/emailService";
-import { requestEmailVerification } from "@/services/productStore";
+import { getEmailAuthState, requestEmailVerification } from "@/services/productStore";
 import { publicAppOrigin, safeReturnTo } from "@/services/runtimeConfig";
 
 export async function POST(request: Request) {
@@ -15,11 +15,21 @@ export async function POST(request: Request) {
     const destination = safeReturnTo(typeof body.returnTo === "string" ? body.returnTo : undefined, `/${locale}/portal`);
     const result = await requestEmailVerification(body.email || "");
     if (!result.accepted) return NextResponse.json({ ok: false, code: result.code === "daily_limit" ? "VERIFICATION_DAILY_LIMIT" : "VERIFICATION_RATE_LIMITED", data: { retryAfter: result.retryAfter }, requestId }, { status: 429 });
-    if (result.user && result.token) {
-      const verificationUrl = `${publicAppOrigin(request)}/${locale}/portal/verify-email?token=${encodeURIComponent(result.token)}&returnTo=${encodeURIComponent(destination)}`;
-      await sendVerificationEmail({ to: result.user.email, url: verificationUrl, locale });
+    if (!result.delivery) return NextResponse.json({ ok: true, data: { accepted: true, retryAfter: 0 }, requestId });
+    const { email, send } = result.delivery;
+    try {
+      await send(token => {
+        const url = new URL(`/${locale}/portal/verify-email`, publicAppOrigin(request));
+        url.searchParams.set("token", token);
+        url.searchParams.set("returnTo", destination);
+        return sendVerificationEmail({ to: email, url: url.href, locale });
+      });
+    } catch {
+      const { retryAfter } = await getEmailAuthState(email);
+      return NextResponse.json({ ok: false, code: "EMAIL_DELIVERY_FAILED", data: { retryAfter }, requestId }, { status: 503 });
     }
-    return NextResponse.json({ ok: true, data: { accepted: true, retryAfter: result.retryAfter }, requestId });
+    const { retryAfter } = await getEmailAuthState(email);
+    return NextResponse.json({ ok: true, data: { accepted: true, retryAfter }, requestId });
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
     const tooSoon = message.includes("wait before requesting");

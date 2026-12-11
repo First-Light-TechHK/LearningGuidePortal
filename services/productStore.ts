@@ -1,8 +1,11 @@
-import { lessonBookmarkInput, LessonBookmarkError, type LessonBookmarks } from "@/contracts/lesson-bookmark";
-import { lessonBookmarkContext, resolveBookmarkLp } from "./lessonBookmarkPolicy";
+import type { LoginDevice } from "@/contracts/login-devices";
+import { lessonPreviewLimit, previewVideoAllowed, videoSegmentRoots } from "@/lib/lessonVideoSegments";
+import { lessonBookmarkInput, LessonBookmarkError, type LessonBookmarks, type LessonBookmarksByLanguage } from "@/contracts/lesson-bookmark";
+import { lessonBookmarkSnapshot, localizedStudyPosition, resolveBookmarkLp, studyBookmarkSlots } from "./lessonBookmarkPolicy";
 import { PaymentError, subscriptionPrices, type StripePriceSnapshot, type VerifiedStripeEvent, type PlanPurchaseAvailability } from "@/contracts/payment";
+import { BackofficeOrderProblem } from "@/contracts/backoffice-orders";
 import type { PaymentReview, OrderAction } from "@/contracts/order-management";
-import { entitledStudyHistory } from "@/lib/entitledStudyHistory";
+import { courseStudyDurationSeconds, entitledStudyHistory } from "@/lib/entitledStudyHistory";
 import { ProfileError } from "@/contracts/profile";
 import { SubscriptionManagementError, type SubscriptionChange, type SubscriptionRenewalChange } from "@/contracts/subscription-management";
 import { buildSubscriptionSelection, subscriptionCoverage } from "./subscriptionSelection";
@@ -10,7 +13,7 @@ import { withPlanAiPoints } from "./planAiPoints";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
 import { courseModePosition } from "@/lib/courseModePosition";
 import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
-import { lessonForLanguage } from "@/lib/adminCourseAdapter";
+import { lessonEditionLanguage, lessonForLanguage, toProductCourseDetail } from "@/lib/adminCourseAdapter";
 import type { StripeUpgradeProration, StripeUpgradeCredit } from "@/contracts/stripe-upgrade";
 import { resolveUpgradeCredit } from "./stripeUpgradeCreditPrice";
 import { previewStripeUpgrade } from "./stripeUpgradeProration";
@@ -29,12 +32,13 @@ import path from "path";
 import { promisify } from "util";
 import { atomicWriteJson, ensureDir, now, readBinary, readJson, readText, removeDir, systemRoot, writeBinary } from "./fileStore";
 import { persistenceEnabled } from "./persistence/config";
-import { adminCatalogueEnabled } from "./adminCatalogue";
+import { adminCatalogueEnabled, getCourse as getAdminCourse } from "./adminCatalogue";
+import { cache } from "react";
 import { query } from "./persistence/db";
 import { hydrateOrmFromSql } from "./ormRuntime";
 import type { SocialUserInput } from "@/contracts/wechat";
 import { isProductionEnvironment, paymentMode } from "./runtimeConfig";
-import { defaultPortalContent, withSharedBannerImages, type PortalContent, type PortalTranslation } from "@/lib/portalContent";
+import { defaultPortalContent, mergePortalBannerEdits, PortalContentValidationError, withCurrentBannerDefaults, withSharedBannerImages, type PortalContent, type PortalTranslation } from "@/lib/portalContent";
 import {
   accessStateFromSubscriptions,
   overviewEmptyState,
@@ -48,14 +52,16 @@ import type { LessonResources } from "@/contracts/lesson-resources";
 import type { HighestCourseProgress, KnowledgePositions } from "@/contracts/knowledge-progress";
 import { knowledgeProgress, courseKnowledgePoints } from "@/lib/knowledgeProgress";
 import type { StudyProgressInput } from "@/contracts/knowledge-progress";
+import type { CoursewareCard, CoursewareReference, CoursewareState, CoursewareSuggestion } from "@/contracts/courseware";
 import { canAuthorCourses, canManageCourse, canOperateBackoffice } from "./backofficeAccess";
 import { AuthoringError, applyCourseDraft, validateCourseMetadata, selectAuthorCourses } from "./courseAuthoring";
 import { applyDataMigrations } from "./dataMigrations";
 import { isValidAccountName, normaliseName, validateAccountName } from "@/lib/nameValidation";
 import { CourseLearningModeError, isCourseLearningMode, isCourseLearningModeContext, type CourseLearningMode, type CourseLearningModeContext, type CourseLearningModePreferences, type CourseLearningModeResult, type CourseLearningModeSelection } from "@/contracts/course-learning-mode";
-import { availableLessonMode, lessonLearningModes } from "@/lib/previewLessonPresentation";
+import { availableLessonMode, localizedLessonModes } from "@/lib/previewLessonPresentation";
 import { createNotificationInData, ensureNotificationTemplatesInData, recordLegacyNotificationInData } from "./notifications/core";
 import type { NotificationBroadcast, NotificationLogEntry, NotificationTemplate } from "./notifications/types";
+import { isLocalRenewalSubscription } from "@/contracts/subscription-records";
 
 /** A notification that cannot be written must never undo or fail a payment step. */
 function notifySafely(data: ProductData, input: Parameters<typeof createNotificationInData>[1]) {
@@ -76,6 +82,7 @@ const TRIAL_DAYS = 3;
 export type Locale = "en-GB" | "zh-CN";
 export type ProductUser = {
   courseLearningModePreferences?: Record<string, CourseLearningModePreferences>;
+  tutorFeedbackEnabled?: boolean;
   /** Historical unscoped choices are retained, but cannot establish a formal-learning preference. */
   courseLearningModes?: Record<string, CourseLearningMode>;
   id: string;
@@ -117,6 +124,7 @@ export type ProductLesson = LessonResources & {
   durationMinutes: number;
   videoDurationSeconds?: number | null;
   isPublic: boolean;
+  assessmentByLanguage?: Record<string, NonNullable<LessonResources["assessments"]>>;
   mediaByLanguage?: Record<string, {
     contents: LessonContent[];
     durationSeconds: number | null;
@@ -128,7 +136,16 @@ export type ProductLesson = LessonResources & {
 };
 
 export type ProductSection = { id: string; title: string; lessons: ProductLesson[]; archivedAt?: string };
+export type ProductCourseDetailCopy = {
+  shortDescription?: string;
+  overview?: string;
+  outcomes?: string[];
+  features?: string[];
+};
+
 export type ProductCourse = CourseMetadata & {
+  overview?: string;
+  detailByLanguage?: Record<string, ProductCourseDetailCopy>;
   authorIds?: string[];
   archivedSections?: ProductSection[];
   archivedAt?: string | null;
@@ -137,17 +154,29 @@ export type ProductCourse = CourseMetadata & {
   title: string;
   titlesByLanguage?: Record<string, string>;
   description: string;
+  shortDescription?: string;
   category?: "Chinese Humanities" | "European Humanities" | "Science" | "Society";
   thumbnailPath?: string | null;
   status: "draft" | "published" | "archived";
   sections: ProductSection[];
   defaultContentLanguage?: string;
+  learningLanguages?: string[];
   createdAt: string;
   updatedAt: string;
   /** Set when this row is a read-only mirror of an Admin-projected course. */
   origin?: "admin";
   /** Admin UUID used to fetch the projection detail and media; never a Portal key. */
   adminCourseId?: string;
+  /** Admin kept this publication open for enrolled learners and removed it from discovery. */
+  adminHidden?: boolean;
+  /** Opaque identity of the Admin publication represented by this row. */
+  adminPublishedVersionId?: string;
+  /** A display fallback is never evidence of membership in a paid category. */
+  categoryUnmapped?: boolean;
+  /** Retired ambiguous key. Never reassign its historical grants or progress. */
+  adminConflictedId?: string;
+  /** Explicit knowledge library for a legacy course whose alias is shared. */
+  tutorKnowledgeCourseId?: string;
   /** Summary counts are available before the Admin detail request completes. */
   catalogueLessonCount?: number;
   catalogueDurationSeconds?: number;
@@ -190,6 +219,8 @@ export type ProductQuote = {
   createdAt: string;
 };
 export type ProductOrder = {
+  paidAt?: string;
+  refundConfirmedAt?: string;
   refundedAmountMinor?: number;
   stripeRefundChargeId?: string;
   upgradeCredit?: StripeUpgradeCredit;
@@ -227,7 +258,7 @@ export type ProductOrder = {
   failureReason?: string | null;
   createdAt: string;
 };
-export type ProductOrderActivity = { id: string; orderId: string; operatorId: string; actorRole?: "learner" | "operator"; deduplicationKey?: string; action: "refund" | "resynchronise" | "check_payment" | "resume_payment" | "cancel_payment"; result: "succeeded" | "failed" | "processing"; reason: string | null; providerReference: string | null; createdAt: string };
+export type ProductOrderActivity = { id: string; orderId: string; operatorId: string; actorRole?: "learner" | "operator"; deduplicationKey?: string; action: "refund" | "confirm_refund" | "resynchronise" | "check_payment" | "resume_payment" | "cancel_payment"; result: "succeeded" | "failed" | "processing"; reason: string | null; providerReference: string | null; createdAt: string; previousStatus?: "paid"; newStatus?: "paid" | "refunded"; accessResult?: "revoked" | "failed" };
 export type ProductSubscription = {
   supersededBy?: string;
   id: string;
@@ -251,6 +282,7 @@ export type ProductSubscription = {
 };
 export type ProductEntitlement = {
   subscriptionId?: string;
+  sourceOrderId?: string;
   id: string;
   userId: string;
   courseId: string;
@@ -263,6 +295,7 @@ export type ProductEntitlement = {
 };
 export type ProductStudyRecord = {
   lessonBookmarks?: LessonBookmarks;
+  lessonBookmarksByLanguage?: LessonBookmarksByLanguage;
   accessContext?: "entitled" | "preview";
   selectedMode?: CourseLearningMode;
   highestProgress?: HighestCourseProgress;
@@ -293,7 +326,8 @@ export type ProductStudyEvent = {
   clientEventId: string;
   createdAt: string;
 };
-export type ProductConversationMessage = { id?: string; role: "user" | "assistant"; content: string; createdAt: string };
+export type TutorRunMetadata = { releaseId?: string; requestId?: string; model?: string; promptHash?: string; lectureTrace?: string; socraticTrace?: string };
+export type ProductConversationMessage = { id?: string; mode?: "lecture" | "socratic"; runtime?: TutorRunMetadata; role: "user" | "assistant"; content: string; createdAt: string; courseware?: CoursewareCard; coursewareSuggestion?: CoursewareSuggestion; coursewareQuestion?: { reference: CoursewareReference; state: CoursewareState; instanceId?: string } };
 export type ProductConversation = {
   id: string;
   userId: string;
@@ -301,6 +335,7 @@ export type ProductConversation = {
   lessonId: string | null;
   mode: "lecture" | "socratic";
   messages: ProductConversationMessage[];
+  coursewareStates?: Record<string, CoursewareState>;
   updatedAt: string;
 };
 export type ProductNotification = {
@@ -329,12 +364,11 @@ export type ProductNotification = {
   // write time (hunt L1): "Live Session reminder" for en-GB, "直播课提醒"
   // for zh-CN.
   sessionId?: string;
-  // Both languages of a row a page shows later (the Study Group reminders
-  // strip). The page's language decides which one is read; title and body stay
-  // the recipient's language at write time, for mail and for older rows.
-  copies?: Partial<Record<Locale, { title: string; body: string }>>;
+  // Frozen inbox wording and actions by page locale. Older Study Group copies
+  // contain only title and body. Delivery logs keep the original row fields.
+  copies?: Partial<Record<Locale, { title: string; body: string; buttonText?: string | null; buttonLink?: string | null; language?: "en" | "zh" }>>;
 };
-export type ProductSession = { id: string; tokenHash: string; userId: string; expiresAt: string; createdAt: string };
+export type ProductSession = { id: string; tokenHash: string; userId: string; expiresAt: string; createdAt: string; device?: LoginDevice };
 export type ProductToken = { id: string; userId: string; tokenHash: string; expiresAt: string; usedAt: string | null; createdAt: string };
 export type ProductAccount = { id: string; userId: string; provider: "google" | "wechat"; providerSubject: string; wechatAppId?: string; wechatOpenId?: string; wechatUnionId?: string; createdAt: string };
 
@@ -357,6 +391,8 @@ export type ProductData = {
   stripeResetReferences?: { sessions: string[]; subscriptions: string[]; invoices: string[] };
   catalogue?: CatalogueEntry[];
   catalogueMigrations?: string[];
+  /** Optimistic guard for Admin catalogue snapshots across Portal workers. */
+  adminCatalogueSnapshot?: { revision: string; digest: string };
   dataMigrations?: string[];
   authoringActivities?: Array<{ id: string; actorId: string; courseId?: string; action: string; createdAt: string; targetUserId?: string }>;
   portalContent?: PortalContent;
@@ -515,6 +551,7 @@ function defaultPaymentSettings(): ProductPaymentSettings {
 }
 
 type NormalisedPlanScope = { scope: "course" | "category" | "everything"; scopeId: string | null };
+type ProductReadOptions = { defaultMissingCategories?: boolean };
 
 function planScope(plan: ProductPlan): NormalisedPlanScope {
   if (plan.scope === "category") return { scope: "category", scopeId: plan.scopeId || plan.category || null };
@@ -535,6 +572,12 @@ export function planScopeName(plan: ProductPlan, data: ProductData) {
   return data.courses.find((course) => course.id === scope.scopeId)?.title || scope.scopeId || "Course";
 }
 
+type AccessCourse = Pick<ProductCourse, "id" | "categoryUnmapped"> & { category?: ProductCourse["category"] | null };
+
+function matchesCategory(course: AccessCourse, categoryId?: string | null) {
+  return !course.categoryUnmapped && Boolean(categoryId && categoryId === course.category);
+}
+
 function planCoversCourse(plan: ProductPlan, course: ProductCourse) {
   const scope = planScope(plan);
   if (scope.scope === "everything") return true;
@@ -542,23 +585,29 @@ function planCoversCourse(plan: ProductPlan, course: ProductCourse) {
   return scope.scopeId === course.id;
 }
 
-function entitlementCoversCourse(entitlement: Pick<ProductEntitlement, "courseId" | "scope" | "scopeId">, course: ProductCourse) {
+function entitlementCoversCourse(entitlement: Pick<ProductEntitlement, "courseId" | "scope" | "scopeId">, course: AccessCourse) {
   const scope = entitlement.scope || (entitlement.courseId === "*" ? "everything" : "course");
   if (scope === "everything") return true;
   if (scope === "category") return (entitlement.scopeId || null) === course.category;
   return (entitlement.scopeId || entitlement.courseId) === course.id;
 }
 
-function entitlementForPlan(userId: string, plan: ProductPlan, source: ProductEntitlement["source"], validTo: string, subscriptionId: string): ProductEntitlement {
+export function learningGrantCoversCourse(entitlement: Pick<ProductEntitlement, "courseId" | "scope" | "scopeId">, course: AccessCourse) {
+  return entitlement.scope === "category"
+    ? matchesCategory(course, entitlement.scopeId)
+    : entitlementCoversCourse(entitlement, course);
+}
+
+function entitlementForPlan(userId: string, plan: ProductPlan, source: ProductEntitlement["source"], validTo: string, subscriptionId: string, sourceOrderId?: string): ProductEntitlement {
   const scope = planScope(plan);
-  return { id: id("entitlement"), subscriptionId, userId, courseId: plan.courseId, state: "active", source, validTo, scope: scope.scope, scopeId: scope.scopeId, device: plan.device };
+  return { id: id("entitlement"), subscriptionId, sourceOrderId, userId, courseId: plan.courseId, state: "active", source, validTo, scope: scope.scope, scopeId: scope.scopeId, device: plan.device };
 }
 
 function studyHistoryFor(data: ProductData, userId: string, course: ProductCourse) {
   const subscriptions = data.subscriptions.filter(subscription => {
     if (subscription.userId !== userId) return false;
     const plan = data.plans.find(plan => plan.id === subscription.planId);
-    return subscription.scope ? entitlementCoversCourse(subscription, course) : plan ? planCoversCourse(plan, course) : entitlementCoversCourse(subscription, course);
+    return subscription.scope ? learningGrantCoversCourse(subscription, course) : plan ? planCoversCourse(plan, course) : learningGrantCoversCourse(subscription, course);
   });
   const orders = data.orders.filter(order => order.userId === userId && ["paid", "refunded"].includes(order.status)
     && (() => { const plan = order.planSnapshot || data.plans.find(plan => plan.id === order.planId); return plan && planCoversCourse(plan, course); })());
@@ -567,7 +616,7 @@ function studyHistoryFor(data: ProductData, userId: string, course: ProductCours
   return entitledStudyHistory(course, data.studyRecords.find(record => record.userId === userId && record.courseId === course.id),
     data.studyEvents.filter(event => event.userId === userId && event.courseId === course.id), {
       firstAccessAt: starts.length ? Math.min(...starts) : null,
-      hasAccessHistory: subscriptions.length > 0 || orders.length > 0 || data.entitlements.some(entitlement => entitlement.userId === userId && entitlementCoversCourse(entitlement, course)),
+      hasAccessHistory: subscriptions.length > 0 || orders.length > 0 || data.entitlements.some(entitlement => entitlement.userId === userId && learningGrantCoversCourse(entitlement, course)),
     });
 }
 
@@ -712,7 +761,7 @@ export async function readPersistedProductSnapshot(): Promise<ProductData> {
   return data;
 }
 
-export async function readProductAggregate() {
+export async function readProductAggregate({ defaultMissingCategories = true }: ProductReadOptions = {}) {
   const current = await readJson<ProductData | null>(productFile(), null);
   if (current?.version === 1) {
     if (!current.stripeEvents) current.stripeEvents = [];
@@ -729,19 +778,25 @@ export async function readProductAggregate() {
     current.notificationLog ||= [];
     ensureNotificationTemplatesInData(current);
     current.users.forEach((user) => { user.areasOfInterest ||= []; });
-    current.courses.forEach((course) => { course.category ||= "European Humanities"; course.thumbnailPath ??= null; });
+    current.courses.forEach((course) => {
+      if (defaultMissingCategories) course.category ||= "European Humanities";
+      course.thumbnailPath ??= null;
+    });
     current.plans.forEach((plan) => {
       if (plan.id.startsWith("epicureanism-pc-")) {
         plan.scope = "course";
         plan.scopeId = plan.courseId;
       } else if (plan.courseId === "*") {
-        plan.scope ||= "everything";
-        plan.scopeId ||= "*";
+        const hasCategory = Boolean(plan.category || (plan.scopeId && plan.scopeId !== "*"));
+        plan.scope ||= !defaultMissingCategories && hasCategory ? "category" : "everything";
+        if (defaultMissingCategories || plan.scope !== "category") plan.scopeId ||= "*";
       } else {
         plan.scope ||= "course";
         plan.scopeId ||= plan.courseId;
       }
-      if (plan.scope === "category") plan.scopeId ||= plan.category || "European Humanities";
+      if (plan.scope === "category") {
+        plan.scopeId ||= plan.category || (defaultMissingCategories ? "European Humanities" : null);
+      }
       plan.category ??= plan.scope === "category" ? plan.scopeId : null;
       plan.trialEligible ??= plan.device === "pc";
       plan.aiPoints ??= plan.device === "mobile" ? 0 : plan.scope === "everything" ? 10000 : 1000;
@@ -762,8 +817,8 @@ export async function readProductAggregate() {
   return seeded;
 }
 
-export async function ensureProductData() {
-  const current = await readProductAggregate();
+export async function ensureProductData(options?: ProductReadOptions) {
+  const current = await readProductAggregate(options);
   await applyDataMigrations(current);
   ensureNotificationTemplatesInData(current);
   bindLegacyEntitlements(current);
@@ -787,11 +842,12 @@ function preferredCourseMode(user: ProductUser | undefined, courseId: string, co
 }
 
 export async function getCourseLearningModeSelection(userId: string, courseId: string): Promise<CourseLearningModeSelection> {
+  const verified = await verifyStudyCourseForRender(courseId, userId);
   const data = await ensureProductData();
   const user = data.users.find(item => item.id === userId && item.status === "active");
-  const course = data.courses.find(item => item.id === courseId && item.status === "published");
+  const course = studyCourseById(data, courseId, verified);
   if (!user || !course) return { mode: null, preferredMode: null };
-  const entitled = Boolean(activeEntitlement(data, userId, course.id));
+  const entitled = Boolean(activeLearningEntitlement(data, userId, course.id));
   const record = entitled ? studyHistoryFor(data, userId, course).record : undefined;
   const preferredMode = preferredCourseMode(user, courseId, entitled ? "entitled" : "preview", record);
   return { preferredMode, mode: preferredMode || (isCourseLearningMode(record?.currentMode) ? record.currentMode : null) };
@@ -801,17 +857,18 @@ export async function getCourseLearningMode(userId: string, courseId: string): P
   return (await getCourseLearningModeSelection(userId, courseId)).mode;
 }
 
-export async function saveCourseLearningMode(userId: string, courseId: string, mode: unknown, lessonId?: string, expectedContext?: CourseLearningModeContext, intent?: "entry"): Promise<CourseLearningModeResult> {
+export async function saveCourseLearningMode(userId: string, courseId: string, mode: unknown, lessonId?: string, expectedContext?: CourseLearningModeContext, intent?: "entry", requestedLanguage?: "en-GB" | "zh-CN"): Promise<CourseLearningModeResult> {
   if (!isCourseLearningMode(mode)) throw new CourseLearningModeError("invalid");
   if (intent !== undefined && (intent !== "entry" || !lessonId)) throw new CourseLearningModeError("invalid");
   if (expectedContext !== undefined && !isCourseLearningModeContext(expectedContext)) throw new CourseLearningModeError("invalid");
   if (lessonId !== undefined && (typeof lessonId !== "string" || !lessonId.trim() || lessonId.length > 200)) throw new CourseLearningModeError("invalid");
+  const verified = await verifyStudyCourse(courseId, userId);
   return editData(data => {
     const user = data.users.find(item => item.id === userId && item.status === "active");
     if (!user) throw new CourseLearningModeError("unauthorised");
-    const course = data.courses.find(item => item.id === courseId && item.status === "published");
+    const course = studyCourseById(data, courseId, verified);
     if (!course) throw new CourseLearningModeError("notFound");
-    const entitled = Boolean(activeEntitlement(data, userId, course.id));
+    const entitled = Boolean(activeLearningEntitlement(data, userId, course.id));
     const accessContext = entitled ? "entitled" : "preview";
     if (expectedContext !== undefined && expectedContext !== accessContext) throw new CourseLearningModeError("access_changed");
     const history = studyHistoryFor(data, userId, course);
@@ -821,17 +878,22 @@ export async function saveCourseLearningMode(userId: string, courseId: string, m
       const lessons = course.sections.flatMap(section => section.lessons);
       const preview = publicFirstLesson(course);
       if (!lessons.some(lesson => lesson.id === lessonId) || !entitled && preview?.id !== lessonId) throw new CourseLearningModeError("notFound");
-      const contentLanguage = user.locale || course.defaultContentLanguage;
+      const contentLanguage = requestedLanguage || user.locale || course.defaultContentLanguage;
       const localizedPreview = preview ? lessonForLanguage(preview, contentLanguage || "", course.defaultContentLanguage) : null;
       const accessiblePoints = courseKnowledgePoints(course, mode, contentLanguage).filter(point => {
         if (entitled) return true;
         if (!preview || point.lessonId !== preview.id) return false;
         if (mode === "text") return !point.contentId || textLessonPreviewPolicy(localizedPreview?.contents || [], localizedPreview?.preview).points[point.contentId] !== "locked";
         const content = localizedPreview?.contents?.find(content => content.id === point.contentId);
-        return Boolean(content && (content.startSeconds || 0) < (localizedPreview?.preview?.videoLimitSeconds ?? 60));
+        return Boolean(content && previewVideoAllowed(content, lessonPreviewLimit(localizedPreview?.preview)));
       });
-      position = intent === "entry" ? accessiblePoints.find(point => point.lessonId === lessonId) || accessiblePoints[0] || null
-        : courseModePosition({ course, mode, userId, record, events: entitled ? history.events : [], fallbackLessonId: lessonId, accessiblePoints, language: contentLanguage });
+      const events = entitled ? history.events : [];
+      if (intent === "entry") position = accessiblePoints.find(point => point.lessonId === lessonId) || accessiblePoints[0] || null;
+      else {
+        const cursor = localizedStudyPosition(course, record, events, mode, contentLanguage);
+        const localizedRecord = record ? { ...record, knowledgePositions: { [mode]: cursor } } : undefined;
+        position = courseModePosition({ course, mode, userId, record: localizedRecord, events, fallbackLessonId: lessonId, accessiblePoints, language: contentLanguage });
+      }
       if (intent === "entry" && !position) throw new CourseLearningModeError("invalid");
     }
     const previous = user.courseLearningModePreferences;
@@ -871,8 +933,8 @@ async function withProductFileLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /** Student Management reads the whole aggregate (list, counts, access) and writes through the same queue and lock. */
-export async function readProductData() {
-  return ensureProductData();
+export async function readProductData(options?: ProductReadOptions) {
+  return ensureProductData(options);
 }
 
 export async function editProductData<T>(mutator: (data: ProductData) => Promise<T> | T) {
@@ -928,6 +990,15 @@ export async function getUserById(userId: string) {
   return data.users.find((user) => user.id === userId) || null;
 }
 
+export async function saveTutorFeedbackPreference(userId: string, enabled: boolean) {
+  return editData(data => {
+    const user = data.users.find(item => item.id === userId && item.status === "active" && !item.deactivatedAt);
+    if (!user) return false;
+    user.tutorFeedbackEnabled = enabled;
+    return true;
+  });
+}
+
 export async function getActiveUserByEmail(emailValue: string) {
   const email = emailValue.trim().toLowerCase();
   if (!/^\S+@\S+\.\S+$/.test(email)) return null;
@@ -936,12 +1007,12 @@ export async function getActiveUserByEmail(emailValue: string) {
 }
 
 export async function getPortalContent(): Promise<PortalContent> {
-  return withSharedBannerImages((await ensureProductData()).portalContent || defaultPortalContent);
+  return withSharedBannerImages(withCurrentBannerDefaults((await ensureProductData()).portalContent || defaultPortalContent));
 }
 
 export async function savePortalContent(value: unknown): Promise<PortalContent> {
-  if (!value || typeof value !== "object") throw new Error("Invalid portal content.");
-  const content = value as PortalContent;
+  if (!value || typeof value !== "object") throw new PortalContentValidationError("invalidContent", "Invalid portal content.");
+  const content = value as PortalContent & { baseBanners?: PortalContent["banners"] };
   function validUrl(value: unknown, optional = false) {
     if (optional && value === "") return true;
     if (typeof value !== "string" || value.length > 2048 || /[\\\\\s]/.test(value)) return false;
@@ -950,19 +1021,19 @@ export async function savePortalContent(value: unknown): Promise<PortalContent> 
   }
   for (const locale of ["en-GB", "zh-CN"] as const) {
     const banners = content.banners?.[locale];
-    if (!Array.isArray(banners) || banners.length !== 3) throw new Error("Exactly three banners are required for each language.");
+    if (!Array.isArray(banners) || banners.length !== 3) throw new PortalContentValidationError("invalidBannerCount", "Exactly three banners are required for each language.");
     for (const banner of banners) {
-      if (!banner || !validUrl(banner.image) || !validUrl(banner.href)) throw new Error("Banner URLs must be relative paths or HTTPS URLs.");
+      if (!banner || !validUrl(banner.image) || !validUrl(banner.href)) throw new PortalContentValidationError("invalidBannerUrl", "Banner URLs must be relative paths or HTTPS URLs.");
       for (const key of ["eyebrow", "title", "text", "cta"] as const) {
-        if (typeof banner[key] !== "string" || banner[key].length > 500 || !banner[key].trim()) throw new Error("Complete every banner text field (maximum 500 characters).");
+        if (typeof banner[key] !== "string" || banner[key].length > 500 || !banner[key].trim()) throw new PortalContentValidationError("invalidBannerText", "Complete every banner text field (maximum 500 characters).");
       }
     }
   }
   const expected = defaultPortalContent.categories.map((item) => item.id);
   if (!Array.isArray(content.categories) || content.categories.length !== 3 || new Set(content.categories.map((item) => item.id)).size !== 3 ||
-      content.categories.some((item) => !expected.includes(item.id) || ["en-GB", "zh-CN"].some((locale) => typeof item.labels?.[locale as Locale] !== "string" || !item.labels[locale as Locale].trim() || item.labels[locale as Locale].length > 80))) throw new Error("Provide one translated label for each supported category.");
-  if (!Array.isArray(content.countries) || !content.countries.length || content.countries.length > 300 || content.countries.some((item) => typeof item !== "string" || !item.trim() || item.length > 80)) throw new Error("Provide a valid country list.");
-  if (!validUrl(content.supportUrl, true)) throw new Error("Support URL must be a relative path or HTTPS URL.");
+      content.categories.some((item) => !expected.includes(item.id) || ["en-GB", "zh-CN"].some((locale) => typeof item.labels?.[locale as Locale] !== "string" || !item.labels[locale as Locale].trim() || item.labels[locale as Locale].length > 80))) throw new PortalContentValidationError("invalidCategories", "Provide one translated label for each supported category.");
+  if (!Array.isArray(content.countries) || !content.countries.length || content.countries.length > 300 || content.countries.some((item) => typeof item !== "string" || !item.trim() || item.length > 80)) throw new PortalContentValidationError("invalidCountries", "Provide a valid country list.");
+  if (!validUrl(content.supportUrl, true)) throw new PortalContentValidationError("invalidSupportUrl", "Support URL must be a relative path or HTTPS URL.");
   const translation: PortalTranslation | undefined = content.translation
     && (content.translation.source === "en-GB" || content.translation.source === "zh-CN")
     && typeof content.translation.hash === "string"
@@ -970,9 +1041,22 @@ export async function savePortalContent(value: unknown): Promise<PortalContent> 
     && content.translation.hash.length < 20000
     ? { source: content.translation.source, hash: content.translation.hash }
     : undefined;
-  const normalised = withSharedBannerImages(content);
+  const { baseBanners } = content;
+  if (baseBanners !== undefined && (["en-GB", "zh-CN"] as const).some(locale => {
+    const rows = baseBanners?.[locale];
+    return !Array.isArray(rows) || rows.length !== 3 || rows.some(row =>
+      !row || !(["image", "eyebrow", "title", "text", "cta", "href"] as const).every(field => typeof row[field] === "string"));
+  })) throw new PortalContentValidationError("invalidBannerBaseline", "Invalid banner edit baseline.");
+
+  const draft = withCurrentBannerDefaults(content);
   return editData((data) => {
-    data.portalContent = { banners: normalised.banners, categories: content.categories, countries: [...new Set(content.countries)], supportUrl: content.supportUrl, ...(translation ? { translation } : {}) };
+    const current = withCurrentBannerDefaults(data.portalContent || defaultPortalContent);
+    const banners = baseBanners ? mergePortalBannerEdits(current.banners, draft.banners, baseBanners) : draft.banners;
+    data.portalContent = withSharedBannerImages({
+      banners, bannerDefaultsVersion: 1, categories: content.categories,
+      countries: [...new Set(content.countries)], supportUrl: content.supportUrl,
+      ...(translation ? { translation } : {}),
+    });
     return data.portalContent;
   });
 }
@@ -1138,7 +1222,7 @@ async function issueToken(collection: "verificationTokens" | "passwordResetToken
 function verificationRetryAfter(data: ProductData, userId: string) {
   const latest = data.verificationTokens.find((item) => item.userId === userId);
   if (!latest) return 0;
-  return Math.max(0, 60 - Math.ceil((Date.now() - new Date(latest.createdAt).getTime()) / 1000));
+  return Math.max(0, Math.ceil((Date.parse(latest.createdAt) + 60_000 - Date.now()) / 1000));
 }
 
 function verificationDailyCount(data: ProductData, userId: string) {
@@ -1151,33 +1235,72 @@ export async function issuePasswordResetToken(userId: string) {
   return issueToken("passwordResetTokens", userId, true);
 }
 
-export async function issueEmailVerificationToken(userId: string, enforceCooldown = false) {
+// Reserve an attempt before SMTP so concurrent requests share the cooldown. A
+// reservation has no redeemable hash until the mail provider accepts the send.
+async function createVerificationAttempt(userId: string, enforceCooldown: boolean, recipient?: string) {
   const rawToken = randomBytes(32).toString("base64url");
-  await editData((data) => {
+  const tokenHash = hashToken(rawToken);
+  const reservationId = id("verify");
+  const previousIds = await editData(data => {
+    if (recipient !== undefined) {
+      const owner = data.users.find(user => user.id === userId);
+      if (!owner || owner.email !== recipient || owner.emailVerifiedAt || owner.deactivatedAt) {
+        throw new Error("Verification recipient changed.");
+      }
+    }
     const retryAfter = verificationRetryAfter(data, userId);
     if (enforceCooldown && retryAfter > 0) throw new Error(`VERIFICATION_COOLDOWN:${retryAfter}`);
     if (verificationDailyCount(data, userId) >= 10) throw new Error("VERIFICATION_DAILY_LIMIT");
     const issuedAt = now();
-    for (const item of data.verificationTokens) {
-      if (item.userId === userId && !item.usedAt) item.usedAt = issuedAt;
-    }
-    data.verificationTokens.unshift({ id: id("verify"), userId, tokenHash: hashToken(rawToken), expiresAt: tokenExpiry(24), usedAt: null, createdAt: issuedAt });
+    const previous = data.verificationTokens.filter(item => item.userId === userId && !item.usedAt);
+    if (recipient === undefined) for (const item of previous) item.usedAt = issuedAt;
+    data.verificationTokens.unshift({
+      id: reservationId, userId, tokenHash: recipient === undefined ? tokenHash : "pending:" + tokenHash,
+      expiresAt: tokenExpiry(24), usedAt: null, createdAt: issuedAt
+    });
+    return previous.map(item => item.id);
   });
-  return rawToken;
+  return { reservationId, rawToken, tokenHash, previousIds };
+}
+
+export async function issueEmailVerificationToken(userId: string, enforceCooldown = false) {
+  return (await createVerificationAttempt(userId, enforceCooldown)).rawToken;
+}
+
+export async function prepareVerificationEmail(userId: string, recipient: string, enforceCooldown = true) {
+  const attempt = await createVerificationAttempt(userId, enforceCooldown, recipient);
+  return async (send: (token: string) => Promise<unknown>) => {
+    await send(attempt.rawToken);
+    await editData(data => {
+      const reservation = data.verificationTokens.find(item => item.id === attempt.reservationId);
+      // An activation, email change, or newer accepted message may have won
+      // while SMTP was in flight. Never revive an invalidated reservation.
+      if (!reservation || reservation.usedAt) return;
+      reservation.tokenHash = attempt.tokenHash;
+      const previous = new Set(attempt.previousIds);
+      const acceptedAt = now();
+      for (const item of data.verificationTokens) {
+        if (!item.usedAt && previous.has(item.id)) item.usedAt = acceptedAt;
+      }
+    });
+  };
 }
 
 export async function requestEmailVerification(emailValue: string) {
   const email = emailValue.trim().toLowerCase();
   const data = await ensureProductData();
-  const user = data.users.find((item) => item.email === email && item.status === "pending");
-  if (!user?.email) return { accepted: true as const, user: null, token: null, retryAfter: 0, code: null };
+  const user = data.users.find(item => item.email === email && item.status === "pending");
+  if (!user?.email) return { accepted: true as const, delivery: null, retryAfter: 0 };
   try {
-    return { accepted: true as const, user: { ...user, email: user.email }, token: await issueEmailVerificationToken(user.id, true), retryAfter: 60, code: null };
+    const send = await prepareVerificationEmail(user.id, user.email);
+    return { accepted: true as const, delivery: { email: user.email, send }, retryAfter: 60 };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("VERIFICATION_COOLDOWN:")) {
-      return { accepted: false as const, user: null, token: null, retryAfter: Number(error.message.split(":")[1]) || 1, code: "cooldown" as const };
+      return { accepted: false as const, retryAfter: Number(error.message.split(":")[1]), code: "cooldown" as const };
     }
-    if (error instanceof Error && error.message === "VERIFICATION_DAILY_LIMIT") return { accepted: false as const, user: null, token: null, retryAfter: 0, code: "daily_limit" as const };
+    if (error instanceof Error && error.message === "VERIFICATION_DAILY_LIMIT") {
+      return { accepted: false as const, retryAfter: 0, code: "daily_limit" as const };
+    }
     throw error;
   }
 }
@@ -1304,26 +1427,65 @@ export async function authenticateUser(emailValue: string, password: string) {
   return user;
 }
 
-export async function createSession(userId: string, options?: { replaceExisting?: boolean; maxAgeSeconds?: number }) {
+export async function createSession(userId: string, options?: {
+  replaceExisting?: boolean | "preserve-other-device-type";
+  maxAgeSeconds?: number;
+  device?: LoginDevice;
+}) {
   const token = randomBytes(32).toString("base64url");
   const createdAt = now();
   const expiresAt = options?.maxAgeSeconds !== undefined
     ? new Date(Date.parse(createdAt) + Math.max(1, options.maxAgeSeconds) * 1000).toISOString()
     : addMonths(createdAt, 1);
-  const session: ProductSession = { id: id("session"), tokenHash: hashToken(token), userId, expiresAt, createdAt };
+  const session: ProductSession = { id: id("session"), tokenHash: hashToken(token), userId, expiresAt, createdAt, device: options?.device };
   await editData((data) => {
-    data.sessions = data.sessions.filter((item) => (options?.replaceExisting ? item.userId !== userId : true) && new Date(item.expiresAt) > new Date());
+    const at = Date.now();
+    data.sessions = data.sessions.filter((item) => {
+      if (!activeSessionAt(item, at)) return false;
+      if (!options?.replaceExisting || item.userId !== userId) return true;
+      if (options.replaceExisting === true) return false;
+      const incomingType = options.device?.type;
+      const existingType = item.device?.type;
+      return Boolean(incomingType && existingType && incomingType !== existingType);
+    });
     data.sessions.push(session);
   });
   return { token, expiresAt: session.expiresAt };
 }
 
+function activeSessionAt(session: ProductSession, at: number) {
+  return Date.parse(session.expiresAt) > at;
+}
+
+function sessionUser(data: ProductData, token: string, at: number, allowEmailBinding = false) {
+  const tokenHash = hashToken(token);
+  const session = data.sessions.find(item => item.tokenHash === tokenHash && activeSessionAt(item, at));
+  if (!session) return null;
+  return data.users.find((user) => user.id === session.userId && user.status === "active" && !user.deactivatedAt && ((Boolean(user.email) && Boolean(user.emailVerifiedAt)) || (allowEmailBinding && data.accounts.some((account) => account.userId === user.id && account.provider === "wechat")))) || null;
+}
+
 export async function getUserBySessionToken(token: string | undefined, allowEmailBinding = false, readData = ensureProductData) {
   if (!token) return null;
   const data = await readData();
-  const session = data.sessions.find((item) => item.tokenHash === hashToken(token) && new Date(item.expiresAt) > new Date());
-  if (!session) return null;
-  return data.users.find((user) => user.id === session.userId && user.status === "active" && !user.deactivatedAt && ((Boolean(user.email) && Boolean(user.emailVerifiedAt)) || (allowEmailBinding && data.accounts.some((account) => account.userId === user.id && account.provider === "wechat")))) || null;
+  return sessionUser(data, token, Date.now(), allowEmailBinding);
+}
+
+export async function getSettingsAccountBySessionToken(token: string | undefined) {
+  if (!token) return null;
+  const data = await ensureProductData();
+  const at = Date.now();
+  const user = sessionUser(data, token, at);
+  if (!user) return null;
+  const devices = data.sessions
+    .filter(session => session.userId === user.id && activeSessionAt(session, at))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .map(({ device }): LoginDevice => ({
+      type: device?.type ?? null,
+      system: device?.system ?? null,
+      browser: device?.browser ?? null,
+      countryCode: device?.countryCode ?? null,
+    }));
+  return { user, devices };
 }
 
 export async function issueEmailBinding(userId: string, emailValue: string) {
@@ -1404,7 +1566,7 @@ export async function confirmEmailBinding(rawToken: string, options: { confirmed
       if (session?.userId === user.id) {
         sessionToken = randomBytes(32).toString("base64url");
         const createdAt = now();
-        data.sessions.push({ id: id("session"), tokenHash: hashToken(sessionToken), userId: target.id, createdAt, expiresAt: addMonths(createdAt, 1) });
+        data.sessions.push({ id: id("session"), tokenHash: hashToken(sessionToken), userId: target.id, createdAt, expiresAt: addMonths(createdAt, 1), device: session.device });
       }
     } else {
       user.email = token.email;
@@ -1427,52 +1589,92 @@ export async function deleteSession(token: string | undefined) {
  * reading only local rows, so `PORTAL_COURSE_SOURCE` unset is byte-for-byte today's
  * behaviour. Mirrored rows are never exposed when the source is `store`.
  */
-function courseVisibleInSource(course: ProductCourse, adminMode: boolean) {
-  return adminMode || course.origin !== "admin";
+export function learnerCourses(courses: ProductCourse[], adminMode = adminCatalogueEnabled(), includeHidden = false) {
+  if (!adminMode) return courses.filter(course => course.origin !== "admin");
+  const shadowed = new Set<string>();
+  const ids = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const course of courses) {
+    if (ids.has(course.id)) ambiguous.add(course.id);
+    ids.add(course.id);
+    if (course.origin !== "admin") continue;
+    // Archived mirrors are tombstones too. A hidden local copy must never supply
+    // its syllabus, category or access policy in place of an Admin course.
+    shadowed.add(course.slug);
+    shadowed.add(course.id);
+    if (course.adminConflictedId) shadowed.add(course.adminConflictedId);
+  }
+  return courses.filter(course => !ambiguous.has(course.id) && (course.origin === "admin"
+    ? Boolean(course.adminCourseId) && (includeHidden || !course.adminHidden)
+    : !shadowed.has(course.slug) && !shadowed.has(course.id)));
 }
 
-export function findVisibleCourse(courses: ProductCourse[], slugOrId: string, adminMode: boolean) {
-  const matches = courses.filter(course => (course.slug === slugOrId || course.id === slugOrId) && courseVisibleInSource(course, adminMode));
-  if (!adminMode) return matches[0] || null;
-  // Admin is the single writer, so a recorded mirror shadows a legacy local row
-  // that happens to share the slug (the seeded local aggregate keeps its own copy).
-  return matches.find(course => course.origin === "admin") || matches[0] || null;
+function publishedCourseById(data: ProductData, courseId: string, includeHidden = false) {
+  // Only route lookups accept a slug. Access, progress and bookmarks require a
+  // canonical ID, even when that slug points at a valid but different course.
+  return learnerCourses(data.courses, adminCatalogueEnabled(), includeHidden).find(course => course.id === courseId && course.status === "published");
+}
+
+// An open tab can outlive a publication or trial. Check only its Admin UUID
+// outside the write lock, then recheck the mirror in the caller's snapshot.
+async function verifyStudyCourse(courseId: string, userId: string) {
+  if (!adminCatalogueEnabled()) return "local" as const;
+  const before = await ensureProductData();
+  const course = publishedCourseById(before, courseId, true);
+  if (!course) return null;
+  if (course.origin !== "admin") return "local" as const;
+  if (!course.adminCourseId || course.adminHidden && !canAccessHiddenCourse(before, userId, course)) return null;
+  try {
+    const detail = await getAdminCourse(course.adminCourseId, Boolean(course.adminHidden));
+    if (!Array.isArray(detail.sections)) return null;
+    return { course: toProductCourseDetail(detail, now(), course), revision: before.adminCatalogueSnapshot?.revision };
+  } catch {
+    return null;
+  }
+}
+
+// Only reads within one server render share verification. Writes always recheck.
+const verifyStudyCourseForRender = cache(verifyStudyCourse);
+
+function studyCourseById(data: ProductData, courseId: string, verified: Awaited<ReturnType<typeof verifyStudyCourse>>) {
+  const current = publishedCourseById(data, courseId, true);
+  if (!current || !verified) return undefined;
+  if (verified === "local") return current.origin === "admin" ? undefined : current;
+  const live = verified.course;
+  if (current.origin !== "admin" || current.adminCourseId !== live.adminCourseId || current.id !== live.id
+    || Boolean(current.adminHidden) !== Boolean(live.adminHidden)
+    || data.adminCatalogueSnapshot?.revision !== verified.revision || current.slug !== live.slug
+    || current.category !== live.category || Boolean(current.categoryUnmapped) !== Boolean(live.categoryUnmapped)) return undefined;
+  return live;
+}
+
+export function findVisibleCourse(courses: ProductCourse[], slugOrId: string, adminMode: boolean, includeHidden = false) {
+  const visible = learnerCourses(courses, adminMode, includeHidden);
+  const exact = visible.find(course => course.id === slugOrId);
+  if (exact) return exact;
+  const aliases = visible.filter(course => course.slug === slugOrId);
+  const published = aliases.filter(course => course.status === "published");
+  if (published.length > 1) return null;
+  return published[0] ?? aliases[0] ?? null;
 }
 
 async function ensureCourseSourceSynced() {
-  if (!adminCatalogueEnabled()) return;
+  if (!adminCatalogueEnabled()) return true;
   const { syncCourseSource } = await import("./courseSource");
-  await syncCourseSource();
+  return syncCourseSource();
 }
 
 async function ensureCourseSourceFresh(slugOrId: string) {
-  if (!adminCatalogueEnabled()) return;
+  if (!adminCatalogueEnabled()) return true;
   const { refreshCourseSource } = await import("./courseSource");
-  await refreshCourseSource(slugOrId);
+  return refreshCourseSource(slugOrId);
 }
 
 export async function listPublishedCourses() {
   const adminMode = adminCatalogueEnabled();
   if (adminMode) await ensureCourseSourceSynced();
   const data = await ensureProductData();
-  const adminCourseSlugs = adminMode
-    ? new Set(data.courses.filter(course => course.origin === "admin").map(course => course.slug || course.id))
-    : null;
-  const visible = data.courses.filter((course) => course.status === "published"
-    && courseVisibleInSource(course, adminMode)
-    // A retained archived Admin row is a tombstone: its old local same-slug copy
-    // must not make a deliberately withdrawn Admin course visible again.
-    && (course.origin === "admin" || !adminCourseSlugs?.has(course.slug || course.id)));
-  if (!adminMode) return visible;
-  // One card per slug. In admin mode the Admin mirror wins over a legacy local
-  // row with the same slug, because Admin is the single writer.
-  const bySlug = new Map<string, ProductCourse>();
-  for (const course of visible) {
-    const key = course.slug || course.id;
-    const existing = bySlug.get(key);
-    if (!existing || (existing.origin !== "admin" && course.origin === "admin")) bySlug.set(key, course);
-  }
-  return [...bySlug.values()];
+  return learnerCourses(data.courses, adminMode).filter(course => course.status === "published");
 }
 
 export async function listPreviewCourseRecommendations(course: Pick<ProductCourse, "id" | "categoryId" | "category">) {
@@ -1488,8 +1690,12 @@ export async function listPreviewCourseRecommendations(course: Pick<ProductCours
   return [...sameCategory, ...otherCategories].slice(0, 2);
 }
 
-export async function getProductCourse(slug: string) {
+export async function getProductCourse(slug: string, purpose: "catalogue" | "public-lesson" = "catalogue") {
   const adminMode = adminCatalogueEnabled();
+  if (adminMode && purpose === "public-lesson") {
+    const { readPublicLessonCourse } = await import("./adminCourseMirror");
+    return readPublicLessonCourse(slug);
+  }
   if (adminMode) await ensureCourseSourceFresh(slug);
   const data = await ensureProductData();
   const course = findVisibleCourse(data.courses, slug, adminMode);
@@ -1497,19 +1703,40 @@ export async function getProductCourse(slug: string) {
   return course;
 }
 
-function studyBookmarkRevision(record: ProductStudyRecord | undefined) {
-  return Object.values(record?.lessonBookmarks || {}).reduce((sum, modes) =>
-    sum + Object.values(modes).reduce((total, bookmark) => total + bookmark.revision, 0), 0);
+/** A known Hidden publication must behave as a missing public course. */
+export async function isHiddenAdminCourse(slug: string) {
+  if (!adminCatalogueEnabled()) return false;
+  const { courses } = await ensureProductData();
+  const course = findVisibleCourse(courses, slug, true, true);
+  return course?.origin === "admin" && course.status === "published" && course.adminHidden === true;
+}
+
+/** Signed-in study may continue on a course that the public catalogue omits. */
+export async function getEnrolledCourse(slug: string, userId: string) {
+  if (!adminCatalogueEnabled()) return getProductCourse(slug);
+  const { refreshCourseIfStale } = await import("./adminCourseMirror");
+  const verified = await refreshCourseIfStale(slug, false, userId);
+  const data = await ensureProductData();
+  const course = findVisibleCourse(data.courses, slug, true, true);
+  if (!course || course.origin === "admin" && (!verified || course.status !== "published"
+    || course.adminHidden && !canAccessHiddenCourse(data, userId, course))) return null;
+  return course;
+}
+
+function studyBookmarkRevision(course: ProductCourse, record: ProductStudyRecord | undefined) {
+  return Object.values(studyBookmarkSlots(course, record)).flatMap(bookmarks => Object.values(bookmarks))
+    .reduce((sum, modes) => sum + Object.values(modes).reduce((total, bookmark) => total + bookmark.revision, 0), 0);
 }
 
 /** D1 Course page view: identity, syllabus access, CTA bands, unique-LP progress. */
 export async function getCoursePage(slug: string, userId?: string | null, locale?: string): Promise<CoursePage> {
   // Network work happens before any product write lock (Sandbox plan §4.5).
   const adminMode = adminCatalogueEnabled();
-  if (adminMode) await ensureCourseSourceFresh(slug);
+  const verified = await ensureCourseSourceFresh(slug);
   if (!userId) {
     const data = await ensureProductData();
     const course = findVisibleCourse(data.courses, slug, adminMode);
+    if (!verified && course?.origin === "admin") return emptyFailedCoursePage();
     return buildCoursePage({
       course,
       locale,
@@ -1533,16 +1760,16 @@ export async function getCoursePage(slug: string, userId?: string | null, locale
     });
 
     const course = findVisibleCourse(data.courses, slug, adminMode);
-    if (!course) return emptyFailedCoursePage();
+    if (!course || (!verified && course.origin === "admin")) return emptyFailedCoursePage();
 
-    const entitlement = activeEntitlement(data, userId, course.id);
+    const entitlement = activeLearningEntitlement(data, userId, course.id);
     const subscriptions = data.subscriptions.filter((item) => item.userId === userId);
     const accessState = accessStateFromSubscriptions(subscriptions);
     const history = studyHistoryFor(data, userId, course);
     const courseEvents = history.events;
     const openedLessonIds = uniqueOpenedLearningPointIds(courseEvents);
     const completedLessonIds = [...new Set(courseEvents.filter((event) => event.event === "complete").map((event) => event.lessonId))];
-    const accessEnded = data.entitlements.some((item) => item.userId === userId && (item.state === "expired" || item.state === "revoked") && entitlementCoversCourse(item, course));
+    const accessEnded = data.entitlements.some((item) => item.userId === userId && (item.state === "expired" || item.state === "revoked") && learningGrantCoversCourse(item, course));
 
     const page = buildCoursePage({
       course,
@@ -1555,21 +1782,21 @@ export async function getCoursePage(slug: string, userId?: string | null, locale
     });
     const record = history.record;
     const preferredMode = preferredCourseMode(data.users.find(user => user.id === userId), course.id, entitlement ? "entitled" : "preview", record);
-    const modesByLesson = new Map(course.sections.flatMap(section => section.lessons.map(lesson => [lesson.id, lessonLearningModes(lesson)] as const)));
-    const continuable = new Set(Object.entries(record?.lessonBookmarks || {}).filter(([lessonId, modes]) =>
-      !completedLessonIds.includes(lessonId) && Object.values(modes).some(bookmark => {
-        if (preferredMode && bookmark.mode !== availableLessonMode(modesByLesson.get(lessonId), preferredMode)) return false;
-        try { return bookmark.contentVersion === lessonBookmarkContext(course, lessonId, bookmark.mode, bookmark.language).contentVersion; }
-        catch (error) { if (error instanceof LessonBookmarkError) return false; throw error; }
-      })).map(([lessonId]) => lessonId));
+    const modesByLesson = new Map(course.sections.flatMap(section => section.lessons.map(lesson => [lesson.id, localizedLessonModes(lesson, locale, course.defaultContentLanguage)] as const)));
+    const snapshot = lessonBookmarkSnapshot(course, record, locale, true);
+    const continuable = new Set(Object.entries(snapshot.bookmarks).filter(([lessonId, modes]) =>
+      !completedLessonIds.includes(lessonId) && Object.values(modes).some(bookmark =>
+        (!preferredMode || bookmark.mode === availableLessonMode(modesByLesson.get(lessonId), preferredMode))
+        && bookmark.contentVersion === snapshot.versions[lessonId]?.[bookmark.mode])).map(([lessonId]) => lessonId));
     const actionLessonId = !entitlement ? page.actionLessonId : page.pageState === "available" ? record?.currentLessonId || course.sections.flatMap(section => section.lessons)[0]?.id || null : null;
-    const bookmarkRevision = studyBookmarkRevision(record);
+    const bookmarkRevision = studyBookmarkRevision(course, record);
     return { ...page, bookmarkRevision, preferredMode, syllabus: page.syllabus.map(lesson => lesson.access !== "entitled" ? lesson : completedLessonIds.includes(lesson.lessonId)
       ? { ...lesson, completed: true } : continuable.has(lesson.lessonId) ? { ...lesson, continuable: true } : lesson), progress: 0, actionLessonId };
   });
 }
 
 export function publicFirstLesson(course: ProductCourse) {
+  if (course.adminHidden) return null;
   const firstLesson = course.sections.flatMap((section) => section.lessons)[0];
   return firstLesson?.isPublic ? firstLesson : null;
 }
@@ -1639,35 +1866,75 @@ export async function updatePaymentSettings(input: { name: string; publishableKe
   });
 }
 
-function liveEntitlement(data: ProductData, userId: string, courseId: string) {
-  const course = data.courses.find((item) => item.id === courseId);
-  if (!course) return null;
+function activeEntitlement(data: ProductData, userId: string, courseId: string) {
+  const course = publishedCourseById(data, courseId);
+  return course ? activeGrantForCourse(data, userId, course, entitlementCoversCourse) : null;
+}
+
+function hasHiddenEnrollment(data: ProductData, userId: string, course: ProductCourse) {
+  const directGrant = data.entitlements.some(grant => grant.userId === userId &&
+    (grant.scope === "course" || grant.scope === undefined && grant.courseId !== "*") &&
+    entitlementCoversCourse(grant, course) && grant.state === "active" && Date.parse(grant.validTo) > Date.now());
+  if (directGrant) return true;
+  const history = studyHistoryFor(data, userId, course);
+  return history.events.length > 0 || history.record?.accessContext === "entitled";
+}
+
+export function canAccessHiddenCourse(data: ProductData, userId: string, course: ProductCourse) {
+  return Boolean(activeGrantForCourse(data, userId, course)) && hasHiddenEnrollment(data, userId, course);
+}
+
+function activeLearningEntitlement(data: ProductData, userId: string, courseId: string) {
+  const course = publishedCourseById(data, courseId, true);
+  return course && (!course.adminHidden || hasHiddenEnrollment(data, userId, course))
+    ? activeGrantForCourse(data, userId, course) : null;
+}
+
+function activeGrantForCourse(data: ProductData, userId: string, course: AccessCourse, covers = learningGrantCoversCourse) {
   const currentTime = new Date();
   for (const entitlement of data.entitlements) {
-    if (entitlement.userId !== userId || entitlement.state !== "active" || !entitlementCoversCourse(entitlement, course)) continue;
+    if (entitlement.userId !== userId || entitlement.state !== "active" || !covers(entitlement, course)) continue;
     if (new Date(entitlement.validTo) > currentTime) return entitlement;
     entitlement.state = "expired";
   }
   return null;
 }
 
-function activeEntitlement(data: ProductData, userId: string, courseId: string) {
-  // D1 LEARN-04: unpublished courses cannot grant study/check access.
-  const course = data.courses.find((item) => item.id === courseId);
-  if (!course || course.status !== "published") return null;
-  return liveEntitlement(data, userId, courseId);
+/** The media proxy must still get the actual bytes from Admin, which checks live status on every range. */
+export function hasMirroredMediaGrant(data: ProductData, userId: string, course: AccessCourse & Pick<ProductCourse, "origin" | "adminCourseId" | "adminHidden">) {
+  const local = publishedCourseById(data, course.id, true);
+  return course.origin === "admin" && local?.origin === "admin" && Boolean(course.adminCourseId)
+    && local.adminCourseId === course.adminCourseId
+    && (!local.adminHidden && !course.adminHidden || hasHiddenEnrollment(data, userId, local))
+    && Boolean(activeGrantForCourse(data, userId, course));
+}
+
+/** One verified snapshot for group discovery or the learner's permitted course picker. */
+export async function listStudyGroupCourses(entitledUserId?: string) {
+  const { data, courses } = await getLearnerCatalogue();
+  return courses
+    .filter(course => course.status === "published"
+      && (entitledUserId === undefined || activeLearningEntitlement(data, entitledUserId, course.id)))
+    .map(({ id, title, slug, shortDescription, origin, subtitle, description }) => {
+      if (entitledUserId === undefined) return { id, title, slug };
+      // Locally authored courses store their introductory copy in subtitle or description.
+      const summary = shortDescription?.trim() || (origin === "admin" ? "" : subtitle?.trim() || description?.trim());
+      return { id, title, slug, shortDescription: summary || "" };
+    });
 }
 
 export async function checkEntitlement(userId: string, courseId: string) {
+  const verified = await ensureCourseSourceSynced();
   const data = await ensureProductData();
-  const entitlement = activeEntitlement(data, userId, courseId);
+  const entitlement = verified || publishedCourseById(data, courseId, true)?.origin !== "admin"
+    ? activeLearningEntitlement(data, userId, courseId) : null;
   if (!entitlement) return { allowed: false, source: null, validTo: null, device: null };
   return { allowed: true, source: entitlement.source, validTo: entitlement.validTo, device: entitlement.device || null };
 }
 
 function grantTrialAccess(data: ProductData, userId: string, plan: ProductPlan) {
   if (!plan.trialEligible || plan.device !== "pc") throw new Error("This plan does not include a trial.");
-  const course = data.courses.find((item) => item.status === "published" && planCoversCourse(plan, item));
+  const course = learnerCourses(data.courses).find((item) => item.status === "published" && planCoversCourse(plan, item));
   if (!course) throw new Error("Course is not available.");
   const existing = activeEntitlement(data, userId, course.id);
   const currentTrial = data.subscriptions.find((item) => item.userId === userId && item.planId === plan.id && item.source === "trial" && new Date(item.validTo) > new Date());
@@ -1923,7 +2190,7 @@ function fulfilUpgrade(data: ProductData, userId: string, order: ProductOrder, t
   const subscription = subscriptionForPlan(userId, targetPlan, "purchase", validFrom, validTo, { stripeSubscriptionId: order.stripeSubscriptionId || null, stripeCustomerId: source.stripeCustomerId || null });
   order.servicePeriodStart = subscription.validFrom;
   order.servicePeriodEnd = subscription.validTo;
-  const entitlement = entitlementForPlan(userId, targetPlan, "purchase", subscription.validTo, subscription.id);
+  const entitlement = entitlementForPlan(userId, targetPlan, "purchase", subscription.validTo, subscription.id, order.id);
   data.subscriptions.unshift(subscription);
   data.entitlements.unshift(entitlement);
   const sourcePlan = data.plans.find((plan) => plan.id === source.planId);
@@ -2001,7 +2268,7 @@ export async function completeStripeUpgradeOrder(userId: string, orderId: string
 
 function pendingTrialOrder(data: ProductData, userId: string, plan: ProductPlan, paymentMode: "demo" | "stripe", suppliedQuote?: ProductQuote) {
   if (!plan.trialEligible || plan.device !== "pc") throw new Error("This plan does not include a trial.");
-  const course = data.courses.find((item) => item.status === "published" && planCoversCourse(plan, item));
+  const course = learnerCourses(data.courses).find((item) => item.status === "published" && planCoversCourse(plan, item));
   if (!course) throw new Error("Course is not available.");
   const existing = data.orders.find((item) => item.userId === userId && item.planId === plan.id && item.paymentMode === paymentMode && item.kind === "trial_activation" && ["pending", "paid"].includes(item.status));
   if (existing) return { order: existing, plan };
@@ -2144,7 +2411,7 @@ export async function activateStripeTrial(input: { eventId?: string; eventType?:
   });
 }
 
-export async function convertStripeTrial(input: { subscriptionId: string; invoiceId: string; amountMinor: number; paymentIntentId?: string | null }) {
+export async function convertStripeTrial(input: { subscriptionId: string; invoiceId: string; amountMinor: number; paymentIntentId?: string | null; paidAt?: string }) {
   return editData((data) => {
     const trial = data.subscriptions.find((item) => item.stripeSubscriptionId === input.subscriptionId && item.source === "trial" && item.state !== "expired");
     if (!trial) return null;
@@ -2156,7 +2423,8 @@ export async function convertStripeTrial(input: { subscriptionId: string; invoic
     const validFrom = now();
     const subscription = subscriptionForPlan(trial.userId, plan, "purchase", validFrom, addMonths(validFrom, plan.termMonths), { stripeSubscriptionId: input.subscriptionId, stripeCustomerId: trial.stripeCustomerId || null, graceEndsAt: null });
     const order: ProductOrder = { id: id("order"), userId: trial.userId, planId: plan.id, quoteId: `invoice_${input.invoiceId}`, amountMinor: input.amountMinor, currency: plan.currency, servicePeriodStart: subscription.validFrom, servicePeriodEnd: subscription.validTo, status: "paid", paymentMode: "stripe", kind: "purchase", stripeCheckoutSessionId: null, stripeSubscriptionId: input.subscriptionId, stripePaymentIntentId: input.paymentIntentId || null, stripeInvoiceId: input.invoiceId, lastStripeStatus: "paid", lastSyncedAt: now(), createdAt: now() };
-    const entitlement = entitlementForPlan(trial.userId, plan, "purchase", subscription.validTo, subscription.id);
+    order.paidAt = input.paidAt;
+    const entitlement = entitlementForPlan(trial.userId, plan, "purchase", subscription.validTo, subscription.id, order.id);
     data.subscriptions.unshift(subscription);
     data.entitlements = data.entitlements.filter((item) => !(item.userId === trial.userId && item.state === "active" && entitlementOverlapsPlan(data, item, plan)));
     data.entitlements.unshift(entitlement);
@@ -2171,17 +2439,41 @@ export async function convertStripeTrial(input: { subscriptionId: string; invoic
   });
 }
 
-export async function applyStripePaidInvoice(input: { subscriptionId: string; invoiceId: string; amountMinor: number; paymentIntentId?: string | null; currentPeriodStart?: string | null; currentPeriodEnd?: string | null; billingReason?: string | null }) {
+function stripeInvoiceOrder(data: ProductData, subscription: ProductSubscription, invoiceId: string) {
+  const order = data.orders.find(item => item.stripeInvoiceId === invoiceId);
+  if (order && (order.paymentMode !== "stripe" || order.userId !== subscription.userId
+    || (order.stripeSubscriptionId && order.stripeSubscriptionId !== subscription.stripeSubscriptionId))) {
+    throw new Error("Invoice order identity mismatch.");
+  }
+  return order;
+}
+
+type StripeRenewalFailure = { invoiceId: string; amountDueMinor?: number; currency?: string; paymentIntentId?: string | null };
+
+function recordFailedStripeRenewal(data: ProductData, subscription: ProductSubscription, failure: StripeRenewalFailure) {
+  const existing = stripeInvoiceOrder(data, subscription, failure.invoiceId);
+  if (existing || subscription.source !== "purchase" || subscription.supersededBy || failure.currency !== "usd"
+    || typeof failure.amountDueMinor !== "number" || !Number.isSafeInteger(failure.amountDueMinor) || failure.amountDueMinor <= 0) return;
+  const plan = data.plans.find(item => item.id === subscription.planId);
+  if (!plan) throw new Error("Plan not found.");
+  data.orders.unshift({ id: id("order"), userId: subscription.userId, planId: plan.id, planSnapshot: plan,
+    quoteId: `invoice_${failure.invoiceId}`, amountMinor: failure.amountDueMinor, currency: "usd", status: "failed",
+    paymentMode: "stripe", kind: "purchase", stripeSubscriptionId: subscription.stripeSubscriptionId,
+    stripeInvoiceId: failure.invoiceId, stripePaymentIntentId: failure.paymentIntentId || null,
+    lastStripeStatus: "failed", lastSyncedAt: now(), createdAt: now() });
+}
+
+export async function applyStripePaidInvoice(input: { subscriptionId: string; invoiceId: string; amountMinor: number; paymentIntentId?: string | null; currentPeriodStart?: string | null; currentPeriodEnd?: string | null; paidAt?: string; billingReason?: string | null }) {
   return editData((data) => {
-    const paidOrder = data.orders.find((order) => order.stripeInvoiceId === input.invoiceId);
-    if (paidOrder) return paidOrder;
     const subscription = data.subscriptions.find((item) => item.stripeSubscriptionId === input.subscriptionId && item.source === "purchase");
     if (!subscription) return null;
+    const invoiceOrder = stripeInvoiceOrder(data, subscription, input.invoiceId);
+    if (invoiceOrder && invoiceOrder.status !== "failed") return invoiceOrder;
     const plan = data.plans.find((item) => item.id === subscription.planId);
     if (!plan) throw new Error("Plan not found.");
     const start = input.currentPeriodStart || now();
     const end = input.currentPeriodEnd || addMonths(start, plan.termMonths);
-    const refunded = data.orders.some(order => order.stripeSubscriptionId === input.subscriptionId && order.status === "refunded");
+    const refunded = stripePeriodWasRefunded(data, input.subscriptionId, start, end);
     const periodIsCurrent = new Date(end).getTime() >= new Date(subscription.validTo).getTime();
     if (!subscription.supersededBy && !refunded && periodIsCurrent) {
       subscription.state = "active";
@@ -2197,7 +2489,7 @@ export async function applyStripePaidInvoice(input: { subscriptionId: string; in
       entitlement.state = "active";
       entitlement.validTo = end;
     }
-    const initialOrder = input.billingReason === "subscription_create"
+    const initialOrder = !invoiceOrder && input.billingReason === "subscription_create"
       ? data.orders.find((order) => order.stripeSubscriptionId === input.subscriptionId && order.kind === "purchase" && !order.stripeInvoiceId)
       : undefined;
     if (initialOrder) {
@@ -2205,12 +2497,17 @@ export async function applyStripePaidInvoice(input: { subscriptionId: string; in
       initialOrder.servicePeriodStart = start;
       initialOrder.servicePeriodEnd = end;
       initialOrder.stripePaymentIntentId = input.paymentIntentId || initialOrder.stripePaymentIntentId || null;
+      initialOrder.paidAt = input.paidAt ?? initialOrder.paidAt;
+      if (entitlement && !subscription.supersededBy && !refunded && periodIsCurrent) entitlement.sourceOrderId = initialOrder.id;
       initialOrder.lastStripeStatus = "paid";
       initialOrder.lastSyncedAt = now();
       return initialOrder;
     }
-    const order: ProductOrder = { id: id("order"), userId: subscription.userId, planId: plan.id, quoteId: `invoice_${input.invoiceId}`, amountMinor: input.amountMinor, currency: plan.currency, servicePeriodStart: start, servicePeriodEnd: end, status: "paid", paymentMode: "stripe", kind: "purchase", stripeCheckoutSessionId: null, stripeSubscriptionId: input.subscriptionId, stripePaymentIntentId: input.paymentIntentId || null, stripeInvoiceId: input.invoiceId, lastStripeStatus: "paid", lastSyncedAt: now(), createdAt: now() };
-    data.orders.unshift(order);
+    const order: ProductOrder = invoiceOrder ?? { id: id("order"), userId: subscription.userId, planId: plan.id, quoteId: `invoice_${input.invoiceId}`, amountMinor: input.amountMinor, currency: plan.currency, status: "paid", paymentMode: "stripe", kind: "purchase", stripeCheckoutSessionId: null, stripeSubscriptionId: input.subscriptionId, stripeInvoiceId: input.invoiceId, createdAt: now() };
+    Object.assign(order, { status: "paid", amountMinor: input.amountMinor, servicePeriodStart: start, servicePeriodEnd: end,
+      stripePaymentIntentId: input.paymentIntentId || null, lastStripeStatus: "paid", lastSyncedAt: now(), paidAt: input.paidAt });
+    if (entitlement && !subscription.supersededBy && !refunded && periodIsCurrent) entitlement.sourceOrderId = order.id;
+    if (!invoiceOrder) data.orders.unshift(order);
     if (input.billingReason !== "subscription_create") {
       notifySafely(data, {
         userId: subscription.userId,
@@ -2263,11 +2560,15 @@ export function renewalFailedNotificationParams(
   };
 }
 
-export async function markStripeSubscriptionGrace(subscriptionId: string, amountDueMinor?: number, billingPeriodKey?: string, invoiceId?: string, invoicePeriodEnd?: string) {
+export async function markStripeSubscriptionGrace(subscriptionId: string, amountDueMinor?: number, billingPeriodKey?: string, invoiceId?: string, invoicePeriodEnd?: string,
+  renewal?: Pick<StripeRenewalFailure, "currency" | "paymentIntentId">) {
   return editData((data) => {
-    const subscription = data.subscriptions.find((item) => item.stripeSubscriptionId === subscriptionId && item.source === "purchase" && item.state !== "expired");
+    const subscription = data.subscriptions.find(item => item.stripeSubscriptionId === subscriptionId && item.source === "purchase");
     if (!subscription) return null;
-    if (invoiceId && data.orders.some(order => order.stripeSubscriptionId === subscriptionId && order.stripeInvoiceId === invoiceId && order.status === "paid")) return subscription;
+    const existing = invoiceId ? stripeInvoiceOrder(data, subscription, invoiceId) : undefined;
+    if (existing?.status === "paid" || existing?.status === "refunded") return subscription;
+    if (invoiceId && renewal) recordFailedStripeRenewal(data, subscription, { ...renewal, invoiceId, amountDueMinor });
+    if (subscription.state === "expired") return subscription;
     if (invoicePeriodEnd && Date.parse(invoicePeriodEnd) <= Date.parse(subscription.validTo)) return subscription;
     if (subscription.state === "grace") return subscription;
     const periodEnd = subscription.validTo;
@@ -2316,12 +2617,13 @@ export async function attachStripeCheckoutSession(userId: string, orderId: strin
   });
 }
 
-function grantPurchaseAccess(data: ProductData, userId: string, plan: ProductPlan, amountMinor: number, quoteId: string, stripeCheckoutSessionId?: string, stripeSubscriptionId?: string, stripeCustomerId?: string, stripePaymentIntentId?: string) {
+function grantPurchaseAccess(data: ProductData, userId: string, plan: ProductPlan, amountMinor: number, quoteId: string, stripeCheckoutSessionId?: string, stripeSubscriptionId?: string, stripeCustomerId?: string, stripePaymentIntentId?: string, paidAt?: string) {
   let order = data.orders.find((item) => item.userId === userId && (item.id === quoteId || (Boolean(stripeCheckoutSessionId) && item.stripeCheckoutSessionId === stripeCheckoutSessionId)));
   if (!order) order = data.orders.find((item) => item.userId === userId && item.quoteId === quoteId);
   if (!order) throw new Error("Order not found.");
-  if (order.status === "paid") return order;
+  if (order.status === "paid" || order.status === "refunded") return order;
   order.status = "paid";
+  order.paidAt = paidAt;
   order.amountMinor = amountMinor;
   order.paymentMode = "stripe";
   order.stripeCheckoutSessionId = stripeCheckoutSessionId || order.stripeCheckoutSessionId || null;
@@ -2331,7 +2633,7 @@ function grantPurchaseAccess(data: ProductData, userId: string, plan: ProductPla
   const subscription = subscriptionForPlan(userId, plan, "purchase", validFrom, addMonths(validFrom, plan.termMonths), { stripeSubscriptionId: stripeSubscriptionId || null, stripeCustomerId: stripeCustomerId || null });
   order.servicePeriodStart = subscription.validFrom;
   order.servicePeriodEnd = subscription.validTo;
-  const entitlement = entitlementForPlan(userId, plan, "purchase", subscription.validTo, subscription.id);
+  const entitlement = entitlementForPlan(userId, plan, "purchase", subscription.validTo, subscription.id, order.id);
   data.subscriptions.unshift(subscription);
   const trial = data.subscriptions.find((item) => item.userId === userId && item.planId === plan.id && item.source === "trial" && item.state === "active");
   if (trial) trial.state = "expired";
@@ -2344,7 +2646,7 @@ function grantPurchaseAccess(data: ProductData, userId: string, plan: ProductPla
   return order;
 }
 
-export async function fulfilStripeCheckout(input: { eventId: string; eventType: string; sessionId: string; userId: string; quoteId: string; planId: string; amountMinor?: number; currency?: string; subscriptionId?: string; customerId?: string; paymentIntentId?: string }) {
+export async function fulfilStripeCheckout(input: { eventId: string; eventType: string; sessionId: string; userId: string; quoteId: string; planId: string; amountMinor?: number; currency?: string; subscriptionId?: string; customerId?: string; paymentIntentId?: string; paidAt?: string }) {
   return editData((data) => {
     data.stripeEvents ||= [];
     if (data.stripeEvents.some((item) => item.id === input.eventId)) return { duplicate: true, order: null };
@@ -2362,7 +2664,7 @@ export async function fulfilStripeCheckout(input: { eventId: string; eventType: 
     }
     const paid = order.kind === "upgrade"
       ? fulfilUpgrade(data, input.userId, order, plan)
-      : grantPurchaseAccess(data, input.userId, plan, order.amountMinor, order.quoteId, input.sessionId, input.subscriptionId, input.customerId, input.paymentIntentId);
+      : grantPurchaseAccess(data, input.userId, plan, order.amountMinor, order.quoteId, input.sessionId, input.subscriptionId, input.customerId, input.paymentIntentId, input.paidAt);
     return { duplicate: false, order: paid };
   });
 }
@@ -2490,7 +2792,27 @@ export async function completeSubscriptionChange(userId: string, subscriptionId:
   });
 }
 
-export async function getLearningOverview(userId: string) {
+export async function getLearningOverview(userId: string, requestedLanguage?: "en-GB" | "zh-CN") {
+  // Subscription and payment callers read their local records without depending on Admin.
+  return (await readLearningSnapshot(userId, requestedLanguage, true)).overview;
+}
+
+/** Resolve visibility before taking the product lock, then build cards and access from one revision. */
+export async function getLearningDashboard(userId: string, requestedLanguage?: "en-GB" | "zh-CN") {
+  return readLearningSnapshot(userId, requestedLanguage, await ensureCourseSourceSynced());
+}
+
+function currentLearnerCourses(data: ProductData, verified: boolean, includeHidden = false) {
+  return learnerCourses(data.courses, adminCatalogueEnabled(), includeHidden).filter(course => verified || course.origin !== "admin");
+}
+
+export async function getLearnerCatalogue() {
+  const verified = await ensureCourseSourceSynced();
+  const data = await ensureProductData();
+  return { data, courses: currentLearnerCourses(data, verified) };
+}
+
+async function readLearningSnapshot(userId: string, requestedLanguage: "en-GB" | "zh-CN" | undefined, verified: boolean) {
   return editData((data) => {
     const currentTime = new Date();
     data.entitlements.forEach((entitlement) => {
@@ -2505,21 +2827,27 @@ export async function getLearningOverview(userId: string) {
     ]);
     const subscriptions = data.subscriptions.filter((item) => item.userId === userId).map((subscription) => ({ ...subscription, plan: data.plans.find((plan) => plan.id === subscription.planId) || null }));
     const accessState = accessStateFromSubscriptions(subscriptions);
+    const available = currentLearnerCourses(data, verified, true)
+      .filter(course => !course.adminHidden || canAccessHiddenCourse(data, userId, course));
+    // Server-only. Keep card positions on the same verified revision as their access and syllabus.
+    const cardRecords = new Map<string, ProductStudyRecord>();
     const courses = [...courseIds].flatMap((courseId) => {
-      const course = data.courses.find((item) => item.id === courseId);
+      const course = available.find((item) => item.id === courseId);
       if (!course) return [];
       // Recover authorised Study events even if the aggregate record is missing.
       const { record, events: courseEvents } = studyHistoryFor(data, userId, course);
       if (!record) return [];
-      const entitlement = activeEntitlement(data, userId, courseId);
+      const entitlement = activeLearningEntitlement(data, userId, courseId);
+      if (entitlement) cardRecords.set(courseId, record);
       const lessons = course.sections.flatMap((section) => section.lessons);
       const openedLessonIds = uniqueOpenedLearningPointIds(courseEvents);
       const preferredMode = preferredCourseMode(data.users.find(user => user.id === userId), courseId, "entitled", record);
       const lastMode = preferredMode || record.currentMode || "text";
-      const modes = availableCourseLearningModes(course);
+      const contentLanguage = requestedLanguage || data.users.find(user => user.id === userId)?.locale || course.defaultContentLanguage;
+      const modes = availableCourseLearningModes(course, contentLanguage);
       const mode = modes.includes(lastMode) ? lastMode : modes[0] || "text";
-      const contentLanguage = data.users.find(user => user.id === userId)?.locale || course.defaultContentLanguage;
-      const pointProgress = record.knowledgePositions ? knowledgeProgress(course, mode, record.knowledgePositions[mode], contentLanguage) : null;
+      const cursor = localizedStudyPosition(course, record, courseEvents, mode, contentLanguage);
+      const pointProgress = cursor ? knowledgeProgress(course, mode, cursor, contentLanguage) : null;
       const points = courseKnowledgePoints(course, mode, contentLanguage);
       const position = pointProgress?.lessonId ? pointProgress : points.find(point => point.lessonId === record.currentLessonId) || points[0];
       const currentLessonId = position?.lessonId || record.currentLessonId || null;
@@ -2529,7 +2857,7 @@ export async function getLearningOverview(userId: string) {
       const previewLessons = previewLesson ? [previewLesson] : [];
       const previewLessonIds = previewLessons.map((lesson) => lesson.id);
       const completedPreviewIds = previewLessonIds.filter((id) => completedLessonIds.includes(id));
-      const accessEnded = data.entitlements.some((item) => item.userId === userId && (item.state === "expired" || item.state === "revoked") && entitlementCoversCourse(item, course));
+      const accessEnded = data.entitlements.some((item) => item.userId === userId && (item.state === "expired" || item.state === "revoked") && learningGrantCoversCourse(item, course));
       const { cardState, cta } = resolveOverviewCard({
         courseStatus: course.status,
         progressFailed: computed.progressFailed,
@@ -2546,7 +2874,7 @@ export async function getLearningOverview(userId: string) {
         courseId,
         startedAt: record.startedAt || null,
         updatedAt: record.updatedAt || entitlement?.validTo || null,
-        bookmarkRevision: studyBookmarkRevision(record),
+        bookmarkRevision: studyBookmarkRevision(course, record),
         currentLessonId,
         currentContentId: position?.contentId || null,
         mode,
@@ -2581,8 +2909,8 @@ export async function getLearningOverview(userId: string) {
     // D2 LEARN-04: the "Current access" list follows the same existence + published
     // requirement as activeEntitlement; an entitlement only covers an unpublished
     // course must not be presented as live access.
-    const entitlements = data.entitlements.filter((item) => item.userId === userId && item.state === "active" && new Date(item.validTo) > currentTime && data.courses.some((course) => course.status === "published" && entitlementCoversCourse(item, course)));
-    return {
+    const entitlements = data.entitlements.filter((item) => item.userId === userId && item.state === "active" && new Date(item.validTo) > currentTime && available.some((course) => course.status === "published" && learningGrantCoversCourse(item, course)));
+    const overview = {
       courses,
       subscriptions,
       orders,
@@ -2594,6 +2922,7 @@ export async function getLearningOverview(userId: string) {
       emptyState: empty.emptyState,
       emptyCta: empty.emptyCta,
     };
+    return { overview, cardRecords, courses: available.filter(course => course.status === "published") };
   });
 }
 
@@ -2659,6 +2988,74 @@ export async function listOperatorOrders(filters?: { search?: string; status?: s
 
 export async function recordOrderActivity(input: Omit<ProductOrderActivity, "id" | "createdAt">) {
   return editData((data) => addOrderActivity(data, input));
+}
+
+function stripePeriodWasRefunded(data: ProductData, subscriptionId: string | undefined, start: string, end: string) {
+  return Boolean(subscriptionId) && data.orders.some(order => order.stripeSubscriptionId === subscriptionId && order.status === "refunded"
+    && (!order.refundConfirmedAt || !order.servicePeriodStart || !order.servicePeriodEnd
+      || (Date.parse(start) < Date.parse(order.servicePeriodEnd) && Date.parse(end) > Date.parse(order.servicePeriodStart))));
+}
+
+function refundGrants(data: ProductData, order: ProductOrder) {
+  const plan = order.planSnapshot ?? data.plans.find(item => item.id === order.planId);
+  const subscriptions = new Map(data.subscriptions.filter(item => item.userId === order.userId && item.source === "purchase"
+    && (order.stripeSubscriptionId ? item.stripeSubscriptionId === order.stripeSubscriptionId
+      : !item.stripeSubscriptionId && item.planId === order.planId && item.validFrom === order.servicePeriodStart))
+    .map(item => [item.id, item]));
+  const grants: ProductEntitlement[] = [];
+  for (const grant of data.entitlements) {
+    if (grant.userId !== order.userId || grant.source !== "purchase") continue;
+    if (grant.sourceOrderId) {
+      if (grant.sourceOrderId === order.id) grants.push(grant);
+      continue;
+    }
+    if (grant.state !== "active" || !(Date.parse(grant.validTo) > Date.now())) continue;
+    const subscription = grant.subscriptionId && subscriptions.get(grant.subscriptionId);
+    if (!subscription) {
+      // An older unbound grant may overlap this purchase, but overlap alone cannot prove ownership.
+      if (!grant.subscriptionId && (!plan || entitlementOverlapsPlan(data, grant, plan))) return null;
+      if (!order.stripeSubscriptionId && !order.servicePeriodStart && (!plan || entitlementOverlapsPlan(data, grant, plan))) return null;
+      continue;
+    }
+    if (!entitlementMatchesSubscription(grant, subscription)) return null;
+    const periodOrders = data.orders.filter(item => item.userId === order.userId && item.planId === subscription.planId
+      && item.paymentMode === "stripe" && item.status === "paid" && item.amountMinor > 0
+      && (item.stripeSubscriptionId || null) === (subscription.stripeSubscriptionId || null)
+      && item.servicePeriodStart && item.servicePeriodEnd
+      && (item.upgradeProration ? new Date(item.upgradeProration.periodStart * 1000).toISOString() : item.servicePeriodStart) === subscription.validFrom
+      && (item.servicePeriodEnd === subscription.validTo || (subscription.state === "grace" && Date.parse(item.servicePeriodEnd) < Date.parse(subscription.validTo))));
+    if (periodOrders.length !== 1) return null;
+    if (periodOrders[0].id === order.id) grants.push(grant);
+  }
+  return grants;
+}
+
+export async function confirmBackofficeOrderRefund(orderId: string, operatorId: string) {
+  const result = await editData(data => {
+    const order = data.orders.find(item => item.id === orderId && item.paymentMode === "stripe" && item.amountMinor > 0 && item.kind !== "trial_activation");
+    if (!order) throw new BackofficeOrderProblem("order_not_found");
+    if (order.status === "refunded" && order.refundConfirmedAt) return { duplicate: true };
+    if (order.status !== "paid") throw new BackofficeOrderProblem("order_not_paid");
+    const grants = refundGrants(data, order);
+    if (!grants) {
+      addOrderActivity(data, { orderId, operatorId, actorRole: "operator", action: "confirm_refund", result: "failed",
+        reason: "access_unresolved", providerReference: null, previousStatus: "paid", newStatus: "paid", accessResult: "failed" });
+      return null;
+    }
+    const subscriptionIds = new Set(grants.filter(grant => grant.state === "active").map(grant => grant.subscriptionId));
+    for (const grant of grants) grant.state = "revoked";
+    for (const subscription of data.subscriptions) {
+      if (subscriptionIds.has(subscription.id) && !data.entitlements.some(grant => grant.state === "active" && entitlementMatchesSubscription(grant, subscription))) {
+        subscription.state = "expired";
+      }
+    }
+    order.status = "refunded";
+    order.refundConfirmedAt = addOrderActivity(data, { orderId, operatorId, actorRole: "operator", action: "confirm_refund", result: "succeeded",
+      reason: null, providerReference: null, previousStatus: "paid", newStatus: "refunded", accessResult: "revoked" }).createdAt;
+    return { duplicate: false };
+  });
+  if (!result) throw new BackofficeOrderProblem("access_unresolved");
+  return result;
 }
 
 function refundOrderInData(data: ProductData, orderId: string, operatorId: string, providerReference: string | null, reason: string | null) {
@@ -2736,15 +3133,16 @@ export async function applyStripeOrderState(input: { orderId: string; operatorId
 }
 
 export async function recordStudyEvent(input: StudyProgressInput & { userId: string }, access: "paid" | "preview" = "paid") {
+  const verified = await verifyStudyCourse(input.courseId, input.userId);
   return editData((data) => {
     if (!input.clientEventId.trim()) throw new Error("A client event id is required.");
     if (input.contentLanguage !== undefined && !["en-GB", "zh-CN"].includes(input.contentLanguage)) throw new Error("Invalid content language.");
     if (!["open", "video_progress", "text_progress", "complete"].includes(input.event)) throw new Error("Invalid study event.");
-    const course = data.courses.find((item) => item.id === input.courseId);
-    if (!course || course.status !== "published") throw new Error("Course is not available.");
-    if (access === "paid" && !activeEntitlement(data, input.userId, input.courseId)) throw new Error("Course access is required.");
-    if (access === "preview" && input.event === "complete") throw new Error("Preview lessons cannot be completed.");
-    const lesson = course?.sections.flatMap((section) => section.lessons).find((item) => item.id === input.lessonId);
+    const course = studyCourseById(data, input.courseId, verified);
+    if (!course) throw new Error("Course is not available.");
+    if (access === "paid" && !activeLearningEntitlement(data, input.userId, input.courseId)) throw new Error("Course access is required.");
+    if (access === "preview" && (course.adminHidden || input.event === "complete")) throw new Error("Preview lessons cannot be completed.");
+    const lesson = course.sections.flatMap((section) => section.lessons).find((item) => item.id === input.lessonId);
     if (!lesson) throw new Error("Lesson not found.");
     if (input.learningMode !== undefined && !isCourseLearningMode(input.learningMode)) throw new Error("Invalid learning mode.");
     if (input.completeLesson !== undefined && typeof input.completeLesson !== "boolean") throw new Error("Invalid lesson completion.");
@@ -2760,20 +3158,30 @@ export async function recordStudyEvent(input: StudyProgressInput & { userId: str
     if (access === "preview" && publicFirstLesson(course)?.id !== lesson.id) throw new Error("This lesson is outside the preview range.");
     const localizedLesson = lessonForLanguage(lesson, input.contentLanguage || course.defaultContentLanguage || "", course.defaultContentLanguage);
     if (access === "preview" && input.learningMode === "text" && input.contentId && textLessonPreviewPolicy(localizedLesson.contents || [], localizedLesson.preview).points[input.contentId] === "locked") throw new Error("This point is outside the preview range.");
-    if (access === "preview" && input.contentId && localizedLesson.contents?.some(point => point.id === input.contentId && point.type === "video" && (point.startSeconds || 0) >= (localizedLesson.preview?.videoLimitSeconds ?? 60))) throw new Error("This point is outside the preview range.");
+    const selected = localizedLesson.contents?.find(point => point.id === input.contentId && point.type === "video");
+    if (access === "preview" && selected) {
+      const cutoff = lessonPreviewLimit(localizedLesson.preview);
+      if (!previewVideoAllowed(selected, cutoff)) throw new Error("This point is outside the preview range.");
+    }
+    const finalSegment = videoSegmentRoots(localizedLesson.contents ?? []).at(-1)?.videoSegment;
+    if (!input.completeLesson && input.event === "complete" && input.learningMode !== "text" && finalSegment && selected?.videoSegment?.id !== finalSegment.id) {
+      throw new Error("Only the final video segment can complete this lesson.");
+    }
     if (access === "preview") return null;
     const history = studyHistoryFor(data, input.userId, course);
     const existingClientEvent = data.studyEvents.some((event) => event.userId === input.userId && event.clientEventId === input.clientEventId);
     if (existingClientEvent) {
       return history.record || null;
     }
-    const totalCourseSeconds = course.sections.flatMap((section) => section.lessons).reduce((sum, item) => sum + item.durationMinutes * 60, 0);
+    const totalCourseSeconds = courseStudyDurationSeconds(course);
     const alreadyCompleted = input.event === "complete" && history.events.some(event => event.lessonId === input.lessonId && event.event === "complete");
     const lastForLesson = [...history.events].reverse().find(event => event.lessonId === input.lessonId && event.event !== "open");
     const elapsedSeconds = lastForLesson ? Math.max(0, (Date.now() - Date.parse(lastForLesson.createdAt)) / 1000) : Number.POSITIVE_INFINITY;
     const requested = Math.max(0, Math.round(input.seconds || 0));
+    const lessonSeconds = input.learningMode === "video" && localizedLesson.videoDurationSeconds != null
+      ? localizedLesson.videoDurationSeconds : localizedLesson.durationMinutes * 60;
     const seconds = alreadyCompleted ? 0 : input.event === "complete"
-      ? Math.min(lesson.durationMinutes * 60, requested)
+      ? Math.min(lessonSeconds, requested)
       : Math.min(300, requested, Math.floor(elapsedSeconds));
     const event: ProductStudyEvent = { id: id("study_event"), ...input, accessContext: "entitled", seconds, createdAt: now() };
     data.studyEvents.push(event);
@@ -2807,13 +3215,16 @@ export async function getConversation(userId: string, conversationId: string | u
     // 2026-10-27：对话不再按 mode 隔离，Lecture / Socratic 切换复用同一会话
     : data.conversations.find((item) => item.userId === userId && item.courseId === courseId && item.lessonId === (lessonId || null));
   if (existing) return existing;
-  return { id: id("conversation"), userId, courseId, lessonId: lessonId || null, mode, messages: [], updatedAt: now() } satisfies ProductConversation;
+  return emptyTutorConversation(userId, courseId, lessonId, mode);
 }
 
+function emptyTutorConversation(userId: string, courseId: string, lessonId: string | undefined, mode: "lecture" | "socratic"): ProductConversation {
+  return { id: id("conversation"), userId, courseId, lessonId: lessonId || null, mode, messages: [], updatedAt: now() };
+}
 export async function saveConversation(conversation: ProductConversation) {
   return editData((data) => {
     const existingIndex = data.conversations.findIndex((item) => item.id === conversation.id && item.userId === conversation.userId);
-    const next = { ...conversation, messages: conversation.messages.slice(-12), updatedAt: now() };
+    const next = { ...conversation, messages: conversation.messages.slice(-40), updatedAt: now() };
     if (existingIndex >= 0) data.conversations[existingIndex] = next;
     else data.conversations.unshift(next);
     return next;
@@ -2828,9 +3239,26 @@ export async function saveTutorReplyIfUnchanged(conversation: ProductConversatio
     if (expectExisting && !current) return false;
     if (current && JSON.stringify(current.messages) !== JSON.stringify(expectedHistory)) return false;
     if (!current && data.conversations.some((item) => item.userId === conversation.userId && item.courseId === conversation.courseId && item.lessonId === conversation.lessonId)) return false;
-    const next = { ...conversation, messages: conversation.messages.slice(-40), updatedAt: now() };
+    const messages = conversation.messages.slice(-40);
+    const states = keepCoursewareStates(messages, current?.coursewareStates);
+    const next = { ...conversation, messages, coursewareStates: states, updatedAt: now() };
     if (index >= 0) data.conversations[index] = next;
     else data.conversations.unshift(next);
+    return true;
+  });
+}
+
+function keepCoursewareStates(messages: ProductConversationMessage[], states?: Record<string, CoursewareState>) {
+  if (!states) return undefined;
+  const ids = new Set(messages.flatMap((message) => message.courseware ? [message.courseware.instanceId] : []));
+  return Object.fromEntries(Object.entries(states).filter(([key]) => ids.has(key)));
+}
+
+export async function saveCoursewareState(userId: string, courseId: string, lessonId: string, conversationId: string, instanceId: string, state: CoursewareState) {
+  return editData((data) => {
+    const conversation = data.conversations.find((item) => item.userId === userId && item.courseId === courseId && item.lessonId === lessonId && item.id === conversationId);
+    if (!conversation?.messages.some((message) => message.courseware?.instanceId === instanceId)) return false;
+    conversation.coursewareStates = { ...conversation.coursewareStates, [instanceId]: state };
     return true;
   });
 }
@@ -2843,6 +3271,7 @@ export async function trimLastTutorTurn(userId: string, conversationId: string, 
     if (index < 0 || item.messages[index].createdAt !== lastUserAt) return null;
     const question = item.messages[index].content;
     item.messages = item.messages.slice(0, index);
+    item.coursewareStates = keepCoursewareStates(item.messages, item.coursewareStates);
     item.updatedAt = now();
     return { question, history: item.messages };
   });
@@ -2850,10 +3279,22 @@ export async function trimLastTutorTurn(userId: string, conversationId: string, 
 
 /** New chat：清除当前用户在该课程/课时下的对话记录（2026-10-27：不再按 mode 隔离，幂等）。 */
 export async function deleteConversation(userId: string, courseId: string, lessonId: string | undefined, mode: "lecture" | "socratic") {
+  return editData((data) => removeTutorConversations(data, userId, courseId, lessonId));
+}
+
+function removeTutorConversations(data: ProductData, userId: string, courseId: string, lessonId: string | undefined) {
+  const before = data.conversations.length;
+  data.conversations = data.conversations.filter((item) => !(item.userId === userId && item.courseId === courseId && item.lessonId === (lessonId || null)));
+  return before - data.conversations.length;
+}
+
+export async function resetTutorConversation(userId: string, courseId: string, lessonId: string | undefined, mode: "lecture" | "socratic") {
   return editData((data) => {
-    const before = data.conversations.length;
-    data.conversations = data.conversations.filter((item) => !(item.userId === userId && item.courseId === courseId && item.lessonId === (lessonId || null)));
-    return before - data.conversations.length;
+    removeTutorConversations(data, userId, courseId, lessonId);
+    // A reserved conversation also blocks a late reply from an empty, unsaved chat.
+    const conversation = emptyTutorConversation(userId, courseId, lessonId, mode);
+    data.conversations.unshift(conversation);
+    return conversation.id;
   });
 }
 
@@ -3141,6 +3582,125 @@ export async function setCourseStatus(courseId: string, status: ProductCourse["s
   });
 }
 
+function reconcileStripeInvoiceInData(data: ProductData, event: VerifiedStripeEvent, subscription: ProductSubscription, sendNotifications = true) {
+  if (!event.invoiceId) throw new Error("Subscription cannot be reconciled yet.");
+  const invoiceOrder = stripeInvoiceOrder(data, subscription, event.invoiceId);
+  if (event.type === "invoice.payment_failed" && event.status === "open" && event.billingReason === "subscription_cycle") {
+    recordFailedStripeRenewal(data, subscription, { invoiceId: event.invoiceId, amountDueMinor: event.amountDueMinor,
+      currency: event.currency, paymentIntentId: event.paymentIntentId });
+  }
+  if (event.status === "paid" && (!invoiceOrder || invoiceOrder.status === "failed")) {
+    // The free initial trial invoice is not the first paid renewal.
+    if (!(subscription.source === "trial" && event.billingReason === "subscription_create" && event.amountMinor === 0)) {
+      if (!event.periodStart || !event.periodEnd) throw new Error("Invoice period is missing.");
+      const plan = data.plans.find(item => item.id === subscription.planId);
+      if (!plan) throw new Error("Plan not found.");
+      const wasTrial = subscription.source === "trial";
+      if (wasTrial) {
+        data.entitlements.filter(item => entitlementMatchesSubscription(item, subscription)).forEach(item => { item.state = "expired"; });
+        subscription.source = "purchase";
+      }
+      const initial = event.billingReason === "subscription_create" ? data.orders.find(item => item.stripeSubscriptionId === event.subscriptionId && item.kind === "purchase" && !item.stripeInvoiceId) : undefined;
+      const paid: ProductOrder = invoiceOrder || initial || { id: id("order"), userId: subscription.userId, planId: subscription.planId, quoteId: "invoice_" + event.invoiceId, amountMinor: event.amountMinor!, currency: "usd", status: "paid", paymentMode: "stripe", kind: "purchase", stripeSubscriptionId: event.subscriptionId, createdAt: now() };
+      if (paid.status === "failed") {
+        paid.status = "paid";
+        paid.stripePaymentIntentId = null;
+        paid.lastStripeStatus = "paid";
+        paid.lastSyncedAt = now();
+      }
+      paid.stripeInvoiceId = event.invoiceId;
+      paid.stripePaymentIntentId = event.paymentIntentId || paid.stripePaymentIntentId;
+      paid.amountMinor = event.amountMinor!;
+      paid.paidAt = event.paidAt ?? paid.paidAt;
+      paid.servicePeriodStart = event.periodStart;
+      paid.servicePeriodEnd = event.periodEnd;
+      if (!initial && !invoiceOrder) data.orders.unshift(paid);
+      // Legacy refunds revoke the subscription. Manual confirmation revokes only the paid period.
+      const refundedPeriod = stripePeriodWasRefunded(data, event.subscriptionId, event.periodStart, event.periodEnd);
+      if (!refundedPeriod && paid.status !== "refunded" && !subscription.supersededBy && new Date(event.periodEnd) >= new Date(subscription.validTo) && !["canceled", "unpaid", "incomplete_expired", "paused"].includes(event.subscriptionStatus || "")) {
+        subscription.validFrom = event.periodStart;
+        subscription.validTo = event.periodEnd;
+        subscription.state = subscription.cancelAtPeriodEnd ? "cancel_at_period_end" : "active";
+        subscription.graceEndsAt = null;
+        let entitlement = data.entitlements.find(item => entitlementMatchesSubscription(item, subscription));
+        if (!entitlement) { entitlement = entitlementForPlan(subscription.userId, plan, "purchase", event.periodEnd, subscription.id); data.entitlements.push(entitlement); }
+        entitlement.state = "active";
+        entitlement.validTo = event.periodEnd;
+        entitlement.sourceOrderId = paid.id;
+      }
+      if (sendNotifications && wasTrial) {
+        notifySafely(data, {
+          userId: subscription.userId,
+          templateId: "SUB_SUCCESS",
+          eventKey: `${paid.id}:SUB_SUCCESS`,
+          params: { plan_name: planDisplayName(plan), scope_name: planScopeName(plan, data), valid_to: event.periodEnd!, ai_points: plan.aiPoints },
+        });
+      } else if (sendNotifications && event.billingReason !== "subscription_create") {
+        notifySafely(data, {
+          userId: subscription.userId,
+          templateId: "SUB_RENEWAL_SUCCESS",
+          eventKey: `${subscription.id}:${event.periodStart || event.periodEnd}:SUB_RENEWAL_SUCCESS`,
+          params: { plan_name: planDisplayName(plan), new_valid_to: event.periodEnd!, renewal_amount: event.amountMinor!, ai_points: plan.aiPoints },
+        });
+      }
+    }
+  } else if (!subscription.supersededBy && event.status === "open" && invoiceOrder?.status !== "paid" && invoiceOrder?.status !== "refunded"
+    && subscription.state !== "grace" && event.periodEnd && new Date(event.periodEnd) > new Date(subscription.validTo)) {
+    // Stable grace boundary; retries must never extend access again.
+    const end = new Date(new Date(event.periodStart || subscription.validTo).getTime() + TRIAL_DAYS * 86400000).toISOString();
+    subscription.state = "grace";
+    subscription.graceEndsAt = end;
+    subscription.validTo = end;
+    data.entitlements.filter(item => entitlementMatchesSubscription(item, subscription)).forEach(item => { item.validTo = end; });
+    if (sendNotifications && subscription.source === "purchase") {
+      const plan = data.plans.find(item => item.id === subscription.planId);
+      notifySafely(data, {
+        userId: subscription.userId,
+        templateId: "SUB_RENEWAL_FAILED",
+        eventKey: `${subscription.id}:${event.periodStart || event.periodEnd || subscription.validFrom}:SUB_RENEWAL_FAILED`,
+        params: renewalFailedNotificationParams(data, subscription, plan, end, event.amountDueMinor ?? event.amountMinor),
+      });
+    }
+  }
+}
+
+export function simulateLocalRenewalInData(data: ProductData, subscription: ProductSubscription, input: {
+  paid: boolean; amountMinor: number; periodStart: string; periodEnd: string; paidAt: string;
+}) {
+  if (process.env.APP_ENV !== "DEV" || process.env.STORAGE_BACKEND !== "local" || process.env.STRIPE_SANDBOX !== "1"
+    || !isLocalRenewalSubscription(subscription.id) || !data.subscriptions.includes(subscription)
+    || subscription.stripeSubscriptionId || subscription.stripeCustomerId) {
+    throw new Error("Renewal simulation requires an isolated local Sandbox subscription.");
+  }
+  const key = subscription.id;
+  const plan = data.plans.find(item => item.id === subscription.planId);
+  if (!plan) throw new Error("Plan not found.");
+  const previous = data.orders.find(order => order.sourceSubscriptionId === key);
+  // The shared reducer matches by invoice and subscription. These synthetic references never leave the transaction.
+  subscription.stripeSubscriptionId = key;
+  if (previous) {
+    previous.stripeSubscriptionId = key;
+    previous.stripeInvoiceId = key;
+  }
+  reconcileStripeInvoiceInData(data, {
+    id: key, type: input.paid ? "invoice.paid" : "invoice.payment_failed", action: "invoice",
+    subscriptionId: key, invoiceId: key, currency: plan.currency, billingReason: "subscription_cycle",
+    status: input.paid ? "paid" : "open", amountMinor: input.paid ? input.amountMinor : 0,
+    amountDueMinor: input.amountMinor, paidAt: input.paid ? input.paidAt : undefined,
+    periodStart: input.periodStart, periodEnd: input.periodEnd,
+  }, subscription, false);
+  const order = data.orders.find(item => item.stripeInvoiceId === key);
+  if (!order) throw new Error("The simulator did not produce a renewal order.");
+  subscription.stripeSubscriptionId = null;
+  order.sourceSubscriptionId = key;
+  order.stripeSubscriptionId = null;
+  order.stripeInvoiceId = null;
+  order.servicePeriodStart = input.periodStart;
+  order.servicePeriodEnd = input.periodEnd;
+  order.planSnapshot = { ...plan, name: `Local simulation · ${plan.name}` };
+  return order;
+}
+
 // All state changes and the event marker are saved together. An exception saves neither.
 export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
   return editData(data => {
@@ -3180,9 +3740,9 @@ export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
         source.cancelAtPeriodEnd = true;
         data.entitlements.filter(item => entitlementMatchesSubscription(item, source)).forEach(item => { item.state = "revoked"; });
         data.subscriptions.unshift(target);
-        data.entitlements.push(entitlementForPlan(order.userId, plan, "purchase", event.periodEnd, target.id));
+        data.entitlements.push(entitlementForPlan(order.userId, plan, "purchase", event.periodEnd, target.id, order.id));
         Object.assign(order, { status: "paid", stripeCheckoutSessionId: event.sessionId, stripeSubscriptionId: event.subscriptionId,
-          stripeInvoiceId: event.invoiceId, stripePaymentIntentId: event.paymentIntentId || null, amountMinor: event.amountMinor,
+          stripeInvoiceId: event.invoiceId, stripePaymentIntentId: event.paymentIntentId || null, amountMinor: event.amountMinor, paidAt: event.paidAt,
           listAmountMinor: credit.listAmountMinor, taxAmountMinor: event.taxAmountMinor || 0,
           servicePeriodStart: event.periodStart, servicePeriodEnd: event.periodEnd, lastStripeStatus: "paid", lastSyncedAt: now(),
           upgradeCancellation: { state: "pending", attempts: 0, nextAttemptAt: now() } });
@@ -3215,6 +3775,7 @@ export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
         const plan = order.planSnapshot || data.plans.find(item => item.id === order.planId);
         if (!plan || event.subscriptionStatus !== "active") throw new Error("Upgrade subscription is not active yet.");
         order.stripePaymentIntentId = event.paymentIntentId || order.stripePaymentIntentId;
+        order.paidAt = event.paidAt;
         fulfilUpgrade(data, order.userId, order, plan);
         order.servicePeriodStart = new Date(snapshot.prorationDate * 1000).toISOString();
         subscription = data.subscriptions.find(item => item.stripeSubscriptionId === snapshot.subscriptionId && item.state !== "expired");
@@ -3234,7 +3795,7 @@ export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
           order.status = "paid";
           subscription = subscriptionForPlan(order.userId, plan, event.trial ? "trial" : "purchase", event.periodStart, event.periodEnd, { stripeSubscriptionId: event.subscriptionId, stripeCustomerId: event.customerId });
           data.subscriptions.unshift(subscription);
-          data.entitlements.push(entitlementForPlan(order.userId, plan, subscription.source, event.periodEnd, subscription.id));
+          data.entitlements.push(entitlementForPlan(order.userId, plan, subscription.source, event.periodEnd, subscription.id, event.trial ? undefined : order.id));
           if (event.trial) {
             data.notifications.unshift({ id: id("notification"), userId: order.userId, title: "Trial activated", body: "Your course access is now available in My Learning.", readAt: null, createdAt: now() });
           } else {
@@ -3249,80 +3810,20 @@ export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
         order.stripeCheckoutSessionId = event.sessionId;
         order.stripeSubscriptionId = event.subscriptionId;
         order.stripePaymentIntentId = event.paymentIntentId || null;
+        order.paidAt = event.trial ? undefined : event.paidAt;
         order.servicePeriodStart = event.periodStart;
         order.servicePeriodEnd = event.periodEnd;
         order.lastStripeStatus = "paid";
         order.lastSyncedAt = now();
       }
+    } else if (event.action === "processing_checkout") {
+      if (order?.status === "pending") order.lastStripeStatus = "processing";
+      return { pending: true };
     } else if (event.action === "failed_checkout") {
       if (order?.status === "pending") { order.status = event.status === "expired" ? "canceled" : "failed"; order.lastStripeStatus = event.status; }
     } else if (event.action === "invoice") {
-      if (!subscription || !event.invoiceId) throw new Error("Subscription cannot be reconciled yet.");
-      if (event.status === "paid" && !data.orders.some(item => item.stripeInvoiceId === event.invoiceId)) {
-        // The free initial trial invoice is not the first paid renewal.
-        if (!(subscription.source === "trial" && event.billingReason === "subscription_create" && event.amountMinor === 0)) {
-          if (!event.periodStart || !event.periodEnd) throw new Error("Invoice period is missing.");
-          const plan = data.plans.find(item => item.id === subscription!.planId);
-          if (!plan) throw new Error("Plan not found.");
-          const wasTrial = subscription.source === "trial";
-          if (wasTrial) {
-            data.entitlements.filter(item => entitlementMatchesSubscription(item, subscription!)).forEach(item => { item.state = "expired"; });
-            subscription.source = "purchase";
-          }
-          const initial = event.billingReason === "subscription_create" ? data.orders.find(item => item.stripeSubscriptionId === event.subscriptionId && item.kind === "purchase" && !item.stripeInvoiceId) : undefined;
-          const paid: ProductOrder = initial || { id: id("order"), userId: subscription.userId, planId: subscription.planId, quoteId: "invoice_" + event.invoiceId, amountMinor: event.amountMinor!, currency: "usd", status: "paid", paymentMode: "stripe", kind: "purchase", stripeSubscriptionId: event.subscriptionId, createdAt: now() };
-          paid.stripeInvoiceId = event.invoiceId;
-          paid.stripePaymentIntentId = event.paymentIntentId || paid.stripePaymentIntentId;
-          paid.amountMinor = event.amountMinor!;
-          paid.servicePeriodStart = event.periodStart;
-          paid.servicePeriodEnd = event.periodEnd;
-          if (!initial) data.orders.unshift(paid);
-          // ORDER-02: a refund for this Stripe subscription is final — a later invoice records the money but must never revive access.
-          const refundedForSubscription = data.orders.some(item => item.stripeSubscriptionId === event.subscriptionId && item.status === "refunded");
-          // Older invoices cannot move the current paid period backwards.
-          if (!refundedForSubscription && paid.status !== "refunded" && !subscription.supersededBy && new Date(event.periodEnd) >= new Date(subscription.validTo) && !["canceled", "unpaid", "incomplete_expired", "paused"].includes(event.subscriptionStatus || "")) {
-            subscription.validFrom = event.periodStart;
-            subscription.validTo = event.periodEnd;
-            subscription.state = subscription.cancelAtPeriodEnd ? "cancel_at_period_end" : "active";
-            subscription.graceEndsAt = null;
-            let entitlement = data.entitlements.find(item => entitlementMatchesSubscription(item, subscription!));
-            if (!entitlement) { entitlement = entitlementForPlan(subscription.userId, plan, "purchase", event.periodEnd, subscription.id); data.entitlements.push(entitlement); }
-            entitlement.state = "active";
-            entitlement.validTo = event.periodEnd;
-          }
-          if (wasTrial) {
-            notifySafely(data, {
-              userId: subscription.userId,
-              templateId: "SUB_SUCCESS",
-              eventKey: `${paid.id}:SUB_SUCCESS`,
-              params: { plan_name: planDisplayName(plan), scope_name: planScopeName(plan, data), valid_to: event.periodEnd!, ai_points: plan.aiPoints },
-            });
-          } else if (event.billingReason !== "subscription_create") {
-            notifySafely(data, {
-              userId: subscription.userId,
-              templateId: "SUB_RENEWAL_SUCCESS",
-              eventKey: `${subscription.id}:${event.periodStart || event.periodEnd}:SUB_RENEWAL_SUCCESS`,
-              params: { plan_name: planDisplayName(plan), new_valid_to: event.periodEnd!, renewal_amount: event.amountMinor!, ai_points: plan.aiPoints },
-            });
-          }
-        }
-      } else if (!subscription.supersededBy && event.status === "open" && event.periodEnd && new Date(event.periodEnd) > new Date(subscription.validTo)) {
-        // Stable grace boundary; retries must never extend access again.
-        const end = new Date(new Date(event.periodStart || subscription.validTo).getTime() + TRIAL_DAYS * 86400000).toISOString();
-        subscription.state = "grace";
-        subscription.graceEndsAt = end;
-        subscription.validTo = end;
-        data.entitlements.filter(item => entitlementMatchesSubscription(item, subscription!)).forEach(item => { item.validTo = end; });
-        if (subscription.source === "purchase") {
-          const plan = data.plans.find(item => item.id === subscription!.planId);
-          notifySafely(data, {
-            userId: subscription.userId,
-            templateId: "SUB_RENEWAL_FAILED",
-            params: renewalFailedNotificationParams(data, subscription, plan, end, event.amountDueMinor ?? event.amountMinor),
-            eventKey: `${subscription.id}:${event.periodStart || event.periodEnd || subscription.validFrom}:SUB_RENEWAL_FAILED`,
-          });
-        }
-      }
+      if (!subscription) throw new Error("Subscription cannot be reconciled yet.");
+      reconcileStripeInvoiceInData(data, event, subscription);
     }
     if ((event.action === "subscription" || event.subscriptionStatus) && subscription && !subscription.supersededBy) {
       const remoteStatus = event.subscriptionStatus || event.status;
@@ -3402,19 +3903,12 @@ export async function isSnapshotStripeCheckout(sessionId: string) {
 
 /** Read only: entering a Lesson cannot manufacture a watched/read position. */
 export async function getLessonBookmarks(userId: string, courseId: string, language?: "en-GB" | "zh-CN") {
+  const verified = await verifyStudyCourseForRender(courseId, userId);
   const data = await ensureProductData();
-  const course = data.courses.find(item => item.id === courseId && item.status === "published");
-  if (!course || !activeEntitlement(data, userId, courseId)) throw new LessonBookmarkError("forbidden", 403);
+  const course = studyCourseById(data, courseId, verified);
+  if (!course || !activeLearningEntitlement(data, userId, courseId)) throw new LessonBookmarkError("forbidden", 403);
   const record = data.studyRecords.find(item => item.userId === userId && item.courseId === courseId);
-  const versions: Record<string, Partial<Record<"video" | "text", string>>> = {};
-  for (const lesson of course.sections.flatMap(section => section.lessons)) {
-    versions[lesson.id] = {};
-    for (const mode of ["video", "text"] as const) {
-      try { versions[lesson.id][mode] = lessonBookmarkContext(course, lesson.id, mode, language).contentVersion; }
-      catch (error) { if (!(error instanceof LessonBookmarkError)) throw error; }
-    }
-  }
-  return { bookmarks: record?.lessonBookmarks || {}, versions };
+  return lessonBookmarkSnapshot(course, record, language);
 }
 
 /** Transactional optimistic concurrency: late tabs cannot overwrite newer positions. */
@@ -3422,22 +3916,27 @@ export async function saveLessonBookmark(userId: string, body: unknown) {
   const parsed = lessonBookmarkInput.safeParse(body);
   if (!parsed.success) throw new LessonBookmarkError("invalid_request", 400);
   const input = parsed.data;
+  const verified = await verifyStudyCourse(input.courseId, userId);
   return editData(data => {
-    const course = data.courses.find(item => item.id === input.courseId && item.status === "published");
-    if (!course || !activeEntitlement(data, userId, input.courseId)) throw new LessonBookmarkError("forbidden", 403);
+    const course = studyCourseById(data, input.courseId, verified);
+    if (!course || !activeLearningEntitlement(data, userId, input.courseId)) throw new LessonBookmarkError("forbidden", 403);
     const lpNumber = resolveBookmarkLp(course, input);
     const rawIndex = data.studyRecords.findIndex(item => item.userId === userId && item.courseId === input.courseId);
     const raw = rawIndex >= 0 ? data.studyRecords[rawIndex] : undefined;
     let record = studyHistoryFor(data, userId, course).record;
-    if (record && raw?.lessonBookmarks) record.lessonBookmarks = raw.lessonBookmarks;
-    const previous = raw?.lessonBookmarks?.[input.lessonId]?.[input.mode];
+    const lesson = course.sections.flatMap(section => section.lessons).find(lesson => lesson.id === input.lessonId);
+    const language = lessonEditionLanguage(lesson, course.defaultContentLanguage, input.language);
+    const slots = studyBookmarkSlots(course, raw);
+    const languageBookmarks = slots[language];
+    const lessonBookmarks = languageBookmarks?.[input.lessonId];
+    const previous = lessonBookmarks?.[input.mode];
     if (previous?.clientEventId === input.clientEventId) {
       if (previous.contentId !== input.contentId || previous.contentVersion !== input.contentVersion || previous.positionMs !== input.positionMs || previous.paragraphId !== input.paragraphId) throw new LessonBookmarkError("event_conflict", 409);
       return previous;
     }
-    const lessonRevision = Object.values(raw?.lessonBookmarks?.[input.lessonId] || {}).reduce((total, item) => total + item.revision, 0);
+    const lessonRevision = Object.values(lessonBookmarks || {}).reduce((total, item) => total + item.revision, 0);
     if (lessonRevision !== input.expectedLessonRevision || (previous?.revision || 0) !== input.expectedRevision) throw new LessonBookmarkError("stale_bookmark", 409);
-    const timestamp = new Date(Math.max(Date.now(), ...Object.values(raw?.lessonBookmarks?.[input.lessonId] || {}).map(item => Date.parse(item.updatedAt) + 1))).toISOString();
+    const timestamp = new Date(Math.max(Date.now(), ...Object.values(slots).flatMap(bookmarks => Object.values(bookmarks[input.lessonId] || {})).map(item => Date.parse(item.updatedAt) + 1))).toISOString();
     if (!record) {
       record = { id: raw?.id || id("study"), lessonBookmarks: raw?.lessonBookmarks, userId, courseId: input.courseId, startedAt: timestamp, updatedAt: timestamp, currentLessonId: input.lessonId,
         totalSeconds: 0, progress: 0, completedAt: null, accessContext: "entitled" };
@@ -3446,7 +3945,10 @@ export async function saveLessonBookmark(userId: string, body: unknown) {
     if (rawIndex >= 0) data.studyRecords[rawIndex] = record; else data.studyRecords.unshift(record);
     const { courseId: _course, lessonId: _lesson, expectedRevision: _revision, expectedLessonRevision: _lessonRevision, ...position } = input;
     const bookmark = { ...position, revision: (previous?.revision || 0) + 1, updatedAt: timestamp, lpNumber };
-    record.lessonBookmarks = { ...record.lessonBookmarks, [input.lessonId]: { ...record.lessonBookmarks?.[input.lessonId], [input.mode]: bookmark } };
+    record.lessonBookmarksByLanguage = {
+      ...slots,
+      [language]: { ...languageBookmarks, [input.lessonId]: { ...lessonBookmarks, [input.mode]: bookmark } },
+    };
     record.currentLessonId = input.lessonId;
     record.currentMode = input.mode;
     record.knowledgePositions = { ...record.knowledgePositions, [input.mode]: { lessonId: input.lessonId, contentId: input.contentId } };
