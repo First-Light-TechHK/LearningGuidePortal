@@ -29,6 +29,7 @@ test("Ant Design create-group form validates, counts, selects inside the modal a
     await submit.click();await dialog.locator('.lg-ant-form-item-explain-error').first().waitFor();assert.equal(payloads.length,0);
     const title=dialog.locator('input[name="title"]'),about=dialog.locator('textarea[name="about"]');
     await title.fill('a'.repeat(60));assert.equal((await title.inputValue()).length,50);
+    await title.clear();
     await about.fill('b'.repeat(300));assert.equal((await about.inputValue()).length,200);
     await dialog.getByRole('combobox').click();
     await dialog.locator('.lg-ant-select-dropdown').waitFor({state:'visible'});
@@ -67,7 +68,7 @@ test("Ant Design create-group form validates, counts, selects inside the modal a
     await title.fill('My own group');
     await about.fill('My own introduction');
     await selectCourse('Stoicism');
-    assert.equal(await title.inputValue(), 'Stoicism (Alex)');
+    assert.equal(await title.inputValue(), 'My own group', 'changing course preserves a title edited by the learner');
     assert.equal(await about.inputValue(), 'A guided introduction to judgement, impression and the Stoic distinction between what is up to us and what is not.');
     await about.fill('Edited again');
     assert.equal(await about.inputValue(), 'Edited again');
