@@ -40,7 +40,7 @@ export async function processStripeWebhook(rawBody: string, signature: string) {
   } catch (error) {
     if (!(error instanceof StripeSettlementNeedsReview)) throw error;
     console.warn(JSON.stringify({ type: "payment", event: "settlement_review_required", stripeEventId: event.id, reason: error.reason }));
-    return { reviewRequired: true };
+    return { reviewRequired: true, reason: error.reason };
   }
 }
 

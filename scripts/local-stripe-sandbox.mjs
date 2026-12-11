@@ -7,6 +7,7 @@ import { parseEnv } from "node:util";
 import Stripe from "stripe";
 import next from "next";
 import { applyLocalPortalIntegrations } from "./local-integration-env.mjs";
+import { recordSandboxDelivery } from "./stripe-sandbox-payments.mjs";
 
 // One process keeps the app and CLI on the same ephemeral signing secret.
 // Both verification modes use disposable local data.
@@ -34,9 +35,13 @@ const origin = `http://127.0.0.1:${port}`;
 Object.assign(process.env, { APP_ENV: "DEV", STORAGE_BACKEND: "local", PAYMENT_MODE: "stripe", NEXT_PUBLIC_APP_URL: origin, STRIPE_NO_AUTO_UPDATE: "1" });
 if (!smoke && !paymentE2e) applyLocalPortalIntegrations(process.env);
 if (smoke || paymentE2e) process.env.ADMIN_HOSTS = "admin.example.test";
-if (paymentE2e) Object.assign(process.env, { EMAIL_VERIFICATION_REQUIRED: "0", LOCAL_SOCIAL_LOGIN: "0" });
+if (paymentE2e) {
+  Object.assign(process.env, { EMAIL_VERIFICATION_REQUIRED: "0", LOCAL_SOCIAL_LOGIN: "0" });
+  // PAY-04 exercises signed provider refunds on this disposable Portal only.
+  delete process.env.PORTAL_ORDERS_TOKEN;
+}
 const events = "checkout.session.completed,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed,checkout.session.expired,invoice.paid,invoice.payment_failed,invoice.voided,customer.subscription.updated,customer.subscription.deleted,charge.refunded,charge.refund.updated,refund.created,refund.updated,refund.failed";
-const delivered = new Set();
+const delivered = new Map();
 const stripeEnv = { ...process.env, STRIPE_API_KEY: process.env.STRIPE_SECRET_KEY };
 for (const name of [
   "TUTOR_FEEDBACK_SERVICE_TOKEN", "PORTAL_STUDENTS_TOKEN", "PORTAL_HELPDESK_TOKEN", "ADMIN_HELPDESK_TOKEN",
@@ -57,8 +62,7 @@ for (const stream of [listener.stdout, listener.stderr]) {
     if (match && !secretSettled) { secretSettled = true; clearTimeout(listenerTimer); settleSecret(match[0]); }
     const lines = buffered.split(/\r?\n/); buffered = lines.pop() || "";
     for (const line of lines) {
-      const event = line.match(/\[200\].*\[(evt_[A-Za-z0-9]+)\]/);
-      if (event) delivered.add(event[1]);
+      recordSandboxDelivery(delivered, line);
       console.log(line.replace(/whsec_[A-Za-z0-9]+/g, "[signing secret hidden]"));
     }
   });
@@ -99,7 +103,8 @@ try {
     const { verifyStripePaymentFlows } = await import("./verify-stripe-payment-flows.mjs");
     verifyingPayments = true;
     try {
-      await verifyStripePaymentFlows({ stripe, origin, delivered, signingSecret: process.env.STRIPE_WEBHOOK_SECRET, signal: verification.signal, unpaidOnly });
+      await verifyStripePaymentFlows({ stripe, origin, delivered, signingSecret: process.env.STRIPE_WEBHOOK_SECRET, signal: verification.signal, unpaidOnly,
+        ledgerFile: path.join(temporary, "data/knowledge_system/learning_guide/product.json") });
     } finally { verifyingPayments = false; }
     await close();
   }
@@ -116,10 +121,10 @@ try {
     const deadline = Date.now() + 45000;
     while (Date.now() < deadline) {
       if (!actualEvent) actualEvent = (await stripe.events.list({ type: "checkout.session.expired", limit: 10 })).data.find(event => event.data.object.id === probe.id);
-      if (actualEvent && delivered.has(actualEvent.id)) break;
+      if (actualEvent && delivered.get(actualEvent.id)?.has(200)) break;
       await new Promise(resolve => setTimeout(resolve, 500));
     }
-    if (!actualEvent || !delivered.has(actualEvent.id)) throw new Error("The real CLI-forwarded event did not receive HTTP 200.");
+    if (!actualEvent || !delivered.get(actualEvent.id)?.has(200)) throw new Error("The real CLI-forwarded event did not receive HTTP 200.");
     const raw = JSON.stringify(actualEvent);
     const post = signature => fetch(`${origin}/api/payment/webhook`, { method: "POST", headers: { "content-type": "application/json", "stripe-signature": signature }, body: raw });
     const invalid = await post(stripe.webhooks.generateTestHeaderString({ payload: raw, secret: "whsec_invalid_test_only" }));

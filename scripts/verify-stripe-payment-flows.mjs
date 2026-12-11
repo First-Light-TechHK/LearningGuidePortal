@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
+import { readFile } from "node:fs/promises";
+import { assertSandboxReview, assertSandboxReviewResponse, paidSandboxOrder, paySandboxInvoice, readSandboxInvoicePayment, sandboxReviewResponse } from "./stripe-sandbox-payments.mjs";
 
 const day = 86400;
+const followUpAmountMinor = 500;
 const everything = "everything-pc-6";
 const category = "european-humanities-pc-6";
 const consents = { renewal: true, terms: true, refund: true };
@@ -21,29 +24,30 @@ async function waitFor(signal, check, message, timeout = 60000, interval = 750) 
 }
 
 // The launcher enforces a test key and gives this run a disposable Portal store and CLI listener.
-export async function verifyStripePaymentFlows({ stripe, origin, delivered, signingSecret, signal, unpaidOnly }) {
+export async function verifyStripePaymentFlows({ stripe, origin, delivered, signingSecret, signal, unpaidOnly, ledgerFile }) {
   assert(process.env.STRIPE_SANDBOX === "1" && process.env.STRIPE_SECRET_KEY?.startsWith("sk_test_"));
   const browser = await chromium.launch({ headless: unpaidOnly });
   const interruptBrowser = () => { void browser.close().catch(() => undefined); };
   signal.addEventListener("abort", interruptBrowser, { once: true });
   const sessionIds = new Set(), invoiceIds = new Set();
   const started = Math.floor(Date.now() / 1000) - 5;
-  const received = async (type, objectId) => {
+  const received = async (type, objectId, expectedStatus = 200) => {
     let event;
     return waitFor(signal, async () => {
       event ??= (await stripe.events.list({ type, created: { gte: started }, limit: 100 })).data
         .find(item => !item.livemode && item.data.object.id === objectId);
-      return event && delivered.has(event.id) && event;
-    }, `No HTTP 200 from the CLI-forwarded ${type} webhook.`, 90000, 1500);
+      return event && delivered.get(event.id)?.has(expectedStatus) && event;
+    }, `No HTTP ${expectedStatus} from the CLI-forwarded ${type} webhook.`, 90000, 1500);
   };
-  const replay = async (event, invalid = false) => {
+  const replay = async (event, expectedStatus = 200, expectedBody) => {
     const payload = JSON.stringify(event);
-    const signature = stripe.webhooks.generateTestHeaderString({ payload, secret: invalid ? "whsec_invalid_test_only" : signingSecret });
+    const signature = stripe.webhooks.generateTestHeaderString({ payload, secret: expectedStatus === 400 ? "whsec_invalid_test_only" : signingSecret });
     const response = await fetch(origin + "/api/payment/webhook", {
       method: "POST", headers: { "content-type": "application/json", "stripe-signature": signature }, body: payload
     });
-    assert.equal(response.status, invalid ? 400 : 200);
-    if (!invalid) assert.equal((await response.json()).duplicate, true, "Signed replay was processed again.");
+    assert.equal(response.status, expectedStatus);
+    if (expectedStatus === 200) assert.equal((await response.json()).duplicate, true, "Signed replay was processed again.");
+    if (expectedBody) assertSandboxReviewResponse(await response.json(), expectedBody);
   };
   const buyer = async () => {
     const context = await browser.newContext();
@@ -58,10 +62,16 @@ export async function verifyStripePaymentFlows({ stripe, origin, delivered, sign
       assert.equal(response.status(), 200, `POST ${path} failed (${result.code || "unknown"}).`);
       return result;
     };
-    await post("/api/auth/register", { email: `stripe-e2e-${randomUUID()}@example.test`, password: "Disposable-payment-test1", nickname: "Sandbox Learner", locale: "en-GB", termsAccepted: true });
+    const { data: { user } } = await post("/api/auth/register", { email: `stripe-e2e-${randomUUID()}@example.test`, password: "Disposable-payment-test1", nickname: "Sandbox Learner", locale: "en-GB", termsAccepted: true });
     const overview = async () => (await get("/api/my-learning")).overview;
     return {
       context, post, overview,
+      ledger: async () => {
+        const { orders, subscriptions, entitlements, notifications, stripeEvents } = JSON.parse(await readFile(ledgerFile, "utf8"));
+        return { orders: orders.filter(item => item.userId === user.id), subscriptions: subscriptions.filter(item => item.userId === user.id),
+          entitlements: entitlements.filter(item => item.userId === user.id),
+          notifications: notifications.filter(item => item.userId === user.id), stripeEvents };
+      },
       subscriptions: async () => (await get("/api/subscription")).subscriptions,
       orders: async () => (await get("/api/my-learning/orders")).data.orders
     };
@@ -98,25 +108,43 @@ export async function verifyStripePaymentFlows({ stripe, origin, delivered, sign
       await page.waitForURL(pending.session.success_url, { timeout: 5 * 60 * 1000 });
     } finally { await page.close(); }
     const session = await stripe.checkout.sessions.retrieve(pending.session.id);
-    assert.equal(session.status, "complete");
+    assert(session.livemode === false && session.status === "complete");
     const event = await received("checkout.session.completed", session.id);
     const subscription = await stripe.subscriptions.retrieve(identity(session.subscription));
     const invoice = await stripe.invoices.retrieve(identity(session.invoice));
     const local = await waitFor(signal, async () => (await account.subscriptions()).find(item => item.stripeSubscriptionId === subscription.id),
       "The Portal did not persist the Sandbox subscription.");
+    assert(subscription.livemode === false && local.stripeSubscriptionId === subscription.id);
     return { event, subscription, invoice, local };
   };
-  const subscriptionInvoice = async (purchase, payment) => {
+  const openSubscriptionInvoice = async purchase => {
     const subscription = purchase.subscription;
-    const customer = identity(subscription.customer);
+    const customerId = identity(subscription.customer);
+    assert(subscription.livemode === false && customerId && purchase.local.stripeSubscriptionId === subscription.id);
     const start = Math.floor(Date.parse(purchase.local.validTo) / 1000);
-    const invoice = await stripe.invoices.create({ customer, subscription: subscription.id, auto_advance: false });
+    const invoice = await stripe.invoices.create({ customer: customerId, subscription: subscription.id, auto_advance: false });
+    assert(invoice.livemode === false && identity(invoice.customer) === customerId);
     invoiceIds.add(invoice.id);
-    await stripe.invoiceItems.create({ customer, invoice: invoice.id, amount: 500, currency: "usd", period: { start, end: start + 30 * day } });
+    await stripe.invoiceItems.create({ customer: customerId, invoice: invoice.id, amount: followUpAmountMinor, currency: "usd", period: { start, end: start + 30 * day } });
     const open = await stripe.invoices.finalizeInvoice(invoice.id, { auto_advance: false });
-    assert.equal(open.status, "open");
-    await payment(open.id, customer);
-    return open.id;
+    assert(open.id === invoice.id && open.livemode === false && open.status === "open" && open.currency === "usd"
+      && open.amount_due === followUpAmountMinor && identity(open.customer) === customerId
+      && identity(open.parent?.subscription_details?.subscription ?? open.subscription) === subscription.id);
+    return { open, customerId };
+  };
+  const payFollowUp = async (account, purchase, paymentMethodId) => {
+    const { open, customerId } = await openSubscriptionInvoice(purchase);
+    const { invoice, payment } = await paySandboxInvoice(stripe, open, { customerId, subscriptionId: purchase.subscription.id, paymentMethodId, amountMinor: followUpAmountMinor });
+    const event = await received("invoice.paid", invoice.id);
+    const beforeReplay = await account.ledger();
+    const binding = { subscriptionId: purchase.subscription.id };
+    const order = paidSandboxOrder(beforeReplay, payment.settlement, event.id, binding);
+    await replay(event);
+    const afterReplay = await account.ledger();
+    paidSandboxOrder(afterReplay, payment.settlement, event.id, { ...binding, orderId: order.id });
+    assert.deepEqual(afterReplay.entitlements, beforeReplay.entitlements);
+    assert.deepEqual(afterReplay.notifications, beforeReplay.notifications);
+    return { order, settlement: payment.settlement };
   };
   const passed = (id, message) => console.log(`${id} passed ${message}`);
 
@@ -128,7 +156,7 @@ export async function verifyStripePaymentFlows({ stripe, origin, delivered, sign
       await stripe.checkout.sessions.expire(pending.session.id);
       const event = await received("checkout.session.expired", pending.session.id);
       assert.equal((await account.orders()).find(order => order.id === pending.order.id)?.status, "canceled");
-      await replay(event, true);
+      await replay(event, 400);
       await replay(event);
       assert.equal((await activeAccess(account)).length, 0);
       passed("PAY-03", "one quote produced one Checkout; the real expiry and its replay left the Order canceled and granted no access");
@@ -158,41 +186,61 @@ export async function verifyStripePaymentFlows({ stripe, origin, delivered, sign
     passed("PAY-03", "one quote produced one unpaid Checkout and no access");
     const purchase = await complete(account, pending, "PAY-04/05/07");
     const paid = await received("invoice.paid", purchase.invoice.id);
-    await replay(purchase.event, true);
+    await replay(purchase.event, 400);
     await replay(purchase.event);
     await replay(paid);
     assert.equal((await activeAccess(account)).length, 1);
     assert.equal((await account.subscriptions()).length, 1);
     passed("PAY-05", "invalid signature was rejected and two authentic event replays granted access once");
 
+    const initialPayment = await readSandboxInvoicePayment(stripe, purchase.invoice, {
+      customerId: identity(purchase.subscription.customer), subscriptionId: purchase.subscription.id, amountMinor: pending.order.amountMinor,
+    });
+    const originalOrder = { orderId: pending.order.id, subscriptionId: purchase.subscription.id };
+    paidSandboxOrder(await account.ledger(), initialPayment.settlement, paid.id, originalOrder);
     await account.post("/api/subscription", { action: "cancel", subscriptionId: purchase.local.id });
     assert.equal((await stripe.subscriptions.retrieve(purchase.subscription.id)).cancel_at_period_end, true);
-    const cancelInvoice = await subscriptionInvoice(purchase, id => stripe.invoices.pay(id, { paid_out_of_band: true }));
-    await received("invoice.paid", cancelInvoice);
+    const renewal = await payFollowUp(account, purchase, initialPayment.paymentMethodId);
+    assert.notEqual(renewal.settlement.paymentIntentId, initialPayment.settlement.paymentIntentId);
+    assert.notEqual(renewal.order.id, pending.order.id);
     assert.equal((await account.subscriptions())[0].state, "cancel_at_period_end");
     assert.equal((await activeAccess(account)).length, 1);
-    passed("PAY-07", "a new paid invoice kept the cancellation and access");
+    passed("PAY-07", "a captured Sandbox test-card payment recorded one renewal and kept cancellation and access");
 
-    const payments = await stripe.invoicePayments.list({ invoice: purchase.invoice.id, status: "paid" });
-    const paymentIntent = payments.data.map(item => identity(item.payment.payment_intent)).find(Boolean);
-    assert(paymentIntent, "The initial paid invoice has no payment intent.");
-    const refund = await stripe.refunds.create({ payment_intent: paymentIntent });
-    await received("charge.refunded", identity(refund.charge));
+    const beforeReview = await account.ledger();
+    const { open: outside } = await openSubscriptionInvoice(purchase);
+    const markedPaid = await stripe.invoices.pay(outside.id, { paid_out_of_band: true });
+    assert.equal(markedPaid.id, outside.id);
+    assert.equal(markedPaid.amount_paid, followUpAmountMinor);
+    const allocations = await stripe.invoicePayments.list({ invoice: outside.id, status: "paid", limit: 10 });
+    const review = sandboxReviewResponse(markedPaid, allocations);
+    const reviewEvent = await received("invoice.paid", outside.id, review.status);
+    assert(!delivered.get(reviewEvent.id)?.has(200), "The out-of-band event was acknowledged as confirmed.");
+    await replay(reviewEvent, review.status, review.body);
+    assertSandboxReview(beforeReview, await account.ledger(), outside.id, reviewEvent.id);
+    passed("PAY-07 negative", `out-of-band reason ${review.body.reason} preserved the order ledger, subscription, entitlements and notifications`);
+
+    const refund = await stripe.refunds.create({ payment_intent: initialPayment.settlement.paymentIntentId });
+    assert(refund.livemode === false && refund.status === "succeeded" && refund.amount === initialPayment.settlement.amountMinor
+      && identity(refund.charge) === initialPayment.settlement.chargeId);
+    const refunded = await received("charge.refunded", initialPayment.settlement.chargeId);
     await waitFor(signal, async () => !(await activeAccess(account)).length, "The full refund did not revoke access.");
-    const laterInvoice = await subscriptionInvoice(purchase, id => stripe.invoices.pay(id, { paid_out_of_band: true }));
-    await received("invoice.paid", laterInvoice);
+    await replay(refunded);
+    paidSandboxOrder(await account.ledger(), initialPayment.settlement, paid.id, { ...originalOrder, status: "refunded" });
+    const later = await payFollowUp(account, purchase, initialPayment.paymentMethodId);
+    assert.notEqual(later.settlement.paymentIntentId, initialPayment.settlement.paymentIntentId);
+    assert.notEqual(later.settlement.paymentIntentId, renewal.settlement.paymentIntentId);
     assert.equal((await activeAccess(account)).length, 0);
-    assert.equal((await account.orders()).find(order => order.id === pending.order.id)?.status, "refunded");
-    passed("PAY-04", "the refund revoked access and a later paid invoice left it revoked");
+    paidSandboxOrder(await account.ledger(), initialPayment.settlement, paid.id, { ...originalOrder, status: "refunded" });
+    passed("PAY-04", "the refund preserved the original transaction and a later captured Sandbox payment did not revive revoked access");
 
     const graceBuyer = await buyer();
     const grace = await complete(graceBuyer, await checkout(graceBuyer, await quote(graceBuyer, "purchase", { planId: everything })), "PAY-06");
     await received("invoice.paid", grace.invoice.id);
-    const failedInvoice = await subscriptionInvoice(grace, async (id, customer) => {
-      const method = await stripe.paymentMethods.attach("pm_card_chargeCustomerFail", { customer });
-      await assert.rejects(stripe.invoices.pay(id, { payment_method: method.id }), error => error.type === "StripeCardError");
-    });
-    await received("invoice.payment_failed", failedInvoice);
+    const { open: failedInvoice, customerId: graceCustomer } = await openSubscriptionInvoice(grace);
+    const decliningCard = await stripe.paymentMethods.attach("pm_card_chargeCustomerFail", { customer: graceCustomer });
+    await assert.rejects(stripe.invoices.pay(failedInvoice.id, { payment_method: decliningCard.id }), error => error.type === "StripeCardError");
+    await received("invoice.payment_failed", failedInvoice.id);
     const graceSubscription = (await graceBuyer.subscriptions())[0];
     assert.equal(graceSubscription.state, "grace");
     assert.equal(Date.parse(graceSubscription.graceEndsAt), Date.parse(grace.local.validTo) + 3 * day * 1000);

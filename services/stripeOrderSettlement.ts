@@ -10,6 +10,10 @@ export class StripeSettlementNeedsReview extends Error {
   }
 }
 
+export class StripeInvoicePaymentMissing extends Error {
+  constructor() { super("Stripe invoice payment allocation is unavailable."); }
+}
+
 type InvoiceReference = {
   invoiceId: string;
   subscriptionId: string;
@@ -70,6 +74,7 @@ export async function invoiceOrderSettlement(invoice: Stripe.Invoice, reference:
   const legacyIntentId = stripeIdentity(legacy.payment_intent);
   const payments = legacyIntentId ? null : await stripe.invoicePayments.list({ invoice: invoiceId, status: "paid", limit: 10 });
   const payment = payments?.data[0];
+  if (payments && !payment && !payments.has_more) throw new StripeInvoicePaymentMissing();
   if (payments && (payments.has_more || payments.data.length > 1)) throw new StripeSettlementNeedsReview("split_payment");
   if (payment && payment.payment.type !== "payment_intent") throw new StripeSettlementNeedsReview("unsupported_payment");
   if (payment?.status === "paid" && typeof payment.amount_paid === "number" && payment.amount_paid > 0 && payment.amount_paid < amountMinor)

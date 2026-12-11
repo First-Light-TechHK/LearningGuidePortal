@@ -90,17 +90,18 @@ For an isolated production-build check, stop only this sandbox server, run `NEXT
 
 ### Assisted payment flow verification
 
-Build the Portal, then run `npm run stripe:local -- --payment-e2e` with the Stripe CLI, Playwright Chromium, a test key, the standard six-month Everything and European Humanities Prices, and the configured six-month upgrade Coupon. Keep the opened browser available and complete each prompted Hosted Checkout with a Stripe test card. The runner binds a separate loopback Portal to a disposable local store and verifies that Stripe CLI delivers each required event with HTTP 200.
+Build the Portal, then run `npm run stripe:local -- --payment-e2e` with the Stripe CLI, Playwright Chromium, a test key, the standard six-month Everything and European Humanities Prices, and the configured six-month upgrade Coupon. Keep the opened browser available and complete each prompted Hosted Checkout with a Stripe test card. The runner binds a separate loopback Portal to a disposable local store and receives signed events through the Stripe CLI. It validates money, timestamps, transaction identity, order state, access and event receipts in the disposable ledger.
 
 - **PAY-01** checks that the initial zero-dollar invoice leaves the three-day trial in place.
 - **PAY-02** purchases a Category plan and upgrades it to Everything, checking the original Stripe subscription is canceled.
 - **PAY-03** checks that resubmitting a quote returns the same pending Order and Stripe Checkout.
-- **PAY-04** checks that a full refund revokes access and a later Stripe invoice leaves it revoked.
+- **PAY-04** captures a later Sandbox test-card payment after fully refunding the original test purchase. It checks that the original amount, payment date and transaction IDs remain intact, the new payment has its own order, and the refunded access stays revoked. This isolated runner exercises the signed provider refund path without the BackOffice manual-confirmation integration.
 - **PAY-05** checks signed event replay, one grant and invalid signature rejection.
 - **PAY-06** uses a subscription-linked Sandbox invoice with a declining test payment method and checks the three-day grace boundary.
-- **PAY-07** checks that a new paid Stripe invoice preserves cancel-at-period-end.
+- **PAY-07** pays a USD 5 subscription-linked invoice using the same isolated customer’s saved Sandbox test card. The runner matches the InvoicePayment, PaymentIntent and captured Charge to one Portal order, with the provider payment timestamp, and verifies that cancel-at-period-end and access are preserved. Replays must preserve one order, one receipt and the same entitlement and notifications.
+- **PAY-07 negative** marks a different test invoice paid out of band. Explicit provider evidence of out-of-band settlement receives HTTP 202 with the matching review reason. If the provider supplies neither a marker nor a payment allocation, HTTP 500 must contain `settlement_evidence_unavailable` and `invoice_payment_missing`. An unrelated error fails the runner. Both paths leave orders, permissions, notifications and event receipts unchanged.
 
-The runner attempts to expire abandoned sessions, void unpaid test invoices and cancel its test subscriptions at exit. The paid invoice checks use explicit Sandbox invoices, so natural renewal scheduling remains a separate release check. Automated service and Route Handler coverage uses `npm run test:payment` and `npm run test:io`.
+The runner attempts to expire abandoned sessions, void unpaid test invoices and cancel its test subscriptions at exit. The paid invoice checks use explicit Sandbox invoices, so natural renewal scheduling remains a separate release check. Automated service and Route Handler coverage uses `npm run test:payment` and `npm run test:io`. Run `node --test tests/unit/stripe-sandbox-runner.test.mjs` to verify the runner’s invoice and ledger assertions against local fixtures. This check needs neither Stripe credentials nor a browser and does not count as an external Sandbox payment test. [Stripe invoice payment API](https://docs.stripe.com/api/invoices/pay)
 
 For an unattended run of the unpaid Checkout path, use `npm run stripe:local -- --payment-e2e --unpaid-only`. It creates a real Portal Order and test Checkout, verifies that the quote reuses both, then expires the session and checks the signed webhook, replay, canceled Order and lack of access. This path requires the Everything Price and runs without an upgrade Coupon or card submission.
 

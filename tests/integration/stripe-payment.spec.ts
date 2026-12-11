@@ -1723,6 +1723,20 @@ test("a paid webhook confirms only the current provider capture and retries with
   await assertPending();
   captureOverrides.delete(intentId);
 
+  const invoicePayments = stripe.invoicePayments.list;
+  try {
+    stripe.invoicePayments.list = (async () => ({ has_more: false, data: [] })) as unknown as typeof invoicePayments;
+    const lackingAllocation = await checkoutPost(signature);
+    expect(lackingAllocation.status).toBe(500);
+    expect(await lackingAllocation.json()).toEqual({ ok: false, code: "settlement_evidence_unavailable", reason: "invoice_payment_missing" });
+    await assertPending();
+    stripe.invoicePayments.list = (async () => { throw new Error("Unrelated provider fault"); }) as unknown as typeof invoicePayments;
+    const unrelatedFailure = await checkoutPost(signature);
+    expect(unrelatedFailure.status).toBe(500);
+    expect(await unrelatedFailure.json()).toEqual({ ok: false, code: "payment_sync_failed" });
+    await assertPending();
+  } finally { stripe.invoicePayments.list = invoicePayments; }
+
   const transition = { ...invoice.status_transitions };
   invoice.status_transitions.paid_at = null;
   expect((await checkoutPost(signature)).status).toBe(500);

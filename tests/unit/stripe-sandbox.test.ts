@@ -162,7 +162,7 @@ test("a renewal without paid_at retries, while known out-of-band invoices requir
     const outOfBandId = id + "_outside";
     const outside = await event("invoice.paid", { ...invoice, id: invoice.id + "_outside", paid_out_of_band: true, status_transitions: { paid_at: null } }, outOfBandId);
     assert.equal(outside.status, 202);
-    assert.equal((await outside.json()).reviewRequired, true);
+    assert.deepEqual(await outside.json(), { ok: true, reviewRequired: true, reason: "out_of_band" });
     assert.equal((await store.readProductData()).stripeEvents.some(item => item.id === outOfBandId), false);
   } finally { stripe.subscriptions.retrieve = retrieve; }
 });
