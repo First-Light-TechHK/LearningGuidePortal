@@ -32,9 +32,9 @@ test("persisted application evaluates, retries, renders five regions and restore
         }
         if (evaluationFailsAfterSave) {
           record = { ...record, version: (record?.version || 0) + 2, attempt: body.attempt, evaluation: {
-            status: "failed", id: "evaluation", eventId: body.clientEventId, startedAt: new Date().toISOString(),
+            status: "failed", id: "evaluation", eventId: body.clientEventId, startedAt: new Date().toISOString(), failureReason: "invalidFeedback",
           } };
-          return route.fulfill({status:503,json:{ok:false,requestId:"84969580-8001-4bf4-af59-5eb24c737869"}});
+          return route.fulfill({status:503,json:{ok:false,reason:"invalidFeedback",requestId:"84969580-8001-4bf4-af59-5eb24c737869"}});
         }
         record={...record,version:(record?.version||0)+2,attempt:{...body.attempt,phase:"submitted"},evaluation:{status:"done",result:{evaluationId:"fixture",status:"evaluated",yourAnswer:body.attempt.answer,releaseId:"existing",referenceAnswer:{status:"available",contentMarkdown:"Reference $x^2$\n\nThe next paragraph explains the model and remains clearly separated from the preceding paragraph, including when it wraps on a narrow screen.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nFinal paragraph after the table.",sourceTitle:"Existing Q&A"},feedback:{schemaVersion:"application_feedback.v2",overallBand:"developing",whatYouDidWell:["Confirmed step $x^2$."],areasToImprove:["Explain the next step."],needsReview:false,reviewReason:null}}}};
       }else{
@@ -286,6 +286,9 @@ test("persisted application evaluates, retries, renders five regions and restore
     }), "the error alert is outside the editor and its counter");
     await page.setViewportSize({ width: 1440, height: 1024 });
     await page.screenshot({ path: `test-results/application-assessment/${locale}-separate-feedback-notice.png` });
+    await page.getByRole("alert").filter({ hasText: copy.assessmentFlow.evaluationFailures.invalidFeedback }).waitFor();
+    await mount();
+    await page.getByRole("alert").filter({ hasText: copy.assessmentFlow.evaluationFailures.invalidFeedback }).waitFor();
     await page.getByRole("button", { name: copy.assessmentFlow.clear, exact: true }).click();
     await page.getByRole("dialog", { name: copy.assessmentFlow.clearTitle }).getByRole("button", { name: copy.assessmentFlow.clearConfirm }).click();
     await page.getByText(copy.assessmentFlow.draftSaved, { exact: true }).waitFor({ timeout: 7000 });

@@ -106,9 +106,12 @@ test("application evaluation uses real persistence, enforces access, replays, re
     assert.equal(saved.submissions?.[0].answer,value.attempt.answer);assert.ok(saved.submissions?.[0].result,"autosaving a revision preserves submitted feedback");
     fail=true;
     const retry={...draft,clientEventId:randomUUID(),expectedVersion:saved.version};
-    assert.equal((await post(retry)).status,503);
+    const unavailable = await post(retry);
+    assert.equal(unavailable.status, 503);
+    assert.equal((await unavailable.json()).reason, "serviceUnavailable");
     saved=await records.readAssessment(user.id,courseId,lessonId,"application");
     assert.equal(saved?.evaluation?.status,"failed");assert.equal(saved?.attempt.answer,"Retake");
+    assert.equal(saved?.evaluation?.failureReason, "serviceUnavailable");
     const failedVersion=saved!.version;
     const failedId=saved!.evaluation!.id;
     const originalQuestion=saved!.evaluation!.questionParagraphs!.join("\n\n");
@@ -222,7 +225,12 @@ test("application evaluation uses real persistence, enforces access, replays, re
     lookupError = "missing-course";
     const unknownCourse = await post({ ...legacy, clientEventId: randomUUID(), expectedVersion: saved.version });
     assert.equal(unknownCourse.status, 503);
+    assert.equal((await unknownCourse.json()).reason, "courseMappingUnavailable");
     assert.equal(calls, previousCalls + 1, "a missing course does not fall back to evaluation");
+    saved = await records.readAssessment(user.id, courseId, lessonId, "application");
+    const missingReleaseForLongAnswer = await post({ ...legacyDraft, clientEventId: randomUUID(), expectedVersion: saved.version });
+    assert.equal(missingReleaseForLongAnswer.status, 503);
+    assert.equal((await missingReleaseForLongAnswer.json()).reason, "courseMappingUnavailable");
 
     const knowledgeCourseId = "cd41c40b-b3cd-4aac-8549-ed690b562d87";
     await store.editProductData(data => {
@@ -249,6 +257,28 @@ test("application evaluation uses real persistence, enforces access, replays, re
     assert.equal(scopedResponse.status, 200);
     assert.equal((await scopedResponse.json()).data.evaluation.releaseId, "mapped-release");
     assert.deepEqual(scopedRequests, ["GET", "POST"]);
+
+    for (const [code, reason] of [
+      ["ASSESSMENT_MODEL_TIMEOUT", "timedOut"],
+      ["ASSESSMENT_MODEL_RATE_LIMITED", "rateLimited"],
+      ["ASSESSMENT_RELEASE_UNAVAILABLE", "releaseUnavailable"],
+      ["ASSESSMENT_MODEL_CONNECTION_FAILED", "modelConnectionFailed"],
+      ["ASSESSMENT_MODEL_UNAVAILABLE", "modelUnavailable"],
+      ["ASSESSMENT_KNOWLEDGE_UNAVAILABLE", "knowledgeUnavailable"],
+      ["ASSESSMENT_FEEDBACK_INVALID", "invalidFeedback"],
+    ]) {
+      fetchMock.mock.mockImplementation(async (_url: unknown, init: RequestInit) =>
+        init.method === "GET" ? Response.json({ data: { releaseId: "mapped-release" } })
+          : Response.json({ error: { code, message: "Private upstream diagnostic" } }, { status: 502 }));
+      saved = await records.readAssessment(user.id, courseId, lessonId, "application");
+      const failed = await post({ ...value, clientEventId: randomUUID(), expectedVersion: saved!.version });
+      assert.equal(failed.status, 503);
+      const body = await failed.json();
+      assert.equal(body.code, "ASSESSMENT_UNAVAILABLE");
+      assert.equal(body.reason, reason);
+      assert.doesNotMatch(JSON.stringify(body), /Private upstream diagnostic/);
+      assert.equal((await records.readAssessment(user.id, courseId, lessonId, "application"))?.evaluation?.failureReason, reason);
+    }
     clearCookies();assert.equal((await post()).status,401);
   } finally {t.mock.restoreAll();await restore();}
 });

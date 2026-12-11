@@ -5,7 +5,7 @@ import type { ApplicationAssessmentResult } from "@/contracts/application-assess
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import { createClientEventId } from "@/lib/clientEventId";
-import { APPLICATION_EVALUATION_LEASE_MS, type AssessmentAttempt, type AssessmentKind, type SavedAssessment } from "@/contracts/lesson-assessment";
+import { APPLICATION_EVALUATION_LEASE_MS, type AssessmentAttempt, type AssessmentFailureReason, type AssessmentKind, type SavedAssessment } from "@/contracts/lesson-assessment";
 import { APPLICATION_TEST_ANSWER_LIMIT, APPLICATION_TEST_LEGACY_EVALUATION_LIMIT, type ApplicationTestAttempt, type ApplicationTestEntrySource } from "@/contracts/application-test";
 import { KnowledgeTestDialog } from "./KnowledgeTestDialog";
 import { ApplicationTestDialog } from "./ApplicationTestDialog";
@@ -203,7 +203,7 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
       const eventId = evaluationEvent.current.id;
       const evaluationLocale = current?.evaluation?.eventId === eventId ? current.evaluation.locale ?? locale : locale;
       let response: Response | undefined;
-      let body: { ok?: boolean; code?: string; data?: SavedAssessment; requestId?: string; showRequestReference?: boolean } | undefined;
+      let body: { ok?: boolean; code?: string; reason?: AssessmentFailureReason; data?: SavedAssessment; requestId?: string; showRequestReference?: boolean } | undefined;
       try {
         response = await fetch(`${endpoint}/evaluate`, {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -227,6 +227,8 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
         throw new Error(flow.legacyEvaluationLimit.replace("{limit}", APPLICATION_TEST_LEGACY_EVALUATION_LIMIT.toLocaleString(locale)));
       }
       if (state === undefined) return null;
+      const reason = body?.reason ?? (state?.evaluation?.eventId === eventId ? state.evaluation.failureReason : undefined);
+      const failureMessage = typeof reason === "string" && Object.hasOwn(flow.evaluationFailures, reason) ? flow.evaluationFailures[reason] : undefined;
       if (state?.evaluation?.eventId === eventId) {
         pending.current = null;
         if (state.evaluation.result) {
@@ -234,7 +236,7 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
           return state.evaluation.result;
         }
         if (state.evaluation.status === "pending" && Date.now() - Date.parse(state.evaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS) return null;
-        throw new Error(flow.evaluationError);
+        throw new Error(failureMessage ?? flow.evaluationError);
       }
       if (response?.status === 409) {
         pending.current = { kind: "application", answer, phase: "answer" };
@@ -243,7 +245,7 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
         throw new Error(copy.conflict);
       }
       if (state?.attempt?.kind !== "application" || state.attempt.answer !== answer) setMessage(flow.dirty);
-      throw new Error(flow.submissionError);
+      throw new Error(failureMessage ?? flow.submissionError);
     } finally {
       submitting.current = false;
     }
@@ -259,12 +261,16 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
   const conflictPending = conflictingEvaluation?.status === "pending" && Date.now() - Date.parse(conflictingEvaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS;
   const boundQuestion = record?.evaluation?.questionParagraphs;
   const question = boundQuestion ? { id: definition?.application?.id ?? lessonId, paragraphs: boundQuestion, reference: [] } : definition?.application ?? undefined;
+  const evaluation = record?.evaluation;
+  const evaluationStatus = evaluation?.status;
+  const evaluationExpired = evaluation?.status === "pending" && !(Date.now() - Date.parse(evaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS);
   return <ApplicationTestDialog key={draftReload} question={question} locale={locale} lessonNumber={lessonNumber} lessonTitle={lessonTitle} entrySource={entrySource} knowledgeCompleted={hasKnowledgeCompleted}
     initialAttempt={application ? { answer: application.answer, phase: application.phase === "submitted" ? "result" : "answer", startedAt: record?.evaluationStartedAt ? Date.parse(record.evaluationStartedAt) : null } : undefined}
     onAttemptChange={updateApplication}
     onEvaluateAnswer={evaluate} requestReference={requestReference} onCheckStatus={() => { void readStatus(); }}
+    evaluationFailureReason={evaluationExpired ? "timedOut" : evaluation?.failureReason}
     draftConflict={draftConflict ? { pending: conflictPending, onRefresh: () => { void readDraftConflict(); }, serverAnswer: draftConflict.server?.attempt.kind === "application" ? draftConflict.server.attempt.answer : "", onKeepLocal: () => resolveDraftConflict(true), onUseSaved: () => resolveDraftConflict(false) } : undefined} initialResult={application?.phase === "submitted" ? record?.evaluation?.result || record?.submissions?.findLast(item=>item.result)?.result : undefined}
-    submissionState={uncertain ? "unknown" : record?.evaluation?.status === "pending" || record?.evaluation?.status === "failed" ? (record.evaluation.status === "pending" && !(Date.now()-Date.parse(record.evaluation.startedAt)<APPLICATION_EVALUATION_LEASE_MS) ? "failed" : record.evaluation.status) : undefined}
+    submissionState={uncertain ? "unknown" : evaluationExpired ? "failed" : evaluationStatus === "pending" || evaluationStatus === "failed" ? evaluationStatus : undefined}
     onRevise={answer => {
       if (!record) return;
       const draft: AssessmentAttempt = { kind: "application", answer, phase: "answer" };

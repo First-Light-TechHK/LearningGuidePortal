@@ -38,6 +38,9 @@ async function applicationRequest(path: string, requestId: string, signal: Abort
     ...(input ? { body: JSON.stringify(input) } : {}),
     cache: "no-store",
     signal,
+  }).catch(() => {
+    signal.throwIfAborted();
+    throw new KsTutorError("AI Tutor could not be reached.", 503, "KS_TUTOR_UNAVAILABLE");
   });
   if (!response.ok) {
     const error = await readError(response);

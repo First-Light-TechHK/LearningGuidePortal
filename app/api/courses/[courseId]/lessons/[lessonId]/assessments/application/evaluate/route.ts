@@ -22,6 +22,7 @@ export async function POST(request: Request, context: { params: Promise<{ course
     console.warn(JSON.stringify({ event: "assessment_request_failed", requestId, code: failure.code, status: failure.status }));
     return NextResponse.json({
       ok: false, code: failure.code, requestId,
+      ...(failure.reason ? { reason: failure.reason } : {}),
       ...(showAssessmentRequestReference(request) ? { showRequestReference: true } : {}),
     }, { status: failure.status, headers });
   }

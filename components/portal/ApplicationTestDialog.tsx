@@ -5,6 +5,7 @@ import { normaliseApplicationResponseBand, type ApplicationAssessmentResult } fr
 import { AssessmentAnswerInput, AssessmentText } from "./AssessmentAnswerInput";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { APPLICATION_TEST_ANSWER_LIMIT, type ApplicationTestAttempt, type ApplicationTestEntrySource } from "@/contracts/application-test";
+import type { AssessmentFailureReason } from "@/contracts/lesson-assessment";
 import type { ApplicationQuestion } from "@/contracts/lesson-resources";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
@@ -12,7 +13,8 @@ import { applicationEvaluationProgress, canSubmitApplicationAnswer, getApplicati
 import { PortalDialog } from "./PortalDialog";
 import styles from "./application-test-dialog.module.css";
 
-export function ApplicationTestDialog({ locale, lessonNumber, lessonTitle, onBack, onDone, onNextLesson, onKnowledgeTest, knowledgeCompleted = false, entrySource = "lesson", initialAnswer = "", initialView = "answer", initialAttempt, onAttemptChange, onSubmitAnswer, onEvaluationComplete, saveMessage, saveFailed, onRetrySave, question, onEvaluateAnswer, initialResult, submissionState, onRevise, onCheckStatus, requestReference, draftConflict }: { question?: ApplicationQuestion;
+export function ApplicationTestDialog({ locale, lessonNumber, lessonTitle, onBack, onDone, onNextLesson, onKnowledgeTest, knowledgeCompleted = false, entrySource = "lesson", initialAnswer = "", initialView = "answer", initialAttempt, onAttemptChange, onSubmitAnswer, onEvaluationComplete, saveMessage, saveFailed, onRetrySave, question, onEvaluateAnswer, initialResult, submissionState, onRevise, onCheckStatus, requestReference, draftConflict, evaluationFailureReason }: { question?: ApplicationQuestion;
+  evaluationFailureReason?: AssessmentFailureReason;
   submissionState?: "pending" | "failed" | "unknown"; onRevise?: (answer: string) => void;
   onCheckStatus?: () => void;
   requestReference?: string;
@@ -97,8 +99,10 @@ export function ApplicationTestDialog({ locale, lessonNumber, lessonTitle, onBac
   const overLimit = answer.length > APPLICATION_TEST_ANSWER_LIMIT;
   const formatCount = new Intl.NumberFormat(locale);
   const limit = formatCount.format(APPLICATION_TEST_ANSWER_LIMIT);
+  const savedFailureMessage = typeof evaluationFailureReason === "string" && Object.hasOwn(flow.evaluationFailures, evaluationFailureReason)
+    ? flow.evaluationFailures[evaluationFailureReason] : flow.evaluationError;
   const error = overLimit && !busy ? flow.shortenAnswer.replace("{limit}", limit)
-    : evaluationFailed ? flow.evaluationError : submitError || (saveFailed ? flow.draftError : "");
+    : evaluationFailed ? submitError || savedFailureMessage : submitError || (saveFailed ? flow.draftError : "");
   const noticeMessage = draftConflict ? flow.draftConflict
     : statusUnknown ? flow.submissionUnknown
     : pendingEvaluation || (phase === "evaluating" && !submitError) ? copy.evaluating
