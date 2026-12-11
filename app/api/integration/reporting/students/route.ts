@@ -28,6 +28,7 @@ export async function GET(request: Request) {
     return studentJson({
       ...window,
       newRegistrations: registrations?.newRegistrations ?? null,
+      todayRegistrations: registrations?.todayRegistrations ?? null,
       totalRegisteredStudents: registrations?.totalRegisteredStudents ?? null,
       ordersAvailable: orderRecordsAvailable(),
       coverageStartDate: visitors?.coverageStartDate ?? null,

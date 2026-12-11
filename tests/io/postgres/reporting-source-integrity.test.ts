@@ -66,8 +66,34 @@ test("Reporting preserves source integrity and historical course identity", {
       const report = await response.json();
       assert.equal(report.totalRegisteredStudents, null);
       assert.equal(report.newRegistrations, null);
+      assert.equal(report.todayDate, "2026-12-04");
+      assert.equal(report.todayRegistrations, null);
       assert.equal(report.uniqueVisitors, 1);
       assert.deepEqual(report.daily, [{ date: "2026-12-03", visitors: 1, registrations: null, paying: null }]);
+    });
+
+    await t.test("protected student report includes today from the persisted snapshot", async () => {
+      const student = (id: string, createdAt: string) => ({ id, status: "active", createdAt });
+      const previous = student("previous", "2026-12-03T15:59:59.999Z");
+      const midnight = student("midnight", "2026-12-03T16:00:00Z");
+      const now = student("current", "2026-12-04T03:00:00Z");
+      const future = student("future", "2026-12-04T03:00:00.001Z");
+      const noToken = new Request(request("students").url);
+      assert.equal((await getStudents(noToken)).status, 401);
+      for (const [users, expectedToday] of [
+        [[previous, future], 0],
+        [[previous, midnight, midnight, now, future], 2],
+      ] as const) {
+        await writeProductFixture(JSON.stringify({ version: 1, users, sessions: [], courses: [] }));
+        const response = await getStudents(request("students"));
+        assert.equal(response.status, 200);
+        const report = await response.json();
+        assert.equal(report.todayDate, "2026-12-04");
+        assert.equal(report.todayRegistrations, expectedToday);
+        assert.equal(report.newRegistrations, 1);
+        assert.equal(report.totalRegisteredStudents, 1);
+        assert.deepEqual(report.daily, [{ date: "2026-12-03", visitors: 1, registrations: 1, paying: null }]);
+      }
     });
 
     await t.test("the orders endpoint returns the amount of the paid subscription orders in the selected period", async () => {
