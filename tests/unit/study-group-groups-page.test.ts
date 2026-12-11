@@ -77,8 +77,11 @@ test("r4-N12-a: on a phone the details scroll into view before the group request
   assert.ok(scroll < request, "the scroll comes before the await");
 });
 
-test("M1: long unbroken titles wrap on the groups page and About keeps its line breaks", () => {
-  for (const selector of [".card h3", ".groupTitle", ".facts p", ".sessionBody", ".waitingTitle", ".waitingFocus + p", ".memberCol li", ".attendeeList"]) {
+test("M1: sidebar titles truncate, detail text wraps and About keeps its line breaks", () => {
+  assert.match(css, /\.card h3 \{[^}]*white-space: nowrap;[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;/);
+  assert.equal((app.match(/<h3>\{group\.title\}<\/h3>/g) || []).length, 2);
+  assert.match(app, /<h2 className=\{styles\.groupTitle\}>\{selected\.title\}<\/h2>/);
+  for (const selector of [".groupTitle", ".facts p", ".sessionBody", ".waitingTitle", ".waitingFocus + p", ".memberCol li", ".attendeeList"]) {
     const rule = new RegExp(`(?:^|\\n)${selector.replace(/[.+]/g, (char) => `\\${char}`)} \\{[^}]*overflow-wrap: anywhere[^}]*\\}`);
     assert.match(css, rule, selector);
   }
