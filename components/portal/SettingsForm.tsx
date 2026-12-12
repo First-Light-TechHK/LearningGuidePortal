@@ -5,6 +5,7 @@ import { ConfigProvider, Input, Select } from "antd";
 import { PortalProvider } from "./ui/PortalProvider";
 import { PortalButton } from "./ui/PortalButton";
 import styles from "./settings-form-controls.module.css";
+import { countryOptions, regions } from "@/lib/settingsCountries";
 import { getMessages } from "@/lib/i18n/messages";
 import { AvatarCropper } from './AvatarCropper';
 import { isNameTooLong, isValidAccountName, normaliseName, normalisePastedName } from "@/lib/nameValidation";
@@ -39,7 +40,6 @@ export function SettingsForm({ countries, uiLocale, initialNickname, initialEmai
   const [cropFile, setCropFile] = useState<File | null>(null);
   useEffect(() => {
     if (initialCountry) return;
-    const regions: Record<string, string> = { AU: "Australia", CA: "Canada", CN: "China", FR: "France", DE: "Germany", HK: "Hong Kong SAR", IE: "Ireland", SG: "Singapore", GB: "United Kingdom", US: "United States" };
     const region = navigator.language.split("-").slice(-1)[0].toUpperCase();
     if (regions[region] && countries.includes(regions[region])) setCountry(regions[region]);
   }, [initialCountry, countries]);
@@ -118,7 +118,7 @@ export function SettingsForm({ countries, uiLocale, initialNickname, initialEmai
       <h2 id="settings-details-heading">{design.personalDetails}</h2>
       <p className="settings-section-intro">{design.detailsIntro}</p>
       <div className="settings-details-grid">
-        <label htmlFor="settings-country">{copy.country}<Select id="settings-country" aria-label={copy.country} style={{ width: "100%", height: 38 }} value={country || undefined} onChange={setCountry} showSearch={false} placeholder={copy.countryPlaceholder} options={countries.map(item => ({ value: item, label: item }))}/></label>
+        <label htmlFor="settings-country">{copy.country}<Select id="settings-country" aria-label={copy.country} style={{ width: "100%", height: 38 }} value={country || undefined} onChange={setCountry} showSearch={false} placeholder={copy.countryPlaceholder} options={countryOptions(countries, uiLocale)}/></label>
         <div className="settings-interest-field">
           <span id="settings-interests-label">{copy.areasOfInterest}</span>
           <Select aria-labelledby="settings-interests-label" style={{ width: "100%", minHeight: 38 }} mode="multiple" showSearch={false} maxCount={5} maxTagCount="responsive"
