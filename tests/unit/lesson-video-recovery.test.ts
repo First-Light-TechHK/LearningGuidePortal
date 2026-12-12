@@ -236,14 +236,32 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
     await t.test("an exhibit recovers independently and closing it cannot restart the lesson", async () => {
       await open("/exhibit");
       await page.locator(".la-video-stage .la-video-surface").click();
+      const main = page.locator("video.la-lesson-video");
+      const mainElement = await main.elementHandle();
+      assert.ok(mainElement);
+      await mainElement.evaluate(node => {
+        const media = node as HTMLVideoElement;
+        media.addEventListener("pause", function recordPause(event) {
+          if (!event.isTrusted) return;
+          media.dataset.exhibitPauseTime = String(media.currentTime);
+          media.removeEventListener("pause", recordPause);
+        });
+      });
       await page.locator('[data-video-exhibit="inline"]').getByRole("button", { name: "View exhibit", exact: true }).click();
       const dialog = page.getByRole("dialog");
-      const main = page.locator("video.la-lesson-video");
       const clip = dialog.locator("video");
       const oldClip = await clip.elementHandle();
-      const pausedAt = await main.evaluate(node => (node as HTMLVideoElement).currentTime);
-      const countProgress = () => page.evaluate(() => (window as unknown as { progress: unknown[] }).progress.length);
-      const beforeExhibit = await countProgress();
+      // Chromium dispatches the lesson's final timeupdate before its queued pause.
+      // Include that legitimate update in the baseline, even if the dialog is already visible.
+      await page.waitForFunction(node => node.hasAttribute("data-exhibit-pause-time"), mainElement);
+      const pausedAt = Number(await mainElement.getAttribute("data-exhibit-pause-time"));
+      const readProgress = () => page.evaluate(() =>
+        (window as unknown as { progress: Array<{ contentId: string; currentTime: number }> }).progress);
+      const progress = await readProgress();
+      assert.equal(progress.at(-1)?.contentId, "lesson");
+      assert.equal(progress.at(-1)?.currentTime, pausedAt);
+      const beforeExhibit = progress.length;
+      const countProgress = async () => (await readProgress()).length;
       await dialog.getByRole("button", { name: "Play", exact: true }).click();
       await dialog.locator("video[aria-busy=true]").waitFor();
       assert.equal(await main.getAttribute("aria-busy"), null);
