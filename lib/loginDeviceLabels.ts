@@ -19,7 +19,8 @@ const browsers: Array<[RegExp, string]> = [
   [/\b(?:OPR|Opera|OPiOS)\//i, "Opera"],
   [/\bSamsungBrowser\//i, "Samsung Internet"],
   [/\b(?:Firefox|FxiOS)\//i, "Firefox"],
-  [/\b(?:Chrome|CriOS|Chromium)\//i, "Chrome"],
+  // Chromium sends Safari as a compatibility token, including in headless mode.
+  [/\b(?:Chrome|HeadlessChrome|CriOS|Chromium)\//i, "Chrome"],
   [/\bSafari\//i, "Safari"],
 ];
 

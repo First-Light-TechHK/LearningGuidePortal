@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { classifyLoginDevice } from "../../lib/loginDeviceLabels";
 import { isolate, jsonRequest, PASSWORD, SESSION_COOKIE, setCookie } from "../io/harness";
 
 const origin = "https://devices.example.test";
@@ -7,6 +8,23 @@ const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 
 const windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:130.0) Gecko/20100101 Firefox/130.0";
 const iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 const android = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 EdgA/131.0";
+
+test("browser product tokens outrank Safari compatibility tokens", () => {
+  const linux = (agent: string) => `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) ${agent} Safari/537.36`;
+  for (const token of ["HeadlessChrome", "Chromium", "Chrome"]) {
+    assert.deepEqual(classifyLoginDevice(linux(`${token}/131.0.0.0`)),
+      { type: "pc", system: "Linux", browser: "Chrome" });
+  }
+  assert.deepEqual(classifyLoginDevice(mac.replace("Chrome/", "HeadlessChrome/")),
+    { type: "pc", system: "Mac", browser: "Chrome" });
+  assert.equal(classifyLoginDevice(linux("HeadlessChrome/131.0.0.0 Edg/131.0")).browser, "Edge");
+  assert.equal(classifyLoginDevice(linux("Chromium/131.0.0.0 OPR/112.0")).browser, "Opera");
+  assert.equal(classifyLoginDevice(iphone.replace("Version/18.0", "CriOS/131.0")).browser, "Chrome");
+  assert.equal(classifyLoginDevice(iphone.replace("Version/18.0", "FxiOS/131.0")).browser, "Firefox");
+  assert.equal(classifyLoginDevice(iphone).browser, "Safari");
+  assert.equal(classifyLoginDevice(mac.replace("Chrome/131.0.0.0", "Version/18.0")).browser, "Safari");
+  assert.equal(classifyLoginDevice("Amazon CloudFront").browser, null);
+});
 
 test("settings projects only active sessions from the signed-in account", async () => {
   const { restore } = await isolate("lg-login-devices-");
@@ -49,6 +67,10 @@ test("settings projects only active sessions from the signed-in account", async 
     const expiredGoogleMobile = await googleSession(android);
     const googleUser = (await store.getUserBySessionToken(googleDesktop))!;
     const legacy = await store.createSession(googleUser.id);
+    // A label saved before this fix has no raw UA to distinguish an old
+    // headless classification from a Safari session.
+    const priorLabels = { type: "pc", system: "Linux", browser: "Safari", countryCode: null } as const;
+    await store.createSession(googleUser.id, { device: priorLabels });
     const unrelatedToken = await registerAccount("other-device@example.test");
 
     assert.equal(typeof store.getSettingsAccountBySessionToken, "function");
@@ -68,6 +90,7 @@ test("settings projects only active sessions from the signed-in account", async 
       { type: "mobile", system: "iPhone", browser: "Safari", countryCode: null },
       { type: "pc", system: "Windows", browser: "Firefox", countryCode: "CN" },
       { type: null, system: null, browser: null, countryCode: null },
+      priorLabels,
     ]);
     assert.equal(await store.getSettingsAccountBySessionToken(expiredGoogleMobile), null);
     assert.equal(await store.getSettingsAccountBySessionToken(undefined), null);
@@ -79,7 +102,7 @@ test("settings projects only active sessions from the signed-in account", async 
     assert.equal((await logout(jsonRequest("POST", origin + "/api/auth/logout"))).status, 200);
     assert.equal(await store.getSettingsAccountBySessionToken(googleMobile), null);
     const after = await store.getSettingsAccountBySessionToken(googleDesktop);
-    assert.deepEqual(after?.devices.map(device => device.type), ["pc", "pc", null]);
+    assert.deepEqual(after?.devices.map(device => device.type), ["pc", "pc", null, "pc"]);
     const persisted = JSON.stringify((await store.readProductData()).sessions);
     assert.equal(persisted.includes(iphone), false);
     assert.equal(persisted.includes("203.0.113.123"), false);

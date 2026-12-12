@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Page } from "playwright/test";
@@ -47,8 +48,18 @@ async function fixtures(browser: Browser, origin: string, locale: Locale) {
     ...course.syllabus.map((lesson: { title: string }) => lesson.title),
     course.identity.track, order.name,
   ].filter(Boolean);
+  const page = await account.newPage();
+  const device = await page.evaluate(() => ({ agent: navigator.userAgent, platform: navigator.platform }));
+  expect(device.agent).toMatch(/\b(?:HeadlessChrome|Chromium|Chrome)\//);
+  const desktop = [
+    { pattern: /^Mac/, name: "Mac" },
+    { pattern: /^Linux/, name: "Linux" },
+    { pattern: /^Win/, name: "Windows" },
+  ].find(({ pattern }) => pattern.test(device.platform));
+  expect(desktop, "native browser platform").toBeDefined();
   return {
-    guest: await guest.newPage(), account: await account.newPage(), materials, email: member.email,
+    guest: await guest.newPage(), account: page, materials, email: member.email,
+    device: `${desktop!.name} · Chrome`,
     path: (route: string) => route.replace("[slug]", COURSE_ID).replace("[courseId]", COURSE_ID)
       .replace("[sessionId]", session).replace("[id]", "00000000-0000-4000-8000-000000000001"),
     query: (route: string) => route.startsWith("/portal/payment/") ? "?orderId=" + encodeURIComponent(order.id)
@@ -64,6 +75,15 @@ function checkCopy(text: string[], expected: string[]) {
   for (const label of expected) expect(text, "missing page landmark: " + label).toContain(label);
   const unexpanded = /\{\{?\s*[\w.]+\s*\}?\}|\b(?:auth|account|learning|portal|settingsPage|studyGroupsPage|helpdesk)\.[a-zA-Z]+\b/;
   expect(text.filter(value => unexpanded.test(value))).toEqual([]);
+}
+
+async function verifyDevice(page: Page, locale: Locale, device: string) {
+  const copy = getMessages(locale).settingsDesign.loginDevices;
+  const table = page.getByRole("table", { name: getMessages(locale).settingsPage.deviceManagement, exact: true });
+  const rows = table.locator("tbody tr");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0).getByRole("cell")).toHaveText([copy.pc, device, copy.unknown]);
+  await expect(rows.nth(1).getByRole("cell")).toHaveText([copy.mobile, copy.none]);
 }
 
 async function verifyPage(page: Page, target: string, locale: Locale, f: Fixtures, row: Row) {
@@ -98,7 +118,11 @@ async function verifyPage(page: Page, target: string, locale: Locale, f: Fixture
   if (target.includes("/learn/") || target.endsWith("/public-lesson")) {
     data.push(...await page.locator(".la-prose p").allTextContents());
   }
-  if (target === settings) data.push("Mac · Safari", "Linux · Chrome", "Mac · Chrome", messages.settingsPage.english, messages.settingsPage.chinese);
+  if (target === settings) {
+    await verifyDevice(page, locale, f.device);
+    row.checks += 3;
+    data.push(f.device, messages.settingsPage.english, messages.settingsPage.chinese);
+  }
   if (target === "/contact") data.push("support@thedigitallearningguide.com", "info@thedigitallearningguide.com", "name@example.com");
   if (target === "/portal/password-reset-sent") data.push("test@example.com");
   if (["/portal/sign-in", "/portal/sign-up", "/portal/reset-password", "/portal/verify-email"].includes(target)) data.push("Learning Guide Portal", "you@example.com");
@@ -263,4 +287,38 @@ test("locales × page routes: verify actual language, content and persisted pref
   writeFileSync(report, JSON.stringify({ routes, locales, rows, runtime }, null, 2) + "\n");
   await info.attach("portal-browser", { path: report, contentType: "application/json" });
   expect(failures).toEqual([]);
+});
+
+// These fixed strings represent previously used test devices. The live browser
+// keeps its native UA, so navigation cannot substitute it for a complete
+// session label saved during registration.
+test("settings keeps stored Linux and Mac device names in both languages", async ({ browser, baseURL }) => {
+  const origin = baseURL!;
+  const cases = [
+    { platform: "X11; Linux x86_64", browser: "HeadlessChrome/131.0.0.0", device: "Linux · Chrome" },
+    { platform: "Macintosh; Intel Mac OS X 10_15_7", browser: "HeadlessChrome/131.0.0.0", device: "Mac · Chrome" },
+    { platform: "Macintosh; Intel Mac OS X 10_15_7", browser: "Version/18.0", device: "Mac · Safari" },
+  ];
+  for (const item of cases) {
+    const context = await browser.newContext({ baseURL: origin });
+    try {
+      await isolate(context, origin);
+      const agent = `Mozilla/5.0 (${item.platform}) AppleWebKit/537.36 (KHTML, like Gecko) ${item.browser} Safari/537.36`;
+      const response = await context.request.post("/api/auth/register", {
+        headers: { "user-agent": agent },
+        data: { email: `settings-device-${randomUUID()}@example.test`, password: "Passw0rd!123",
+          nickname: "Device Learner", termsAccepted: true },
+      });
+      expect(response.status()).toBe(200);
+      const page = await context.newPage();
+      expect(await page.evaluate(() => navigator.userAgent)).not.toBe(agent);
+      for (const locale of locales) {
+        await page.goto("/" + locale + settings);
+        await expect(page.locator("html")).toHaveAttribute("lang", locale);
+        await verifyDevice(page, locale, item.device);
+      }
+    } finally {
+      await context.close();
+    }
+  }
 });
