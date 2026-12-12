@@ -78,6 +78,6 @@ export function landmarks(locale: Locale): Record<string, string[]> {
     "/portal/verify-email": [m.auth.verifyEmail, m.auth.verifyInvalid],
     "/privacy-policy": [m.legal.privacyTitle],
     "/subscription": [m.pricingDesign.heading, m.pricingDesign.sixMonths],
-    "/terms-of-service": [m.legal.termsTitle],
+    "/terms-of-service": [m.legal.termsTitle, m.legal.termsBody[0]],
   };
 }

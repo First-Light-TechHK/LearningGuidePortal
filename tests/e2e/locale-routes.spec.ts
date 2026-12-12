@@ -106,11 +106,18 @@ async function verifyPage(page: Page, target: string, locale: Locale, f: Fixture
   if (target === "/privacy-policy") data.push("ID", "CVC");
   const outside = foreignText(text.map(value => value.replace(/US\$\d+(?:\.\d{2})?/g, "")), locale, data);
   if (locale === "zh-CN" && pendingReview.includes(target)) {
-    // The legal text and payment wording are reported separately.
-    const recorded = target === "/terms-of-service" ? ["entitlement"] : target === "/portal/payment/checkout"
-      ? [messages.learning.trialNoCharge, messages.learning.paymentReady, ...f.materials] : ["LG", messages.learning.paymentReady];
-    expect(foreignText(outside, locale, [...recorded, ...data])).toEqual([]);
-    row.reason = "Legal/payment wording unchanged. Separate review required for embedded English terms.";
+    // Only the known mixed-language sentence may be pending review.
+    const terms = target === "/terms-of-service";
+    const sentence = terms ? messages.legal.termsBody[0] : messages.learning.paymentReady;
+    const term = terms ? "entitlement" : "My Learning";
+    const orderData = target === "/portal/payment/checkout" ? ["USD 0.00", ...f.materials] : ["LG"];
+    expect(foreignText(outside.filter(value => value !== sentence), locale, [...orderData, ...data])).toEqual([]);
+    expect(foreignText([sentence], locale, [term])).toEqual([]);
+    if (sentence.includes(term)) {
+      expect(text).toContain(sentence);
+      row.reason = terms ? "Terms of Service contains entitlement. Legal copy needs review."
+        : "Local demo trial is paid. The payment confirmation still contains My Learning. Payment copy needs review.";
+    }
   } else expect(outside).toEqual([]);
   row.checks++;
 }
@@ -127,6 +134,7 @@ async function visit(f: Fixtures, row: Row) {
   const page = signed ? f.account : f.guest;
   const opposite = other(locale);
   row.state = unavailable[route] ? "host restriction" : route === support ? "missing enquiry (404)" : signed ? "learner" : "guest";
+  if (route.startsWith("/portal/payment/")) row.state = "learner, paid demo trial";
   if (route === "/portal/bind-email") row.state = "verified account";
   if (route === "/portal/subscription/confirmation") row.state = "missing quote";
   if (route === "/portal/bind-email/verify" || route === "/portal/reset-password" || route === "/portal/verify-email") row.state = "invalid token";
@@ -183,7 +191,8 @@ async function visit(f: Fixtures, row: Row) {
   if (route === support) {
     row.status = "blocked";
     row.reason = "Verified localized 404 only. A real enquiry needs the connected Helpdesk.";
-  } else row.status = redirects[route] ? "redirect" : "passed";
+  } else if (row.reason) row.status = "blocked";
+  else row.status = redirects[route] ? "redirect" : "passed";
 }
 
 async function feedback(page: Page, locale: Locale) {
@@ -250,7 +259,8 @@ test("locales × page routes: verify actual language, content and persisted pref
   }
   const report = process.env.PORTAL_LOCALE_REPORT || info.outputPath("portal-browser.json");
   mkdirSync(dirname(report), { recursive: true });
-  writeFileSync(report, JSON.stringify({ routes, rows }, null, 2) + "\n");
+  const runtime = { browser: browser.browserType().name(), version: browser.version(), node: process.version };
+  writeFileSync(report, JSON.stringify({ routes, locales, rows, runtime }, null, 2) + "\n");
   await info.attach("portal-browser", { path: report, contentType: "application/json" });
   expect(failures).toEqual([]);
 });
