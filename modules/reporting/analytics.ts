@@ -1,13 +1,11 @@
 import { analyticsConfigured, stableCourseId } from "./events";
 import { reportingWindow, type ReportingPeriod } from "./window";
-import { query } from "@/services/persistence/db";
-import { readPersistedProductSnapshot } from "@/services/productStore";
+import { courseCounts, visitorCounts, type Query } from "@/repositories/reportingEventsRepository";
+import { readReportFacts } from "@/repositories/reportingRepository";
 
-type Row = Record<string, unknown>;
-type Query = (sql: string, params: unknown[]) => Promise<{ rows: Row[] }>;
 // A plain period retains the fully verified contract. Only the reporting UI
 // opts into observed counts with explicit coverage and gaps.
-type Selection = ReportingPeriod | { period: ReportingPeriod; coverage: "observed" };
+export type Selection = ReportingPeriod | { period: ReportingPeriod; coverage: "observed" };
 
 export function reportSelection(period: ReportingPeriod, request: Request): Selection {
   // Legacy clients cannot label gaps and must never present an incomplete total as complete.
@@ -49,8 +47,6 @@ function range(selection: Selection, now: Date) {
   return { period, startDate, endDate, timeZone, dates, from, coverage, count, dailyCount };
 }
 
-const interval = "occurred_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Hong_Kong') AND occurred_at < (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Hong_Kong')";
-const day = "(occurred_at AT TIME ZONE 'Asia/Hong_Kong')::date::text";
 const numeric = (value: unknown) => {
   const n = Number(value);
   if (!Number.isSafeInteger(n) || n < 0) throw new Error("invalid analytics count");
@@ -58,14 +54,12 @@ const numeric = (value: unknown) => {
 };
 
 /** Server-side SQL aggregation: no identifiers or raw events are returned. */
-export async function visitorSummary(selection: Selection, q: Query = query, now = new Date()) {
+export async function visitorSummary(selection: Selection, q?: Query, now = new Date()) {
   const r = range(selection, now);
   if (!r.from) {
     return { ...r.coverage(false), uniqueVisitors: null, daily: r.dates.map(date => ({ date, visitors: null })) };
   }
-  const result = await q(`SELECT GROUPING(${day}) AS grouping, ${day} AS date, COUNT(DISTINCT visitor_id) AS n
-    FROM reporting_page_events WHERE ${interval} AND event_type = 'visit'
-    GROUP BY GROUPING SETS ((), (${day}))`, [r.from, r.endDate]);
+  const result = await visitorCounts(r.from, r.endDate, q);
   const totals = result.rows.filter(row => Number(row.grouping) === 1);
   if (totals.length !== 1) throw new Error("invalid analytics result");
   const byDay = new Map(result.rows.filter(row => Number(row.grouping) === 0).map(row => [String(row.date), numeric(row.n)]));
@@ -77,7 +71,7 @@ export async function visitorSummary(selection: Selection, q: Query = query, now
   };
 }
 
-export async function courseSummary(selection: Selection, q: Query = query, now = new Date(), catalogue?: Array<{ id: string; adminCourseId?: string; title: string }>) {
+export async function courseSummary(selection: Selection, q?: Query, now = new Date(), catalogue?: Array<{ id: string; adminCourseId?: string; title: string }>) {
   const r = range(selection, now);
   const window = { period: r.period, startDate: r.startDate, endDate: r.endDate, timeZone: r.timeZone };
   if (!r.from) {
@@ -87,11 +81,8 @@ export async function courseSummary(selection: Selection, q: Query = query, now 
     };
   }
   const [aggregate, data] = await Promise.all([
-    q(`SELECT GROUPING(${day}, course_id) AS grouping, ${day} AS date, course_id,
-      COUNT(*) AS views, COUNT(DISTINCT visitor_id) AS viewers, COUNT(DISTINCT course_id) AS courses
-      FROM reporting_page_events WHERE ${interval} AND event_type IN ('course','lesson')
-      GROUP BY GROUPING SETS ((), (${day}), (course_id))`, [r.from, r.endDate]),
-    catalogue ? Promise.resolve(catalogue) : readPersistedProductSnapshot().then(x => x.courses).catch(() => []),
+    courseCounts(r.from, r.endDate, q),
+    catalogue ? Promise.resolve(catalogue) : readReportFacts("courses").catch(() => []),
   ]);
   const totals = aggregate.rows.filter(row => Number(row.grouping) === 3);
   if (totals.length !== 1) throw new Error("invalid analytics result");

@@ -1,4 +1,5 @@
-import { readPersistedProductSnapshot, type ProductOrder } from "@/services/productStore";
+import { readReportFacts } from "@/repositories/reportingRepository";
+import type { ProductOrder } from "@/services/productStore";
 import { appEnvironment } from "@/services/runtimeConfig";
 import { REPORTING_DAY_MS, reportingWindow, type ReportingPeriod } from "./window";
 
@@ -67,7 +68,6 @@ export function orderRecordsAvailable() {
 
 export async function orderSummary(period: ReportingPeriod) {
   if (!orderRecordsAvailable()) throw new Error("Live payment reporting unavailable");
-  const { orders } = await readPersistedProductSnapshot();
-  if (!Array.isArray(orders)) throw new Error("Order records unavailable");
+  const orders = await readReportFacts("orders");
   return recordedOrderSummary(orders, period);
 }

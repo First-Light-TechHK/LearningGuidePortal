@@ -478,6 +478,8 @@ Study Group (PRD v0.10, source doc in `source-prd/Learning_Guide_Study_Group_PRD
 
 `Exploration`、`Reporting`、Partner 的 `Accounting`、`HR`、`BI/Dashboard` 在 Phase 1 只保留页面或接口位置，不把未给出业务规则的功能写成完成。
 
+Reporting integration read paths. The authenticated student, course-view and test-environment order reports use `repositories/reportingRepository.ts` for product facts and `repositories/reportingEventsRepository.ts` for event aggregates. `modules/reporting/students.ts` combines registration and visitor availability for the same Hong Kong window. Database coverage includes legacy stores, partial mirrors, duplicate identities, malformed data, verified zero and unavailable sources in `tests/io/postgres/reporting-source-integrity.test.ts`.
+
 ## 3. 不可变规则
 
 Stripe Pricing implementation: `contracts/payment.ts`, `services/stripePriceService.ts`, `services/paymentService.ts`, `services/stripeWebhookService.ts`, `repositories/productTransactionRepository.ts`, and `components/portal/PaymentStatusRefresh.tsx`. Eight lookup keys map Everything/European Humanities/Chinese Humanities/Science to 6/12-month subscriptions. Quote/Order pin Price and Plan snapshots. PostgreSQL deployments must apply `db/migrations/009_product_payment_keys.sql` before rollout. Regression: `npm run test:payment`; isolated real test-mode Checkout and bilingual page checks: `node scripts/verify-stripe-checkout.mjs` (no card submitted). Target-domain real webhook delivery and Figma visual acceptance remain release checks.
