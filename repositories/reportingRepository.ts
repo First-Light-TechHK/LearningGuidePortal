@@ -19,10 +19,14 @@ type Fact<K extends Table> = Facts[K];
 // One MVCC statement per report. An empty result means no valid snapshot;
 // the LEFT JOIN preserves the distinction between that and an empty collection.
 // Keep JSON value types (including missing vs null) for the existing accounting checks.
+// Preserve ORM hydration of legacy JSON strings and optional orders. Without
+// an orders array, at least one valid ORM order is required to supply that collection.
 const projection = `
   WITH source AS MATERIALIZED (
     SELECT f.storage, f.s3_key, CASE $2 WHEN 'users' THEN doc.users
-      WHEN 'courses' THEN doc.courses WHEN 'orders' THEN doc.orders END AS items
+      WHEN 'courses' THEN doc.courses
+      WHEN 'orders' THEN CASE WHEN json_typeof(doc.orders) = 'array' THEN doc.orders END
+    END AS items
     FROM app_files f
     CROSS JOIN LATERAL json_to_record(CASE WHEN f.storage = 'db' THEN f.content::json END)
       AS doc(version json, users json, courses json, sessions json, orders json)
@@ -39,7 +43,9 @@ const projection = `
     SELECT false AS overlay, ordinality, value AS payload
     FROM json_array_elements(source.items) WITH ORDINALITY
     UNION ALL
-    SELECT true, 0, payload::json FROM orm_rows WHERE table_name = $2
+    SELECT true, 0, CASE WHEN jsonb_typeof(payload) = 'string'
+      THEN (payload #>> '{}')::json ELSE payload::json END
+    FROM orm_rows WHERE table_name = $2
   ) item ON true
   WHERE source.storage = 's3' OR source.items IS NOT NULL OR item.overlay
   ORDER BY item.overlay, item.ordinality`;

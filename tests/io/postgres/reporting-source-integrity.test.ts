@@ -121,6 +121,35 @@ test("Reporting preserves source integrity and historical course identity", {
       }
     });
 
+    await t.test("a legacy JSON string ORM payload is decoded exactly once and a broken string is unavailable", async () => {
+      process.env.APP_ENV = "DEV";
+      const createdAt = "2026-12-03T15:59:59.999Z";
+      const user = { id: "legacy", status: "active", createdAt };
+      const course = { id: "slug", adminCourseId: "historical-course", title: "Legacy title" };
+      const order = { id: "sale", status: "paid", kind: "purchase", paymentMode: "stripe", paidAt: createdAt, amountMinor: 100, currency: "USD" };
+      const snapshot = { version: 1, users: [], sessions: [], courses: [] };
+      await writeProductFixture(JSON.stringify({ ...snapshot, orders: [] }));
+      try {
+        for (const [table, row] of [["users", user], ["courses", course], ["orders", order]] as const) {
+          await query("INSERT INTO orm_rows(table_name,id,payload) VALUES ($1,$2,to_jsonb($3::text))", [table, row.id, JSON.stringify(row)]);
+        }
+        assert.equal((await (await getStudents(request("students"))).json()).totalRegisteredStudents, 1);
+        assert.equal((await (await getCourseViews(request("course-views"))).json()).courses[0].courseName, "Legacy title");
+        for (const orders of [[], undefined, null, { invalid: true }]) {
+          await writeProductFixture(JSON.stringify({ ...snapshot, orders }));
+          assert.equal((await (await getOrders(request("orders"))).json()).recordedAmountMinor, 100);
+        }
+
+        await query("UPDATE orm_rows SET payload = to_jsonb('broken'::text)");
+        assert.equal((await (await getStudents(request("students"))).json()).totalRegisteredStudents, null);
+        assert.equal((await (await getCourseViews(request("course-views"))).json()).courses[0].courseName, "historical-course");
+        assert.equal((await getOrders(request("orders"))).status, 503);
+      } finally {
+        await query("DELETE FROM orm_rows");
+      }
+      assert.equal((await getOrders(request("orders"))).status, 503, "no usable collection must not produce zero orders");
+    });
+
     await t.test("legacy S3 snapshots over 16 MiB still use one object read and the same ORM overlay", async () => {
       const source = Buffer.from(JSON.stringify({
         version: 1, users: [{ id: "account", createdAt: "2026-12-03T12:00:00Z", email: "ignored" }],
