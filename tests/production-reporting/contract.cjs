@@ -18,9 +18,10 @@ module.exports = async function reportingContract({ portal, token, today, sql, o
     student('today-staff', date(0), { role: 'operator' }),
     student('future', date(1)),
   ]
-  const snapshot = (users) => JSON.stringify({
+  const snapshot = (users, renamed = false) => JSON.stringify({
     version: 1, users, sessions: [],
-    courses: [{ id: 'portal-course-old', adminCourseId: 'admin-course-a', title: 'Current course title' }],
+    courses: [{ id: renamed ? 'portal-course-new' : 'portal-course-old', adminCourseId: 'admin-course-a',
+      status: 'published', sections: [], title: renamed ? 'Current course title' : 'Previous course title' }],
   })
   function saveSnapshot(content) {
     sql(`UPDATE app_files SET content = ${quote(content)}, byte_size = ${Buffer.byteLength(content)} WHERE path = 'learning_guide/product.json'`)
@@ -29,7 +30,7 @@ module.exports = async function reportingContract({ portal, token, today, sql, o
     const fixtures = [
       [1, 1, 'visit', null, -1], [2, 1, 'visit', null, -1], [3, 1, 'visit', null, -2],
       [4, 2, 'visit', null, -2], [5, 3, 'visit', null, -7], [6, 4, 'visit', null, -8],
-      [7, 5, 'visit', null, 0], [8, 1, 'course', 'admin-course-a', -1],
+      [7, 5, 'visit', null, 0],
       [9, 1, 'lesson', 'admin-course-a', -1], [10, 2, 'course', 'archived-course', -1],
       [11, 2, 'lesson', 'admin-course-a', -2], [12, 4, 'course', 'archived-course', -8],
       [13, 5, 'course', 'today-only', 0],
@@ -59,6 +60,18 @@ module.exports = async function reportingContract({ portal, token, today, sql, o
   const rows = sql(`SELECT event_id,visitor_id,event_type FROM reporting_page_events
     WHERE event_id IN ('${uid(500)}','${uid(501)}')`)
   assert.equal(rows.trim(), `${uid(500)}|${uid(500)}|visit`)
+
+  // Count an actual collected view in the completed-day reports. Only move its
+  // timestamp after checking canonical ownership, deduplication and rejection.
+  const courseEvent = { id: uid(8), visitorId: uid(1), type: 'course', courseId: 'portal-course-old' }
+  assert.equal(await post(optedIn, { ...courseEvent, id: uid(502), courseId: 'not-present' }), 400)
+  assert.equal(await post(optedIn, courseEvent), 204)
+  assert.equal(await post(optedIn, courseEvent), 204)
+  const saved = sql(`SELECT course_id,event_type FROM reporting_page_events
+    WHERE event_id IN ('${uid(8)}','${uid(502)}')`)
+  assert.equal(saved.trim(), 'admin-course-a|course')
+  sql(`UPDATE reporting_page_events SET occurred_at=${quote(date(-1))} WHERE event_id='${uid(8)}'`)
+  saveSnapshot(snapshot([...historic, ...current], true))
 
   const path = (tab, period) => `/api/integration/reporting/${tab}?period=${period}&coverage=observed`
   assert.equal((await fetch(portal + path('students', 1), { redirect: 'error' })).status, 401)
