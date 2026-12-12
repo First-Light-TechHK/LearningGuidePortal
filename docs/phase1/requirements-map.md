@@ -727,4 +727,4 @@ Portal 的 TutorChat 在测试环境通过输入指令开启反馈入口，Tutor
 
 `[feedback:on]` 和 `[feedback:off]` 按 Portal 用户持久化。默认关闭，重新登录或换浏览器会恢复该账号的偏好。开启后，支持反馈的 Tutor 回答在复制图标右侧显示可键盘操作的反馈图标。
 
-Temporary Modeling life exhibit demonstration (local development and ilovelearningguide.com only). Its catalogue card opens the dedicated course detail and study routes under `app/[locale]/portal/courses/modeling-life-demo` in the current tab. Demo views live in `components/portal/modeling-life-demo` and reuse the portal styles. The temporary course comes from `services/modelingLifeDemo.ts`. Regression coverage lives in `tests/unit/modeling-life-demo.test.ts`.
+Temporary Modeling life exhibit demonstration (local development, ilovelearningguide.com and www.ilovelearningguide.com only). Its catalogue card opens the dedicated course detail and study routes under `app/[locale]/portal/courses/modeling-life-demo` in the current tab. Demo views live in `components/portal/modeling-life-demo` and reuse the portal styles. The temporary course comes from `services/modelingLifeDemo.ts`. Regression coverage lives in `tests/unit/modeling-life-demo.test.ts`.

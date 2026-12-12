@@ -3,9 +3,18 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { build } from "esbuild";
 import { chromium } from "playwright";
-import { modelingLifeDemo } from "../../services/modelingLifeDemo";
+import { isModelingLifeDemoHost, modelingLifeDemo } from "../../services/modelingLifeDemo";
 import { previewLessonOutline } from "../../lib/previewLessonPresentation";
 import { buildTextLessonPreview } from "../../services/textLessonPreview";
+
+test("the demo accepts both test site hostnames and excludes unrelated hosts", () => {
+  for (const host of ["www.ilovelearningguide.com", "WWW.ILOVELEARNINGGUIDE.COM:443", "ilovelearningguide.com", "ilovelearningguide.com:443"]) {
+    assert.equal(isModelingLifeDemoHost(host), true, host);
+  }
+  for (const host of ["", "www.ilovelearningguide.com:8080", "preview.ilovelearningguide.com", "ilovelearningguide.com.example.org"]) {
+    assert.equal(isModelingLifeDemoHost(host), false, host);
+  }
+});
 
 test("demo reader opens the two authored images from the text and the video timeline", async () => {
   const course = modelingLifeDemo();

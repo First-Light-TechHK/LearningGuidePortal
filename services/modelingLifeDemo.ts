@@ -2,9 +2,12 @@ import { headers } from "next/headers";
 import { modelingLifeCourse } from "@/db/data-migrations/008_upgrade_modeling_life";
 
 export async function modelingLifeDemoEnabled() {
-  const host = (await headers()).get("host")?.toLowerCase() || "";
-  return host === "ilovelearningguide.com" || host === "ilovelearningguide.com:443"
-    || (process.env.NODE_ENV !== "production" && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host));
+  return isModelingLifeDemoHost((await headers()).get("host") || "");
+}
+
+export function isModelingLifeDemoHost(host: string) {
+  return /^(?:www\.)?ilovelearningguide\.com(?::443)?$/i.test(host)
+    || (process.env.NODE_ENV !== "production" && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host));
 }
 
 // A request-local copy of the shipped course. Never enters the catalogue store.
