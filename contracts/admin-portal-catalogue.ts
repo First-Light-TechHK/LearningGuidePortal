@@ -24,6 +24,7 @@ export type AdminCourseSummary = {
   title?: string;
   /** Published title per content language; older projections may omit it. */
   titlesByLanguage?: Record<string, string>;
+  shortDescriptionsByLanguage?: Record<string, string>;
   subtitle?: string | null;
   shortDescription?: string | null;
   description?: string | null;
@@ -77,6 +78,8 @@ export type AdminProjectionLesson = {
   contents?: unknown;
   assessmentByLanguage?: Record<string, unknown>;
   mediaByLanguage?: Record<string, {
+    summary?: string | null;
+    resources?: unknown;
     contents?: unknown;
     durationSeconds?: number | null;
     videoCutoffSeconds?: number | null;

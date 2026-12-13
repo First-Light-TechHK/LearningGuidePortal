@@ -1,5 +1,5 @@
 import { readReportFacts } from "@/repositories/reportingRepository";
-import type { ProductOrder } from "@/services/productStore";
+import type { Fact } from "./projection";
 import { appEnvironment } from "@/services/runtimeConfig";
 import { REPORTING_DAY_MS, reportingWindow, type ReportingPeriod } from "./window";
 
@@ -7,7 +7,7 @@ import { REPORTING_DAY_MS, reportingWindow, type ReportingPeriod } from "./windo
 export const orderCurrency = "USD";
 const orderCurrencies = new Set(Intl.supportedValuesOf("currency"));
 
-type RecordedOrder = Pick<ProductOrder, "id" | "status" | "paymentMode" | "kind" | "amountMinor" | "paidAt"> & {
+type RecordedOrder = Pick<Fact<"orders">, "id" | "status" | "paymentMode" | "kind" | "amountMinor" | "paidAt"> & {
   currency: unknown;
 };
 

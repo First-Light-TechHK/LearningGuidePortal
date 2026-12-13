@@ -45,7 +45,7 @@ test("a plain page controls and recovers real video through the public player", 
     stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
       import React, {useRef, useState} from "react";
       import {createRoot} from "react-dom/client";
-      import {VideoPlayer} from "./components/video-player/VideoPlayer";
+      import {VideoPlayer} from "./components/video-player";
       function Page() {
         const [source, setSource] = useState({src:"/clip.webm?token=first", sourceKey:"clip"});
         const player = useRef(null);

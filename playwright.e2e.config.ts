@@ -2,7 +2,10 @@ import "./scripts/register-tsconfig-paths.cjs";
 import { defineConfig } from "playwright/test";
 
 const ci = Boolean(process.env.CI);
-const port = ci ? 8080 : Number(process.env.E2E_PORT || 3012);
+// Local learner tests use the built app with file storage in a disposable checkout.
+const localBuild = process.env.PORTAL_E2E_LOCAL_BUILD === "1";
+const cloud = ci && !localBuild;
+const port = cloud ? 8080 : Number(process.env.E2E_PORT || 3012);
 const baseURL = `http://127.0.0.1:${port}`;
 const sessionSecret = "e2e-session-secret-at-least-32-chars!!";
 
@@ -16,7 +19,13 @@ const localEnv = {
   PORTAL_LOGIN_GEO_EDGE_TOKEN: "test-only-location-edge-token-2026",
   APP_VERSION: "e2e",
   NEXT_PUBLIC_APP_URL: baseURL,
+  // DEV treats loopback as BackOffice by default. Keep learner requests on the Portal.
   ADMIN_HOSTS: "admin.example.test",
+  PORTAL_COURSE_SOURCE: "store",
+  AWS_ACCESS_KEY_ID: "local-verification-only",
+  AWS_SECRET_ACCESS_KEY: "local-verification-only",
+  AWS_EC2_METADATA_DISABLED: "true",
+  AWS_ENDPOINT_URL_S3: "http://127.0.0.1:1",
 };
 
 const ciEnv = {
@@ -40,16 +49,20 @@ export default defineConfig({
   timeout: 60_000,
   use: {
     baseURL,
+    launchOptions: {
+      args: ["--mute-audio", "--disable-background-networking",
+        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"],
+    },
     browserName: "chromium",
   },
   webServer: {
-    command: ci
-      ? `npm run start -- -p ${port}`
+    command: cloud || localBuild
+      ? `npm run start -- --hostname 127.0.0.1 -p ${port}`
       : `npx next dev --hostname 127.0.0.1 -p ${port}`,
-    url: ci ? `${baseURL}/en-GB/portal` : `${baseURL}/api/health`,
-    reuseExistingServer: !ci,
+    url: cloud ? `${baseURL}/en-GB/portal` : `${baseURL}/api/health`,
+    reuseExistingServer: false,
     timeout: 180_000,
-    env: ci ? ciEnv : localEnv,
+    env: cloud ? ciEnv : localEnv,
   },
   projects: [
     {
@@ -63,12 +76,18 @@ export default defineConfig({
         "**/E2E-B1-negative.spec.ts",
       ],
     },
-    ...(!ci
+    ...(!cloud
       ? [
           {
             name: "e2e-local-demo",
             ...chromium,
-            testMatch: ["**/E2E-B1-purchase-learn.spec.ts", "**/catalogue-featured-course.spec.ts", "**/settings-login-devices.spec.ts"],
+            testMatch: [
+              ...(!ci ? ["**/E2E-B1-purchase-learn.spec.ts"] : []),
+              "**/E2E-B1-local-learner.spec.ts",
+              "**/catalogue-featured-course.spec.ts",
+              "**/settings-login-devices.spec.ts",
+              "**/password-roundtrip.spec.ts",
+            ],
           },
         ]
       : []),

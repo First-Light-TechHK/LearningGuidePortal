@@ -26,7 +26,8 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
     return Response.json({data:{evaluationId:input.evaluationId,status:'evaluated',yourAnswer:input.answer,releaseId:'existing-live',referenceAnswer:{status:'unavailable',contentMarkdown:null,sourceTitle:null},feedback:{schemaVersion:'application_feedback.v2',overallBand:'strong',whatYouDidWell:['Fixture feedback.'],areasToImprove:[],needsReview:false,reviewReason:null}}});
   });
   const evaluationRoute=await import('../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/application/evaluate/route');
-  await store.ensureProductData();const catalogue=await readProductData();catalogue.courses.find((course: import("../../services/productStore").ProductCourse)=>course.id===COURSE_ID).sections.push({id:'extra-section',title:'Further lessons',lessons:[3,4,5].map(number=>({id:`lesson-${number}`,title:`Actual Lesson ${number}`,body:'Reading',durationMinutes:1,isPublic:false}))});await writeProductData(catalogue);
+  await writeProductData(await store.ensureProductData());
+  const catalogue=await readProductData();catalogue.courses.find((course: import("../../services/productStore").ProductCourse)=>course.id===COURSE_ID).sections.push({id:'extra-section',title:'Further lessons',lessons:[3,4,5].map(number=>({id:`lesson-${number}`,title:`Actual Lesson ${number}`,body:'Reading',durationMinutes:1,isPublic:false}))});await writeProductData(catalogue);
   const routes=await import('../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/[kind]/route');
   const overview=await import('../../app/api/courses/[courseId]/understanding/route');
   let failNextWrite=false, failNextRead=false, holdNextRead=false;let releaseRead:()=>void=()=>{};

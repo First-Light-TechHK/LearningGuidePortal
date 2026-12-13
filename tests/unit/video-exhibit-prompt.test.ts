@@ -5,10 +5,11 @@ import type { LessonNode } from "../../contracts/lesson-content";
 import { videoExhibitNodes } from "../../lib/videoExhibitSamples";
 import type { LessonContent } from "../../contracts/lesson-content";
 
-test("unconfigured videos offer image/video/model display samples at 20/40/60 seconds", () => {
+test("only explicit demo videos offer image/video/model display samples at 20/40/60 seconds", () => {
   for (const locale of ["en-GB", "zh-CN"] as const) {
     const content: LessonContent = {id:"video",title:"Lesson",type:"video",mode:"lecture",nodes:[]};
-    const nodes = videoExhibitNodes(content, locale);
+    assert.deepEqual(videoExhibitNodes(content, locale), []);
+    const nodes = videoExhibitNodes({...content, exhibitMode:"samples"}, locale);
     assert.deepEqual(nodes.map(node => [node.type,node.triggerTime]),[["image",20],["video",40],["model3d",60]]);
     for (const time of [20,40,60]) {
       assert.equal(dueVideoNodes(nodes,time-1,time-.01,new Set(),false).length,0);

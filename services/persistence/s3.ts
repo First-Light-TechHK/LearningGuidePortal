@@ -88,6 +88,9 @@ export async function s3OpenMediaRange(
   signal?: AbortSignal,
 ): Promise<Readable> {
   signal?.throwIfAborted();
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end >= source.size) {
+    throw new RangeError("Invalid S3 media range.");
+  }
   const response = await getClient().send(new GetObjectCommand({
     Bucket: source.bucket,
     Key: source.key,
@@ -96,7 +99,11 @@ export async function s3OpenMediaRange(
   }), { abortSignal: signal });
   const body = response.Body;
   if (!(body instanceof Readable)) throw new Error("Missing S3 media stream.");
-  if (signal?.aborted || response.ContentLength !== end - start + 1 || response.ContentRange !== `bytes ${start}-${end}/${source.size}`) {
+  // A partial body is safe to expose only if it belongs to the object we inspected.
+  if (signal?.aborted || response.$metadata.httpStatusCode !== 206 ||
+      (source.etag !== undefined && response.ETag !== source.etag) ||
+      response.ContentLength !== end - start + 1 ||
+      response.ContentRange !== `bytes ${start}-${end}/${source.size}`) {
     body.destroy();
     signal?.throwIfAborted();
     throw new Error("S3 media response does not match the requested bytes.");

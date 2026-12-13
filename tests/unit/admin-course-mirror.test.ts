@@ -3,6 +3,7 @@ import { afterEach, test } from "node:test";
 import { isolate } from "../io/harness";
 import { resetAdminCatalogueForTests } from "../../services/adminCatalogue";
 import { resetAdminCourseMirrorForTests } from "../../services/adminCourseMirror";
+import { localizedCourseCopy } from "../../lib/courseTitles";
 
 const ADMIN_ID = "4d22b6a5-c091-4fc1-90d5-1c16bf2cb1b2";
 const SUMMARY = { id: ADMIN_ID, slug: "modeling-life", title: "Modeling life", category: "Science" };
@@ -24,6 +25,7 @@ const originalFetch = globalThis.fetch;
 const restoreEnv = () => { globalThis.fetch = originalFetch; resetAdminCatalogueForTests(); resetAdminCourseMirrorForTests(); };
 
 function installProjection(state: FetchState) {
+  let detailRequests = 0;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     if (state.fail) throw new Error("admin down");
@@ -31,10 +33,12 @@ function installProjection(state: FetchState) {
       return new Response(JSON.stringify({ success: true, data: state.list }), { status: 200, headers: { "content-type": "application/json" } });
     }
     if (state.detail && url.endsWith(`/api/portal/v1/courses/${ADMIN_ID}`)) {
+      detailRequests++;
       return new Response(JSON.stringify({ success: true, data: state.detail }), { status: 200, headers: { "content-type": "application/json" } });
     }
     return new Response("{}", { status: 404 });
   }) as typeof fetch;
+  return () => detailRequests;
 }
 
 afterEach(restoreEnv);
@@ -133,6 +137,57 @@ test("an archived Admin course shadows a same-slug local copy in the catalogue a
       "the detail route must not fall through to the local same-slug copy");
     assert.equal((await store.getCoursePage("epicureanism")).pageState, "withdrawn",
       "the tombstone should render as withdrawn rather than expose the local copy");
+  } finally {
+    await restore();
+  }
+});
+
+test("catalogue changes refresh summaries without losing translated details of the same publication", async () => {
+  const { restore } = await isolate("lg-admin-catalogue-copy-");
+  try {
+    process.env.PORTAL_COURSE_SOURCE = "admin";
+    process.env.ADMIN_PORTAL_BASE_URL = "https://admin.sandbox.test";
+    process.env.ADMIN_PORTAL_API_TOKEN = "service-token";
+    process.env.ADMIN_PORTAL_CACHE_TTL_SECONDS = "3600";
+    const first = { ...SUMMARY, publishedVersionId: "v1" };
+    const summary = (shortDescriptionsByLanguage: Record<string, string>) => ({ ...first, shortDescriptionsByLanguage });
+    const initial = summary({ "zh-CN": "简介" });
+    const detail = {
+      ...DETAIL, ...initial, defaultContentLanguage: "en-GB",
+      detailByLanguage: { "zh-CN": { shortDescription: "简介", overview: "概览全文", whatYouLearn: ["目标"], provides: ["双模式"] } },
+    };
+    const state: FetchState = { list: [initial], detail, fail: false };
+    const requests = installProjection(state);
+    const { getProductCourse, listPublishedCourses } = await import("../../services/productStore");
+    const read = async () => {
+      const course = await getProductCourse(first.slug);
+      assert.ok(course);
+      const copy = course.detailByLanguage?.["zh-CN"];
+      assert.equal(copy?.overview, "概览全文");
+      assert.deepEqual(copy?.features, ["双模式"]);
+      assert.deepEqual(localizedCourseCopy(course, "zh-CN").outcomes, ["目标"]);
+      assert.equal(requests(), 1, "the unchanged publication stays inside the detail TTL");
+      return copy;
+    };
+    assert.equal((await read()).shortDescription, "简介");
+    const other = { ...EPICUREANISM_SUMMARY, id: "4d22b6a5-c091-4fc1-90d5-1c16bf2cb1b3" };
+    state.list = [initial, other];
+    assert.equal((await read()).shortDescription, "简介");
+    state.list = [summary({ "zh-CN": "新简介" })];
+    assert.equal((await read()).shortDescription, "新简介");
+    state.list = [first]; // An older Admin omits the translations field altogether.
+    assert.equal((await read()).shortDescription, "新简介");
+    state.list = [summary({ "zh-CN": "" })];
+    assert.equal((await read()).shortDescription, "");
+    state.list = [summary({ "en-GB": "English summary" })];
+    assert.equal((await read()).shortDescription, undefined);
+
+    const next = { ...summary({ "zh-CN": "第二版" }), publishedVersionId: "v2" };
+    state.list = [next];
+    const card = (await listPublishedCourses()).find(course => course.adminCourseId === ADMIN_ID);
+    assert.deepEqual(card?.detailByLanguage, { "zh-CN": { shortDescription: "第二版" } });
+    assert.equal(card?.adminDetailSyncedAt, undefined);
+    assert.deepEqual(card?.sections, []);
   } finally {
     await restore();
   }

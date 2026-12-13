@@ -1,5 +1,12 @@
 # Phase 1：发布和上线运行手册
 
+## Bilingual course delivery and reporting (2026-12-13)
+
+1. Build and test Portal first. Pin the reviewed Portal commit in Admin's `scripts/production-integration/portal.sha`. The paired job checks both language projections, publication limits and historical reads.
+2. Verify that the target uses PostgreSQL 15 or newer. Migration `031_reporting_daily.sql` uses `NULLS NOT DISTINCT`. The normal schema bootstrap in `services/persistence/db.ts` applies the equivalent DDL in a transaction. Keep old events and their original flags. They remain part of date-range queries. Never backfill the same observations into both sources.
+3. Deploy Portal before Admin. Match each running source digest to its build. In an isolated store, verify both languages after a catalogue refresh and confirm that a Word image survives an export and a new course import. Verify that changing language during a pause keeps playback paused.
+4. Compare report counts for a period spanning the upgrade against the original events in an isolated test database. A visitor on both sides of the change must count once across the period. On application rollback, retain the event rows and additive schema. Restore the compatible Admin publisher first if the Portal reader also needs to roll back.
+
 ### DEV 版本核对
 
 使用公司 Portal 的 Deploy DEV，从 dev 分支发布或重试。发布前确认公司 dev 使用仓库根目录、API 托管的 Node 22 和 npm 构建启动命令。在 Next.js 编译前对同一批文件分别计算两份完整 SHA-256。DEV 的 sourceDigest 仅排除平台构建时不同的根 Dockerfile，archiveDigest 仍包含该文件。不得对应用代码、依赖锁、嵌套 Dockerfile 或其他输入放宽校验。编译期间若有输入变化，构建日志会列出对应的文件或目录。DEV 显示 unknown 时可用 sourceParts 比较各组输入，校验仍使用完整 SHA-256。有干净 Git 信息时，健康接口优先显示构建提交。无 Git 时，工作流先核对分支最新提交和已部署源码摘要，再在同一次配置更新中写入 APP_VERSION、DEV_SOURCE_SHA256 以及可用的上次构建编号 DEV_PREVIOUS_BUILD_ID。更新可能触发第二次滚动部署。禁止单独修改 APP_VERSION。旧的 Deploy to App Runner 只负责触发拉取，不能用于版本验收。

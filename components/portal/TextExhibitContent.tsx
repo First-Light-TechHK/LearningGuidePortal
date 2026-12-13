@@ -26,7 +26,7 @@ export function TextExhibitContent({ html, locale, exhibitMode, nodes = NO_NODES
     const count = document.body.querySelectorAll(":scope > p").length;
     const authored = new Map(nodes.filter(node => node.active !== false && ["image", "video", "model3d"].includes(node.type)).map(node => [node.id, node]));
     const inserted = new Set<string>();
-    const samples = exhibitMode === "authored" || document.body.querySelector('[data-exhibit-card]') ? [] : textExhibitSamples(locale), positions = textExhibitPositions(count, samples.length);
+    const samples = exhibitMode !== "samples" || document.body.querySelector('[data-exhibit-card]') ? [] : textExhibitSamples(locale), positions = textExhibitPositions(count, samples.length);
     const result: { html: string; exhibit?: LessonNode }[] = [];
     let paragraph = 0;
     elements.forEach(element => {

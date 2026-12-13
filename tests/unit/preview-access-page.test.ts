@@ -42,17 +42,17 @@ test("video previews choose access from the title row, share the cutoff modal an
     assert.equal(cta.height, 37); if (locale === "en-GB") assert.ok(cta.width >= 150 && cta.width <= 200, `unexpected choose-plan width ${cta.width}`);
     assert.deepEqual(await choose.evaluate(e => { const s = getComputedStyle(e); return [s.borderRadius, s.backgroundColor, s.fontSize, s.fontWeight]; }), ["8px", "rgb(29, 107, 255)", "14px", "600"]);
     await page.screenshot({ path: `${output}/${locale}-entry.png`, fullPage: true });
-    for (const width of [1920, 1501, 1500, 1499, 1440, 1200, 1024, 1023, 900, 768, 701, 700, 390]) {
+    for (const width of [1920, 1501, 1500, 1499, 1440, 1400, 1366, 1200, 1024, 1023, 900, 768, 701, 700, 390]) {
       await page.setViewportSize({width,height:1024});
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), width > 700 && width < 1500, `${locale}/${width}: video retains the desktop stage width on narrow screens`);
-      if (width > 700) {
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${locale}/${width}: video fits the viewport width on narrow screens`);
+      if (width > 900) {
         const columns = await page.locator('[data-reading-outline]').evaluate(left => {
           const main=left.parentElement!.querySelector("article")!,right=left.parentElement!.querySelector("[data-reading-tools]")!;
           return {left:left.getBoundingClientRect().width,right:right.getBoundingClientRect().width,main:main.getBoundingClientRect().width,mainRight:main.getBoundingClientRect().right,toolsX:right.getBoundingClientRect().left,beside:right.getBoundingClientRect().left>=main.getBoundingClientRect().right-1};
         });
-        assert.equal(columns.left,304); assert.equal(columns.right,160);
+        assert.ok(Math.abs(columns.left - (width >= 1200 ? 304 : Math.min(260,width * .22))) < 1); assert.equal(columns.right,width >= 1200 ? 160 : 144);
         assert.ok(columns.beside, `${width}: video tools stay in the right column ${JSON.stringify(columns)}`);
-        assert.ok(Math.abs(columns.main - (1440-476)) < 1, 'video stage stops shrinking below its desktop minimum');
+        assert.ok(Math.abs(columns.main - (Math.min(width,1440)-columns.left-columns.right-12)) < 1, 'video stage fills the available desktop width');
       }
       const frame = await page.locator('[data-course-id="course"]').evaluate(root => {
         const layout=root.querySelector('[data-reading-outline]')!.parentElement!, crumb=root.querySelector('[data-lesson-breadcrumb]')!;
@@ -75,7 +75,7 @@ test("video previews choose access from the title row, share the cutoff modal an
       assert.ok(geometry.height <= geometry.line * 2 + 1, `${locale}/${width}: preview Lesson title fits in two lines`);
       assert.equal(geometry.beside, true, "purchase entry stays beside the Lesson title");
       assert.equal(geometry.right, geometry.edge);
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), width < 1500);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
       await page.screenshot({ path: `${output}/${locale}-title-${width}.png`, fullPage: true });
     }
     // BUG-0353: the preview title must render like the entitled (subscribed) one.
@@ -136,7 +136,7 @@ test("video previews choose access from the title row, share the cutoff modal an
     assert.equal(study.some(event => event.event === "complete"), false);
     for (const [width, height] of [[390, 844], [320, 700], [844, 390]]) {
       await page.setViewportSize({ width, height });
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), width > 700 && width < 1500);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
       await choose.scrollIntoViewIfNeeded();
       assert.ok((await choose.boundingBox())!.x >= 0); assert.ok((await choose.boundingBox())!.x + (await choose.boundingBox())!.width <= width);
       await choose.click(); await dialog.waitFor();

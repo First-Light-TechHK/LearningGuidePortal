@@ -14,6 +14,9 @@ export function lessonLanguageHref(pathname: string, query: string, locale: stri
   const params = new URLSearchParams(query);
   const lesson = /\/(?:account\/learn\/[^/]+|portal\/courses\/[^/]+\/public-lesson)$/.test(pathname);
   if (lesson) {
+    // Initial playback belongs to the mode chooser. A locale link is a resume,
+    // never a second click on "Play".
+    params.delete("autoplay");
     params.set("resume", "1");
     params.delete("viewMode");
     params.delete("contentId");

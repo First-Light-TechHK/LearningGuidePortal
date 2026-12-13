@@ -5,8 +5,9 @@ import { classifyLoginDevice } from "@/lib/loginDeviceLabels";
 import type { LoginDeviceLabels } from "@/contracts/login-devices";
 import type { Locale } from "@/lib/i18n/config";
 import { adminHosts, isAdminHost, isKnowledgeAdminPath, requestOriginMatches } from "./adminHost";
-import { completePortalSessionDevice, getPortalSessionByToken, getSettingsAccountBySessionToken, getUserBySessionToken, isOperator, type ProductData, type ProductUser } from "./productStore";
-import { canAuthorCourses } from "./backofficeAccess";
+import { completePortalSessionDevice, getPortalSessionByToken, getSettingsAccountBySessionToken, getUserBySessionToken } from "./loginSessions";
+import type { ProductData, ProductUser } from "@/contracts/product";
+import { canAuthorCourses, canOperateBackoffice } from "./backofficeAccess";
 
 export const SESSION_COOKIE = "learning_guide_session";
 export const ADMIN_SESSION_COOKIE = "learning_guide_admin_session";
@@ -42,7 +43,7 @@ export async function currentOperatorUser(): Promise<ProductUser | null> {
   if (!adminHosts().includes(await headerHostname())) return null;
   const cookieStore = await cookies();
   const user = await getUserBySessionToken(cookieStore.get(ADMIN_SESSION_COOKIE)?.value);
-  if (!user || !isOperator(user)) return null;
+  if (!user || !canOperateBackoffice(user)) return null;
   return user;
 }
 
@@ -72,7 +73,7 @@ export async function currentAuthorRequest(request: Request): Promise<ProductUse
 
 export async function currentOperatorRequest(request: Request): Promise<ProductUser | null> {
   const user = await currentAuthorRequest(request);
-  return user && isOperator(user) ? user : null;
+  return user && canOperateBackoffice(user) ? user : null;
 }
 
 export async function currentCourseMediaUser(request: Request): Promise<ProductUser | null> {
@@ -105,7 +106,7 @@ export async function rejectIfUnauthenticated(request: Request) {
       return NextResponse.json({ ok: false, error: learner ? "Operator access is required." : "Sign in is required." }, { status: learner ? 403 : 401, headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } });
     }
     const user = await currentAuthorRequest(request);
-    if (user && isOperator(user) && (["GET", "HEAD", "OPTIONS"].includes(request.method) || requestOriginMatches(request))) return null;
+    if (user && canOperateBackoffice(user) && (["GET", "HEAD", "OPTIONS"].includes(request.method) || requestOriginMatches(request))) return null;
     return NextResponse.json({ ok: false, error: "Operator access is required." }, { status: user ? 403 : 401, headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } });
   }
   const user = await currentProductUserFromRequest(request);

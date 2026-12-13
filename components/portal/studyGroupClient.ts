@@ -61,7 +61,15 @@ export const STUDY_GROUP_REQUEST_TIMEOUT_MS = 15_000;
 export async function studyGroupRequest<T>(url: string, init?: RequestInit, timeoutMs = STUDY_GROUP_REQUEST_TIMEOUT_MS): Promise<StudyGroupResponse<T>> {
   try {
     const response = await fetch(url, { ...init, signal: init?.signal ?? deadlineSignal(timeoutMs), headers: { "content-type": "application/json", ...(init?.headers || {}) } });
-    return await response.json() as StudyGroupResponse<T>;
+    const result = await response.json() as StudyGroupResponse<T> | null;
+    // Gateways can return JSON of their own. Only a matching HTTP status
+    // and Study Group envelope can acknowledge an action or end a session.
+    if (!result || typeof result.ok !== "boolean" || result.ok !== response.ok
+      || typeof result.code !== "string" || !result.code.trim() || (result.code === "ok") !== result.ok
+      || typeof result.message !== "string" || !("data" in result)) {
+      throw new TypeError("Invalid Study Group response");
+    }
+    return result;
   } catch {
     // F-1 (dev audit 2026-10-14): a rejected fetch (offline, DNS failure) or a non-JSON
     // body (a gateway error page) used to reject at the await, skip every caller's !ok

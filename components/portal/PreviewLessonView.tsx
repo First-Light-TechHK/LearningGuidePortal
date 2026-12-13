@@ -13,7 +13,7 @@ import { CoursewarePlayer } from "./CoursewarePlayer";
 import type { CoursewareQuestion, CoursewareReference, CoursewareState } from "@/contracts/courseware";
 import { TutorDrawer } from "./TutorDrawer";
 import { ExplorationDialog } from "./ExplorationDialog";
-import { useEffect, useLayoutEffect, useId, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useId, useRef, useState, useTransition, type MouseEvent } from "react";
 import type { LessonContent } from "@/contracts/lesson-content";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
@@ -90,7 +90,10 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
   const [textNavigation, setTextNavigation] = useState<{ id: string; request: number }>();
   const [videoNavigation, setVideoNavigation] = useState<{ id: string; request: number }>();
   const [playingId, setPlayingId] = useState<string | null>(null);
-  const [modeSaving, setModeSaving] = useState(false), [modeError, setModeError] = useState("");
+  const [savingPreference, setModeSaving] = useState(false);
+  const [changingRoute, startModeTransition] = useTransition();
+  const modeSaving = savingPreference || changingRoute;
+  const [modeError, setModeError] = useState("");
   const [coursePreference, setCoursePreference] = useState(preferredCourseMode);
   useEffect(() => { setCoursePreference(preferredCourseMode); }, [preferredCourseMode]);
   const playback = useLessonPlaybackBoundary(pageRef, exploreOpen || accessPlanOpen || modeSaving);
@@ -163,7 +166,7 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
     } finally { modeSaveLock.current = false;if (modeMounted.current) setModeSaving(false); }
   }
   async function switchMode(nextMode: CourseLearningMode) {
-    if (modeSaveLock.current || (nextMode === mode && nextMode === coursePreference)) return;
+    if (modeSaveLock.current || changingRoute || (nextMode === mode && nextMode === coursePreference)) return;
     const content = nextMode === "video" ? videoContent : textContent;
     const currentHasMode=Boolean(content) || (nextMode==="text" && !contents.length && Boolean(lesson.body?.trim()));
     if(!modeLessonDestination(outline,lesson.id,nextMode,currentHasMode,content?.id))return;
@@ -176,24 +179,32 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
       const result = await response.json() as { ok: boolean; data?: CourseLearningModeResult };
       if (!response.ok || !result.ok) throw new Error("mode-save");
       if (!modeMounted.current) return;
-      setCoursePreference(nextMode);
-      if (nextMode === mode) return;
+      if (nextMode === mode) {
+        setCoursePreference(nextMode);
+        return;
+      }
       const saved = resume.bookmarks[lesson.id]?.[nextMode];
       const localPosition = bookmarkSnapshot && currentHasMode ? { lessonId: lesson.id, contentId: saved && saved.contentVersion === bookmarkSnapshot.versions[lesson.id]?.[nextMode] ? saved.contentId : content?.id || null } : result.data?.position;
       const destination = modeLessonDestination(outline,lesson.id,nextMode,currentHasMode,content?.id,localPosition);
       if (!destination) throw new Error("mode-destination");
-      setNodeRequest(undefined);
-      timeline.reset();
-      if(destination.lessonId===lesson.id) {
-        const targetId = localPosition?.lessonId === lesson.id ? localPosition.contentId || "" : content?.id || "";
-        setContentId(targetId);
-        setTextNavigation(nextMode === "text" && targetId ? { id: targetId, request: Date.now() } : undefined);
-      }
-      setVideoNavigation(undefined);
-      setPlayingId(null);
+      // A mode change can replace the lesson session. Commit the route and
+      // the selected content together so a late route cannot dismiss a newly
+      // opened exhibit or interrupt playback in a temporary session.
       const switchHref = new URL(destination.href, window.location.origin);
       switchHref.searchParams.set("modeSwitch", "1");
-      router.push(switchHref.pathname + switchHref.search + switchHref.hash);
+      timeline.reset();
+      startModeTransition(() => {
+        setCoursePreference(nextMode);
+        setNodeRequest(undefined);
+        if (destination.lessonId === lesson.id) {
+          const targetId = localPosition?.lessonId === lesson.id ? localPosition.contentId || "" : content?.id || "";
+          setContentId(targetId);
+          setTextNavigation(nextMode === "text" && targetId ? { id: targetId, request: Date.now() } : undefined);
+        }
+        setVideoNavigation(undefined);
+        setPlayingId(null);
+        router.push(switchHref.pathname + switchHref.search + switchHref.hash);
+      });
     } catch { if (modeMounted.current) setModeError(messages.courseLearningMode.saveError); }
     finally { modeSaveLock.current = false;if (modeMounted.current) setModeSaving(false); }
   }

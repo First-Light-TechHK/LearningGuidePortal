@@ -352,6 +352,7 @@
 /* The conversation scrolls inside its own box: the list is capped and the
    page around it stays still (2026-10-23). */
 .chatLog { display: flex; flex-direction: column; gap: 14px; overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; min-height: 0; max-height: min(460px, 60vh); padding-right: 4px; }
+.chatNotice { margin: 4px 0; color: #475467; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
 .chatLine { margin: 0; }
 .chatHead { display: flex; align-items: center; gap: 8px; }
 .chatHead time { margin-left: auto; color: #98a2b3; font-size: 12px; }

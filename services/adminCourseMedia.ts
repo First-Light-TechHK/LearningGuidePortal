@@ -1,7 +1,7 @@
 import { lessonPreviewLimit, previewVideoAllowed } from "@/lib/lessonVideoSegments";
 import { AdminCatalogueError, adminCatalogueConfig, getCourse } from "./adminCatalogue";
 import { hasMirroredMediaGrant, publicFirstLesson, readProductData, type ProductCourse, type ProductLesson, type ProductUser } from "./productStore";
-import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
+import { textLessonPreviewPolicy, excerptNodes } from "@/lib/textLessonPreview";
 import { adminAccessCategory, lessonForLanguage, toProductCourseDetail } from "@/lib/adminCourseAdapter";
 
 /**
@@ -34,13 +34,15 @@ function mediaAssetId(url: unknown): string | null {
 function contentsReferenceAsset(contents: NonNullable<ProductLesson["contents"]>, assetId: string) {
   return contents.some(content =>
     mediaAssetId(content.url) === assetId
-    || (content.nodes || []).some(node => mediaAssetId(node.url) === assetId));
+    || (content.nodes || []).some(node => mediaAssetId(node.url) === assetId || mediaAssetId(node.thumbnail) === assetId));
 }
 
 function courseReferencesAsset(course: ProductCourse, assetId: string) {
   return course.sections.some(section => section.lessons.some(lesson =>
     contentsReferenceAsset(lesson.contents || [], assetId)
-    || Object.values(lesson.mediaByLanguage || {}).some(variant => contentsReferenceAsset(variant.contents, assetId))));
+    || Object.values(lesson.mediaByLanguage || {}).some(variant =>
+      contentsReferenceAsset(variant.contents, assetId) ||
+      variant.exploration?.exhibits.some(item => mediaAssetId(item.node.url) === assetId || mediaAssetId(item.thumbnail) === assetId))));
 }
 
 function allowsPreview(
@@ -60,7 +62,9 @@ function allowsPreview(
     if (content.active === false || policy.points[content.id] === "locked") return false;
     if ((content.videoSegment && !user) || !previewVideoAllowed(content, cutoff)) return false;
     return mediaAssetId(content.url) === assetId ||
-      (content.nodes || []).some(node => mediaAssetId(node.url) === assetId && previewVideoAllowed(content, cutoff, node.triggerTime));
+      excerptNodes(content).some(node =>
+        (mediaAssetId(node.url) === assetId || mediaAssetId(node.thumbnail) === assetId) &&
+        previewVideoAllowed(content, cutoff, node.triggerTime));
   });
 }
 

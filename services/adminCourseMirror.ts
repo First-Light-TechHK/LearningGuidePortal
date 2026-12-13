@@ -113,6 +113,16 @@ function syllabusFields(detail: ProductCourse) {
   return { overview, detailByLanguage, outcomes, features, professor, teacherName, sections, defaultContentLanguage, learningLanguages, adminDetailSyncedAt };
 }
 
+// A list refresh only owns the short descriptions. An older Admin can omit
+// the whole map, but a supplied map replaces all previous summaries.
+function refreshSummaries(previous: ProductCourse["detailByLanguage"], summaries: ProductCourse["detailByLanguage"]) {
+  if (!previous || !summaries) return summaries ?? previous;
+  const languages = new Set([...Object.keys(previous), ...Object.keys(summaries)]);
+  return Object.fromEntries(Array.from(languages, language => [
+    language, { ...previous[language], shortDescription: summaries[language]?.shortDescription },
+  ]));
+}
+
 /**
  * The detail TTL is never evidence that a course is still on sale or available.
  * Fetch a complete, validated projection outside the product lock on each read.
@@ -161,6 +171,7 @@ async function reconcileCatalogue(force: boolean): Promise<boolean> {
             const keepSyllabus = sameVersion && (existing.status === "published" || Boolean(mapped.adminPublishedVersionId));
             data.courses[index] = keepSyllabus
               ? { ...existing, ...mapped, archivedAt: null, sections: existing.sections,
+                detailByLanguage: refreshSummaries(existing.detailByLanguage, mapped.detailByLanguage),
                 adminDetailSyncedAt: sameCourseIdentity(existing, mapped) ? existing.adminDetailSyncedAt : undefined }
               : { ...mapped, adminConflictedId: existing.adminConflictedId,
                 tutorKnowledgeCourseId: existing.tutorKnowledgeCourseId, archivedAt: null };

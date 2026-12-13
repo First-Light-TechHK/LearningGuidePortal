@@ -16,6 +16,7 @@ test("Postgres event uniqueness and Hong Kong distinct counts reconcile", { skip
   try {
     await client.query(`CREATE SCHEMA ${schema}`); await client.query(`SET search_path TO ${schema}`);
     await client.query(await readFile("db/migrations/030_reporting_events.sql", "utf8"));
+    await client.query(await readFile("db/migrations/031_reporting_daily.sql", "utf8"));
     const columns = await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2", [schema, "reporting_page_events"]);
     assert.ok(columns.rows.some(row => row.column_name === "student_id"));
     const a = randomUUID(), b = randomUUID(), first = randomUUID();

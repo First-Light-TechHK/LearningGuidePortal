@@ -1,3 +1,4 @@
+import { fitPublishedCopy, rewriteInlineImages } from "@/contracts/lesson-delivery";
 import { localeFrom } from "@/lib/i18n/config";
 import { lessonPreviewLimit, parseVideoSegmentIdentity } from "@/lib/lessonVideoSegments";
 import type { LessonAssessments } from "@/contracts/lesson-resources";
@@ -119,6 +120,8 @@ function mapNode(adminCourseId: string, raw: unknown, index: number, language?: 
   };
   const url = adminAssetProxyUrl(adminCourseId, raw.url, language);
   if (url) node.url = url;
+  if (typeof raw.description === "string") node.description = raw.description;
+  if (typeof raw.source === "string") node.source = raw.source;
   const thumbnail = nonEmptyString(raw.thumbnail);
   if (thumbnail) {
     node.thumbnail = thumbnail.startsWith("/api/portal/v1/media/")
@@ -126,6 +129,24 @@ function mapNode(adminCourseId: string, raw: unknown, index: number, language?: 
       : thumbnail;
   }
   return node;
+}
+
+function publishedResources(value: unknown, courseId: string, language: string) {
+  if (!isObject(value)) return undefined;
+  const readings = list(value.readings).flatMap(raw => {
+    if (!isObject(raw) || !nonEmptyString(raw.title) || !nonEmptyString(raw.id)) return [];
+    return [{id: String(raw.id), kind: raw.kind === "book" ? "book" as const : "article" as const,
+      title: String(raw.title), author: stringValue(raw.author) ?? "", description: stringValue(raw.description) ?? "", lessonNumber: ""}];
+  });
+  const exhibits = list(value.exhibits).flatMap((raw, i) => {
+    const node = mapNode(courseId, raw, i, language);
+    if (!node?.url || !["image","video","model3d"].includes(node.type)) return [];
+    node.title = fitPublishedCopy("title", node.title);
+    if (node.description) node.description = fitPublishedCopy("description", node.description);
+    if (node.source) node.source = fitPublishedCopy("source", node.source);
+    return [{ node, lessonNumber:"", thumbnail: node.thumbnail || (node.type === "image" ? node.url : "") }];
+  });
+  return {readings, exhibits};
 }
 
 function mapContent(adminCourseId: string, raw: unknown, index: number, lessonTitle: string, language?: string): LessonContent | null {
@@ -143,13 +164,19 @@ function mapContent(adminCourseId: string, raw: unknown, index: number, lessonTi
     nodes,
   };
   if (payload.type === "text") {
-    base.html = stringValue(payload.html) ?? "";
-    if (typeof payload.previewHtml === "string") base.previewHtml = payload.previewHtml;
+    // Only rewrite asset references for which this projection has an explicit node.
+    const images = new Map(nodes.filter(n => n.type === "image" && n.id.startsWith("inline-"))
+      .map(n => [n.id.slice(7), n.url]));
+    const rewrite = (html: string) => rewriteInlineImages(html, adminCourseId, images);
+    base.html = rewrite(stringValue(payload.html) ?? "");
+    base.exhibitMode = "authored";
+    if (typeof payload.previewHtml === "string") base.previewHtml = rewrite(payload.previewHtml);
     return base;
   }
   if (payload.type === "video") {
     const segment = parseVideoSegmentIdentity(payload.videoSegment);
-    if (segment) { base.videoSegment = segment; base.exhibitMode = "authored"; }
+    if (segment) base.videoSegment = segment;
+    base.exhibitMode = "authored";
   }
   const url = adminAssetProxyUrl(adminCourseId, payload.url, language);
   if (url) base.url = url;
@@ -212,6 +239,8 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number, selected?
     const hasTextCutoff = Boolean(nonEmptyString(variant.textCutoffLearningPointId) || nonEmptyString(variant.textCutoffCode));
     const variantDuration = finiteNumber(variant.durationSeconds);
     return [language, {
+      ...(typeof variant.summary === "string" ? { summary: variant.summary } : {}),
+      ...(isObject(variant.resources) ? { exploration: publishedResources(variant.resources, adminCourseId, language) } : {}),
       contents: mapContents(variant.contents, language),
       durationSeconds: variantDuration,
       ...(isPublic && (hasVideoCutoff || hasTextCutoffFields) ? {
@@ -259,6 +288,8 @@ export function lessonForLanguage<T extends ProductLesson>(lesson: T, language: 
   const hasTextCutoff = Object.prototype.hasOwnProperty.call(variant, "textCutoffLearningPointId") || Object.prototype.hasOwnProperty.call(variant, "textCutoffCode");
   return {
     ...localizedLesson,
+    summary: variant.summary ?? lesson.summary,
+    ...(variant.exploration ? { exploration: variant.exploration } : {}),
     contents: variant.contents,
     videoDurationSeconds: variant.durationSeconds,
     durationMinutes: variant.durationSeconds === null ? 0 : Math.max(0, Math.ceil(variant.durationSeconds / 60)),
@@ -330,6 +361,10 @@ function baseCourse(adminCourseId: string, summary: AdminCourseSummary, now: str
     adminPublishedVersionId: nonEmptyString(summary.publishedVersionId),
     title: nonEmptyString(summary.title) ?? slug,
     titlesByLanguage: titleMap(summary.titlesByLanguage),
+    ...(isObject(summary.shortDescriptionsByLanguage) ? {
+      detailByLanguage: Object.fromEntries(Object.entries(summary.shortDescriptionsByLanguage)
+        .filter(([, text]) => typeof text === "string").map(([language, text]) => [language, {shortDescription: text}])),
+    } : {}),
     learningLanguages: summary.learningLanguages === undefined
       ? prior?.learningLanguages
       : Array.from(new Set(stringList(summary.learningLanguages).map(language => language.trim()))),
@@ -368,7 +403,7 @@ export function toProductCourseSummary(summary: AdminCourseSummary, now: string,
 export function toProductCourseDetail(detail: AdminCourseDetail, now: string, previous?: ProductCourse): ProductCourse {
   const course = baseCourse(detail.id, detail, now, previous);
   course.overview = nonEmptyString(detail.description);
-  course.detailByLanguage = localizedCourseDetail(detail.detailByLanguage);
+  course.detailByLanguage = localizedCourseDetail(detail.detailByLanguage) ?? course.detailByLanguage;
   course.outcomes = stringList(detail.whatYouLearn);
   course.features = provideTitles(detail.provides);
   course.professor = nonEmptyString(detail.professor);

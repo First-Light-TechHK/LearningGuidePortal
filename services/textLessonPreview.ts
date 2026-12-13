@@ -1,7 +1,7 @@
 import { lessonPreviewLimit, previewVideoAllowed } from "@/lib/lessonVideoSegments";
 import type { LessonContent } from "@/contracts/lesson-content";
 import type { TextLessonPreview } from "@/contracts/text-lesson-preview";
-import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
+import { textLessonPreviewPolicy, excerptNodes } from "@/lib/textLessonPreview";
 import { sanitiseLessonContents } from "./lessonContent";
 import type { LessonPreviewConfiguration } from "@/contracts/lesson-resources";
 
@@ -9,9 +9,7 @@ export function buildTextLessonPreview(lesson: { contents?: LessonContent[]; bod
   const source = (lesson.contents || []).map(({ previewHtml, ...content }) => {
     if (entitled || content.type !== "text") return content;
     if (previewHtml !== undefined) {
-      // Admin currently sends no text nodes. Do not carry over references
-      // from the complete article to its narrower, independently scoped excerpt.
-      return { ...content, html: previewHtml, nodes: [] };
+      return { ...content, html: previewHtml, nodes: excerptNodes({...content, previewHtml}) };
     }
     // Older Admin projections have neither an excerpt nor separate content
     // items for their headings. Only keep legacy paragraphs that fit one point.

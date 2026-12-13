@@ -1,20 +1,7 @@
 import { persistenceEnabled } from "@/services/persistence/config";
 import { query } from "@/services/persistence/db";
 import { s3Get } from "@/services/persistence/s3";
-import type { ProductCourse, ProductOrder, ProductUser } from "@/services/productStore";
-
-const fields = {
-  users: ["id", "role", "status", "createdAt", "mergedIntoUserId"],
-  courses: ["id", "adminCourseId", "title"],
-  orders: ["id", "status", "paymentMode", "kind", "amountMinor", "paidAt", "currency"],
-} as const;
-type Facts = {
-  users: Pick<ProductUser, (typeof fields.users)[number]>;
-  courses: Pick<ProductCourse, (typeof fields.courses)[number]>;
-  orders: Pick<ProductOrder, (typeof fields.orders)[number]>;
-};
-type Table = keyof Facts;
-type Fact<K extends Table> = Facts[K];
+import { fields, legacyFacts, mergeReportFacts, type Fact, type Table } from "@/modules/reporting/projection";
 
 // One MVCC statement per report. An empty result means no valid snapshot;
 // the LEFT JOIN preserves the distinction between that and an empty collection.
@@ -60,14 +47,7 @@ type Projected<K extends Table> = {
 async function legacyRows<K extends Table>(table: K, source: Projected<K>, read: typeof s3Get): Promise<Fact<K>[]> {
   if (!source.s3_key) throw new Error("Missing legacy object key");
   const bytes = await read(source.s3_key);
-  const doc = JSON.parse(bytes.toString("utf8"));
-  if (doc?.version !== 1 || !Array.isArray(doc.users) || !Array.isArray(doc.sessions) || !Array.isArray(doc.courses))
-    throw new Error("Incomplete report source");
-  if (table === "orders" && !Array.isArray(doc.orders) && source.overlay) return [];
-  if (!Array.isArray(doc[table])) throw new Error("Missing report collection");
-  const records: Record<string, unknown>[] = doc[table];
-  return records.map(row => Object.fromEntries(fields[table]
-    .filter(key => Object.hasOwn(row, key)).map(key => [key, row[key]])) as Fact<K>);
+  return legacyFacts(table, JSON.parse(bytes.toString("utf8")), source.overlay === true);
 }
 
 export async function readReportFacts<K extends Table>(table: K, readLegacy = s3Get): Promise<Fact<K>[]> {
@@ -76,19 +56,5 @@ export async function readReportFacts<K extends Table>(table: K, readLegacy = s3
   const source = rows[0];
   if (!source) throw new Error("Report source unavailable");
   const facts: Fact<K>[] = source.storage === "s3" ? await legacyRows(table, source, readLegacy) : [];
-  // hydrateOrmFromSql replaces only the first matching ID, and appends new IDs.
-  // Later duplicates remain visible to the individual report's conflict rules.
-  const positions = new Map<string, number>();
-  facts.forEach(({ id }, index) => { if (!positions.has(id)) positions.set(id, index); });
-  for (const { overlay, fact } of rows) {
-    if (overlay === null) continue;
-    if (!fact) throw new Error("Invalid report record");
-    const position = positions.get(fact.id);
-    if (overlay && position !== undefined) facts[position] = fact;
-    else {
-      if (position === undefined) positions.set(fact.id, facts.length);
-      facts.push(fact);
-    }
-  }
-  return facts;
+  return mergeReportFacts<Fact<K>>(facts, rows);
 }

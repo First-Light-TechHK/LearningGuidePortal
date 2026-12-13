@@ -71,7 +71,7 @@ async function openCase() {
   const page = await browser.newPage();
   const requests: Record<string, unknown>[] = [];
   const requestWaiters = new Set<{ count: number; resolve: () => void }>();
-  const responses: number[] = [];
+  const responses: Array<number | { status: number; error: string }> = [];
   let releaseBlocked: (() => void) | undefined;
   let blockNextPost = false;
   await page.route("http://bookmark-recovery.test/**", async route => {
@@ -84,7 +84,9 @@ async function openCase() {
         blockNextPost = false;
         await new Promise<void>(resolve => { releaseBlocked = resolve; });
       }
-      const status = responses.shift() || 200;
+      const reply = responses.shift() ?? 200;
+      if (typeof reply !== "number") return route.fulfill({ status: reply.status, json: { ok: false, error: reply.error } });
+      const status = reply;
       if (status !== 200) return route.fulfill({ status, json: { ok: false, error: "temporary_failure" } });
       const data: Record<string, any> = { ...body, revision: body.expectedRevision + 1, lpNumber: "01.1", updatedAt: new Date().toISOString() };
       delete data.expectedRevision;
@@ -205,5 +207,87 @@ test("a captured video position is cached before a network flush", async () => {
     assert.deepEqual(cached.latest, { contentId: "a", positionMs: 1750 });
     assert.equal(cached.request, undefined, "capture should persist before a request is created");
     assert.equal(requests.length, 0);
+  } finally { await page.close(); }
+});
+
+const queueKey = "learning-guide:bookmark:owner:course:lesson:video:en-GB";
+const freshLesson = () => ({ courseId: "course", lessonId: "lesson", initialContentId: "a", restorePolicy: "position",
+  contents, snapshot: snapshot(), readyIds: ["a"] });
+
+test("a 403 origin mismatch keeps the event through remount and sends the latest sample only after acknowledgement", async () => {
+  const { page, requests, responses, setPending, mount } = await openCase();
+  try {
+    const first = pending("a", 2300, 0, 0);
+    responses.push({ status: 403, error: "forbidden_origin" });
+    await setPending("lesson", first, { contentId: "a", positionMs: 4100 });
+    await mount({ ...freshLesson(), key: "proxy" });
+    await page.getByRole("alert").waitFor();
+    const stored = await page.evaluate(key => JSON.parse(sessionStorage.getItem(key) || "null"), queueKey);
+    assert.deepEqual(stored?.request, first);
+    assert.equal(stored.latest.positionMs, 4100);
+    assert.equal(requests.length, 1);
+    await mount({ ...freshLesson(), key: "corrected" });
+    await page.waitForFunction(key => sessionStorage.getItem(key) === null, queueKey, { timeout: 5000 });
+    assert.deepEqual(requests.map(r => r.positionMs), [2300, 2300, 4100]);
+    assert.equal(requests[0].clientEventId, requests[1].clientEventId);
+    assert.notEqual(requests[1].clientEventId, requests[2].clientEventId);
+    assert.equal(requests[2].expectedRevision, 1);
+  } finally { await page.close(); }
+});
+
+for (const error of ["forbidden", "unclassified"]) {
+  test("a 403 " + error + " discards the rejected queue, even with a newer sample in flight", async () => {
+    const { page, requests, responses, setPending, mount } = await openCase();
+    try {
+      responses.push({ status: 403, error });
+      await setPending("lesson", pending("a", 2300, 0, 0), { contentId: "a", positionMs: 4100 });
+      await mount({ ...freshLesson(), key: "denied" });
+      await page.getByRole("alert").waitFor();
+      assert.equal(await page.evaluate(key => sessionStorage.getItem(key), queueKey), null);
+      await page.evaluate(() => (window as any).__flushBookmark());
+      assert.equal(requests.length, 1);
+    } finally { await page.close(); }
+  });
+}
+
+
+test("forbidden_origin cannot acknowledge a pause or keep retrying on every page event", async () => {
+  const { page, requests, responses, mount } = await openCase();
+  try {
+    responses.push({ status: 403, error: "forbidden_origin" });
+    await mount({ ...freshLesson(), key: "behind-proxy" });
+    await page.waitForFunction(() => (window as any).__hookMounted);
+    await page.evaluate(() => (window as any).setVideoTime("a", 2.1, "playing"));
+    await page.evaluate(() => (window as any).setVideoTime("a", 2.1, "pause"));
+    await page.getByRole("alert").waitFor();
+    const read = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key) || "null"), queueKey);
+    assert.equal((await read())?.request.clientEventId, requests[0].clientEventId);
+    await page.evaluate(() => (window as any).setVideoTime("a", 4.2, "timeupdate"));
+    await page.evaluate(() => (window as any).__flushBookmark());
+    assert.equal((await read()).latest.positionMs, 4200);
+    assert.equal(requests.length, 1);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await page.waitForFunction(key => sessionStorage.getItem(key) === null, queueKey, { timeout: 5000 });
+    assert.deepEqual(requests.map(r => r.positionMs), [2100, 2100, 4200]);
+    assert.equal(requests[0].clientEventId, requests[1].clientEventId);
+    assert.equal(requests[2].expectedRevision, 1);
+  } finally { await page.close(); }
+});
+
+test("a late entitlement refusal cannot erase a replacement event", async () => {
+  const { page, requests, responses, mount, blockPost, releasePost, setPending, waitForRequests } = await openCase();
+  try {
+    blockPost();
+    responses.push({ status: 403, error: "forbidden" });
+    await setPending("lesson", pending("a", 2100, 0, 0));
+    await mount({ ...freshLesson(), key: "old" });
+    await waitForRequests(1);
+    const other = pending("a", 5100, 0, 0, "other-event");
+    await setPending("lesson", other);
+    releasePost();
+    await page.getByRole("alert").waitFor();
+    const queue = await page.evaluate(key => JSON.parse(sessionStorage.getItem(key) || "null"), queueKey);
+    assert.deepEqual(queue.request, other);
+    assert.equal(requests.length, 1);
   } finally { await page.close(); }
 });
