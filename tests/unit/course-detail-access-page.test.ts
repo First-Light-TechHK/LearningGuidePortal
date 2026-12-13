@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { build } from "esbuild";
-import { chromium } from "playwright";
+import { chromium, type Locator } from "playwright";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -10,6 +10,40 @@ import path from "node:path";
 import { isolate } from "../io/harness";
 import { COURSE_ID, PRIVATE_LP, activateThreeDayTrial, openLearningPoint, purchaseCourse, readProductData, verifiedUser, writeProductData } from "./helpers/my-learning";
 import { getMessages } from "../../lib/i18n/messages";
+
+async function checkCoverContrast(hero: Locator, file: string) {
+  // The brightest possible artwork gives the lowest contrast for light text.
+  await hero.locator(":scope > div:first-child > img").evaluate(image => {
+    image.style.visibility = "hidden";
+    image.parentElement!.style.background = "white";
+  });
+  const screenshot = await hero.screenshot({ path: file });
+  const ratios = await hero.evaluate(async (section, png) => {
+    const image = new Image();
+    image.src = "data:image/png;base64," + png;
+    await image.decode();
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    const luminance = () => {
+      const [r, g, b] = Array.from(ctx.getImageData(0, 0, 1, 1).data, v => v / 255)
+        .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    return ["[data-course-title]", "[data-course-title] + p", "[data-course-learning-language]", "[data-preview-available] span", "[data-preview-available] strong"].map(selector => {
+      // Sample the rendered overlay in the empty top margin, then composite the browser's text colour on it.
+      ctx.drawImage(image, 4, 4, 1, 1, 0, 0, 1, 1);
+      const background = luminance();
+      const { color, opacity } = getComputedStyle(section.querySelector(selector)!);
+      ctx.fillStyle = color;
+      ctx.globalAlpha = Number(opacity);
+      ctx.fillRect(0, 0, 1, 1);
+      ctx.globalAlpha = 1;
+      return { selector, color, ratio: (luminance() + 0.05) / (background + 0.05) };
+    });
+  }, screenshot.toString("base64"));
+  await writeFile(file.replace(/\.png$/, ".json"), JSON.stringify(ratios, null, 2));
+  for (const { selector, color, ratio } of ratios)
+    assert.ok(ratio >= 4.5, `${file}: ${selector} ${color} on white artwork has contrast ${ratio.toFixed(2)}:1`);
+}
 
 test("course detail hides the plan card for entitled learners and retains purchase for visitors or expired access", async () => {
   const root = process.cwd(), output = path.join(root, "test-results/course-detail-access");
@@ -64,6 +98,7 @@ test("course detail hides the plan card for entitled learners and retains purcha
       const creditCourse = creditData.courses.find((item: { id: string }) => item.id === COURSE_ID);
       creditCourse.professor = locale === "en-GB" ? "Professor Example" : " ";
       creditCourse.teacherName = "Teacher Example";
+      creditCourse.learningLanguages = [locale === "en-GB" ? "zh-CN" : "en-GB"];
       await writeProductData(creditData);
       const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } }), copy = getMessages(locale).courseDetailDesign;
       await page.route("http://course-card.test/**", async route => {
@@ -116,6 +151,7 @@ test("course detail hides the plan card for entitled learners and retains purcha
         for (const width of [1440, 390, 320]) {
           await page.setViewportSize({ width, height: 1000 });
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+          if (fixture.name === "category") await checkCoverContrast(page.locator("section:has([data-course-title])"), path.join(output, `white-cover-${locale}-${width}.png`));
           if (fixture.name === "course") await page.screenshot({ path: path.join(output, `${locale}-${width}.png`), fullPage: true });
         }
       }
@@ -205,9 +241,11 @@ test("course detail hides the plan card for entitled learners and retains purcha
         await page.evaluate(html => document.body.insertAdjacentHTML("beforeend", `<div id="duration-card">${html}</div>`), card);
         const meta = await page.locator('#duration-card .portal-course-meta, #duration-card .home-course-meta').textContent();
         assert.ok(meta?.replaceAll(" ", "").endsWith(durationLabel), `${locale}/${variant}: ${meta}`);
+        assert.equal(await page.locator('#duration-card p[title]').textContent(), modeling.description);
         await page.locator('#duration-card').evaluate(element => element.remove());
       }
       assert.equal(await page.getByText(modeling.description,{exact:true}).count(),1);
+      assert.equal(await page.locator('[data-course-title] + p').textContent(), modeling.subtitle);
       for(const outcome of modeling.outcomes!)assert.equal(await page.getByText(outcome,{exact:true}).count(),1);
       const credit = page.locator('li').filter({ hasText: copy.licensedFrom });
       assert.equal(await credit.locator('img').getAttribute('src'), '/portal/course-detail/professor.svg');

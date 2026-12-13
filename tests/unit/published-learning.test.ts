@@ -139,6 +139,35 @@ test("a published lesson summary follows the selected media language", () => {
   );
 });
 
+test("legacy detail pages use the subtitle while home and catalogue cards keep the description", () => {
+  const legacy = { subtitle: "Short introduction", description: "Complete overview" };
+  for (const locale of ["en-GB", "zh-CN"]) {
+    assert.equal(localizedCourseCopy(legacy, locale, "detail").summary, legacy.subtitle);
+    assert.equal(localizedCourseCopy(legacy, locale).summary, legacy.description);
+    for (const subtitle of [undefined, "", "  "]) {
+      assert.equal(localizedCourseCopy({ ...legacy, subtitle }, locale, "detail").summary, legacy.description);
+    }
+  }
+});
+
+test("translated short descriptions take priority over legacy text on both cards and detail pages", () => {
+  const course = {
+    subtitle: "Legacy subtitle",
+    description: "Legacy overview",
+    defaultContentLanguage: "zh-CN",
+    detailByLanguage: {
+      "en-GB": { shortDescription: "English introduction" },
+      "zh-CN": { shortDescription: "中文简介" },
+    },
+  };
+  for (const surface of ["catalogue", "detail"] as const) {
+    assert.equal(localizedCourseCopy(course, "en-GB", surface).summary, "English introduction");
+    assert.equal(localizedCourseCopy(course, "zh-CN", surface).summary, "中文简介");
+    const partial = { ...course, detailByLanguage: { "zh-CN": course.detailByLanguage["zh-CN"], "en-GB": { overview: "English text" } } };
+    assert.equal(localizedCourseCopy(partial, "en-GB", surface).summary, "中文简介");
+  }
+});
+
 test("missing and explicitly removed copy cannot borrow another course's objectives", () => {
   const empty = { description: "Own course", outcomes: [] };
   assert.deepEqual(localizedCourseCopy(empty, "zh-CN").outcomes, []);

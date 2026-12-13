@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stop } from "esbuild";
 import { isolate, PASSWORD } from "./harness";
-import { readProductData } from "../unit/helpers/my-learning";
+import { readProductData, writeProductData } from "../unit/helpers/my-learning";
 import { assertRegistrationConsent } from "../../services/registrationConsent";
 import { RegistrationConsentError } from "../../contracts/registration";
 
@@ -17,7 +17,7 @@ test("both public registration routes reject missing/forged consent without crea
   const { restore } = await isolate("lg-registration-consent-");
   try {
     const store = await import("../../services/productStore");
-    await store.readProductAggregate();
+    await writeProductData(await store.readProductAggregate());
     const routes = [await import("../../app/api/auth/register/route"), await import("../../app/api/auth/sign-up/route")];
     const before = await readProductData();
     for (const route of routes) {

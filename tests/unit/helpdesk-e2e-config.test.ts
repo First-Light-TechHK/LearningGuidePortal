@@ -1,6 +1,5 @@
-// The Helpdesk browser run has its own Playwright config, so the shared e2e
-// config (and every existing spec it runs) is exactly as it was before
-// Helpdesk: no ADMIN_HOSTS override, no Helpdesk env, one web server.
+// The learner and Helpdesk suites must keep independent servers and host routing.
+// In DEV, an unset ADMIN_HOSTS sends 127.0.0.1 to the BackOffice sign-in page.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
@@ -11,11 +10,18 @@ import { HELPDESK_E2E, helpdeskE2eServerEnv } from "../e2e/helpdesk-e2e-env";
 type Server = { command: string; url: string; env?: Record<string, string>; reuseExistingServer?: boolean };
 const servers = (value: unknown): Server[] => (Array.isArray(value) ? value : value ? [value] : []) as Server[];
 
-test("playwright.e2e.config.ts carries no Helpdesk wiring and no ADMIN_HOSTS override", () => {
+test("playwright.e2e.config.ts keeps learner routing separate from the Helpdesk stub", () => {
   const list = servers(e2eConfig.webServer);
   assert.equal(list.length, 1, "one web server, as before");
   const env = list[0].env ?? {};
-  for (const key of ["ADMIN_HOSTS", ...Object.keys(helpdeskE2eServerEnv())]) assert.equal(key in env, false, key);
+  if (env.APP_ENV === "DEV") {
+    assert.equal(env.ADMIN_HOSTS, "admin.example.test");
+    assert.notEqual(env.ADMIN_HOSTS, servers(helpdeskConfig.webServer)[0].env?.ADMIN_HOSTS);
+  } else {
+    assert.equal(env.APP_ENV, "PROD");
+    assert.equal("ADMIN_HOSTS" in env, false);
+  }
+  for (const key of Object.keys(helpdeskE2eServerEnv())) assert.equal(key in env, false, key);
   const projects = (e2eConfig.projects ?? []).map((project) => project.name);
   assert.equal(projects.includes("e2e-helpdesk"), false);
   for (const project of e2eConfig.projects ?? []) {

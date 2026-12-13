@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { after, before, beforeEach, test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "os";
 import path from "path";
@@ -31,6 +31,7 @@ const originalCwd = process.cwd();
 const originalStorageBackend = process.env.STORAGE_BACKEND;
 let isolatedCwd: string;
 let store: typeof import("../../services/productStore");
+let initialData: Awaited<ReturnType<typeof store.readProductData>>;
 let Action: typeof CourseCurriculumAction;
 
 function assertCurriculumActions(page: CoursePage) {
@@ -66,7 +67,11 @@ before(async () => {
   process.chdir(isolatedCwd);
   process.env.STORAGE_BACKEND = "local";
   store = await import("../../services/productStore");
+  initialData = await store.readProductData();
 });
+
+// Queries are read-only. Start each case with its own persisted catalogue.
+beforeEach(() => writeProductData(initialData));
 
 after(async () => {
   await stop();

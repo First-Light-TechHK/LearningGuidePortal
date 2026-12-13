@@ -6,7 +6,7 @@
 # SIT publish is sit-deploy.yml (workflow_dispatch only, then the same live e2e).
 # UAT / PPE deploy workflows exist but require provisioned ARNs.
 # Local PAYMENT_MODE=demo / next dev / 3011 is not this workflow's default env.
-# smoke:product, test:e2e, ast-grep, semgrep, and knip stay off Actions.
+# smoke:product, ast-grep, semgrep, and knip stay off Actions.
 
 name: Verify
 
@@ -79,6 +79,20 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Isolated learner browser regression
+        env:
+          PORTAL_E2E_LOCAL_BUILD: "1"
+          STORAGE_BACKEND: local
+        shell: bash
+        run: |
+          # Store-based tests create learners and demo records. Keep the main checkout pristine.
+          suite=$(mktemp -d "$RUNNER_TEMP/learner-e2e.XXXXXXXX")
+          git archive "$GITHUB_SHA" | tar -x -C "$suite"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$suite/node_modules"
+          cp -R .next "$suite/.next"
+          cd "$suite"
+          npm run test:e2e
 
       - name: Typecheck, unit, integration
         run: npm run test:ci

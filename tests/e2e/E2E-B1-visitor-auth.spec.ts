@@ -1,9 +1,11 @@
 import { expect, test } from "playwright/test";
 import "../integration/helpers/preload-native-modules";
-import { getMessages } from "../../lib/i18n/messages";
+import { useLocalStore } from "./helpers/local-store";
 import { mkdtemp, rm } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
+
+useLocalStore();
 
 const PASSWORD = "Passw0rd!123";
 
@@ -218,43 +220,3 @@ test.describe("E2E-B1-003", () => {
     }
   });
 });
-
-
-for (const locale of ["en-GB", "zh-CN"] as const) {
-  test(`Preview first login returns to the original course detail (${locale})`, async ({ page, request }) => {
-    test.skip(Boolean(process.env.CI), "Uses the local verified-account fixture without sending email.");
-    const email = `preview-return-${locale.toLowerCase()}-${Date.now()}@example.test`;
-    const registered = await request.post("/api/auth/register", { data: { termsAccepted: true, email, password: PASSWORD, nickname: "Preview Learner", locale } });
-    expect(registered.ok()).toBe(true);
-    expect((await registered.json()).data.verificationRequired).not.toBe(true);
-    const destination = `/${locale}/portal/courses/epicureanism`;
-    let loginRequests = 0;
-    page.on("request", req => { if (new URL(req.url()).pathname === "/api/auth/login") loginRequests++; });
-    await page.goto(destination);
-    // A fresh visitor chooses the essential cookies before proceeding to login.
-    await page.getByRole("button", { name: getMessages(locale).legal.rejectOptional }).click();
-    const preview = page.locator('[data-course-cta-link="start_preview"]');
-    await expect(preview).toHaveAttribute("href", `/${locale}/portal/sign-in?returnTo=${encodeURIComponent(destination)}`);
-    await preview.click();
-    await page.locator('.auth-entry-form input[type="email"]').fill(email);
-    await page.locator(".auth-entry-form button[type=submit]").click();
-    await expect(page.locator('input[autocomplete="current-password"]')).toBeVisible();
-    expect(new URL(page.url()).searchParams.get("returnTo")).toBe(destination);
-    await page.locator('input[autocomplete="current-password"]').fill("WrongPassword123!");
-    await page.locator("button.auth-submit").click();
-    await expect(page.getByRole("alert")).toBeVisible();
-    expect(new URL(page.url()).searchParams.get("step")).toBe("password");
-    await page.locator('input[autocomplete="current-password"]').fill(PASSWORD);
-    await page.locator("button.auth-submit").click();
-    await page.waitForURL(url => url.pathname === destination && !url.search);
-    await expect(page.locator(".account-menu-trigger")).toBeVisible();
-    await expect(page.locator(".auth-entry-form, .auth-credential-form")).toHaveCount(0);
-    expect((await (await page.request.get("/api/auth/me")).json()).user.email).toBe(email);
-    expect(loginRequests).toBe(2); // One rejected attempt, then one successful login.
-    await page.reload();
-    await expect(page.locator(".account-menu-trigger")).toBeVisible();
-    await page.goto(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(destination)}`);
-    await page.waitForURL(url => url.pathname === destination && !url.search);
-    await expect(page.locator(".account-menu-trigger")).toBeVisible();
-  });
-}

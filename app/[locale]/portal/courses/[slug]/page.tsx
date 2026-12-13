@@ -70,7 +70,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const licensor = course?.professor?.trim() || course?.teacherName?.trim() || "-";
   const trackLabel = catalogueCategories(portal.categories, course ? [course] : [], course?.origin === "admin")
     .find(category => category.id === identity?.track)?.labels[locale] ?? identity?.track;
-  const { summary, outcomes } = localizedCourseCopy(course ?? undefined, locale);
+  const { summary, outcomes } = localizedCourseCopy(course ?? undefined, locale, "detail");
   const localizedDetail = course?.detailByLanguage?.[locale];
   const defaultDetail = course?.detailByLanguage?.[course.defaultContentLanguage ?? "en-GB"];
   const features = (localizedDetail?.features ?? defaultDetail?.features ?? (course?.features?.length ? course.features : detail.features))
