@@ -7,7 +7,7 @@ import { getMessages } from "@/lib/i18n/messages";
 import { liveKitDisconnectReasonName, liveKitDisconnectStep, transitionLiveKitClient, whileCurrentRoom } from "@/modules/group-study/liveKitClientRecovery";
 import type { LiveKitIncident } from "@/modules/group-study/liveKitIncident";
 import { chatLabel, parseRoomDataMessage, ROOM_CHAT_MAX_LENGTH, roomDataPacket, roomDataSenderName } from "@/modules/group-study/roomData";
-import { createSeatIntents, deadlineSignal } from "@/modules/group-study/seatIntents";
+import { createSeatIntents, createSessionReadOrder, deadlineSignal } from "@/modules/group-study/seatIntents";
 import { participantStatus, raisedHands, roomPageRestoreAction, seatRefusalOffer, sessionControls } from "@/modules/group-study/uiState";
 import styles from "./study-groups.module.css";
 import { PortalDialog } from "./PortalDialog";
@@ -191,6 +191,7 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
   const chatPinnedRef = useRef(true);
   const caretRef = useRef<number | null>(null);
   const chatSequence = useRef(0);
+  const chatVisit = useRef(0);
   const permissionWatchRef = useRef<PermissionStatus | null>(null);
   const [clock, setClock] = useState("00:00");
   const shareVideo = useRef<HTMLVideoElement>(null);
@@ -261,10 +262,25 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
   const leftRef = useRef(false);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
+  const [readOrder] = useState(createSessionReadOrder);
   // Enter, renew and leave go to the server one at a time and never enter or
   // renew after a leave (modules/group-study/seatIntents.ts).
   const [seatIntent] = useState(() => createSeatIntents({
-    send: (intent, signal) => studyGroupRequest(`/api/study-groups/sessions/${sessionIdRef.current}/${intent}`, { method: "POST", body: "{}", signal }),
+    send: async (intent, signal) => {
+      const id = sessionIdRef.current;
+      const result = await studyGroupRequest<{ occupancy?: number }>(`/api/study-groups/sessions/${id}/${intent}`, { method: "POST", body: "{}", signal });
+      // The entry acknowledgement already includes us. A poll started before
+      // admission may still describe the room as having just one other seat.
+      if (intent === "enter" && result.ok && !signal.aborted && !leftRef.current && sessionIdRef.current === id) {
+        readOrder.seatChanged();
+        const occupancy = result.data?.occupancy;
+        if (typeof occupancy === "number" && Number.isSafeInteger(occupancy) && occupancy > 0) {
+          setSession(previous => previous?.id === id && previous.state === "live"
+            ? { ...previous, occupancy, viewerSeated: true } : previous);
+        }
+      }
+      return result;
+    },
     hasLeft: () => leftRef.current
   }));
   const [connectAttempt, setConnectAttempt] = useState(0);
@@ -302,9 +318,11 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
   groupRef.current = group;
 
   async function load() {
+    const accept = readOrder.begin();
     try {
       const current = await studyGroupRequest<StudySession>(`/api/study-groups/sessions/${sessionId}`);
       if (!current.ok) {
+        if (sessionIdRef.current !== sessionId || !accept()) return;
         setPollError(current.code);
         if (current.code === "not_found") {
           setSession(null);
@@ -319,8 +337,9 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
         }
         return;
       }
-      setPollError("");
       const detail = await studyGroupRequest<StudyGroupDetail>(`/api/study-groups/${current.data.groupId}`);
+      if (sessionIdRef.current !== sessionId || !accept()) return;
+      setPollError("");
       setSession(current.data);
       if (detail.ok) setGroup(detail.data);
     } catch {
@@ -947,6 +966,20 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
     }
   }
 
+  // Chat belongs to one visit. Reconnecting the transport does not start
+  // another visit, and a refused leave must keep the participant's draft.
+  function clearVisitChat() {
+    chatVisit.current += 1;
+    setChat([]);
+    setDraft("");
+    setUnread(0);
+    setPreview(null);
+    setMention(null);
+    setAddressTutor(false);
+    caretRef.current = null;
+    chatPinnedRef.current = true;
+  }
+
   // Leave Session after the confirmation. The server decides: until it has
   // taken the leave, the seat and the call stay and the dialog offers the
   // leave again instead of claiming "You left" (QA 2026-10-19 M15). An ended
@@ -971,6 +1004,8 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
     // Left first: dropping the call flips `connected`, and the connect effect
     // must not see a seated, not-left page and enter again (QA M15).
     setLeaveAsked(false);
+    readOrder.seatChanged();
+    clearVisitChat();
     setLeft(true);
     await releaseRoom();
     await load();
@@ -1181,7 +1216,9 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
   // is answered once (QA M21).
   async function askTutor(lineId: string, ask: { question: string; clientEventId: string }) {
     setChat((items) => items.map((item) => item.id === lineId ? { ...item, tutorAsk: ask, tutorError: undefined, tutorAnswerId: undefined } : item));
+    const visit = chatVisit.current;
     const queued = await studyGroupRequest<{ id: string; position?: number | null }>(`/api/study-groups/sessions/${sessionId}/ai-tutor`, { method: "POST", body: JSON.stringify(tutorQueueBody(ask.question, ask.clientEventId)) });
+    if (visit !== chatVisit.current) return;
     if (!queued.ok) {
       setChat((items) => items.map((item) => item.id === lineId ? { ...item, tutorError: queued.code } : item));
       return;
@@ -1192,6 +1229,7 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
     // no longer lists, with no answer here, is called unavailable.
     let waits = 0;
     const expire = () => {
+      if (visit !== chatVisit.current) return;
       if (tutorStillWaiting(sessionRef.current, answerId) && waits < TUTOR_ANSWER_WAITS) {
         waits += 1;
         window.setTimeout(expire, TUTOR_ANSWER_TIMEOUT_MS);
@@ -1388,6 +1426,7 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
               const log = event.currentTarget;
               chatPinnedRef.current = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
             }}>
+              {connected && chat.length === 0 ? <p className={styles.chatNotice}>{roomCopy.chatLiveOnly}</p> : null}
               {chat.map((line) => <article className={styles.chatLine} key={line.id}><div className={styles.chatHead}>{line.tutor ? <span className={styles.tutorAvatar} aria-hidden="true">✦</span> : <span className={styles.rosterInitial}>{line.from.slice(0, 1)}</span>}<strong className={line.tutor ? styles.tutorName : undefined}>{line.from}</strong>{line.host ? <span className={styles.chatHost}>{roomCopy.host}</span> : null}{line.tutor ? null : <time dateTime={line.at}>{chatLabel(locale, line.at)}</time>}</div>{line.tutor ? (
                 <div className={`${styles.chatBody} ${styles.tutorBody}`}>
                   <div className={styles.tutorBubble}>

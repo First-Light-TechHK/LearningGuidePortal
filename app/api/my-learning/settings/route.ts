@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { ProfileError } from "@/contracts/profile";
 import { currentProductUser } from "@/services/productAuth";
 import { publicUser, updateUserProfile } from "@/services/productStore";
 
@@ -10,6 +11,6 @@ export async function PATCH(request: Request) {
     const updated = await updateUserProfile({ userId: user.id, nickname: body.nickname || "", locale: body.locale === "zh-CN" ? "zh-CN" : "en-GB", country: body.country, ageRange: body.ageRange, education: body.education, areasOfInterest: body.areasOfInterest, currentPassword: body.currentPassword, newPassword: body.newPassword });
     return NextResponse.json({ ok: true, user: publicUser(updated) });
   } catch (error) {
-    return NextResponse.json({ ok: false, error: error instanceof Error ? error.message : "Settings update failed." }, { status: 400 });
+    return NextResponse.json({ ok: false, code: error instanceof ProfileError ? error.code : "PROFILE_UPDATE_FAILED", error: error instanceof Error ? error.message : "Settings update failed." }, { status: 400 });
   }
 }

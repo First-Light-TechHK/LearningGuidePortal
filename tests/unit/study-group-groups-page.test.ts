@@ -340,3 +340,25 @@ test("QA3 N-c: the zh-CN sidebar lines end alike, and Dismiss is not Close", () 
   for (const key of ["noMine", "noHosted", "noDiscover", "noDiscoverMatch"] as const) assert.ok(zh.studyGroupsPage[key].endsWith("。"), key);
   assert.notEqual(zh.studyGroupsPage.dismiss, zh.studyGroupsPage.close);
 });
+
+test("a gateway response cannot confirm departure or hide the retry prompt", async () => {
+  const originalFetch = globalThis.fetch;
+  const leave = (status: number, body: unknown) => {
+    globalThis.fetch = async () => Response.json(body, { status });
+    return studyGroupRequest("/api/study-groups/sessions/example/leave", { method: "POST" });
+  };
+  try {
+    const network = { ok: false, code: "network", message: "", data: null };
+    assert.deepEqual(await leave(503, { ok: false, error: "unavailable" }), network);
+    assert.deepEqual(await leave(502, { ok: true, code: "ok", message: "", data: {} }), network);
+    assert.deepEqual(await leave(200, null), network);
+    assert.deepEqual(await leave(200, { ok: "true" }), network);
+    assert.deepEqual(await leave(503, { ok: false, code: "  " }), network);
+    const ended = { ok: false, code: "session_unavailable", message: "Ended", data: null };
+    assert.deepEqual(await leave(409, ended), ended);
+    assert.deepEqual(await leave(200, { ok: true, code: "ok", message: "" }), network);
+    assert.deepEqual(await leave(200, { ok: true, code: "error", message: "", data: {} }), network);
+    const success = { ok: true, code: "ok", message: "", data: { left: true } };
+    assert.deepEqual(await leave(200, success), success);
+  } finally { globalThis.fetch = originalFetch; }
+});

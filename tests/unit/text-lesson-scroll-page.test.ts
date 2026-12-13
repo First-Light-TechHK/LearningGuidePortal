@@ -76,7 +76,7 @@ test("a long text lesson can be read to its end with the wheel, the keyboard and
     assert.ok(end.max - end.y <= 1, `${label}: reached the bottom of the page (${end.y}/${end.max})`);
     assert.ok(end.lastText && end.lastVisible && end.lastUncovered, `${label}: last line is inside the viewport and not covered ${JSON.stringify(end)}`);
     assert.ok(end.triggerVisible, `${label}: the end of the text is visible ${JSON.stringify(end)}`);
-    const expectedWidth = end.viewportWidth > 700 ? Math.max(1400, end.viewportWidth) : end.viewportWidth;
+    const expectedWidth = end.viewportWidth;
     assert.equal(end.pageWidth, expectedWidth, `${label}: text stays inside its reading layout`);
     await page.waitForTimeout(1500);
     assert.equal((await state(page)).y, end.y, `${label}: the position does not jump back`);

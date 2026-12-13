@@ -4,7 +4,7 @@ import type {
   ProductData,
   ProductNotification,
   ProductUser,
-} from "../productStore";
+} from "@/contracts/product";
 import { historicalSubscriptionCopy, inboxCopies, localizedSubscriptionSnapshotBody, renderInbox } from "./inboxCopy";
 import { formatRelativeTime } from "./format";
 import {

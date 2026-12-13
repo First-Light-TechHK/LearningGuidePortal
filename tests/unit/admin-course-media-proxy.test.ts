@@ -26,7 +26,10 @@ const DETAIL = {
           isPublic: true,
           contents: [
             { id: "c1", type: "video", mode: "lecture", url: `/api/portal/v1/media/${ADMIN_ID}/assets/asset-public`, nodes: [
-              { id: "n1", title: "n1", type: "image", url: `/api/portal/v1/media/${ADMIN_ID}/assets/asset-node`, triggerTime: 0 },
+              { id: "n1", title: "n1", type: "image", url: `/api/portal/v1/media/${ADMIN_ID}/assets/asset-node`, triggerTime: 0,
+                thumbnail: `/api/portal/v1/media/${ADMIN_ID}/assets/asset-thumbnail` },
+              { id: "n2", title: "n2", type: "image", url: `/api/portal/v1/media/${ADMIN_ID}/assets/asset-late`, triggerTime: 601,
+                thumbnail: `/api/portal/v1/media/${ADMIN_ID}/assets/asset-late-thumbnail` },
             ] },
             { id: "text-1", type: "text", mode: "lecture", html: "<p>First point</p>", nodes: [] },
             { id: "text-2", type: "text", mode: "lecture", html: "<p>Second point</p>", nodes: [
@@ -127,6 +130,9 @@ test("a public-lesson asset is readable without purchase; a private asset is ref
 
     const nodeRequest = new Request(`https://portal.test/api/admin-course-media/${ADMIN_ID}/assets/asset-node`);
     assert.equal((await proxyAdminCourseMedia(nodeRequest, null, "asset", ADMIN_ID, "asset-node")).status, 200, "nodes of the preview lesson are public too");
+    assert.equal((await proxyAdminCourseMedia(nodeRequest, null, "asset", ADMIN_ID, "asset-thumbnail")).status, 200);
+    await assert.rejects(proxyAdminCourseMedia(nodeRequest, null, "asset", ADMIN_ID, "asset-late-thumbnail"),
+      error => error instanceof AdminMediaError && error.status === 403);
 
     await assert.rejects(proxyAdminCourseMedia(publicRequest, null, "asset", ADMIN_ID, "asset-locked-text"),
       error => error instanceof AdminMediaError && error.status === 403);

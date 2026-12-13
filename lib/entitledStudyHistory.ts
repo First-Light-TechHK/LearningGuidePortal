@@ -1,4 +1,4 @@
-import type { ProductCourse, ProductStudyEvent, ProductStudyRecord } from "@/services/productStore";
+import type { ProductCourse, ProductStudyEvent, ProductStudyRecord } from "@/contracts/product";
 import { courseKnowledgePoints } from "./knowledgeProgress";
 
 export function courseStudyDurationSeconds(course: ProductCourse) {

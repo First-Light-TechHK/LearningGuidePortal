@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { explorationCourseSamples } from "../../services/explorationSamples";
 import {test} from "node:test";
 import {readFile,mkdir} from "node:fs/promises";
 import path from "node:path";
@@ -27,7 +28,9 @@ test("Explore Further opens in place, scrolls reading and reuses working image/v
     const lesson={id:"lesson",title:"Looking closely",body:"",durationMinutes:2,contents:[{id:"video",title:"Observe",type:"video",mode:"lecture",url:"/lesson.webm",nodes:[]}]};
     const mount=(room=false,entitled=true,current="01",unlockThird=false)=>{
       const outline=[{id:"lesson",number:"01",title:"Looking closely",href:"/lesson",modes:["video"]},{id:"lesson-2",number:"02",title:"Looking again",href:"/lesson-2",modes:["text"]},{id:"lesson-3",number:"03",title:"Further observations",href:unlockThird?"/lesson-3":null,modes:["video"]}];
-      return page.evaluate(p=>(window as unknown as {mount:(p:unknown)=>void}).mount(p),{key:`${locale}-${room}-${entitled}-${current}-${unlockThird}`,room,locale,courseId:"course",courseTitle:"The Art of Seeing",category:"Art",description:"Observe",lesson:current==="01"?lesson:{...lesson,id:"lesson-2",title:"Looking again",contents:[{id:"reading",title:"Reading",type:"text",mode:"lecture",html:"<p>Looking again.</p>",nodes:[]}]},outline,explorationLessons:outline.map(item=>({number:item.number,title:item.title,unlocked:Boolean(item.href)})),lessonNumber:current,poster:"/portal/course-study.jpg",initialCompleted:true,nextHref:null,entitled});
+      const explorationLessons = outline.map(item=>({number:item.number,title:item.title,unlocked:Boolean(item.href)}));
+      const explorationData = entitled ? explorationCourseSamples(locale, "course", explorationLessons) : undefined;
+      return page.evaluate(p=>(window as unknown as {mount:(p:unknown)=>void}).mount(p),{key:`${locale}-${room}-${entitled}-${current}-${unlockThird}`,room,locale,courseId:"course",courseTitle:"The Art of Seeing",category:"Art",description:"Observe",lesson:current==="01"?lesson:{...lesson,id:"lesson-2",title:"Looking again",contents:[{id:"reading",title:"Reading",type:"text",mode:"lecture",html:"<p>Looking again.</p>",nodes:[]}]},outline,explorationLessons,explorationData,lessonNumber:current,poster:"/portal/course-study.jpg",initialCompleted:true,nextHref:null,entitled});
     };
     await mount();const original=page.locator("video").first();await original.evaluate(async(video:HTMLVideoElement)=>{video.loop=true;await video.play();});await original.evaluate(video=>{(window as unknown as {lessonVideo:HTMLVideoElement}).lessonVideo=video as HTMLVideoElement;});
     const explore=page.getByRole("button",{name:new RegExp(copy.previewVideoDesign.explore)});await explore.click();const dialog=page.getByRole("dialog");await dialog.waitFor();assert.equal(await original.evaluate((v:HTMLVideoElement)=>v.paused),true);

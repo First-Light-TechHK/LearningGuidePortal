@@ -20,7 +20,7 @@ test("login and registration password validation follows the page locale across 
     for (const locale of ["en-GB", "zh-CN"] as const) {
       for (const browserLocale of ["en-GB", "zh-CN"] as const) {
         const page = await browser.newPage({ locale: browserLocale, viewport: { width: 1440, height: 1000 } });
-        const copy = getMessages(locale).auth, requests: unknown[] = [];
+        const copy = getMessages(locale).auth, requests: { password: string }[] = [];
         await page.route("http://password.test/**", route => {
           if (new URL(route.request().url()).pathname.startsWith('/api/auth/')) {
             requests.push(route.request().postDataJSON());
@@ -46,11 +46,13 @@ test("login and registration password validation follows the page locale across 
           await page.screenshot({ path: `test-results/auth-password-validation/${locale}-${browserLocale}-${mode}-required.png`, fullPage: true });
           await page.locator('.auth-password-toggle').click();
           assert.equal(await password.getAttribute('type'), 'text');
-          await password.fill('short');
-          assert.equal(await password.evaluate(e => (e as HTMLInputElement).validity.customError), false);
-          await password.press('Enter');
-          assert.equal(await password.evaluate(e => (e as HTMLInputElement).validationMessage), copy.passwordTooShort);
-          assert.equal(requests.length, before);
+          if (mode === 'sign-up') {
+            await password.fill('short');
+            assert.equal(await password.evaluate(e => (e as HTMLInputElement).validity.customError), false);
+            await password.press('Enter');
+            assert.equal(await password.evaluate(e => (e as HTMLInputElement).validationMessage), copy.passwordTooShort);
+            assert.equal(requests.length, before);
+          }
           await password.fill('12345678');
           assert.equal(await password.evaluate(e => (e as HTMLInputElement).validationMessage), '');
           await password.fill('');
@@ -60,12 +62,28 @@ test("login and registration password validation follows the page locale across 
           assert.equal(await password.evaluate(e => (e as HTMLInputElement).validationMessage), '');
           await page.locator('.auth-password-toggle').click();
           assert.equal(await password.getAttribute('type'), 'password');
-          assert.equal(await password.getAttribute('maxlength'), mode === 'sign-in' ? '30' : '72');
-          const response = page.waitForResponse(r => r.url().includes('/api/auth/'));
-          await submit.click(); await response; await page.getByRole('alert').waitFor();
-          assert.equal(requests.length, before + 1);
-          assert.equal(await password.inputValue(), 'ValidPassword123!');
-          assert.equal(await page.getByRole('alert').textContent(), mode === 'sign-in' ? copy.authenticationFailed : copy.registrationFailed);
+          // Check what was actually sent. Native maxlength silently cut a 38-character login to 30.
+          if (mode === 'sign-up') {
+            await password.fill('x'.repeat(73));
+            assert.equal((await password.inputValue()).length, 73);
+            await submit.click();
+            assert.equal(await password.evaluate(e => (e as HTMLInputElement).validationMessage), copy.passwordTooLong.replace('{max}', '72'));
+            assert.equal(requests.length, before);
+          }
+          const values = ['ValidPassword123!', 'a'.repeat(8), 'b'.repeat(30), 'c'.repeat(31),
+            'd'.repeat(38), ' ' + '中'.repeat(68) + '🌱 '];
+          if (mode === 'sign-in') values.push('legacy7', 'z'.repeat(90)); // verification compares existing credentials verbatim
+          for (const [index, value] of values.entries()) {
+            await password.fill(value);
+            assert.equal(await password.inputValue(), value);
+            assert.equal(await password.evaluate(e => (e as HTMLInputElement).checkValidity()), true);
+            const response = page.waitForResponse(r => r.url().includes('/api/auth/'));
+            await submit.click(); await response; await page.getByRole('alert').waitFor();
+            assert.equal(requests.length, before + index + 1);
+            assert.equal(requests.at(-1)?.password, value);
+            assert.equal(await password.inputValue(), value);
+            assert.equal(await page.getByRole('alert').textContent(), mode === 'sign-in' ? copy.authenticationFailed : copy.registrationFailed);
+          }
         }
         await page.close();
       }

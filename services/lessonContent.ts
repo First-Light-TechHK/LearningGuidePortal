@@ -1,3 +1,4 @@
+import { deliveryIssue, deliverySizeIssue, fitPublishedCopy, LESSON_COPY_LIMITS, type LessonCopyField } from "@/contracts/lesson-delivery";
 import { parseVideoSegmentIdentity } from "@/lib/lessonVideoSegments";
 import sanitizeHtml from "sanitize-html";
 import { createHash } from "node:crypto";
@@ -59,7 +60,7 @@ export function courseMediaAssetId(value: unknown, courseId: string): string | n
 }
 
 function safeHref(value: string, courseId: string): boolean {
-  if (courseMediaAssetId(value, courseId)) return true;
+  if (courseMediaAssetId(value, courseId) || isCourseStaticImage(value, courseId)) return true;
   // Navigation links are not media embeds. Do not allow alternate asset paths,
   // encoded API URLs or credentials disguised as external links.
   try {
@@ -79,7 +80,7 @@ function safeExternalMediaUrl(value: unknown): value is string {
 }
 
 /** Apply again on the server before rendering historical or imported HTML. */
-export function sanitiseRichHtml(value: unknown, courseId: string, nodeIds: Iterable<string> = []): string {
+export function sanitiseRichHtml(value: unknown, courseId: string, nodeIds: Iterable<string> = [], images?: ReadonlySet<string>): string {
   if (typeof value !== "string" || value.length > LIMITS.htmlCharacters || !isContentId(courseId)) return "";
   const nodes = new Set(nodeIds);
   return sanitizeHtml(value, {
@@ -132,7 +133,7 @@ export function sanitiseRichHtml(value: unknown, courseId: string, nodeIds: Iter
           else if (!safeHref(attribs.href || "", courseId)) delete attribs.href;
           attribs.rel = "noopener noreferrer";
         }
-        if (tagName === "img" && !courseMediaAssetId(attribs.src, courseId) && !isCourseStaticImage(attribs.src, courseId)) delete attribs.src;
+        if (tagName === "img" && !courseMediaAssetId(attribs.src, courseId) && !isCourseStaticImage(attribs.src, courseId) && !images?.has(attribs.src)) delete attribs.src;
         for (const name of ["width", "height", "colspan", "rowspan", "start"]) {
           if (name in attribs && !/^[1-9][0-9]{0,3}$/.test(attribs[name])) delete attribs[name];
         }
@@ -178,9 +179,17 @@ export function validateLessonContents(value: unknown, courseId: string, options
 function validateLessonContentsInternal(value: unknown, courseId: string, options: { allowExternalMedia?: boolean; mirror?: ReadMirror } = {}): LessonContent[] {
   if (!isContentId(courseId) || !Array.isArray(value) || value.length > LIMITS.contents) throw new LessonContentError();
   try {
-    if (Buffer.byteLength(JSON.stringify(value), "utf8") > LIMITS.lessonBytes) throw new LessonContentError("Lesson content is too large.");
+    if (deliverySizeIssue(value)) throw new LessonContentError("Lesson content is too large.");
   } catch { throw new LessonContentError("Lesson content is too large or invalid."); }
   const identities = new LessonContentIdentities();
+  // A historical Admin projection can contain oversized labels. Fit them only
+  // for display after checking the original payload size and node identity.
+  // A new write and all non-display fields still use the strict validator.
+  const displayText = (field: LessonCopyField, value: unknown) => {
+    const copy = options.mirror?.origin === "admin" && typeof value === "string"
+      ? fitPublishedCopy(field, value) : value;
+    return text(copy, LESSON_COPY_LIMITS[field], field === "title");
+  };
   let nodeCount = 0;
   const url = (value: unknown, image = false) => {
     if (!courseMediaAssetId(value, courseId) && !isAdminMirrorMedia(value, options.mirror) && !(image && isCourseStaticImage(value, courseId)) && !(options.allowExternalMedia && safeExternalMediaUrl(value))) throw new LessonContentError("Media must belong to this course.");
@@ -205,12 +214,12 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
     const nodes: LessonNode[] = input.nodes.map(item => {
       const node = record(item);
       if (++nodeCount > LIMITS.nodesPerLesson || !["text", "video", "image", "audio", "model3d", "exercise"].includes(node.type as string) || typeof node.triggerTime !== "number" || !Number.isFinite(node.triggerTime) || node.triggerTime < 0 || node.triggerTime > LIMITS.triggerSeconds) throw new LessonContentError();
-      const result: LessonNode = { id: identities.claimExhibit(node, reference), title: text(node.title, LIMITS.titleCharacters), type: node.type as LessonNode["type"], active: active(node.active), triggerTime: node.triggerTime };
+      const result: LessonNode = { id: identities.claimExhibit(node, reference), title: displayText("title", node.title), type: node.type as LessonNode["type"], active: active(node.active), triggerTime: node.triggerTime };
       if (["video", "image", "audio", "model3d"].includes(result.type)) result.url = url(node.url, result.type === "image");
       else if (node.url) throw new LessonContentError();
       if (node.thumbnail !== undefined) result.thumbnail = url(node.thumbnail, true);
-      if (node.description !== undefined) result.description = text(node.description, 5000, false);
-      if (node.source !== undefined) result.source = text(node.source, 2000, false);
+      if (node.description !== undefined) result.description = displayText("description", node.description);
+      if (node.source !== undefined) result.source = displayText("source", node.source);
       if (result.type === "exercise") {
         result.question = text(node.question, 10_000);
         if (node.options !== undefined) {
@@ -232,7 +241,7 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
       const raw = input.nodes as Record<string, unknown>[];
       if (raw[index].html !== undefined) node.html = html(raw[index].html, nodeIds);
     });
-    const result: LessonContent = { id, title: text(input.title, LIMITS.titleCharacters), type: input.type as LessonContent["type"], mode: input.mode as LessonContent["mode"], active: active(input.active), nodes };
+    const result: LessonContent = { id, title: displayText("title", input.title), type: input.type as LessonContent["type"], mode: input.mode as LessonContent["mode"], active: active(input.active), nodes };
     if (input.startSeconds !== undefined) {
       if (result.type !== "video" || typeof input.startSeconds !== "number" || !Number.isFinite(input.startSeconds) || input.startSeconds < 0 || input.startSeconds > LIMITS.triggerSeconds) throw new LessonContentError("Invalid video start position.");
       result.startSeconds = input.startSeconds;
@@ -244,7 +253,11 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
     }
     if (result.type !== "text") result.url = url(input.url);
     else if (input.url) throw new LessonContentError();
-    if (input.html !== undefined) result.html = html(input.html, nodeIds);
+    if (input.html !== undefined) {
+      const images = new Set(nodes.flatMap(node => node.active !== false && node.type === "image" && node.url &&
+        isAdminMirrorMedia(node.url, options.mirror) ? [node.url] : []));
+      result.html = sanitiseRichHtml(text(input.html, LIMITS.htmlCharacters, false), courseId, nodeIds, images);
+    }
     return result;
   });
 }
@@ -252,10 +265,26 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
 /** Read defence: malformed stored content is withheld, never returned unsanitised. */
 export function sanitiseLessonContents(value: unknown, courseId: string, mirror?: ReadMirror): LessonContent[] {
   try {
+    // Existing Admin pages may have valid media beside an oversized Word article.
+    // Only isolate a size/inline failure. Keep all remaining identity and URL checks.
+    if (mirror?.origin === "admin" && Array.isArray(value) && value.length <= LIMITS.contents) {
+      // Bound old inline images before the sanitizer. Keep the authored words.
+      value = value.map(row => {
+        if (row?.type !== "text") return row;
+        const strip = (html: unknown) => typeof html === "string" && html.length <= LIMITS.lessonBytes
+          ? html.replace(/<img\b[^>]*\bsrc\s*=\s*["']?data:[^>]*>/gi, "") : html;
+        return { ...row, html: strip(row.html), previewHtml: strip(row.previewHtml) };
+      });
+      const issue = deliveryIssue(value as unknown[]);
+      if (issue === "html" || issue === "bytes" || issue === "inline") {
+        value = (value as {type?:string}[]).filter(row => row?.type !== "text");
+      }
+    }
     return validateLessonContentsInternal(restoreLegacyLessonNodes(value, courseId), courseId, { allowExternalMedia: true, mirror }).filter(content => content.active !== false).map(content => {
       const nodes = content.nodes.filter(node => node.active !== false);
       const ids = nodes.map(node => node.id);
-      return { ...content, ...(content.html !== undefined ? { html: sanitiseRichHtml(content.html, courseId, ids) } : {}), nodes: nodes.map(node => ({ ...node, ...(node.html !== undefined ? { html: sanitiseRichHtml(node.html, courseId, ids) } : {}) })) };
+      const images = new Set(nodes.flatMap(node => node.type === "image" && node.url && isAdminMirrorMedia(node.url, mirror) ? [node.url] : []));
+      return { ...content, ...(content.html !== undefined ? { html: sanitiseRichHtml(content.html, courseId, ids, images) } : {}), nodes: nodes.map(node => ({ ...node, ...(node.html !== undefined ? { html: sanitiseRichHtml(node.html, courseId, ids) } : {}) })) };
     });
   } catch { return []; }
 }
@@ -264,7 +293,7 @@ export function sanitiseLessonContents(value: unknown, courseId: string, mirror?
 // The normal node validator and media signer still govern everything sent to a learner.
 function restoreLegacyLessonNodes(value: unknown, courseId: string): unknown {
   if (!Array.isArray(value) || value.length > LIMITS.contents) return value;
-  if (Buffer.byteLength(JSON.stringify(value), 'utf8') > LIMITS.lessonBytes) throw new LessonContentError();
+  if (deliverySizeIssue(value)) throw new LessonContentError();
   return value.map(content => {
     if (!content || typeof content !== 'object' || typeof content.html !== 'string' || !Array.isArray(content.nodes)) return content;
     if (content.html.length > LIMITS.htmlCharacters || content.nodes.length > LIMITS.nodesPerContent) throw new LessonContentError();

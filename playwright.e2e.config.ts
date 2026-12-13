@@ -68,7 +68,7 @@ export default defineConfig({
           {
             name: "e2e-local-demo",
             ...chromium,
-            testMatch: ["**/E2E-B1-purchase-learn.spec.ts", "**/catalogue-featured-course.spec.ts", "**/settings-login-devices.spec.ts"],
+            testMatch: ["**/E2E-B1-purchase-learn.spec.ts", "**/catalogue-featured-course.spec.ts", "**/settings-login-devices.spec.ts", "**/password-roundtrip.spec.ts"],
           },
         ]
       : []),

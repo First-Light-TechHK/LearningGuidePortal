@@ -5,7 +5,7 @@ import en from "../../messages/en-GB.json";
 import zh from "../../messages/zh-CN.json";
 import { liveKitDisconnectStep, transitionLiveKitClient, whileCurrentRoom } from "../../modules/group-study/liveKitClientRecovery";
 import { parseRoomDataMessage, roomDataPacket, roomDataSenderName } from "../../modules/group-study/roomData";
-import { createSeatIntents, SEAT_INTENT_LEFT, type SeatAnswer, type SeatIntent } from "../../modules/group-study/seatIntents";
+import { createSeatIntents, createSessionReadOrder, SEAT_INTENT_LEFT, type SeatAnswer, type SeatIntent } from "../../modules/group-study/seatIntents";
 import { roomPageRestoreAction, seatRefusalOffer } from "../../modules/group-study/uiState";
 
 // The room client fixes of the third QA review of the Live Session room
@@ -204,4 +204,29 @@ test("QA3 F9 / F10: a chat sender is named by the call, then the Study Group, th
   assert.equal(room.includes('"participant"'), false, "no hard-coded English name");
   assert.match(room, /fallback: roomCopy\.participant/);
   assert.match(room, /name: line\.replyTo\.name \|\| roomCopy\.participant,/);
+});
+
+test("a poll from before entry or departure cannot undo a confirmed seat change", () => {
+  const order = createSessionReadOrder();
+  let occupancy = 1;
+  const beforeEntry = order.begin();
+  order.seatChanged();
+  occupancy = 2;
+  if (beforeEntry()) occupancy = 1;
+  assert.equal(occupancy, 2);
+  const beforeLeave = order.begin();
+  order.seatChanged();
+  assert.equal(beforeLeave(), false);
+  assert.equal(order.begin()(), true);
+});
+
+test("session reads may overlap without starving slow polls or accepting late answers", () => {
+  const order = createSessionReadOrder();
+  const first = order.begin();
+  const second = order.begin();
+  assert.equal(first(), true, "a request still in flight does not invalidate the last usable answer");
+  const third = order.begin();
+  assert.equal(third(), true);
+  assert.equal(second(), false);
+  assert.equal(third(), false, "no answer can commit twice");
 });

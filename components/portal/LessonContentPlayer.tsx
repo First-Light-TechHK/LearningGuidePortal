@@ -101,7 +101,7 @@ function ContentPlayer({
   const nodes = useMemo(() => videoExhibitNodes(content, locale), [content, locale]);
   const titles = Object.fromEntries(nodes.map(node => [node.id, node.title || t.newNode]));
   const inlineCards = content.type === "text" ? textExhibitCardIds(content.html || "") : new Set<string>();
-  const linkedNodes = nodes.filter(node => !inlineCards.has(node.id) || !["image", "video", "model3d"].includes(node.type));
+  const linkedNodes = nodes.filter(node => !node.id.startsWith("inline-") && (!inlineCards.has(node.id) || !["image", "video", "model3d"].includes(node.type)));
   const sourceUrl = content.type === "video" ? safeMediaUrl(content.url) : "";
   const mediaKey = sourceUrl ? JSON.stringify([content.videoSegment?.id, sourceKey(sourceUrl)]) : "";
   const trialLimit = content.type === "video" && trialGate ? segmentTrialLimit(content, trialGate.videoLimitSeconds ?? 60) : undefined;

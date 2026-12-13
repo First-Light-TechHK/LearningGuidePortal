@@ -132,13 +132,28 @@
   .textLayout > .tools > .toolTooltip { top:0; bottom:auto; }
 }
 
-/* Preserve the video columns on a 1500px canvas; text can shrink to 1400px. */
-@media(min-width:701px) {
-  .page { min-width:1500px; }
-  .textPage,.textLayout { min-width:1400px; }
-  /* The shared header, breadcrumb and page background must span the same canvas. */
-  :global(.portal-public-lesson-page):has(.page) { min-width:1500px; }
-  :global(.portal-public-lesson-page):has(.textPage) { min-width:1400px; }
+/* Keep both navigation and tools reachable when the viewport shrinks. */
+.layout > .main, .layout > .sidebar, .layout > .tools { min-width:0; }
+.main, .sidebar, .tools { overflow-wrap:anywhere; }
+@media(min-width:701px) and (max-width:1199px) {
+  .layout { grid-template-columns:clamp(170px,22vw,260px) minmax(0,1fr) 144px; }
+  .layout > .tools { width:100%; }
+  .layout > .sidebar { padding-inline:12px; }
+  .layout > .main { padding-inline:8px; }
+}
+@media(max-width:900px) {
+  .layout { grid-template-columns:minmax(0,1fr); padding:0; }
+  .layout > .main { grid-area:1 / 1; padding:0 12px; }
+  .layout > .tools, .layout > .tools[data-reading-sticky="true"] { grid-area:2 / 1; width:auto; margin:12px; position:static; }
+  .layout > .sidebar { grid-area:3 / 1; padding:12px; }
+  .textPreviewLayout > .sidebar,.textPreviewLayout > .tools { contain:none; }
+  .textLayout > .sidebar { max-height:none; }
+}
+@media(min-width:701px) and (max-width:900px) {
+  .textPreviewLayout > .sidebar { grid-area:1 / 1; }
+  .textPreviewLayout > .main { grid-area:3 / 1; }
+  .textPreviewLayout > .tools { align-self:start; }
+  .textPreviewLayout .outline { max-height:260px; overflow:auto; }
 }
 
 .player :global(.la-video-stage:has(video[aria-busy="true"], .la-video-surface:disabled) .la-video-play) { visibility:hidden; }

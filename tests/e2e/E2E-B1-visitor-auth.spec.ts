@@ -1,4 +1,6 @@
 import { expect, test } from "playwright/test";
+import "../integration/helpers/preload-native-modules";
+import { getMessages } from "../../lib/i18n/messages";
 import { mkdtemp, rm } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
@@ -218,7 +220,7 @@ test.describe("E2E-B1-003", () => {
 });
 
 
-for (const locale of ["en-GB", "zh-CN"]) {
+for (const locale of ["en-GB", "zh-CN"] as const) {
   test(`Preview first login returns to the original course detail (${locale})`, async ({ page, request }) => {
     test.skip(Boolean(process.env.CI), "Uses the local verified-account fixture without sending email.");
     const email = `preview-return-${locale.toLowerCase()}-${Date.now()}@example.test`;
@@ -229,6 +231,8 @@ for (const locale of ["en-GB", "zh-CN"]) {
     let loginRequests = 0;
     page.on("request", req => { if (new URL(req.url()).pathname === "/api/auth/login") loginRequests++; });
     await page.goto(destination);
+    // A fresh visitor chooses the essential cookies before proceeding to login.
+    await page.getByRole("button", { name: getMessages(locale).legal.rejectOptional }).click();
     const preview = page.locator('[data-course-cta-link="start_preview"]');
     await expect(preview).toHaveAttribute("href", `/${locale}/portal/sign-in?returnTo=${encodeURIComponent(destination)}`);
     await preview.click();

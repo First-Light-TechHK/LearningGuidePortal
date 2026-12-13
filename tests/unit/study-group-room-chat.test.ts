@@ -43,3 +43,13 @@ test("only server progress updates a pending answer, ordered by sequence; final 
   assert.equal(final[0].text, "Final answer");
   assert.equal(tutorProgressLines(final, { ...pending, text: "late", progressSeq: 3 }), final);
 });
+
+test("a confirmed departure ends chat for this visit, but transport reconnect and failed leave do not", () => {
+  const source = readFileSync(new URL("../../components/portal/StudySessionRoom.tsx", import.meta.url), "utf8");
+  const leave = source.slice(source.indexOf("async function leaveSession()"), source.indexOf("function rejoin()"));
+  const reset = source.slice(source.indexOf("function resetCall()"), source.indexOf("async function releaseRoom()"));
+  assert.match(leave, /if \(!result\.ok[\s\S]*?return;\s*\}[\s\S]*?clearVisitChat\(\)/);
+  assert.equal(source.match(/clearVisitChat\(\);/g)?.length, 1);
+  assert.doesNotMatch(reset, /clearVisitChat|setChat\(|setDraft\(/);
+  assert.match(source, /connected && chat\.length === 0 .*roomCopy\.chatLiveOnly/);
+});

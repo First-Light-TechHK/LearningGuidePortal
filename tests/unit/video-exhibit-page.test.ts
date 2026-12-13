@@ -128,9 +128,8 @@ test("video exhibit prompts expire after 15 seconds, reopen and respect seek/tri
       await page.screenshot({path:`test-results/video-exhibit/${locale}-study-layout.png`,fullPage:true});
       for(const width of [1280,1200,768,390,320]) {
         await page.setViewportSize({width,height:900});
-        // The video Lesson keeps a 1500px stage, so desktop windows narrower than that
-        // scroll sideways instead of shrinking the player (see preview-access-page).
-        const canvasScrolls = width > 700 && width < 1500;
+
+        const canvasScrolls = false;
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),canvasScrolls,`video layout stage at ${width}px`);
         const canvas = await page.evaluate(()=>document.documentElement.scrollWidth);
         const videoBox=(await page.locator("video.la-lesson-video").boundingBox())!;
@@ -289,6 +288,7 @@ test("video exhibit prompts expire after 15 seconds, reopen and respect seek/tri
       const configuredNodes=lesson.contents[0].nodes;lesson.contents[0].nodes=[];
       lesson.contents[0].url="/portal/text-exhibits/flowers.webm";
       await page.setViewportSize({width:1440,height:900});
+      Object.assign(lesson.contents[0], {exhibitMode:"samples"});
       await mount("timed-samples");
       const fullscreenBar=page.locator('[data-video-exhibit="fullscreen"]');
       for(const [seconds,kind] of [[20,"image"],[40,"video"],[60,"model3d"]] as const) {

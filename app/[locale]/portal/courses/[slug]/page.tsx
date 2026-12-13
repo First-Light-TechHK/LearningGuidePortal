@@ -1,3 +1,5 @@
+import { localizedCourseCopy } from "@/lib/courseTitles";
+import { lessonForLanguage } from "@/lib/adminCourseAdapter";
 import { getLessonBookmarks } from "@/services/productStore";
 import { latestLessonBookmark, lessonModeBookmark } from "@/lib/lessonBookmarkDisplay";
 import { availableLessonMode, localizedLessonModes } from "@/lib/previewLessonPresentation";
@@ -68,6 +70,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const licensor = course?.professor?.trim() || course?.teacherName?.trim() || "-";
   const trackLabel = catalogueCategories(portal.categories, course ? [course] : [], course?.origin === "admin")
     .find(category => category.id === identity?.track)?.labels[locale] ?? identity?.track;
+  const { summary, outcomes } = localizedCourseCopy(course ?? undefined, locale);
   const localizedDetail = course?.detailByLanguage?.[locale];
   const defaultDetail = course?.detailByLanguage?.[course.defaultContentLanguage ?? "en-GB"];
   const features = (localizedDetail?.features ?? defaultDetail?.features ?? (course?.features?.length ? course.features : detail.features))
@@ -85,7 +88,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const durationLabel = `${durationNumber.format(durationParts.hours)}${messages.homeDesign.hourShort}${durationNumber.format(durationParts.minutes)}${messages.homeDesign.minuteShort}`;
   const lessonMetadata = new Map(course?.sections.flatMap(section => section.lessons.map(lesson => [lesson.id, {
     // Only public syllabus metadata, never protected lesson body/content.
-    description: lesson.summary?.trim() || "",
+    description: lessonForLanguage(lesson, locale, course.defaultContentLanguage).summary?.trim() || "",
     modes: localizedLessonModes(lesson, locale, course.defaultContentLanguage),
   }] as const)) || []);
 
@@ -112,7 +115,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
           <div className={styles.heroCopy}>
             <p className={styles.tag} data-course-track={identity.track}>{trackLabel}</p>
             <h1 data-course-title={identity.title}>{identity.title}</h1>
-            <p className={styles.summary}>{localizedDetail?.shortDescription ?? (course?.subtitle || course?.description || "")}</p>
+            <p className={styles.summary}>{summary}</p>
             {learningLanguage && learningLanguage !== locale && isLocale(learningLanguage) && (
               <p className={styles.learningLanguage} data-course-learning-language={learningLanguage}>{detail.taughtIn[learningLanguage]}</p>
             )}
@@ -130,10 +133,10 @@ export default async function CourseDetailPage({ params, searchParams }: {
               <section className={`${styles.card} ${styles.overview}`}>
                 <h2>{detail.overview}</h2>
                 <p className={styles.description}>{localizedDetail?.overview ?? course?.overview ?? course?.description ?? ""}</p>
-                <div className={styles.outcomes}>
+                {outcomes.length > 0 && <div className={styles.outcomes}>
                   <h3>{detail.outcomesTitle}</h3>
-                  <ul>{(localizedDetail?.outcomes ?? course?.outcomes ?? detail.outcomes).map(outcome => <li key={outcome}>{outcome}</li>)}</ul>
-                </div>
+                  <ul>{outcomes.map(outcome => <li key={outcome}>{outcome}</li>)}</ul>
+                </div>}
               </section>
               <section className={`${styles.card} ${styles.curriculum}`} data-syllabus="true">
                 <h2>{detail.curriculum}</h2>

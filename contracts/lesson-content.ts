@@ -40,16 +40,7 @@ export type LessonContent = {
   exhibitMode?: "authored" | "samples";
 };
 
-export const LESSON_CONTENT_LIMITS = {
-  contents: 100,
-  nodesPerContent: 200,
-  nodesPerLesson: 1000,
-  htmlCharacters: 200_000,
-  lessonBytes: 1_500_000,
-  titleCharacters: 255,
-  triggerSeconds: 36_000,
-  options: 20,
-} as const;
+export { LESSON_CONTENT_LIMITS } from "./lesson-delivery";
 
 export const COURSE_MEDIA_MAX_BYTES = 200 * 1024 * 1024;
 

@@ -14,3 +14,16 @@ export function localizedCourseTitle(
 ): string {
   return localizedTitle(course.title, course.titlesByLanguage, locale);
 }
+
+type CourseCopy = Pick<import("@/contracts/product").ProductCourse,
+  "detailByLanguage" | "defaultContentLanguage" | "description" | "subtitle" | "outcomes">;
+
+/** Fallback is restricted to the same course. An explicitly empty list clears older copy. */
+export function localizedCourseCopy(course: CourseCopy | undefined, locale: string) {
+  const selected = course?.detailByLanguage?.[locale];
+  const fallback = course?.detailByLanguage?.[course.defaultContentLanguage ?? "en-GB"];
+  return {
+    summary: selected?.shortDescription ?? fallback?.shortDescription ?? course?.description ?? course?.subtitle ?? "",
+    outcomes: selected?.outcomes ?? fallback?.outcomes ?? course?.outcomes ?? [],
+  };
+}

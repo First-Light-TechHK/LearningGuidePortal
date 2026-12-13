@@ -46,6 +46,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     const key = `learning-guide:bookmark:${ownerId}:${courseId}:${lessonId}:${mode}:${language}`;
     const persistence = createLessonBookmarkSyncStorage(key);
     let active = true, blocked = false, dirty = false;
+    let originRejected = false;
     let latest: Position | undefined, inFlight: Promise<void> | undefined, pending: LessonBookmarkInput | undefined, lastRequestSucceeded = false;
     let restore: Position | undefined;
     const server = snapshot.current?.bookmarks[lessonId]?.[mode];
@@ -111,6 +112,9 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     const flush = (): Promise<void> => {
       if (inFlight) { remember(); return inFlight.then(() => { if (lastRequestSucceeded && !blocked && !pending && dirty) return flush(); }); }
       if (blocked || !pending && (!dirty || !latest)) return Promise.resolve();
+      // A rejected origin will not change with each media event. Keep sampling
+      // locally and resume on a new page or network, using the same event id.
+      if (originRejected) { remember(); return Promise.resolve(); }
       const retryingExisting = Boolean(pending);
       if (!pending) {
         const data = snapshot.current!;
@@ -126,14 +130,21 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
           const response = await fetch("/api/study/bookmarks", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) });
           if (!response.ok) {
             if ([400, 401, 403, 409].includes(response.status)) {
+              const failure = response.status === 403 || response.status === 409
+                ? await response.json().catch(() => null) as { error?: string } | null : null;
+              if (response.status === 403 && failure?.error === "forbidden_origin") {
+                originRejected = true;
+                if (active && mounted.current) setError(true);
+                return;
+              }
               blocked = true;
               clearTimeout(cacheTimer);
               cacheTimer = undefined;
               pending = undefined;
               dirty = false;
-              clearRemembered(request);
+              if (response.status === 401 || response.status === 403) persistence.discardDeniedRequest(request);
+              else clearRemembered(request);
               if (response.status === 409 && active) {
-                const failure = await response.json().catch(() => null) as { error?: string } | null;
                 // Discard the rejected position. Only new interaction may write after revalidation.
                 if (failure?.error === "stale_bookmark" && await refreshRevision().catch(() => false)) {
                   blocked = false;
@@ -315,7 +326,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     };
     const visibility = () => { if (document.visibilityState === "hidden") void sampleAndFlush(); };
     const leave = () => { void sampleAndFlush(); };
-    const online = () => { void flush(); };
+    const online = () => { originRejected = false; void flush(); };
     const languageEvent = (event: Event) => {
       const detail = (event as CustomEvent<LessonLanguageSave>).detail;
       detail.setMode(mode); detail.waitUntil(sampleAndFlush(true));

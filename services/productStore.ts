@@ -1,68 +1,65 @@
-import { hasMissingLoginDeviceLabels, mergeLoginDeviceLabels, sameLoginDeviceLabels } from "@/lib/loginDeviceLabels";
-import type { LoginDevice, LoginDeviceLabels } from "@/contracts/login-devices";
-import { lessonPreviewLimit, previewVideoAllowed, videoSegmentRoots } from "@/lib/lessonVideoSegments";
-import { lessonBookmarkInput, LessonBookmarkError, type LessonBookmarks, type LessonBookmarksByLanguage } from "@/contracts/lesson-bookmark";
+import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
+import type { Locale, ProductUser, ProductLesson, ProductCourse, ProductPlan, ProductQuote, ProductOrder, ProductOrderActivity, ProductSubscription, ProductEntitlement, ProductStudyRecord, ProductStudyEvent, ProductConversationMessage, ProductConversation, ProductNotification, ProductData } from "@/contracts/product";
+import { lessonPreviewLimit, previewVideoAllowed } from "@/lib/lessonVideoSegments";
+import { lessonBookmarkInput, LessonBookmarkError } from "@/contracts/lesson-bookmark";
 import { lessonBookmarkSnapshot, localizedStudyPosition, resolveBookmarkLp, studyBookmarkSlots } from "./lessonBookmarkPolicy";
-import { PaymentError, subscriptionPrices, type CheckoutPaymentAttempt, type StripePriceSnapshot, type VerifiedStripeEvent, type PlanPurchaseAvailability } from "@/contracts/payment";
+import { PaymentError, type VerifiedStripeEvent, type PlanPurchaseAvailability } from "@/contracts/payment";
 import { BackofficeOrderProblem } from "@/contracts/backoffice-orders";
 import type { PaymentReview, OrderAction } from "@/contracts/order-management";
 import { courseStudyDurationSeconds, entitledStudyHistory } from "@/lib/entitledStudyHistory";
 import { ProfileError } from "@/contracts/profile";
-import { SubscriptionManagementError, type SubscriptionChange, type SubscriptionRenewalChange } from "@/contracts/subscription-management";
+import { passwordIssue, validateNewPassword, passwordDescriptions } from "@/lib/passwordValidation";
+import { SubscriptionManagementError, type SubscriptionChange } from "@/contracts/subscription-management";
 import { buildSubscriptionSelection, subscriptionCoverage } from "./subscriptionSelection";
 import { withPlanAiPoints } from "./planAiPoints";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
 import { courseModePosition } from "@/lib/courseModePosition";
-import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
+import { projectStudyEvent, validateStudyTarget, publicFirstLesson } from "@/modules/study/progress";
+export { publicFirstLesson } from "@/modules/study/progress";
 import { lessonEditionLanguage, lessonForLanguage, toProductCourseDetail } from "@/lib/adminCourseAdapter";
-import type { StripeUpgradeProration, StripeUpgradeCredit } from "@/contracts/stripe-upgrade";
 import { resolveUpgradeCredit } from "./stripeUpgradeCreditPrice";
 import { previewStripeUpgrade } from "./stripeUpgradeProration";
 import { resolveLegacyUpgradeSourcePrice } from "./stripeUpgradeSource";
 import { isBusinessEmail, normaliseEmail } from "@/lib/emailValidation";
 import { configuredStripePrice } from "./stripePrices";
 import { resolveSubscriptionPrice } from "./stripePriceService";
-import { productTransaction } from "@/repositories/productTransactionRepository";
 import { isDeepStrictEqual } from "node:util";
 import { hasIndependentEmailBindingHistory } from "@/repositories/emailBindingRepository";
-import type { EmailBindingIdentity, EmailBindingResult } from "@/contracts/emailBinding";
-import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from "crypto";
-import { constants as fsConstants } from "fs";
-import { open as openFile, unlink } from "fs/promises";
-import path from "path";
+import type { EmailBindingResult } from "@/contracts/emailBinding";
+import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from "crypto";
 import { promisify } from "util";
-import { atomicWriteJson, ensureDir, now, readBinary, readJson, readText, removeDir, systemRoot, writeBinary } from "./fileStore";
-import { persistenceEnabled } from "./persistence/config";
+import { now, readBinary, removeDir, writeBinary } from "./fileStore";
 import { adminCatalogueEnabled, getCourse as getAdminCourse } from "./adminCatalogue";
 import { cache } from "react";
-import { query } from "./persistence/db";
-import { hydrateOrmFromSql } from "./ormRuntime";
 import type { SocialUserInput } from "@/contracts/wechat";
 import { isProductionEnvironment, paymentMode } from "./runtimeConfig";
 import { defaultPortalContent, mergePortalBannerEdits, PortalContentValidationError, withCurrentBannerDefaults, withSharedBannerImages, type PortalContent, type PortalTranslation } from "@/lib/portalContent";
-import {
-  accessStateFromSubscriptions,
-  overviewEmptyState,
-  resolveOverviewCard,
-  uniqueOpenedLearningPointIds,
-} from "@/lib/myLearningOverview";
+import { accessStateFromSubscriptions, overviewEmptyState, resolveOverviewCard, uniqueOpenedLearningPointIds } from "@/lib/myLearningOverview";
 import { buildCoursePage, emptyFailedCoursePage, type CoursePage } from "@/lib/coursePage";
 import type { CourseMetadata, CatalogueEntry, CatalogueInput, CourseListQuery } from "@/contracts/course-authoring";
-import type { LessonContent } from "@/contracts/lesson-content";
-import type { LessonResources } from "@/contracts/lesson-resources";
-import type { HighestCourseProgress, KnowledgePositions } from "@/contracts/knowledge-progress";
 import { knowledgeProgress, courseKnowledgePoints } from "@/lib/knowledgeProgress";
 import type { StudyProgressInput } from "@/contracts/knowledge-progress";
-import type { CoursewareCard, CoursewareReference, CoursewareState, CoursewareSuggestion } from "@/contracts/courseware";
+import type { CoursewareState } from "@/contracts/courseware";
 import { canAuthorCourses, canManageCourse, canOperateBackoffice } from "./backofficeAccess";
 import { AuthoringError, applyCourseDraft, validateCourseMetadata, selectAuthorCourses } from "./courseAuthoring";
-import { applyDataMigrations } from "./dataMigrations";
 import { isValidAccountName, normaliseName, validateAccountName } from "@/lib/nameValidation";
-import { CourseLearningModeError, isCourseLearningMode, isCourseLearningModeContext, type CourseLearningMode, type CourseLearningModeContext, type CourseLearningModePreferences, type CourseLearningModeResult, type CourseLearningModeSelection } from "@/contracts/course-learning-mode";
+import { CourseLearningModeError, isCourseLearningMode, isCourseLearningModeContext, type CourseLearningMode, type CourseLearningModeContext, type CourseLearningModeResult, type CourseLearningModeSelection } from "@/contracts/course-learning-mode";
 import { availableLessonMode, localizedLessonModes } from "@/lib/previewLessonPresentation";
-import { createNotificationInData, ensureNotificationTemplatesInData, recordLegacyNotificationInData } from "./notifications/core";
-import type { NotificationBroadcast, NotificationLogEntry, NotificationTemplate } from "./notifications/types";
+import { createNotificationInData, recordLegacyNotificationInData } from "./notifications/core";
 import { isLocalRenewalSubscription } from "@/contracts/subscription-records";
+import path from "path";
+import { readBookmarkView, readProfile, type BookmarkView } from "@/repositories/learnerReads";
+import { editProductData as editData, ensureProductData, readProductAggregate, productDir } from "@/repositories/productRepository";
+import { scopedValue, sameScope } from "@/modules/subscription-management/legacyEntitlements";
+import { id, addMonths, hashToken } from "./productIdentity";
+
+// Old callers keep the same exports and share the same aggregate write queue.
+export type * from "@/contracts/product";
+export { readProductData, readProductAggregate, readPersistedProductSnapshot, editProductData,
+  ensureProductData, persistDataMigrations, persistCatalogueMigrations } from "@/repositories/productRepository";
+export { createSession, getUserBySessionToken, getPortalSessionByToken, completePortalSessionDevice,
+  getSettingsAccountBySessionToken, deleteSession } from "./loginSessions";
+
 
 /** A notification that cannot be written must never undo or fail a payment step. */
 function notifySafely(data: ProductData, input: Parameters<typeof createNotificationInData>[1]) {
@@ -74,494 +71,15 @@ function notifySafely(data: ProductData, input: Parameters<typeof createNotifica
 }
 
 const scrypt = promisify(scryptCallback);
-function productDir() { return path.join(systemRoot(), "learning_guide"); }
-function productFile() { return path.join(productDir(), "product.json"); }
-function productLock() { return `${productFile()}.lock`; }
 const QUOTE_MINUTES = 15;
 const TRIAL_DAYS = 3;
-
-export type Locale = "en-GB" | "zh-CN";
-export type ProductUser = {
-  courseLearningModePreferences?: Record<string, CourseLearningModePreferences>;
-  tutorFeedbackEnabled?: boolean;
-  /** Historical unscoped choices are retained, but cannot establish a formal-learning preference. */
-  courseLearningModes?: Record<string, CourseLearningMode>;
-  id: string;
-  email: string | null;
-  passwordHash: string | null;
-  nickname: string;
-  locale: Locale;
-  role: "student" | "teacher" | "operator";
-  status: "pending" | "active" | "disabled";
-  emailVerifiedAt: string | null;
-  mergedIntoUserId?: string;
-  mergedAt?: string;
-  avatarPath?: string | null;
-  avatarContentType?: string | null;
-  country?: string | null;
-  ageRange?: string | null;
-  education?: string | null;
-  areasOfInterest?: string[];
-  createdAt: string;
-  /** Student Management (PRD 4.2): set while a Backoffice employee has made the account Inactive; blocks every sign-in and session. */
-  deactivatedAt?: string | null;
-  deactivation?: StaffRecord & { reason: string } | null;
-  /** PRD 5.2: ownership of the current email attested by staff (Admin-exempt); cleared when the learner verifies by link. */
-  emailExemption?: StaffRecord & { reference: string } | null;
-  /** PRD 5.2: the last staff correction of the primary email; a later Google profile email never overwrites it. */
-  emailChange?: StaffRecord & { reference: string; previousEmail: string | null } | null;
-};
-/** Who changed a learner record from the Backoffice, and when (the full trail is in studentAdminEvents). */
-export type StaffRecord = { at: string; byId: string; byName: string };
-
-export type ProductLesson = LessonResources & {
-  contents?: LessonContent[];
-  id: string;
-  title: string;
-  titlesByLanguage?: Record<string, string>;
-  body: string;
-  /** Public plain-text syllabus introduction; never derived from protected content. */
-  summary?: string;
-  durationMinutes: number;
-  videoDurationSeconds?: number | null;
-  isPublic: boolean;
-  assessmentByLanguage?: Record<string, NonNullable<LessonResources["assessments"]>>;
-  mediaByLanguage?: Record<string, {
-    contents: LessonContent[];
-    durationSeconds: number | null;
-    videoCutoffSeconds?: number | null;
-    textCutoffLearningPointId?: string | null;
-    textCutoffCode?: string | null;
-    preview?: LessonResources["preview"];
-  }>;
-};
-
-export type ProductSection = { id: string; title: string; lessons: ProductLesson[]; archivedAt?: string };
-export type ProductCourseDetailCopy = {
-  shortDescription?: string;
-  overview?: string;
-  outcomes?: string[];
-  features?: string[];
-};
-
-export type ProductCourse = CourseMetadata & {
-  overview?: string;
-  detailByLanguage?: Record<string, ProductCourseDetailCopy>;
-  authorIds?: string[];
-  archivedSections?: ProductSection[];
-  archivedAt?: string | null;
-  id: string;
-  slug: string;
-  title: string;
-  titlesByLanguage?: Record<string, string>;
-  description: string;
-  shortDescription?: string;
-  category?: "Chinese Humanities" | "European Humanities" | "Science" | "Society";
-  thumbnailPath?: string | null;
-  status: "draft" | "published" | "archived";
-  sections: ProductSection[];
-  defaultContentLanguage?: string;
-  learningLanguages?: string[];
-  createdAt: string;
-  updatedAt: string;
-  /** Set when this row is a read-only mirror of an Admin-projected course. */
-  origin?: "admin";
-  /** Admin UUID used to fetch the projection detail and media; never a Portal key. */
-  adminCourseId?: string;
-  /** Admin kept this publication open for enrolled learners and removed it from discovery. */
-  adminHidden?: boolean;
-  /** Opaque identity of the Admin publication represented by this row. */
-  adminPublishedVersionId?: string;
-  /** A display fallback is never evidence of membership in a paid category. */
-  categoryUnmapped?: boolean;
-  /** Retired ambiguous key. Never reassign its historical grants or progress. */
-  adminConflictedId?: string;
-  /** Explicit knowledge library for a legacy course whose alias is shared. */
-  tutorKnowledgeCourseId?: string;
-  /** Summary counts are available before the Admin detail request completes. */
-  catalogueLessonCount?: number;
-  catalogueDurationSeconds?: number;
-  /** ISO timestamp of the last successful catalogue sync for this row. */
-  adminSyncedAt?: string;
-  /** ISO timestamp of the last successful detail sync for this row. */
-  adminDetailSyncedAt?: string;
-};
-export type ProductPlan = {
-  available?: boolean;
-  price?: StripePriceSnapshot;
-  id: string;
-  courseId: string;
-  name: string;
-  termMonths: 6 | 12;
-  device: "pc" | "mobile";
-  amountMinor: number;
-  currency: "usd";
-  scope?: "category" | "everything" | "course";
-  scopeId?: string | null;
-  category?: string | null;
-  aiPoints?: number;
-  trialEligible?: boolean;
-};
-export type ProductQuote = {
-  upgradeCredit?: StripeUpgradeCredit;
-  upgradeProration?: StripeUpgradeProration;
-  upgradePrice?: StripePriceSnapshot;
-  price?: StripePriceSnapshot;
-  planSnapshot?: ProductPlan;
-  id: string;
-  userId: string;
-  planId: string;
-  amountMinor: number;
-  currency: "usd";
-  kind?: "purchase" | "trial" | "upgrade";
-  sourceSubscriptionId?: string | null;
-  creditMinor?: number;
-  expiresAt: string;
-  createdAt: string;
-};
-export type ProductOrder = {
-  paidAt?: string;
-  refundConfirmedAt?: string;
-  refundedAmountMinor?: number;
-  stripeRefundChargeId?: string;
-  upgradeCredit?: StripeUpgradeCredit;
-  upgradeCancellation?: { state: "pending" | "completed"; attempts: number; nextAttemptAt: string; lastFailureAt?: string };
-  listAmountMinor?: number;
-  taxAmountMinor?: number;
-  paymentReview?: PaymentReview;
-  checkoutPaymentAttempt?: CheckoutPaymentAttempt;
-  cancellation?: { actorId: string; actorRole: "learner" | "operator"; createdAt: string };
-  upgradeProration?: StripeUpgradeProration;
-  upgradePrice?: StripePriceSnapshot;
-  price?: StripePriceSnapshot;
-  planSnapshot?: ProductPlan;
-  checkoutOrigin?: string;
-  checkoutLocale?: Locale;
-  id: string;
-  userId: string;
-  planId: string;
-  quoteId: string;
-  servicePeriodStart?: string | null;
-  servicePeriodEnd?: string | null;
-  amountMinor: number;
-  currency: "usd";
-  status: "paid" | "pending" | "failed" | "canceled" | "refunded";
-  paymentMode: "demo" | "stripe";
-  kind?: "purchase" | "trial_activation" | "upgrade";
-  sourceSubscriptionId?: string | null;
-  creditMinor?: number;
-  stripeCheckoutSessionId?: string | null;
-  stripeSubscriptionId?: string | null;
-  stripePaymentIntentId?: string | null;
-  stripeInvoiceId?: string | null;
-  lastStripeStatus?: string | null;
-  lastSyncedAt?: string | null;
-  exceptionCode?: "processing_too_long" | "status_mismatch" | "event_missing" | "synchronization_failed" | null;
-  failureReason?: string | null;
-  createdAt: string;
-};
-export type ProductOrderActivity = { id: string; orderId: string; operatorId: string; actorRole?: "learner" | "operator"; deduplicationKey?: string; action: "refund" | "confirm_refund" | "resynchronise" | "check_payment" | "resume_payment" | "cancel_payment"; result: "succeeded" | "failed" | "processing"; reason: string | null; providerReference: string | null; createdAt: string; previousStatus?: "paid"; newStatus?: "paid" | "refunded"; accessResult?: "revoked" | "failed" };
-export type ProductSubscription = {
-  supersededBy?: string;
-  id: string;
-  userId: string;
-  planId: string;
-  courseId: string;
-  state: "active" | "cancel_at_period_end" | "grace" | "expired" | "trial_canceled";
-  source: "trial" | "purchase";
-  validFrom: string;
-  validTo: string;
-  cancelAtPeriodEnd: boolean;
-  scope?: "course" | "category" | "everything";
-  scopeId?: string | null;
-  device?: "pc" | "mobile";
-  graceEndsAt?: string | null;
-  stripeSubscriptionId?: string | null;
-  stripeCustomerId?: string | null;
-  cancelReasonCode?: "low_usage" | "too_expensive" | "content" | "website" | "other" | null;
-  cancelReasonText?: string | null;
-  renewalChange?: SubscriptionRenewalChange;
-};
-export type ProductEntitlement = {
-  subscriptionId?: string;
-  sourceOrderId?: string;
-  id: string;
-  userId: string;
-  courseId: string;
-  state: "active" | "expired" | "revoked";
-  source: "trial" | "purchase";
-  validTo: string;
-  scope?: "course" | "category" | "everything";
-  scopeId?: string | null;
-  device?: "pc" | "mobile";
-};
-export type ProductStudyRecord = {
-  lessonBookmarks?: LessonBookmarks;
-  lessonBookmarksByLanguage?: LessonBookmarksByLanguage;
-  accessContext?: "entitled" | "preview";
-  selectedMode?: CourseLearningMode;
-  highestProgress?: HighestCourseProgress;
-  knowledgePositions?: KnowledgePositions;
-  currentMode?: CourseLearningMode;
-  id: string;
-  userId: string;
-  courseId: string;
-  startedAt: string;
-  updatedAt: string;
-  currentLessonId: string | null;
-  totalSeconds: number;
-  progress: number;
-  completedAt: string | null;
-};
-export type ProductStudyEvent = {
-  accessContext?: "entitled" | "preview";
-  completeLesson?: boolean;
-  contentId?: string | null;
-  contentLanguage?: Locale;
-  learningMode?: CourseLearningMode;
-  id: string;
-  userId: string;
-  courseId: string;
-  lessonId: string;
-  event: "open" | "video_progress" | "text_progress" | "complete";
-  seconds: number;
-  clientEventId: string;
-  createdAt: string;
-};
-export type TutorRunMetadata = { releaseId?: string; requestId?: string; model?: string; promptHash?: string; lectureTrace?: string; socraticTrace?: string };
-export type ProductConversationMessage = { id?: string; mode?: "lecture" | "socratic"; runtime?: TutorRunMetadata; role: "user" | "assistant"; content: string; createdAt: string; courseware?: CoursewareCard; coursewareSuggestion?: CoursewareSuggestion; coursewareQuestion?: { reference: CoursewareReference; state: CoursewareState; instanceId?: string } };
-export type ProductConversation = {
-  id: string;
-  userId: string;
-  courseId: string;
-  lessonId: string | null;
-  mode: "lecture" | "socratic";
-  messages: ProductConversationMessage[];
-  coursewareStates?: Record<string, CoursewareState>;
-  updatedAt: string;
-};
-export type ProductNotification = {
-  id: string;
-  userId: string;
-  title: string;
-  body: string;
-  readAt: string | null;
-  createdAt: string;
-  // Notification P0 fields (design §2). Older rows keep the bare shape above.
-  /** Subscription | Support | Course | Study group | Announcement (PRD §9.2). */
-  category?: "subscription" | "support" | "course" | "study_group" | "announcement";
-  templateId?: string;
-  broadcastId?: string;
-  buttonText?: string;
-  buttonLink?: string;
-  language?: "en" | "zh";
-  withdrawnAt?: string | null;
-  /** Unique per learner; the same event key never creates a second message. */
-  eventKey?: string;
-  isTest?: boolean;
-  // Set on T-10 reminder rows so the reminders view can be checked against
-  // the Live Session's current state (BUG-0109). Rows written before this
-  // linkage existed carry no sessionId and are never shown as pending
-  // reminders: their validity cannot be verified. The title is localised at
-  // write time (hunt L1): "Live Session reminder" for en-GB, "直播课提醒"
-  // for zh-CN.
-  sessionId?: string;
-  // Frozen inbox wording and actions by page locale. Older Study Group copies
-  // contain only title and body. Delivery logs keep the original row fields.
-  copies?: Partial<Record<Locale, { title: string; body: string; buttonText?: string | null; buttonLink?: string | null; language?: "en" | "zh" }>>;
-};
-export type ProductSession = {
-  id: string;
-  tokenHash: string;
-  userId: string;
-  expiresAt: string;
-  createdAt: string;
-  device?: LoginDevice;
-  browserDevice?: LoginDeviceLabels;
-};
-export type ProductToken = { id: string; userId: string; tokenHash: string; expiresAt: string; usedAt: string | null; createdAt: string };
-export type ProductAccount = { id: string; userId: string; provider: "google" | "wechat"; providerSubject: string; wechatAppId?: string; wechatOpenId?: string; wechatUnionId?: string; createdAt: string };
 
 export class ProductAuthError extends Error {
   constructor(public readonly code: "account_conflict" | "account_disabled" | "account_unavailable", message: string) {
     super(message);
   }
 }
-export type ProductPaymentSettings = {
-  provider: "stripe";
-  name: string;
-  publishableKey: string;
-  returnUrl: string;
-  defaultCurrency: "usd";
-  paymentNotifications: boolean;
-  updatedAt: string | null;
-};
-
-export type ProductData = {
-  stripeResetReferences?: { sessions: string[]; subscriptions: string[]; invoices: string[] };
-  catalogue?: CatalogueEntry[];
-  catalogueMigrations?: string[];
-  /** Optimistic guard for Admin catalogue snapshots across Portal workers. */
-  adminCatalogueSnapshot?: { revision: string; digest: string };
-  dataMigrations?: string[];
-  authoringActivities?: Array<{ id: string; actorId: string; courseId?: string; action: string; createdAt: string; targetUserId?: string }>;
-  portalContent?: PortalContent;
-  version: 1;
-  users: ProductUser[];
-  sessions: ProductSession[];
-  courses: ProductCourse[];
-  plans: ProductPlan[];
-  quotes: ProductQuote[];
-  orders: ProductOrder[];
-  subscriptions: ProductSubscription[];
-  entitlements: ProductEntitlement[];
-  studyRecords: ProductStudyRecord[];
-  studyEvents: ProductStudyEvent[];
-  conversations: ProductConversation[];
-  notifications: ProductNotification[];
-  notificationTemplates?: NotificationTemplate[];
-  notificationBroadcasts?: NotificationBroadcast[];
-  notificationLog?: NotificationLogEntry[];
-  stripeEvents: Array<{ id: string; type: string; processedAt: string }>;
-  verificationTokens: ProductToken[];
-  passwordResetTokens: ProductToken[];
-  emailBindingTokens: Array<ProductToken & EmailBindingIdentity & { email: string }>;
-  paymentSettings: ProductPaymentSettings;
-  orderActivities: ProductOrderActivity[];
-  accounts: ProductAccount[];
-  /** Student Management feature access (PRD 6/7): global defaults, emergency off and per-learner overrides. */
-  featureAccess?: FeatureAccessState;
-  /** Append-only record of Backoffice changes to learner accounts and feature access (PRD 8 audit trail). */
-  studentAdminEvents?: StudentAdminEvent[];
-};
-export type FeatureAccessState = {
-  globals: Array<{ feature: string; enabled: boolean; emergencyOff: (StaffRecord & { reason: string }) | null; updated: StaffRecord | null }>;
-  overrides: Array<{ userId: string; feature: string; value: "allow" | "deny"; reason: string; updated: StaffRecord }>;
-  /** Bumped on every global change (optimistic concurrency for the settings page). */
-  version: number;
-};
-export type StudentAdminEvent = {
-  id: string;
-  /** null for a global feature change. */
-  userId: string | null;
-  action: string;
-  actor: { id: string; name: string; role: string };
-  before: unknown;
-  after: unknown;
-  reason: string | null;
-  reference: string | null;
-  createdAt: string;
-};
-
-function id(prefix: string) {
-  return `${prefix}_${Date.now()}_${randomBytes(4).toString("hex")}`;
-}
-
-function addMonths(iso: string, months: number) {
-  const date = new Date(iso);
-  date.setUTCMonth(date.getUTCMonth() + months);
-  return date.toISOString();
-}
-
-function defaultCourse(): ProductCourse {
-  const time = now();
-  return {
-    id: "epicureanism",
-    slug: "epicureanism",
-    title: "Epicureanism",
-    description: "A guided introduction to pleasure, desire, friendship and the Epicurean argument about death.",
-    category: "European Humanities",
-    thumbnailPath: null,
-    status: "published",
-    createdAt: time,
-    updatedAt: time,
-    sections: [
-      {
-        id: "foundations",
-        title: "Foundations",
-        lessons: [
-          {
-            id: "pleasure-and-the-good-life",
-            title: "Pleasure and the Good Life",
-            durationMinutes: 25,
-            isPublic: true,
-            body: `Epicurus does not use pleasure to mean luxury or constant stimulation. In the Letter to Menoeceus, pleasure is the starting point and the end of a happy life, but the practical question is which pleasures are worth choosing. A pleasure may be refused when it brings greater trouble later.
-
-For Epicurus, the stable condition matters: freedom from bodily pain (aponia) and mental disturbance (ataraxia). Simple food, friendship, safety and clear judgement can therefore be more valuable than an expensive or intense experience.
-
-The useful question is not “How much pleasure can I obtain?” but “What will this choice do to my future freedom from pain and fear?” This is a course explanation, not a claim that every later interpretation agrees with Epicurus.
-
-Try the distinction: an intense experience can feel pleasant now while creating anxiety later; a modest choice can be less exciting but contribute to a stable life.`,
-          },
-          {
-            id: "death-is-nothing-to-us",
-            title: "Why Death Is Nothing to Us",
-            durationMinutes: 20,
-            isPublic: false,
-            body: `Epicurus argues that death is nothing to us because good and bad depend on experience, while death is the absence of experience. The argument is more than the short statement that a dead person cannot feel pain: it also asks what it would mean for a harm to belong to someone who no longer exists as a perceiving subject.
-
-Keep this claim separate from the later deprivation objection. The course can present Epicurus' own position first and then compare it with the view that death is bad because it removes future goods.`,
-          },
-        ],
-      },
-    ],
-  };
-}
-
-function defaultData(): ProductData {
-  return {
-    version: 1,
-    catalogueMigrations: [],
-    dataMigrations: [],
-    users: [],
-    sessions: [],
-    courses: [defaultCourse()],
-    plans: [
-      { id: "epicureanism-pc-6", courseId: "epicureanism", name: "Epicureanism · PC · 6 months", termMonths: 6, device: "pc", amountMinor: 4900, currency: "usd", scope: "course", scopeId: "epicureanism", category: "European Humanities", aiPoints: 1000, trialEligible: true },
-      { id: "epicureanism-pc-12", courseId: "epicureanism", name: "Epicureanism · PC · 12 months", termMonths: 12, device: "pc", amountMinor: 7900, currency: "usd", scope: "course", scopeId: "epicureanism", category: "European Humanities", aiPoints: 2200, trialEligible: true },
-      { id: "european-humanities-pc-6", courseId: "*", name: "European Humanities · PC · 6 months", termMonths: 6, device: "pc", amountMinor: 6900, currency: "usd", scope: "category", scopeId: "European Humanities", category: "European Humanities", aiPoints: 3000, trialEligible: true },
-      { id: "european-humanities-pc-12", courseId: "*", name: "European Humanities · PC · 12 months", termMonths: 12, device: "pc", amountMinor: 10900, currency: "usd", scope: "category", scopeId: "European Humanities", category: "European Humanities", aiPoints: 6500, trialEligible: true },
-      { id: "everything-pc-6", courseId: "*", name: "Everything · PC · 6 months", termMonths: 6, device: "pc", amountMinor: 9900, currency: "usd", scope: "everything", scopeId: "*", category: null, aiPoints: 10000, trialEligible: true },
-      { id: "everything-pc-12", courseId: "*", name: "Everything · PC · 12 months", termMonths: 12, device: "pc", amountMinor: 15900, currency: "usd", scope: "everything", scopeId: "*", category: null, aiPoints: 10000, trialEligible: true },
-      ...subscriptionPrices.filter(item => ["Chinese Humanities", "Science"].includes(item.scopeId)).map(item => ({ id: item.id, courseId: "*", name: item.scopeId + " - " + item.termMonths + " months", termMonths: item.termMonths, device: "pc" as const, amountMinor: item.termMonths === 6 ? 3900 : 7800, currency: "usd" as const, scope: item.scope, scopeId: item.scopeId, category: item.scopeId, aiPoints: item.termMonths === 6 ? 3000 : 6500, trialEligible: true })),
-      { id: "everything-mobile-6", courseId: "*", name: "Everything · Mobile · 6 months", termMonths: 6, device: "mobile", amountMinor: 3900, currency: "usd", scope: "everything", scopeId: "*", category: null, aiPoints: 0, trialEligible: false },
-      { id: "everything-mobile-12", courseId: "*", name: "Everything · Mobile · 12 months", termMonths: 12, device: "mobile", amountMinor: 5900, currency: "usd", scope: "everything", scopeId: "*", category: null, aiPoints: 0, trialEligible: false },
-    ],
-    quotes: [],
-    orders: [],
-    subscriptions: [],
-    entitlements: [],
-    studyRecords: [],
-    studyEvents: [],
-    conversations: [],
-    notifications: [],
-    notificationTemplates: [],
-    notificationBroadcasts: [],
-    notificationLog: [],
-    stripeEvents: [],
-    verificationTokens: [],
-    emailBindingTokens: [],
-    passwordResetTokens: [],
-    paymentSettings: defaultPaymentSettings(),
-    orderActivities: [],
-    accounts: [],
-  };
-}
-
-function defaultPaymentSettings(): ProductPaymentSettings {
-  return {
-    provider: "stripe",
-    name: "Stripe",
-    publishableKey: "",
-    returnUrl: "",
-    defaultCurrency: "usd",
-    paymentNotifications: true,
-    updatedAt: null,
-  };
-}
-
 type NormalisedPlanScope = { scope: "course" | "category" | "everything"; scopeId: string | null };
-type ProductReadOptions = { defaultMissingCategories?: boolean };
 
 function planScope(plan: ProductPlan): NormalisedPlanScope {
   if (plan.scope === "category") return { scope: "category", scopeId: plan.scopeId || plan.category || null };
@@ -639,34 +157,8 @@ function entitlementOverlapsPlan(data: ProductData, entitlement: ProductEntitlem
   return data.courses.some((course) => planCoversCourse(plan, course) && entitlementCoversCourse(entitlement, course));
 }
 
-function scopedValue(item: { courseId: string; scope?: ProductEntitlement["scope"] | ProductSubscription["scope"]; scopeId?: string | null }) {
-  if (item.scope === "category") return { scope: "category" as const, scopeId: item.scopeId || null };
-  if (item.scope === "everything" || item.courseId === "*") return { scope: "everything" as const, scopeId: "*" };
-  return { scope: "course" as const, scopeId: item.scopeId || item.courseId };
-}
-
-function sameScope(left: { courseId: string; scope?: ProductEntitlement["scope"]; scopeId?: string | null }, right: { courseId: string; scope?: ProductSubscription["scope"]; scopeId?: string | null }) {
-  const a = scopedValue(left);
-  const b = scopedValue(right);
-  return a.scope === b.scope && a.scopeId === b.scopeId;
-}
-
 function entitlementMatchesSubscription(entitlement: ProductEntitlement, subscription: ProductSubscription) {
   return entitlement.subscriptionId === subscription.id && entitlement.userId === subscription.userId && entitlement.source === subscription.source && sameScope(entitlement, subscription);
-}
-
-// Only unambiguous historical evidence may associate an old access grant.
-// This projection is persisted by the next aggregate transaction, not by a read.
-function bindLegacyEntitlements(data: ProductData) {
-  for (const entitlement of data.entitlements) {
-    if (entitlement.subscriptionId) continue;
-    const candidates = data.subscriptions.filter(subscription => subscription.userId === entitlement.userId
-      && subscription.source === entitlement.source && sameScope(entitlement, subscription)
-      && (!entitlement.device || !subscription.device || entitlement.device === subscription.device));
-    const period = candidates.filter(subscription => subscription.validTo === entitlement.validTo);
-    const matches = period.length ? period : candidates;
-    if (matches.length === 1) entitlement.subscriptionId = matches[0].id;
-  }
 }
 
 function alreadySubscribedToPlan(data: ProductData, userId: string, plan: ProductPlan) {
@@ -747,102 +239,6 @@ function canResumeQuotedCheckout(data: ProductData, quote: ProductQuote, plan: P
   return conflicts.length === 1 && Boolean(conflicts[0].stripeCheckoutSessionId) && matchesStripeCheckoutQuote(conflicts[0], quote);
 }
 
-async function saveData(data: ProductData) {
-  await ensureDir(productDir());
-  await atomicWriteJson(productFile(), data);
-}
-
-let editQueue = Promise.resolve();
-
-/** Read the existing store without running seed or repair writes. */
-export async function readPersistedProductSnapshot(): Promise<ProductData> {
-  if (!persistenceEnabled()) throw new Error("Product persistence unavailable");
-  const raw = await readText(productFile());
-  let data: ProductData;
-  try {
-    data = JSON.parse(raw);
-  } catch {
-    throw new Error("Stored product snapshot is unreadable");
-  }
-  if (data?.version !== 1 || !Array.isArray(data.users) || !Array.isArray(data.sessions) || !Array.isArray(data.courses)) {
-    throw new Error("Stored product snapshot is incomplete");
-  }
-  await hydrateOrmFromSql(data as unknown as Record<string, unknown>, { query });
-  return data;
-}
-
-export async function readProductAggregate({ defaultMissingCategories = true }: ProductReadOptions = {}) {
-  const current = await readJson<ProductData | null>(productFile(), null);
-  if (current?.version === 1) {
-    if (!current.stripeEvents) current.stripeEvents = [];
-    if (!current.verificationTokens) current.verificationTokens = [];
-    current.emailBindingTokens ||= [];
-    if (!current.passwordResetTokens) current.passwordResetTokens = [];
-    if (!current.paymentSettings) current.paymentSettings = defaultPaymentSettings();
-    if (!current.orderActivities) current.orderActivities = [];
-    if (!current.accounts) current.accounts = [];
-    current.catalogueMigrations ||= [];
-    current.dataMigrations ||= [];
-    current.notificationTemplates ||= [];
-    current.notificationBroadcasts ||= [];
-    current.notificationLog ||= [];
-    ensureNotificationTemplatesInData(current);
-    current.users.forEach((user) => { user.areasOfInterest ||= []; });
-    current.courses.forEach((course) => {
-      if (defaultMissingCategories) course.category ||= "European Humanities";
-      course.thumbnailPath ??= null;
-    });
-    current.plans.forEach((plan) => {
-      if (plan.id.startsWith("epicureanism-pc-")) {
-        plan.scope = "course";
-        plan.scopeId = plan.courseId;
-      } else if (plan.courseId === "*") {
-        const hasCategory = Boolean(plan.category || (plan.scopeId && plan.scopeId !== "*"));
-        plan.scope ||= !defaultMissingCategories && hasCategory ? "category" : "everything";
-        if (defaultMissingCategories || plan.scope !== "category") plan.scopeId ||= "*";
-      } else {
-        plan.scope ||= "course";
-        plan.scopeId ||= plan.courseId;
-      }
-      if (plan.scope === "category") {
-        plan.scopeId ||= plan.category || (defaultMissingCategories ? "European Humanities" : null);
-      }
-      plan.category ??= plan.scope === "category" ? plan.scopeId : null;
-      plan.trialEligible ??= plan.device === "pc";
-      plan.aiPoints ??= plan.device === "mobile" ? 0 : plan.scope === "everything" ? 10000 : 1000;
-    });
-    const seededPlans = defaultData().plans;
-    seededPlans.forEach((seededPlan) => {
-      if (!current.plans.some((plan) => plan.id === seededPlan.id)) current.plans.push(seededPlan);
-    });
-    if (persistenceEnabled()) {
-      await hydrateOrmFromSql(current as unknown as Record<string, unknown>, {
-        query: async (text, values) => query(text, values),
-      });
-    }
-    return current;
-  }
-  const seeded = defaultData();
-  await saveData(seeded);
-  return seeded;
-}
-
-export async function ensureProductData(options?: ProductReadOptions) {
-  const current = await readProductAggregate(options);
-  await applyDataMigrations(current);
-  ensureNotificationTemplatesInData(current);
-  bindLegacyEntitlements(current);
-  return current;
-}
-
-export async function persistDataMigrations() {
-  return editData((data) => applyDataMigrations(data));
-}
-
-export async function persistCatalogueMigrations() {
-  return persistDataMigrations();
-}
-
 function preferredCourseMode(user: ProductUser | undefined, courseId: string, context: CourseLearningModeContext, record?: ProductStudyRecord) {
   const choices = user?.courseLearningModePreferences;
   const scoped = choices && Object.hasOwn(choices, courseId) ? choices[courseId]?.[context] : undefined;
@@ -920,54 +316,6 @@ export async function saveCourseLearningMode(userId: string, courseId: string, m
   });
 }
 
-async function withProductFileLock<T>(fn: () => Promise<T>): Promise<T> {
-  // D1 ARCH-01: serialize writers across processes; re-read inside the lock.
-  await ensureDir(productDir());
-  const started = Date.now();
-  while (true) {
-    try {
-      const handle = await openFile(productLock(), fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY);
-      try {
-        return await fn();
-      } finally {
-        await handle.close();
-        await unlink(productLock()).catch(() => undefined);
-      }
-    } catch (error) {
-      const code = error && typeof error === "object" && "code" in error ? (error as { code?: string }).code : undefined;
-      if (code !== "EEXIST") throw error;
-      if (Date.now() - started > 8000) throw new Error("Could not lock product data.");
-      await new Promise((resolve) => setTimeout(resolve, 15 + Math.floor(Math.random() * 40)));
-    }
-  }
-}
-
-/** Student Management reads the whole aggregate (list, counts, access) and writes through the same queue and lock. */
-export async function readProductData(options?: ProductReadOptions) {
-  return ensureProductData(options);
-}
-
-export async function editProductData<T>(mutator: (data: ProductData) => Promise<T> | T) {
-  return editData(mutator);
-}
-
-async function editData<T>(mutator: (data: ProductData) => Promise<T> | T) {
-  const transaction = () => productTransaction(async () => {
-    const data = await ensureProductData();
-    const result = await mutator(data);
-    return { data, result };
-  }, saveData);
-  // PostgreSQL serialises across processes through its transaction advisory lock.
-  // Only filesystem storage needs the local lock file and its local directory.
-  const operation = editQueue.then(() => persistenceEnabled() ? transaction() : withProductFileLock(transaction));
-  editQueue = operation.then(() => undefined, () => undefined);
-  return operation;
-}
-
-function hashToken(token: string) {
-  return createHash("sha256").update(token).digest("hex");
-}
-
 function validateNickname(value: string) {
   return validateAccountName(value);
 }
@@ -979,7 +327,7 @@ async function passwordHash(password: string) {
 }
 
 async function passwordMatches(password: string, stored: string | null) {
-  if (!stored) return false;
+  if (!stored || passwordIssue(password, "current")) return false;
   const [, salt, value] = stored.split("$");
   if (!salt || !value) return false;
   const actual = await scrypt(password, salt, 64) as Buffer;
@@ -996,6 +344,8 @@ export function isOperator(user: ProductUser) {
 }
 
 export async function getUserById(userId: string) {
+  const profile = await readProfile(userId);
+  if (profile !== undefined) return profile;
   const data = await ensureProductData();
   return data.users.find((user) => user.id === userId) || null;
 }
@@ -1089,7 +439,7 @@ export async function getEmailAuthState(emailValue: string) {
 export async function registerUserAttempt(input: { email: string; password: string; locale?: Locale; nickname?: string; role?: ProductUser["role"] }) {
   const email = normaliseEmail(input.email);
   if (!isBusinessEmail(email)) throw new Error("Enter a valid email address. Use letters, numbers, dots, underscores, hyphens and one @ only.");
-  if (input.password.length < 8) throw new Error("Password must contain at least 8 characters.");
+  validateNewPassword(input.password);
   if (input.nickname === undefined) throw new Error("Name is required.");
   const nickname = validateNickname(input.nickname);
   const role = input.role === "operator" || input.role === "teacher" ? input.role : "student";
@@ -1354,7 +704,7 @@ export async function requestPasswordReset(emailValue: string, enforceCooldown =
 }
 
 export async function resetPassword(rawToken: string, newPassword: string) {
-  if (newPassword.length < 8) throw new Error("Password must contain at least 8 characters.");
+  validateNewPassword(newPassword);
   return editData(async (data) => {
     const token = data.passwordResetTokens.find((item) => item.tokenHash === hashToken(rawToken) && !item.usedAt && new Date(item.expiresAt) > new Date());
     if (!token) throw new Error("This password reset link is invalid or has expired.");
@@ -1375,16 +725,23 @@ export async function updateUserProfile(input: { userId: string; nickname: strin
   return editData(async (data) => {
     const user = data.users.find((item) => item.id === input.userId);
     if (!user) throw new Error("User not found.");
+    // Older profile-only forms submit two empty password fields.
+    const newPassword = input.newPassword === "" && !input.currentPassword ? undefined : input.newPassword;
+    if (newPassword !== undefined) {
+      const issue = passwordIssue(newPassword, "new");
+      if (issue) throw new ProfileError(`NEW_${issue}`, passwordDescriptions[issue]);
+      if (!input.currentPassword || !(await passwordMatches(input.currentPassword, user.passwordHash))) {
+        throw new ProfileError("CURRENT_PASSWORD_INCORRECT", "Current password is incorrect.");
+      }
+    }
     user.nickname = validateNickname(input.nickname.trim());
     user.locale = input.locale;
     user.country = input.country?.trim() || null;
     user.ageRange = input.ageRange?.trim() || null;
     user.education = input.education?.trim() || null;
     user.areasOfInterest = [...new Set((input.areasOfInterest || []).map((item) => item.trim()).filter(Boolean))].slice(0, 5);
-    if (input.newPassword !== undefined && input.newPassword !== "") {
-      if (input.newPassword.length < 8) throw new ProfileError("NEW_PASSWORD_TOO_SHORT", "New password must contain at least 8 characters.");
-      if (!input.currentPassword || !(await passwordMatches(input.currentPassword, user.passwordHash))) throw new ProfileError("CURRENT_PASSWORD_INCORRECT", "Current password is incorrect.");
-      user.passwordHash = await passwordHash(input.newPassword);
+    if (newPassword !== undefined) {
+      user.passwordHash = await passwordHash(newPassword);
       data.sessions = data.sessions.filter((session) => session.userId !== user.id);
     }
     return user;
@@ -1435,116 +792,6 @@ export async function authenticateUser(emailValue: string, password: string) {
   if (user.status === "pending" || !user.emailVerifiedAt) throw new Error("Verify your email address before signing in.");
   if (user.status !== "active") throw new Error("This account is not available.");
   return user;
-}
-
-export async function createSession(userId: string, options?: {
-  replaceExisting?: boolean | "preserve-other-device-type";
-  maxAgeSeconds?: number;
-  device?: LoginDevice;
-  browserDevice?: LoginDeviceLabels;
-}) {
-  const token = randomBytes(32).toString("base64url");
-  const createdAt = now();
-  const expiresAt = options?.maxAgeSeconds !== undefined
-    ? new Date(Date.parse(createdAt) + Math.max(1, options.maxAgeSeconds) * 1000).toISOString()
-    : addMonths(createdAt, 1);
-  const primary = mergeLoginDeviceLabels(options?.device, undefined);
-  const display = mergeLoginDeviceLabels(primary, options?.browserDevice);
-  const session: ProductSession = {
-    id: id("session"), tokenHash: hashToken(token), userId, expiresAt, createdAt, device: options?.device,
-    // Browser-reported labels only fill the display. Replacement still uses the request-derived device.
-    ...(!sameLoginDeviceLabels(primary, display) ? { browserDevice: display } : {}),
-  };
-  await editData((data) => {
-    const at = Date.now();
-    data.sessions = data.sessions.filter((item) => {
-      if (!activeSessionAt(item, at)) return false;
-      if (!options?.replaceExisting || item.userId !== userId) return true;
-      if (options.replaceExisting === true) return false;
-      const incomingType = options.device?.type;
-      const existingType = item.device?.type;
-      return Boolean(incomingType && existingType && incomingType !== existingType);
-    });
-    data.sessions.push(session);
-  });
-  return { token, expiresAt: session.expiresAt };
-}
-
-function activeSessionAt(session: ProductSession, at: number) {
-  return Date.parse(session.expiresAt) > at;
-}
-
-function sessionForToken(data: ProductData, token: string, at: number) {
-  const tokenHash = hashToken(token);
-  return data.sessions.find(item => item.tokenHash === tokenHash && activeSessionAt(item, at));
-}
-
-function sessionUser(data: ProductData, session: ProductSession | undefined, allowEmailBinding = false) {
-  if (!session) return null;
-  return data.users.find((user) => user.id === session.userId && user.status === "active" && !user.deactivatedAt && ((Boolean(user.email) && Boolean(user.emailVerifiedAt)) || (allowEmailBinding && data.accounts.some((account) => account.userId === user.id && account.provider === "wechat")))) || null;
-}
-
-export async function getUserBySessionToken(token: string | undefined, allowEmailBinding = false, readData = ensureProductData) {
-  if (!token) return null;
-  const data = await readData();
-  return sessionUser(data, sessionForToken(data, token, Date.now()), allowEmailBinding);
-}
-
-function loginDeviceProof(token: string) {
-  // This receipt is scoped to display completion and never used to authenticate.
-  return createHash("sha256").update("portal-login-device\0").update(token).digest("base64url");
-}
-
-export async function getPortalSessionByToken(token: string | undefined) {
-  if (!token) return null;
-  const data = await ensureProductData();
-  const session = sessionForToken(data, token, Date.now());
-  const user = sessionUser(data, session);
-  if (!user || !session) return null;
-  const labels = mergeLoginDeviceLabels(session.device, session.browserDevice);
-  const deviceCompletion = hasMissingLoginDeviceLabels(labels) ? { proof: loginDeviceProof(token), labels } : undefined;
-  return { user, deviceCompletion };
-}
-
-export async function completePortalSessionDevice(token: string | undefined, proof: string, browserDevice: LoginDeviceLabels) {
-  if (!token || proof !== loginDeviceProof(token)) return false;
-  const invalidSession = Symbol();
-  const unchanged = Symbol();
-  try {
-    await editData(data => {
-      const session = sessionForToken(data, token, Date.now());
-      if (!session || !sessionUser(data, session)) throw invalidSession;
-      const current = mergeLoginDeviceLabels(session.device, session.browserDevice);
-      const labels = mergeLoginDeviceLabels(current, browserDevice);
-      // Abort the transaction on retries and conflicts to avoid rewriting rows.
-      if (sameLoginDeviceLabels(current, labels)) throw unchanged;
-      session.browserDevice = labels;
-    });
-    return true;
-  } catch (error) {
-    if (error === invalidSession) return false;
-    if (error === unchanged) return true;
-    throw error;
-  }
-}
-
-export async function getSettingsAccountBySessionToken(token: string | undefined, currentBrowser?: LoginDeviceLabels) {
-  if (!token) return null;
-  const data = await ensureProductData();
-  const at = Date.now();
-  const current = sessionForToken(data, token, at);
-  const user = sessionUser(data, current);
-  if (!user) return null;
-  const sessions = data.sessions
-    .filter(session => session.userId === user.id && activeSessionAt(session, at))
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const devices = sessions.map((session): LoginDevice => {
-    const { device, browserDevice } = session;
-    const saved = mergeLoginDeviceLabels(device, browserDevice);
-    const labels = session === current ? mergeLoginDeviceLabels(saved, currentBrowser) : saved;
-    return { ...labels, countryCode: device?.countryCode ?? null };
-  });
-  return { user, devices, currentDeviceIndex: sessions.findIndex(session => session === current) };
 }
 
 export async function issueEmailBinding(userId: string, emailValue: string) {
@@ -1637,11 +884,6 @@ export async function confirmEmailBinding(rawToken: string, options: { confirmed
   });
 }
 
-export async function deleteSession(token: string | undefined) {
-  if (!token) return;
-  await editData((data) => { data.sessions = data.sessions.filter((item) => item.tokenHash !== hashToken(token)); });
-}
-
 /**
  * With the Admin projection switched on, catalogue and detail reads may come from
  * the read-only mirror (§4.5 of the Sandbox plan). Every other environment keeps
@@ -1668,7 +910,7 @@ export function learnerCourses(courses: ProductCourse[], adminMode = adminCatalo
     : !shadowed.has(course.slug) && !shadowed.has(course.id)));
 }
 
-function publishedCourseById(data: ProductData, courseId: string, includeHidden = false) {
+function publishedCourseById(data: Pick<ProductData, "courses">, courseId: string, includeHidden = false) {
   // Only route lookups accept a slug. Access, progress and bookmarks require a
   // canonical ID, even when that slug points at a valid but different course.
   return learnerCourses(data.courses, adminCatalogueEnabled(), includeHidden).find(course => course.id === courseId && course.status === "published");
@@ -1695,7 +937,7 @@ async function verifyStudyCourse(courseId: string, userId: string) {
 // Only reads within one server render share verification. Writes always recheck.
 const verifyStudyCourseForRender = cache(verifyStudyCourse);
 
-function studyCourseById(data: ProductData, courseId: string, verified: Awaited<ReturnType<typeof verifyStudyCourse>>) {
+function studyCourseById(data: Pick<BookmarkView, "courses" | "adminCatalogueSnapshot">, courseId: string, verified: Awaited<ReturnType<typeof verifyStudyCourse>>) {
   const current = publishedCourseById(data, courseId, true);
   if (!current || !verified) return undefined;
   if (verified === "local") return current.origin === "admin" ? undefined : current;
@@ -1854,12 +1096,6 @@ export async function getCoursePage(slug: string, userId?: string | null, locale
   });
 }
 
-export function publicFirstLesson(course: ProductCourse) {
-  if (course.adminHidden) return null;
-  const firstLesson = course.sections.flatMap((section) => section.lessons)[0];
-  return firstLesson?.isPublic ? firstLesson : null;
-}
-
 export async function listPlans(courseId?: string) {
   const data = await ensureProductData();
   const plans = withPlanAiPoints(data.plans).filter((plan) => {
@@ -1949,7 +1185,7 @@ function activeLearningEntitlement(data: ProductData, userId: string, courseId: 
     ? activeGrantForCourse(data, userId, course) : null;
 }
 
-function activeGrantForCourse(data: ProductData, userId: string, course: AccessCourse, covers = learningGrantCoversCourse) {
+function activeGrantForCourse(data: Pick<ProductData, "entitlements">, userId: string, course: AccessCourse, covers = learningGrantCoversCourse) {
   const currentTime = new Date();
   for (const entitlement of data.entitlements) {
     if (entitlement.userId !== userId || entitlement.state !== "active" || !covers(entitlement, course)) continue;
@@ -3200,69 +2436,23 @@ export async function recordStudyEvent(input: StudyProgressInput & { userId: str
     const course = studyCourseById(data, input.courseId, verified);
     if (!course) throw new Error("Course is not available.");
     if (access === "paid" && !activeLearningEntitlement(data, input.userId, input.courseId)) throw new Error("Course access is required.");
-    if (access === "preview" && (course.adminHidden || input.event === "complete")) throw new Error("Preview lessons cannot be completed.");
-    const lesson = course.sections.flatMap((section) => section.lessons).find((item) => item.id === input.lessonId);
-    if (!lesson) throw new Error("Lesson not found.");
-    if (input.learningMode !== undefined && !isCourseLearningMode(input.learningMode)) throw new Error("Invalid learning mode.");
-    if (input.completeLesson !== undefined && typeof input.completeLesson !== "boolean") throw new Error("Invalid lesson completion.");
-    if (input.completeLesson) {
-      if (input.event !== "complete" || !input.learningMode) throw new Error("A learning mode and complete event are required for lesson completion.");
-      const finalPoint = courseKnowledgePoints(course, input.learningMode, input.contentLanguage).filter(point => point.lessonId === lesson.id).at(-1);
-      if (!finalPoint) throw new Error("Knowledge point not found.");
-      input = { ...input, contentId: finalPoint.contentId };
-    }
-    if (input.contentId !== undefined && input.contentId !== null && typeof input.contentId !== "string") throw new Error("Invalid content id.");
-    if (input.contentId !== undefined && !input.learningMode) throw new Error("A learning mode is required for a knowledge point.");
-    if (input.learningMode && !courseKnowledgePoints(course, input.learningMode, input.contentLanguage).some(point => point.lessonId === lesson.id && point.contentId === (input.contentId || null))) throw new Error("Knowledge point not found.");
-    if (access === "preview" && publicFirstLesson(course)?.id !== lesson.id) throw new Error("This lesson is outside the preview range.");
-    const localizedLesson = lessonForLanguage(lesson, input.contentLanguage || course.defaultContentLanguage || "", course.defaultContentLanguage);
-    if (access === "preview" && input.learningMode === "text" && input.contentId && textLessonPreviewPolicy(localizedLesson.contents || [], localizedLesson.preview).points[input.contentId] === "locked") throw new Error("This point is outside the preview range.");
-    const selected = localizedLesson.contents?.find(point => point.id === input.contentId && point.type === "video");
-    if (access === "preview" && selected) {
-      const cutoff = lessonPreviewLimit(localizedLesson.preview);
-      if (!previewVideoAllowed(selected, cutoff)) throw new Error("This point is outside the preview range.");
-    }
-    const finalSegment = videoSegmentRoots(localizedLesson.contents ?? []).at(-1)?.videoSegment;
-    if (!input.completeLesson && input.event === "complete" && input.learningMode !== "text" && finalSegment && selected?.videoSegment?.id !== finalSegment.id) {
-      throw new Error("Only the final video segment can complete this lesson.");
-    }
-    if (access === "preview") return null;
+    const target = validateStudyTarget(course, input, access);
+    if (!target) return null;
     const history = studyHistoryFor(data, input.userId, course);
     const existingClientEvent = data.studyEvents.some((event) => event.userId === input.userId && event.clientEventId === input.clientEventId);
     if (existingClientEvent) {
       return history.record || null;
     }
-    const totalCourseSeconds = courseStudyDurationSeconds(course);
-    const alreadyCompleted = input.event === "complete" && history.events.some(event => event.lessonId === input.lessonId && event.event === "complete");
-    const lastForLesson = [...history.events].reverse().find(event => event.lessonId === input.lessonId && event.event !== "open");
-    const elapsedSeconds = lastForLesson ? Math.max(0, (Date.now() - Date.parse(lastForLesson.createdAt)) / 1000) : Number.POSITIVE_INFINITY;
-    const requested = Math.max(0, Math.round(input.seconds || 0));
-    const lessonSeconds = input.learningMode === "video" && localizedLesson.videoDurationSeconds != null
-      ? localizedLesson.videoDurationSeconds : localizedLesson.durationMinutes * 60;
-    const seconds = alreadyCompleted ? 0 : input.event === "complete"
-      ? Math.min(lessonSeconds, requested)
-      : Math.min(300, requested, Math.floor(elapsedSeconds));
-    const event: ProductStudyEvent = { id: id("study_event"), ...input, accessContext: "entitled", seconds, createdAt: now() };
-    data.studyEvents.push(event);
     const rawIndex = data.studyRecords.findIndex(item => item.userId === input.userId && item.courseId === input.courseId);
-    let record = history.record;
-    if (!record) {
-      record = { id: rawIndex >= 0 ? data.studyRecords[rawIndex].id : id("study"), userId: input.userId, courseId: input.courseId, startedAt: now(), updatedAt: now(), currentLessonId: input.lessonId, totalSeconds: 0, progress: 0, completedAt: null };
-    }
-    record.accessContext = "entitled";
-    if (rawIndex >= 0) data.studyRecords[rawIndex] = record; else data.studyRecords.unshift(record);
-    record.currentLessonId = input.lessonId;
-    if (input.learningMode) {
-      record.currentMode = input.learningMode;
-      record.knowledgePositions = { ...record.knowledgePositions, [input.learningMode]: { lessonId: lesson.id, contentId: input.contentId || null } };
-    }
-    record.totalSeconds += seconds;
-    record.totalSeconds = Math.min(totalCourseSeconds, record.totalSeconds);
-    // Course percentages are retired; retain only resume position and Lesson events.
-    record.progress = 0;
-    record.completedAt = null;
-    delete record.highestProgress;
-    record.updatedAt = now();
+    const { event, record } = projectStudyEvent({
+      input: target.input, previous: history.record, events: history.events,
+      timestamp: now(), eventId: id("study_event"),
+      recordId: history.record?.id ?? data.studyRecords[rawIndex]?.id ?? id("study"),
+      lessonSeconds: target.duration, courseSeconds: courseStudyDurationSeconds(course),
+    });
+    data.studyEvents.push(event);
+    if (rawIndex >= 0) data.studyRecords[rawIndex] = record;
+    else data.studyRecords.unshift(record);
     return record;
   });
 }
@@ -3992,6 +3182,14 @@ export async function isSnapshotStripeCheckout(sessionId: string) {
 /** Read only: entering a Lesson cannot manufacture a watched/read position. */
 export async function getLessonBookmarks(userId: string, courseId: string, language?: "en-GB" | "zh-CN") {
   const verified = await verifyStudyCourseForRender(courseId, userId);
+  // Local rows in an Admin catalogue may be shadowed by a different canonical ID.
+  const scoped = verified && !(verified === "local" && adminCatalogueEnabled())
+    ? await readBookmarkView(userId, courseId) : undefined;
+  if (scoped) {
+    const course = studyCourseById(scoped, courseId, verified);
+    if (!course || !activeGrantForCourse(scoped, userId, scoped.courses[0])) throw new LessonBookmarkError("forbidden", 403);
+    return lessonBookmarkSnapshot(course, scoped.studyRecords[0], language);
+  }
   const data = await ensureProductData();
   const course = studyCourseById(data, courseId, verified);
   if (!course || !activeLearningEntitlement(data, userId, courseId)) throw new LessonBookmarkError("forbidden", 403);
