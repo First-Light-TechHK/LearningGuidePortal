@@ -1,6 +1,10 @@
 .reader { min-width: 0; }
-.frame { display: inline-block; position: relative; max-width: 100%; vertical-align: middle; }
-.frame img { display: block; }
+.reader button.frame {
+  display: inline-block; position: relative; max-width: 100%; vertical-align: middle;
+  padding: 0; border: 0; background: transparent; cursor: pointer;
+}
+.reader button.frame:hover:not(:disabled) { background: transparent; }
+.frame img { display: block; cursor: pointer; }
 .reader .pill, .reader .videoPill {
   position: absolute; display: inline-flex; align-items: center; gap: 6px;
   border: 0; border-radius: 999px; padding: 7px 12px; background: rgba(255,255,255,.94);

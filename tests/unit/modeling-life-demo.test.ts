@@ -75,7 +75,12 @@ test("demo reader opens the two authored images from the text and the video time
     await mount("text");
     await page.getByRole("heading", { name: "Deep Learning" }).waitFor();
     assert.equal(await page.locator("[data-reading-outline]").count(), 1);
-    await page.getByRole("button", { name: "Explore more" }).click();
+    const coffee = page.locator('img[src$="/lesson-1-image2.png"]');
+    await coffee.hover();
+    assert.equal(await coffee.evaluate(image => getComputedStyle(image).cursor), "pointer");
+    await coffee.click({position: {x: 10, y: 10}});
+    await checkImage(1);
+    await page.getByText("Explore more", {exact: true}).click();
     await checkImage(1);
     await page.getByRole("button", { name: /^展品 1\.4/ }).click();
     await checkImage(2);

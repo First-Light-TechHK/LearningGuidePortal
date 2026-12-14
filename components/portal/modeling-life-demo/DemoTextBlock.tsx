@@ -22,10 +22,12 @@ export function DemoTextBlock({ markup, exhibits, locale, open }: { markup: stri
     }
     const coffee = exhibits.find(node => node.id === "modeling-life-l1-exhibit-1");
     if (image && coffee) {
-      const frame = doc.createElement("span");
-      frame.className = styles.frame;
+      const frame = button(coffee, "", styles.frame);
+      frame.setAttribute("aria-haspopup", "dialog");
       image.replaceWith(frame);
-      const explore = button(coffee, demoMessages[locale].explore, styles.pill);
+      const explore = doc.createElement("span");
+      explore.className = styles.pill;
+      explore.textContent = demoMessages[locale].explore;
       const icon = doc.createElement("img");
       icon.src = "/portal/course-detail/hand-tap.svg";
       icon.alt = "";
