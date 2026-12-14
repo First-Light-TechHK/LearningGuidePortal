@@ -4,8 +4,9 @@ import sharp from "sharp";
 
 // This check is for the textured flower fixture only. Use the composited page:
 // the media clock and decoded video pixels still advance underneath an opaque layer.
-export async function assertFlowerPicture(video: Locator, state: string) {
+export async function assertFlowerPicture(video: Locator, state: string, expectedHover: boolean) {
   const surface = video.locator("..").locator(":scope > .la-video-surface");
+  assert.equal(await surface.evaluate(node => node.matches(":hover")), expectedHover, `Unexpected hover target ${state}`);
   const paint = await surface.evaluate(node => {
     const style = getComputedStyle(node);
     return [style.backgroundColor, style.backgroundImage];

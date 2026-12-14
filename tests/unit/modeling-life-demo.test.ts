@@ -49,7 +49,7 @@ async function withDemoReader(check: (page: Page, mount: (mode: string) => Promi
       if (path.startsWith("/courses/") || path.startsWith("/portal/")) {
         return route.fulfill({ body: await readFile("public" + path), contentType: path.endsWith(".svg") ? "image/svg+xml" : "image/png" });
       }
-      return route.fulfill({ body: '<div id="root"></div>', contentType: "text/html" });
+      return route.fulfill({ body: '<!doctype html><div id="root"></div>', contentType: "text/html" });
     });
     await page.goto("http://demo.test");
     await page.addStyleTag({content: bundle.outputFiles.find(file => file.path.endsWith(".css"))!.text});
@@ -112,15 +112,15 @@ test("demo lesson keeps the playing picture visible when the pointer reveals the
 
     await page.mouse.move(1, 1);
     await expect(toolbar).toHaveCSS("opacity", "0");
-    await assertFlowerPicture(video, "in the Demo before hover");
+    await assertFlowerPicture(video, "in the Demo before hover", false);
     await page.locator(".la-video-surface").hover();
     await expect(toolbar).toHaveCSS("opacity", "1");
     const frames = () => video.evaluate(el => (el as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames);
     const entered = await frames();
     await expect.poll(frames).toBeGreaterThan(entered);
-    await assertFlowerPicture(video, "in the Demo while hovering");
+    await assertFlowerPicture(video, "in the Demo while hovering", true);
     await page.mouse.move(1, 1);
     await expect(toolbar).toHaveCSS("opacity", "0");
-    await assertFlowerPicture(video, "in the Demo after leaving");
+    await assertFlowerPicture(video, "in the Demo after leaving", false);
   });
 });
