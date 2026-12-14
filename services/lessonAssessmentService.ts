@@ -22,7 +22,7 @@ export function summariseAssessment(record: SavedAssessment | undefined, kind: A
     return { status: result.complete ? "completed" : "in_progress", answered, total, percent: Math.floor(answered / total * 100), score: result.complete ? result.percent : null, latestResult: result.complete ? result.percent : record.latestResult?.score ?? null };
   }
   const submitted = record.attempt.phase === "submitted";
-  const band = record.evaluation?.result?.feedback.overallBand || record.latestResult?.band;
+  const band = record.evaluation?.progress ? undefined : record.evaluation?.result?.feedback.overallBand || record.latestResult?.band;
   return { status: submitted ? "completed" : "in_progress", answered: submitted ? 1 : 0, total, percent: submitted ? 100 : 0, score: null, latestResult: band ? normaliseApplicationResponseBand(band) : null };
 }
 
@@ -39,6 +39,18 @@ export function assessmentVariant(course: ProductCourse, lesson: ProductLesson, 
   };
 }
 
+// Legacy default-language records use an unqualified key. New course applications always
+// keep the actual language so a later default-language switch cannot move an attempt.
+export function assessmentStorageLanguage(course: ProductCourse, lessonId: string, kind: AssessmentKind, selected: string | undefined, records: SavedAssessment[]) {
+  if (kind !== "application" || course.origin !== "admin") return selected;
+  const language = selected ?? course.defaultContentLanguage ?? "en-GB";
+  const attempts = records.filter(item => item.lessonId === lessonId && item.kind === kind);
+  if (attempts.some(item => item.contentLanguage === language)) return language;
+  const old = attempts.find(item => item.contentLanguage === undefined);
+  if (old && (old.evaluation?.courseSource ? old.evaluation.courseSource.contentLanguage === language : !selected)) return undefined;
+  return language;
+}
+
 function assessmentLesson(course: ProductCourse, lessonId: string, kind: AssessmentKind, locale?: string) {
   const lesson = course.sections.flatMap(section => section.lessons).find(item => item.id === lessonId);
   if (!lesson) throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
@@ -53,23 +65,39 @@ export async function readAssessment(userId: string, courseId: string, lessonId:
 
 export async function readAssessmentBundle(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, locale?: string) {
   const { course } = await assessmentContext(userId, courseId);
-  const { lesson, contentLanguage } = assessmentLesson(course, lessonId, kind, locale);
+  const { lesson, contentLanguage: selected } = assessmentLesson(course, lessonId, kind, locale);
   const records = await listLessonAssessments(userId, course.id);
+  const contentLanguage = assessmentStorageLanguage(course, lessonId, kind, selected, records);
   const data = records.find(item => item.lessonId === lessonId && item.kind === kind && item.contentLanguage === contentLanguage) ?? null;
-  return { data, ...(lesson.assessments ? { definition: lesson.assessments } : {}) };
+  const definition = lesson.assessments;
+  if (!definition) return { data };
+  return {
+    data,
+    definition: {
+      ...definition,
+      application: definition.application ? { ...definition.application, reference: [],
+        ...(course.origin === "admin" ? { revision: definition.application.revision ?? course.adminPublishedVersionId } : {}) } : null,
+    },
+  };
 }
 
 export async function writeAssessment(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, value: unknown, locale?: string) {
   const input = parseAssessmentWrite(value);
   if (kind !== input.attempt.kind) throw new AssessmentError("ASSESSMENT_INVALID");
   const { course } = await assessmentContext(userId, courseId);
-  const { lesson, contentLanguage } = assessmentLesson(course, lessonId, kind, locale);
+  const { lesson, contentLanguage: selected } = assessmentLesson(course, lessonId, kind, locale);
   const records = await listLessonAssessments(userId, course.id);
+  const contentLanguage = assessmentStorageLanguage(course, lessonId, kind, selected, records);
   const existing = records.find(item => item.lessonId === lessonId && item.kind === kind && item.contentLanguage === contentLanguage);
   const attempt = input.attempt;
   if (attempt.kind === "application") {
     if (attempt.phase !== "answer") throw new AssessmentError("ASSESSMENT_INVALID");
-    if (existing?.evaluation?.status === "pending" && Date.now() - Date.parse(existing.evaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
+    if (existing?.evaluation?.status === "pending") {
+      const active=existing.evaluation.progress
+        ? (value as {replacing?:unknown}).replacing!==existing.evaluation.id
+        : Date.now() - Date.parse(existing.evaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS;
+      if(active)throw new AssessmentError("ASSESSMENT_CONFLICT",409);
+    }
   }
   if (attempt.kind === "knowledge") {
     const count = lessonAssessmentAvailability(lesson).knowledge;

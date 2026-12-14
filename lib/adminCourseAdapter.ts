@@ -198,7 +198,8 @@ function mapAssessment(value: unknown): LessonAssessments | undefined {
   const id = application ? nonEmptyString(application.id) : undefined;
   const paragraphs = application ? list(application.paragraphs).filter((item): item is string => typeof item === "string") : [];
   const reference = application ? list(application.reference).filter((item): item is string => typeof item === "string") : [];
-  return { knowledge, application: id && paragraphs.length ? { id, paragraphs, reference } : null };
+  const revision = nonEmptyString(application?.revision);
+  return { knowledge, application: id && paragraphs.length ? { id, paragraphs, reference, ...(revision ? {revision} : {}) } : null };
 }
 
 function mapLesson(adminCourseId: string, raw: unknown, index: number, selected?: ReadonlySet<string>): ProductLesson | null {
@@ -415,6 +416,11 @@ export function toProductCourseDetail(detail: AdminCourseDetail, now: string, pr
   course.sections = list(detail.sections)
     .map((section, index) => mapSection(detail.id, section, index, selected))
     .filter((section): section is ProductSection => Boolean(section));
+  if (course.adminPublishedVersionId) {
+    for (const section of course.sections) for (const lesson of section.lessons) {
+      if (!lesson.assessmentByLanguage) lesson.assessments = { knowledge: [], application: null };
+    }
+  }
   course.defaultContentLanguage = nonEmptyString(detail.defaultContentLanguage);
   course.adminDetailSyncedAt = now;
   return course;

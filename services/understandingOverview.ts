@@ -1,6 +1,6 @@
 import type { UnderstandingOverviewDisplay } from "@/contracts/understanding-overview";
 import { listLessonAssessments } from "@/repositories/lessonAssessmentRepository";
-import { assessmentContext, assessmentVariant, assessmentWasCompleted, summariseAssessment } from "./lessonAssessmentService";
+import { assessmentContext, assessmentStorageLanguage, assessmentVariant, assessmentWasCompleted, summariseAssessment } from "./lessonAssessmentService";
 import { lessonAssessmentAvailability } from "@/lib/lessonResources";
 import { localizedTitle } from "@/lib/courseTitles";
 
@@ -9,7 +9,9 @@ export async function getUnderstandingOverview(userId: string, courseId: string,
   const records = await listLessonAssessments(userId, course.id);
   const courseLessons=course.sections.flatMap(section=>section.lessons);
   const variants = new Map(courseLessons.map(lesson => [lesson.id, assessmentVariant(course, lesson, locale)]));
-  const currentRecords = records.filter(record => record.contentLanguage === variants.get(record.lessonId)?.contentLanguage);
+  const currentRecords = records.filter(record => record.contentLanguage === assessmentStorageLanguage(
+    course, record.lessonId, record.kind, variants.get(record.lessonId)?.contentLanguage, records
+  ));
   const lessons = courseLessons.map((source, index) => {
     const { lesson } = variants.get(source.id)!;
     const knowledgeRecord = currentRecords.find(record => record.lessonId === lesson.id && record.kind === "knowledge");
