@@ -85,9 +85,9 @@ async function verifyDevice(page: Page, locale: Locale, device: string) {
   const copy = getMessages(locale).settingsDesign.loginDevices;
   const table = page.getByRole("table", { name: getMessages(locale).settingsPage.deviceManagement, exact: true });
   const rows = table.locator("tbody tr");
-  await expect(rows).toHaveCount(1);
+  await expect(rows).toHaveCount(2);
   await expect(rows.nth(0).getByRole("cell")).toHaveText([copy.pc, device, copy.unknown]);
-  await expect(table.getByRole("cell", { name: copy.mobile, exact: true })).toHaveCount(0);
+  await expect(rows.nth(1).getByRole("cell")).toHaveText([copy.mobile, copy.none]);
 }
 
 async function verifyPage(page: Page, target: string, locale: Locale, f: Fixtures, row: Row) {

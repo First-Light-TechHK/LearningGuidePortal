@@ -39,13 +39,16 @@ export function LoginDevices({ devices, currentDeviceIndex, locale }: { devices:
         <th scope="col">{copy.device}</th>
         <th scope="col">{copy.location}</th>
       </tr></thead>
-      <tbody>{groups.map(group => group.devices.map((device, index) =>
-        <tr key={`${group.type}-${index}`}>
+      <tbody>{groups.map(group => group.devices.length > 0
+        ? group.devices.map((device, index) => <tr key={`${group.type}-${index}`}>
           <td>{group.label}</td>
           <td>{device.system || device.browser ? `${device.system ?? copy.unknown} · ${device.browser ?? copy.unknown}` : copy.unknown}</td>
           <td>{regionName(device.countryCode)}</td>
-        </tr>
-      ))}</tbody>
+        </tr>)
+        : group.type && <tr key={group.type}>
+          <td>{group.label}</td>
+          <td colSpan={2}>{copy.none}</td>
+        </tr>)}</tbody>
     </table>
   </section>;
 }

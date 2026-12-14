@@ -4,7 +4,7 @@ const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 
 
 test.use({ userAgent: mac });
 
-test("Personal Settings lists the signed-in device in both languages", async ({ page }) => {
+test("Personal Settings lists the signed-in device and an empty Mobile row in both languages", async ({ page }) => {
   const registration = await page.request.post("/api/auth/register", {
     data: { email: `settings-device-${Date.now()}@example.test`, password: "Passw0rd!123",
       nickname: "Device Learner", termsAccepted: true },
@@ -14,14 +14,16 @@ test("Personal Settings lists the signed-in device in both languages", async ({ 
   await expect(page.getByRole("heading", { name: "Personal settings", exact: true })).toBeVisible();
   const devices = page.getByRole("table", { name: "Device management" });
   await expect(devices).toBeVisible();
-  await expect(devices.locator("tbody tr")).toHaveCount(1);
-  await expect(devices.getByRole("cell")).toHaveText(["PC", "Mac · Chrome", "Unknown"]);
+  await expect(devices.locator("tbody tr")).toHaveCount(2);
+  await expect(devices.getByRole("cell")).toHaveText(["PC", "Mac · Chrome", "Unknown", "Mobile", "None"]);
+  await expect(devices.getByRole("cell", { name: "None", exact: true })).toHaveAttribute("colspan", "2");
 
   await page.setViewportSize({ width: 320, height: 900 });
   await page.goto("/zh-CN/account/my-learning/settings");
   const chinese = page.getByRole("table", { name: "设备管理" });
-  await expect(chinese.locator("tbody tr")).toHaveCount(1);
-  await expect(chinese.getByRole("cell")).toHaveText(["电脑", "Mac · Chrome", "未知"]);
+  await expect(chinese.locator("tbody tr")).toHaveCount(2);
+  await expect(chinese.getByRole("cell")).toHaveText(["电脑", "Mac · Chrome", "未知", "移动设备", "无"]);
+  await expect(chinese.getByRole("cell", { name: "无", exact: true })).toHaveAttribute("colspan", "2");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321);
 
   expect((await page.request.post("/api/auth/logout")).ok()).toBe(true);
@@ -29,7 +31,7 @@ test("Personal Settings lists the signed-in device in both languages", async ({ 
   await expect(page).toHaveURL(/\/portal\/sign-in/);
 });
 
-test("only active devices appear after independent phone and desktop logins, refresh and logout", async ({ page, browser, baseURL }) => {
+test("device rows reflect independent phone and desktop logins, refresh and logout", async ({ page, browser, baseURL }) => {
   const phone = await browser.newContext({ baseURL, viewport: { width: 375, height: 810 }, isMobile: true,
     userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Mobile/15E148 Safari/604.1" });
   const mobile = await phone.newPage();
@@ -54,10 +56,11 @@ test("only active devices appear after independent phone and desktop logins, ref
       if (new URL(tab.url()).pathname === target) await tab.reload();
       else await tab.goto(target);
       const table = tab.getByRole("table", { name: en ? "Device management" : "设备管理" });
-      const desktop = [en ? "PC" : "电脑", "Mac · Chrome", en ? "United States" : "美国"];
+      const pc = en ? "PC" : "电脑";
+      const desktop = both ? [pc, "Mac · Chrome", en ? "United States" : "美国"] : [pc, en ? "None" : "无"];
       const handset = [en ? "Mobile" : "移动设备", "iPhone · Safari", en ? "Japan" : "日本"];
-      await expect(table.locator("tbody tr")).toHaveCount(both ? 2 : 1);
-      await expect(table.getByRole("cell")).toHaveText(both ? [...desktop, ...handset] : handset);
+      await expect(table.locator("tbody tr")).toHaveCount(2);
+      await expect(table.getByRole("cell")).toHaveText([...desktop, ...handset]);
     }
   };
   try {
@@ -93,7 +96,7 @@ test("only active devices appear after independent phone and desktop logins, ref
   }
 });
 
-test("a live unclassified device remains visible without empty PC or Mobile rows", async ({ browser, baseURL }) => {
+test("a live unclassified device remains visible after empty PC and Mobile rows", async ({ browser, baseURL }) => {
   const unknown = await browser.newContext({ baseURL, userAgent: "Amazon CloudFront" });
   try {
     const response = await unknown.request.post("/api/auth/register", {
@@ -102,11 +105,14 @@ test("a live unclassified device remains visible without empty PC or Mobile rows
     });
     expect(response.ok()).toBe(true);
     const page = await unknown.newPage();
-    for (const [locale, heading, label] of [["en-GB", "Device management", "Unknown"], ["zh-CN", "设备管理", "未知"]]) {
+    for (const [locale, heading, pc, mobile, none, label] of [
+      ["en-GB", "Device management", "PC", "Mobile", "None", "Unknown"],
+      ["zh-CN", "设备管理", "电脑", "移动设备", "无", "未知"],
+    ]) {
       await page.goto("/" + locale + "/account/my-learning/settings");
       const table = page.getByRole("table", { name: heading });
-      await expect(table.locator("tbody tr")).toHaveCount(1);
-      await expect(table.getByRole("cell")).toHaveText([label, label, label]);
+      await expect(table.locator("tbody tr")).toHaveCount(3);
+      await expect(table.getByRole("cell")).toHaveText([pc, none, mobile, none, label, label, label]);
     }
   } finally {
     await unknown.close();
