@@ -1,4 +1,4 @@
-import { expect, test } from "playwright/test";
+import { expect, test, type Request } from "playwright/test";
 import { getMessages } from "../../lib/i18n/messages";
 import { expectError } from "./helpers/expect-error";
 
@@ -6,6 +6,10 @@ const PASSWORD = "Passw0rd!123";
 const COURSE_ID = "epicureanism";
 const LESSON_ID = "pleasure-and-the-good-life";
 const tutorMessage = { courseId: COURSE_ID, lessonId: LESSON_ID, message: "hello" };
+
+function isLoginPost(request: Request) {
+  return request.method() === "POST" && new URL(request.url()).pathname === "/api/auth/login";
+}
 
 test.beforeEach(async ({ request, baseURL }) => {
   const { hostname } = new URL(baseURL!);
@@ -51,6 +55,36 @@ test("signed-in without entitlement: malformed study 400, valid study and tutor 
 });
 
 for (const locale of ["en-GB", "zh-CN"] as const) {
+  test(`Sign-in cannot accept input before the form is interactive (${locale})`, async ({ page }) => {
+    for (const { query, field } of [
+      { query: "", field: '.auth-entry-form input[type="email"]' },
+      { query: "?step=password", field: '.auth-credential-form input[autocomplete="current-password"]' },
+    ]) {
+      // Deliver the real server HTML first, then release the browser scripts explicitly.
+      let release!: () => void;
+      const scripts = new Promise<void>(resolve => { release = resolve; });
+      const pattern = "**/_next/static/**";
+      await page.route(pattern, async route => {
+        if (route.request().resourceType() === "script") await scripts;
+        await route.continue();
+      });
+      const input = page.locator(field);
+      const submit = page.locator(".portal-form button[type=submit]");
+      try {
+        await page.goto(`/${locale}/portal/sign-in${query}`, { waitUntil: "commit" });
+        await expect(input).toBeVisible();
+        await expect(input).toBeDisabled();
+        await expect(submit).toBeDisabled();
+      } finally {
+        release();
+        await page.waitForLoadState("load");
+        await page.unroute(pattern);
+      }
+      await expect(input).toBeEditable();
+      await expect(submit).toBeEnabled();
+    }
+  });
+
   test(`Preview first login returns to the original course detail (${locale})`, async ({ page, request }) => {
     const email = `preview-return-${locale.toLowerCase()}-${Date.now()}@example.test`;
     const registered = await request.post("/api/auth/register", { data: { termsAccepted: true, email, password: PASSWORD, nickname: "Preview Learner", locale } });
@@ -58,7 +92,7 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
     expect((await registered.json()).data.verificationRequired).not.toBe(true);
     const destination = `/${locale}/portal/courses/epicureanism`;
     let loginRequests = 0;
-    page.on("request", req => { if (new URL(req.url()).pathname === "/api/auth/login") loginRequests++; });
+    page.on("request", req => { if (isLoginPost(req)) loginRequests++; });
     await page.goto(destination);
     // A fresh visitor chooses the essential cookies before proceeding to login.
     await page.getByRole("button", { name: getMessages(locale).legal.rejectOptional }).click();
@@ -67,14 +101,29 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
     await preview.click();
     await page.locator('.auth-entry-form input[type="email"]').fill(email);
     await page.locator(".auth-entry-form button[type=submit]").click();
-    await expect(page.locator('input[autocomplete="current-password"]')).toBeVisible();
+    const form = page.locator(".auth-credential-form");
+    const password = form.locator('input[autocomplete="current-password"]');
+    const submit = form.locator("button.auth-submit");
+    await expect(password).toBeVisible();
     expect(new URL(page.url()).searchParams.get("returnTo")).toBe(destination);
-    await page.locator('input[autocomplete="current-password"]').fill("WrongPassword123!");
-    await page.locator("button.auth-submit").click();
-    await expect(page.getByRole("alert")).toBeVisible();
+    const submitPassword = async (value: string) => {
+      await password.fill(value);
+      const [response] = await Promise.all([
+        page.waitForResponse(response => isLoginPost(response.request())),
+        submit.click(),
+      ]);
+      return response;
+    };
+    const rejected = await submitPassword("WrongPassword123!");
+    expect(rejected.status()).toBe(401);
+    expect(await rejected.json()).toMatchObject({ ok: false, code: "AUTHENTICATION_FAILED" });
+    expect(loginRequests).toBe(1);
+    const error = form.getByRole("alert");
+    await expect(error).toBeVisible();
+    await expect(error).toHaveText(getMessages(locale).auth.authenticationFailed);
     expect(new URL(page.url()).searchParams.get("step")).toBe("password");
-    await page.locator('input[autocomplete="current-password"]').fill(PASSWORD);
-    await page.locator("button.auth-submit").click();
+    const accepted = await submitPassword(PASSWORD);
+    expect(accepted.status()).toBe(200);
     await page.waitForURL(url => url.pathname === destination && !url.search);
     await expect(page.locator(".account-menu-trigger")).toBeVisible();
     await expect(page.locator(".auth-entry-form, .auth-credential-form")).toHaveCount(0);
@@ -85,5 +134,6 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
     await page.goto(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(destination)}`);
     await page.waitForURL(url => url.pathname === destination && !url.search);
     await expect(page.locator(".account-menu-trigger")).toBeVisible();
+    expect(loginRequests).toBe(2);
   });
 }
