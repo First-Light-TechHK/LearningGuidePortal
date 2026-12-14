@@ -185,6 +185,10 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
     await retryUnavailable(dialog,'Actual application draft');
     assert.equal(await dialog.getByRole('progressbar').count(),0);
     const evaluationsBeforeRetry=evaluations;
+    let evaluationRequests=0;
+    page.on('request',request=>{
+      if(request.method()==='POST' && request.url().endsWith('/application/evaluate'))evaluationRequests++;
+    });
     const assessmentUrl=base+`/api/courses/${COURSE_ID}/lessons/${PREVIEW_LP}/assessments/application`;
     await submitApplication(dialog);
     await dialog.getByText(report.evaluating,{exact:true}).waitFor();
@@ -207,7 +211,8 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
     await runStep();
     await dialog.getByRole('heading',{name:report.diagnosis,exact:true}).waitFor();
     await page.reload();await dialog.getByRole('heading',{name:report.diagnosis,exact:true}).waitFor();
-    assert.equal(evaluations,evaluationsBeforeRetry+1,'reload does not submit an extra evaluation');
+    assert.equal(evaluationRequests,1,'reload does not resubmit the evaluation request');
+    assert.equal(evaluations,evaluationsBeforeRetry+1,'the worker completes one evaluation for the retry');
     assert.equal(await dialog.getByText('Fixture feedback.',{exact:true}).count(),1);
     assert.equal(await dialog.getByRole('button',{name:app.tryKnowledge,exact:true}).count(),0);
     assert.equal(await dialog.getByRole('button',{name:app.retake,exact:true}).count(),1);assert.equal(await dialog.getByRole('button',{name:app.nextLesson,exact:true}).count(),0);
