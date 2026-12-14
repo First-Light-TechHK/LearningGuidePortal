@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
-import { ensureSchema, getPool } from "../../../services/persistence/db";
+import { Client } from "pg";
+import { ensureSchema, getPool, postgresSsl } from "../../../services/persistence/db";
 import { clearCookies, installNextHeadersMock, jsonRequest, PASSWORD, SESSION_COOKIE, setCookie } from "../harness";
 import { closePool, requireDatabaseUrl } from "./harness";
 
@@ -57,6 +58,65 @@ async function storedDevices(userId: string) {
   );
   return rows.map(row => row.device);
 }
+
+// A separate reader observes only committed state, independently of the application pool.
+async function readDesktopCopies(userId: string) {
+  const connectionString = requireDatabaseUrl();
+  const reader = new Client({ connectionString, ssl: postgresSsl(connectionString) });
+  await reader.connect();
+  try {
+    const { rows } = await reader.query(`
+      SELECT s.payload->'device' AS orm, snapshot->'device' AS file,
+             s.xmin::text AS row_version, f.xmin::text AS file_version
+      FROM orm_rows s
+      JOIN app_files f ON f.path = 'learning_guide/product.json'
+      CROSS JOIN LATERAL jsonb_array_elements(f.content::jsonb->'sessions') snapshot
+      WHERE s.table_name = 'sessions' AND s.payload->>'userId' = $1
+        AND s.payload->'device'->>'type' = 'pc' AND snapshot->>'id' = s.id
+    `, [userId]);
+    assert.equal(rows.length, 1);
+    return rows[0];
+  } finally {
+    await reader.end();
+  }
+}
+
+test("a legacy row missing only the country retains its own login region through a profile save", async () => {
+  const { POST: login } = await import("../../../app/api/auth/login/route");
+  const { PATCH: save } = await import("../../../app/api/my-learning/settings/route");
+  const phone = await registerDevice({ "user-agent": iphone });
+  const signedIn = await login(jsonRequest("POST", origin + "/api/auth/login", phone.body, {
+    "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36",
+    "cloudfront-viewer-country": "CN", "x-lg-login-geo-edge-token": geoProof,
+  }));
+  assert.equal(signedIn.status, 200);
+  const token = signedIn.cookies.get(SESSION_COOKIE)?.value;
+  assert.ok(token);
+  const labels = { type: "pc", system: "Windows", browser: "Chrome" };
+  const desktop = { ...labels, countryCode: "CN" };
+  const original = await readDesktopCopies(phone.userId);
+  assert.deepEqual(original.file, desktop);
+  assert.deepEqual(original.orm, desktop);
+
+  const update = await getPool().query(`
+    UPDATE orm_rows SET payload = payload #- '{device,countryCode}'
+    WHERE table_name = 'sessions' AND payload->>'userId' = $1 AND payload->'device'->>'type' = 'pc'
+  `, [phone.userId]);
+  assert.equal(update.rowCount, 1);
+  const legacy = await readDesktopCopies(phone.userId);
+  assert.deepEqual(legacy.orm, labels);
+  assert.deepEqual(legacy.file, desktop);
+  const projected = await settings(token, { "cloudfront-viewer-country": "HK", "x-lg-login-geo-edge-token": geoProof });
+  assert.deepEqual(await readDesktopCopies(phone.userId), legacy, "reading settings must not write either copy");
+
+  const saved = await save(jsonRequest("PATCH", origin + "/api/my-learning/settings",
+    { nickname: "Updated Learner", country: "Canada", locale: "zh-CN" }));
+  assert.equal(saved.status, 200);
+  const after = await readDesktopCopies(phone.userId);
+  assert.deepEqual([projected?.devices, projected?.displayDevices, after.file, after.orm],
+    [[iphoneDevice, desktop], [iphoneDevice, desktop], desktop, desktop]);
+  assert.deepEqual((await settings(phone.token))?.devices, [iphoneDevice, desktop]);
+});
 
 test("registration and password login use their own request metadata and persist only device labels", async () => {
   const { POST: login } = await import("../../../app/api/auth/login/route");

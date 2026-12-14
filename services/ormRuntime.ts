@@ -1,5 +1,6 @@
 import path from "node:path";
 import { PRODUCT_DOCS, PRODUCT_TABLES, type Identified, type MigrationOrm } from "./migrationOrm";
+import { withLegacySessionRegion } from "./sessionRegionCompatibility";
 
 export type OrmOp =
   | { kind: "table"; action: "insert" | "update" | "upsert"; table: string; id: string; row: Identified }
@@ -220,20 +221,28 @@ export async function hydrateOrmFromSql(data: Record<string, unknown>, db: SqlCl
 
   const rows = await db.query("SELECT table_name, id, payload FROM orm_rows");
   const indexes = new Map<string, Map<string, number>>();
+  const ambiguousSessions = new Set<string>();
+  const at = Date.now();
   const mergeRow = (tableName: string, list: Identified[], payload: Identified) => {
     let index = indexes.get(tableName);
     if (!index) {
       index = new Map();
-      list.forEach((item, position) => { if (!index!.has(item.id)) index!.set(item.id, position); });
+      list.forEach((item, position) => {
+        if (!index!.has(item.id)) index!.set(item.id, position);
+        else if (tableName === "sessions") ambiguousSessions.add(item.id);
+      });
       indexes.set(tableName, index);
     }
     const position = index.get(payload.id);
     if (position === undefined) { index.set(payload.id, list.length); list.push(payload); }
-    else list[position] = payload;
+    else if (tableName === "sessions" && !ambiguousSessions.has(payload.id)) {
+      list[position] = withLegacySessionRegion(payload, list[position], at);
+    } else list[position] = payload;
   };
   for (const row of rows.rows) {
     const tableName = String(row.table_name);
     const payload = (typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload) as Identified;
+    if (tableName === "sessions" && row.id !== payload.id) ambiguousSessions.add(payload.id);
     if (tableName.startsWith("doc:")) {
       data[tableName.slice(4)] = payload;
       continue;
