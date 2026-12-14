@@ -38,6 +38,7 @@ test("login and registration password validation follows the page locale across 
             await page.locator('[name="termsAccepted"]').check();
           }
           const password = page.locator('input[autocomplete="current-password"],input[autocomplete="new-password"]'), submit = page.locator('.auth-submit');
+          assert.equal(await password.getAttribute('autocomplete'), mode === 'sign-in' ? 'current-password' : 'new-password');
           const before = requests.length;
           await submit.click();
           assert.equal(await password.evaluate(e => (e as HTMLInputElement).validity.valueMissing), true);
@@ -46,13 +47,11 @@ test("login and registration password validation follows the page locale across 
           await page.screenshot({ path: `test-results/auth-password-validation/${locale}-${browserLocale}-${mode}-required.png`, fullPage: true });
           await page.locator('.auth-password-toggle').click();
           assert.equal(await password.getAttribute('type'), 'text');
-          if (mode === 'sign-up') {
-            await password.fill('short');
-            assert.equal(await password.evaluate(e => (e as HTMLInputElement).validity.customError), false);
-            await password.press('Enter');
-            assert.equal(await password.evaluate(e => (e as HTMLInputElement).validationMessage), copy.passwordTooShort);
-            assert.equal(requests.length, before);
-          }
+          await password.fill('x'.repeat(7));
+          assert.equal(await password.evaluate(e => (e as HTMLInputElement).validity.customError), false);
+          await password.press('Enter');
+          assert.equal(await password.evaluate(e => (e as HTMLInputElement).validationMessage), copy.passwordTooShort);
+          assert.equal(requests.length, before);
           await password.fill('12345678');
           assert.equal(await password.evaluate(e => (e as HTMLInputElement).validationMessage), '');
           await password.fill('');
@@ -62,17 +61,18 @@ test("login and registration password validation follows the page locale across 
           assert.equal(await password.evaluate(e => (e as HTMLInputElement).validationMessage), '');
           await page.locator('.auth-password-toggle').click();
           assert.equal(await password.getAttribute('type'), 'password');
-          // Check what was actually sent. Native maxlength silently cut a 38-character login to 30.
-          if (mode === 'sign-up') {
-            await password.fill('x'.repeat(73));
-            assert.equal((await password.inputValue()).length, 73);
-            await submit.click();
-            assert.equal(await password.evaluate(e => (e as HTMLInputElement).validationMessage), copy.passwordTooLong.replace('{max}', '72'));
-            assert.equal(requests.length, before);
-          }
+          // Keep the full value and report the error instead of submitting a truncated password.
+          await password.fill('x'.repeat(73));
+          assert.equal((await password.inputValue()).length, 73);
+          await submit.click();
+          const tooLong = copy.passwordTooLong.replace('{max}', '72');
+          assert.equal(await password.evaluate(e => (e as HTMLInputElement).validationMessage), tooLong);
+          await page.locator('form').dispatchEvent('submit');
+          await page.getByRole('alert').waitFor();
+          assert.equal(await page.getByRole('alert').textContent(), tooLong);
+          assert.equal(requests.length, before);
           const values = ['ValidPassword123!', 'a'.repeat(8), 'b'.repeat(30), 'c'.repeat(31),
             'd'.repeat(38), ' ' + '中'.repeat(68) + '🌱 '];
-          if (mode === 'sign-in') values.push('legacy7', 'z'.repeat(90)); // verification compares existing credentials verbatim
           for (const [index, value] of values.entries()) {
             await password.fill(value);
             assert.equal(await password.inputValue(), value);

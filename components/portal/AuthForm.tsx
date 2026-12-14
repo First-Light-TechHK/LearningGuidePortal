@@ -98,7 +98,7 @@ function AuthFormContent({ locale, mode, copy, returnTo, googleEnabled, wechatEn
     if (submitting.current) return;
     setError("");
     if (!hasRegistrationConsent()) return;
-    const passwordError = passwordMessage(password, signIn ? "current" : "new", labels);
+    const passwordError = passwordMessage(password, "new", labels);
     if (passwordError) { setError(passwordError); return; }
     if (isEmailTooLong(email)) { setError(labels.emailTooLong); return; }
     if (!isBusinessEmail(email)) { setError(labels.emailInvalid); return; }
@@ -167,7 +167,8 @@ function AuthFormContent({ locale, mode, copy, returnTo, googleEnabled, wechatEn
           <span className="auth-input">
             <Lock size={20} aria-hidden="true" />
             <Input
-              {...passwordField(signIn ? "current" : "new", labels)}
+              {...passwordField("new", labels)}
+              autoComplete={signIn ? "current-password" : "new-password"}
               type={showPassword ? "text" : "password"}
               value={password}
               onChange={event => setPassword(event.target.value)}
