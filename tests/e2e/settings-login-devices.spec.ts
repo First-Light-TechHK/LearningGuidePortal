@@ -72,14 +72,14 @@ test("only active devices appear after independent phone and desktop logins, ref
     await expect(page.getByRole("table", { name: "Device management" }).getByRole("cell")).toHaveText([
       "PC", "Mac · Chrome", "United States", "Mobile", "iPhone · Safari", "Japan",
     ]);
-    await page.locator('label[for="settings-country"] .ant-select-selector').click();
-    await page.locator(".ant-select-item-option-content").filter({ hasText: /^Canada$/ }).click();
+    await page.locator("label").filter({ has: page.locator("#settings-country") }).locator(".lg-ant-select").click();
+    await page.locator(".lg-ant-select-item-option").filter({ hasText: /^Singapore$/ }).click();
     const [save] = await Promise.all([
       page.waitForResponse(reply => reply.url().endsWith("/api/me/profile") && reply.request().method() === "PATCH"),
       page.locator(".settings-save-row button").click(),
     ]);
     expect(save.status()).toBe(200);
-    expect((await (await page.request.get("/api/me/profile")).json()).user.country).toBe("Canada");
+    expect((await (await page.request.get("/api/me/profile")).json()).user.country).toBe("Singapore");
     await verify(page, true);
     await verify(mobile, true);
     expect((await page.request.post("/api/auth/logout")).ok()).toBe(true);
