@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { getMessages } from "@/lib/i18n/messages";
-import { subscriptionPlanLabel } from "@/lib/subscriptionPlanLabel";
 import { formatPlanPrice } from "@/lib/planPricing";
 import { keepFocusInDialog } from "@/lib/dialogFocus";
 import { subscriptionOrdersPath } from "@/lib/subscriptionOrdersPath";
@@ -95,7 +94,7 @@ export function PendingOrders({ initialOrders, locale, returnOrderId }: { initia
   const closed = orders.filter(order => order.status === "failed" || order.status === "canceled");
   const date = (value: string) => new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
   const card = (order: ManagedOrder) => <article key={order.id} id={`order-${order.id}`} className={styles.card} data-order-id={order.id} data-state={order.state} tabIndex={-1}>
-    <div className={styles.heading}><div><h2>{subscriptionPlanLabel(order.name, locale)}</h2><p>{text.kinds[order.kind]}{order.termMonths ? ` · ${text.months.replace("{count}", String(order.termMonths))}` : ""}</p></div><strong>{formatPlanPrice(locale, order)}</strong></div>
+    <div className={styles.heading}><div><h2>{order.name}</h2><p>{text.kinds[order.kind]}{order.termMonths ? ` · ${text.months.replace("{count}", String(order.termMonths))}` : ""}</p></div><strong>{formatPlanPrice(locale, order)}</strong></div>
     <strong className={styles.status} aria-live="polite">{text.states[order.state]}</strong>
     <dl><div><dt>{text.orderNumber}</dt><dd>{order.id}</dd></div><div><dt>{text.created}</dt><dd>{date(order.createdAt)}</dd></div>
       {order.expiresAt && <div><dt>{text.deadline}</dt><dd>{date(order.expiresAt)}</dd></div>}

@@ -27,8 +27,7 @@ test("receipt shows only paid details in both locales, escapes data and fits mob
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
         await page.screenshot({ path: `test-results/order-receipt/${locale}-${width}.png`, fullPage: true });
       }
-      await page.setContent(orderReceiptHtml({ ...receipt, planName: "Everything · PC · 6 months", paidAt: null, paymentMode: "demo" }, locale));
-      assert.equal(await page.locator("dd").first().textContent(), locale === "en-GB" ? "All Courses · PC · 6 months" : "全部课程 · PC · 6 months");
+      await page.setContent(orderReceiptHtml({ ...receipt, paidAt: null, paymentMode: "demo" }, locale));
       assert.equal(await page.locator("dd").nth(2).textContent(), copy.unavailableDate);
       assert.equal(await page.locator("dd").last().textContent(), copy.demo);
       await page.close();

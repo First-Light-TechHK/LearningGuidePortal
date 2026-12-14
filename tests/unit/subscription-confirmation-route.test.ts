@@ -30,7 +30,7 @@ test("confirmation route authenticates before resolving the caller's quote and p
       assert.equal(state.calls.at(-1), "owner:owned-quote");
       assert.equal(props.display.categoryCount, 3);
       assert.equal(props.display.planKind, kind === "category" ? "category" : "everything");
-      assert.equal(props.planHeading, kind === "category" ? getMessages(locale).pricingDesign.category : (locale === "en-GB" ? "All Courses" : "全部课程"));
+      assert.equal(props.planHeading, kind === "category" ? getMessages(locale).pricingDesign.category : getMessages(locale).pricingDesign.everything);
       if (kind === "category") assert.equal(props.planSubtitle, locale === "en-GB" ? "Science" : "科学");
       if (kind === "upgrade") {
         assert.equal(props.display.upgrade.sourceCategory, locale === "en-GB" ? "Science" : "科学");
