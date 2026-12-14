@@ -96,9 +96,33 @@ test("only the current active legacy session can use the settings request browse
   assert.equal(await settings("invalid-session", evidence), null);
   assert.deepEqual((await settings(current.token))?.devices, [macDevice, unknown, unknown]);
   assert.deepEqual((await settings(current.token, evidence))?.devices, [macDevice, iphoneDevice, unknown]);
+  const projected = await settings(current.token, evidence);
+  assert.deepEqual(projected?.displayDevices, [macDevice, { ...iphoneDevice, countryCode: "HK" }, unknown]);
+  assert.deepEqual((await settings(current.token))?.displayDevices, [macDevice, unknown, unknown]);
   assert.deepEqual((await settings(other.token, { "user-agent": "Amazon CloudFront" }))?.devices, [macDevice, unknown, unknown]);
   assert.equal((await storedDevices(registered.userId)).filter(device => device === null).length, 3,
     "reading settings does not rewrite historical session metadata");
+});
+
+test("settings display is request-scoped and does not change a stored login or an unknown one", async () => {
+  const trusted = { "cloudfront-viewer-country": "HK", "x-lg-login-geo-edge-token": geoProof };
+  const desktop = await registerDevice({ "user-agent": mac });
+  const { POST: login } = await import("../../../app/api/auth/login/route");
+  const mobile = await login(jsonRequest("POST", origin + "/api/auth/login", desktop.body,
+    { ...trusted, "user-agent": iphone, "cloudfront-viewer-country": "CN" }));
+  const phone = mobile.cookies.get(SESSION_COOKIE)?.value;
+  assert.ok(phone);
+  const saved = [macDevice, { ...iphoneDevice, countryCode: "CN" }];
+  const readStored = async () => (await getPool().query(
+    "SELECT payload->'device' AS device, updated_at FROM orm_rows WHERE table_name = 'sessions' AND payload->>'userId' = $1 ORDER BY payload->>'createdAt'",
+    [desktop.userId],
+  )).rows;
+  const before = await readStored();
+  assert.deepEqual(before.map(row => row.device), saved);
+  assert.deepEqual((await settings(desktop.token, trusted))?.displayDevices, [{ ...macDevice, countryCode: "HK" }, saved[1]]);
+  assert.deepEqual((await settings(phone, trusted))?.displayDevices, saved);
+  assert.deepEqual((await settings(desktop.token, { "cloudfront-viewer-country": "JP" }))?.displayDevices, saved);
+  assert.deepEqual(await readStored(), before);
 });
 
 test("device-less origin request reproduces the unknown row without inventing a country", async () => {

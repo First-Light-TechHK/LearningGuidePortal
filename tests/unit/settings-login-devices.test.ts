@@ -165,6 +165,37 @@ test("the login endpoint accepts country codes only from the configured trusted 
   }
 });
 
+test("only the current missing location may use the trusted settings request, without mutating the login facts", async t => {
+  const { restore } = await isolate("lg-settings-request-region-");
+  t.after(restore);
+  const { currentSettingsAccount } = await import("../../services/productAuth");
+  const { POST: register } = await import("../../app/api/auth/register/route");
+  const proof = "local-only-device-country-test-2026";
+  process.env.NEXT_PUBLIC_APP_URL = origin;
+  process.env.PORTAL_LOGIN_GEO_EDGE_TOKEN = proof;
+  const response = await register(jsonRequest("POST", origin + "/api/auth/register", {
+    email: "settings-region@example.test", nickname: "Region", password: PASSWORD, termsAccepted: true,
+    browserDevice: { type: "pc", system: "Windows", browser: "Chrome", countryCode: "CN" },
+  }));
+  assert.equal(response.status, 200);
+  setCookie(SESSION_COOKIE, response.cookies.get(SESSION_COOKIE)!.value);
+  const settings = async (country: string, trusted = true) => {
+    jsonRequest("GET", origin + "/en-GB/account/my-learning/settings", undefined, {
+      "cloudfront-viewer-country": country, "x-lg-login-geo-edge-token": trusted ? proof : "untrusted",
+    });
+    const account = await currentSettingsAccount();
+    assert.ok(account);
+    assert.equal(account.devices[account.currentDeviceIndex].countryCode, null);
+    return account.displayDevices[account.currentDeviceIndex].countryCode;
+  };
+  assert.equal(await settings("CN", false), null);
+  assert.equal(await settings("ZZ"), null);
+  assert.equal(await settings("HK"), "HK");
+  assert.equal(await settings("JP"), "JP");
+  delete process.env.PORTAL_LOGIN_GEO_EDGE_TOKEN;
+  assert.equal(await settings("HK"), null);
+});
+
 test("password sign-in keeps the other device signed in and logout removes only the current session", async () => {
   const { restore } = await isolate("lg-login-multiple-devices-");
   try {

@@ -70,6 +70,74 @@ test("IP-based country is displayed with browser location permission denied", as
   expect((await page.request.post("/api/auth/logout")).ok()).toBe(true);
 });
 
+test("a missing login region follows verified settings requests without replacing an existing region", async ({ page, baseURL }) => {
+  const path = "/en-GB/account/my-learning/settings";
+  const account = { email: `settings-refresh-${Date.now()}@example.test`, password: "Passw0rd!123" };
+  const signup = await page.request.post("/api/auth/register", {
+    data: { ...account, nickname: "Settings Refresh", termsAccepted: true },
+  });
+  expect(signup.ok()).toBe(true);
+  const row = page.getByRole("row").filter({ hasText: "Mac · Chrome" });
+  await page.goto(path);
+  await expect(row).toContainText("Unknown");
+
+  const verified = { "x-lg-login-geo-edge-token": "test-only-location-edge-token-2026" };
+  const checkRsc = async (region: string) => {
+    const response = await page.request.get(path, { headers: { ...verified, "cloudfront-viewer-country": region, rsc: "1" } });
+    expect(response.ok()).toBe(true);
+    expect(response.headers()["content-type"]).toContain("text/x-component");
+    expect(response.headers()["cache-control"]).toContain("no-store");
+    const payload = await response.text();
+    expect(payload.includes(`"countryCode":"${region}"`)).toBe(true);
+    const marker = verified["x-lg-login-geo-edge-token"];
+    if (process.env.PORTAL_E2E_LOCAL_BUILD === "1") {
+      expect(payload.includes(marker)).toBe(false);
+    } else {
+      // Next dev traces the resolved headers() iterable in React's server debug data.
+      // Only its exact standalone header tuple may contain this local test marker.
+      const traceEntry = JSON.stringify(["x-lg-login-geo-edge-token", marker]);
+      const matches = payload.split("\n").filter(line => line.includes(marker));
+      expect(matches.every(line => line.replace(/^[a-f0-9]+:/, "") === traceEntry)).toBe(true);
+    }
+  };
+  await Promise.all([checkRsc("HK"), checkRsc("JP")]);
+  let country = "CN";
+  await page.route(url => url.origin === baseURL && url.pathname.endsWith("/account/my-learning/settings"), async route => {
+    const headers = route.request().headers();
+    if (country) Object.assign(headers, verified, { "cloudfront-viewer-country": country });
+    await route.continue({ headers });
+  });
+  await page.reload();
+  await expect(row).toContainText("China");
+  await page.goto("/zh-CN/account/my-learning/settings");
+  await expect(row).toContainText("中国");
+  country = "JP";
+  await page.reload();
+  await expect(row).toContainText("日本");
+  country = "";
+  await page.reload();
+  await expect(row).toContainText("未知");
+
+  const login = await page.request.post("/api/auth/login", {
+    data: account, headers: { ...verified, "cloudfront-viewer-country": "CN" },
+  });
+  expect(login.ok()).toBe(true);
+  country = "JP";
+  await page.goto(path);
+  await expect(row).toContainText("China");
+  await page.goto("/zh-CN/account/my-learning/settings");
+  await expect(row).toContainText("中国");
+  expect((await page.request.post("/api/auth/logout")).ok()).toBe(true);
+  country = "";
+  const other = await page.request.post("/api/auth/register", {
+    data: { ...account, email: `other-${account.email}`, nickname: "Other Learner", termsAccepted: true },
+  });
+  expect(other.ok()).toBe(true);
+  await page.reload();
+  await expect(row).toContainText("未知");
+  expect((await page.request.post("/api/auth/logout")).ok()).toBe(true);
+});
+
 test("Personal Settings recovers the current browser when the edge strips User-Agent", async ({ page, baseURL }) => {
   const headers = { "user-agent": "Amazon CloudFront", "cloudfront-viewer-country": "CN" };
   await page.route(url => url.origin === baseURL, async route => {
