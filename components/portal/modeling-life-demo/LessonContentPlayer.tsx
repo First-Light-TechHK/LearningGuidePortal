@@ -166,12 +166,12 @@ function ContentPlayer({
   }, [nodeRequest, trialLimit]);
 
   useEffect(() => {
-    if (!exhibitPrompt) return;
+    if (demo || !exhibitPrompt) return;
     const timeout = window.setTimeout(() => {
       if (promptRef.current === exhibitPrompt) nextExhibit();
     }, 15_000);
     return () => window.clearTimeout(timeout);
-  }, [exhibitPrompt]);
+  }, [demo, exhibitPrompt]);
 
   function setPrompt(node: LessonNode | null) {
     promptRef.current = node;
@@ -248,7 +248,12 @@ function ContentPlayer({
     setActive(null);
     const media = video.current;
     if (media) session.release(media, "exhibit");
-    nextExhibit();
+    if (demo && media) {
+      tick(media);
+      settleVideoEnd(media);
+    } else {
+      nextExhibit();
+    }
     if (!resume || !media) return;
     if (activeRef.current) resumeAfterExhibit.current = true;
     else void requestPlayback(media, true);
@@ -261,6 +266,13 @@ function ContentPlayer({
 
   function tick(media: HTMLVideoElement) {
     if (media.seeking || activeRef.current || session.hasDeferredEnd(media)) return;
+    if (demo) {
+      const now = media.currentTime;
+      const exhibit = nodes.find(node => node.active !== false && node.type === "image"
+        && now >= node.triggerTime && now < node.triggerTime + 15);
+      if (exhibit?.id !== promptRef.current?.id) setPrompt(exhibit ?? null);
+      return;
+    }
     if (exhibits.advance(media.currentTime)) nextExhibit();
   }
 
@@ -284,7 +296,8 @@ function ContentPlayer({
     resumeAfterExhibit.current = false;
     reportProgress(media, true);
 
-    const waiting = (media.ended || media.currentTime >= media.duration)
+    if (demo) setPrompt(null);
+    const waiting = !demo && (media.ended || media.currentTime >= media.duration)
       && exhibits.finish(media.duration, content.videoSegment?.durationSeconds, promptRef.current);
     if (activeRef.current || (waiting && promptRef.current)) return;
     if (waiting) nextExhibit();
@@ -310,6 +323,7 @@ function ContentPlayer({
       <ControlledVideo locale={locale} ref={video} mediaKey={mediaKey} onFullscreenChange={setVideoFullscreen}
         fullscreenExitRequest={fullscreenExitRequest} dialogOverlay={activeDialog || retryButton}
         exhibitMarkers={demo ? nodes.filter(node => node.type === "image").map(node => node.triggerTime) : undefined}
+        surfaceActionOverride={demo && exhibitPrompt ? { label: demoMessages[locale].videoExplore, onClick: () => open(exhibitPrompt) } : undefined}
         playerOverlay={demo && exhibitPrompt && <DemoVideoPrompt time={exhibitPrompt.triggerTime} locale={locale} onOpen={() => open(exhibitPrompt)}/>}
         fullscreenOverlay={!demo && prompt("fullscreen")} className="la-lesson-video" data-bookmark-content-id={content.id}
         src={source.current.initialUrl} poster={videoPresentation?.poster ? safeMediaUrl(videoPresentation.poster) : undefined}

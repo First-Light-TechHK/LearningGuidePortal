@@ -10,6 +10,7 @@ type ControlledVideoProps = VideoHTMLAttributes<HTMLVideoElement> & {
   mediaKey?: string;
   fullscreenOverlay?: ReactNode;
   playerOverlay?: ReactNode;
+  surfaceActionOverride?: { label: string; onClick: () => void };
   exhibitMarkers?: number[];
   dialogOverlay?: ReactNode;
   hideFullscreen?: boolean;
@@ -21,7 +22,7 @@ type ControlledVideoProps = VideoHTMLAttributes<HTMLVideoElement> & {
 
 // Fullscreen the stable container so replacing the native media keeps the toolbar and overlays.
 export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps>(function ControlledVideo({
-  locale, mediaKey, fullscreenOverlay, playerOverlay, exhibitMarkers, dialogOverlay, hideFullscreen = false, fullscreenExitRequest,
+  locale, mediaKey, fullscreenOverlay, playerOverlay, surfaceActionOverride, exhibitMarkers, dialogOverlay, hideFullscreen = false, fullscreenExitRequest,
   onFullscreenChange, playbackRequested, onPlaybackRequest, onPlay, onPause, onEnded, onTimeUpdate,
   onLoadedMetadata, onDurationChange, onVolumeChange, onRateChange, onSeeked, onEmptied, ...props
 }, ref) {
@@ -338,7 +339,7 @@ export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps
       onEmptied={event => { surfaceAction.current += 1; setFeedback(null); resetTimeline(); onEmptied?.(event); }}
       onVolumeChange={event => { updateVolume(event.currentTarget); onVolumeChange?.(event); }}
       onRateChange={event => { setRate(event.currentTarget.playbackRate); onRateChange?.(event); }}/>
-    <button type="button" className="la-video-surface" aria-label={playing ? t.videoSurfacePause : t.videoSurfacePlay} onClick={() => void toggle(true)}>
+    <button type="button" className="la-video-surface" aria-label={surfaceActionOverride?.label ?? (playing ? t.videoSurfacePause : t.videoSurfacePlay)} onClick={surfaceActionOverride?.onClick ?? (() => void toggle(true))}>
       {feedback && <span key={feedback.id} className="la-video-action-feedback" data-video-action={feedback.kind} aria-hidden="true">
         {feedback.kind === 'pause' ? <Pause size={36} fill="currentColor"/> : <Play size={36} fill="currentColor"/>}
       </span>}
@@ -351,7 +352,7 @@ export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps
       <div className="la-video-seek-container" data-dragging={dragging} style={{ '--video-progress': `${progress}%` } as CSSProperties}
         onMouseEnter={() => setSeekHovered(true)} onMouseLeave={() => setSeekHovered(false)}>
         {(dragging || seekFocused || seekHovered) && duration > 0 && <output className="la-video-seek-preview" aria-hidden="true" style={{left:`clamp(28px, ${progress}%, calc(100% - 28px))`}}>{preciseClock(time)}</output>}
-        {duration > 0 && exhibitMarkers?.map((time, index) => time <= duration && <i key={index} aria-hidden="true" data-demo-time={time} className="la-demo-video-marker" style={{left: (time / duration * 100) + "%"}}/>)}
+        {duration > 0 && exhibitMarkers?.map((time, index) => time <= duration && <i key={index} aria-hidden="true" data-demo-time={time} className="la-demo-video-marker" style={{left: `calc(${time / duration * 100}% + ${8 - 16 * time / duration}px)`}}/>)}
         <input className="la-video-seek" type="range" aria-label={t.videoSeek} aria-valuetext={`${preciseClock(time)} / ${preciseClock(duration)}`} min={0} max={duration || 0} step={0.01} value={Math.min(time, duration)} disabled={!duration}
           onFocus={() => setSeekFocused(true)}
           onPointerDown={event => {

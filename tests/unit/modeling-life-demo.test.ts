@@ -29,7 +29,7 @@ test("demo reader opens the two authored images from the text and the video time
       const root = createRoot(document.getElementById('root'));
       window.mount = props => root.render(<DemoLesson {...props}/>);` },
     platform: "browser", jsx: "automatic", bundle: true, write: false, outfile: "demo.js",
-    loader: { ".css": "local-css", ".woff2": "dataurl" }, define: { "process.env.NODE_ENV": '"production"' },
+    loader: { ".css": "css", ".module.css": "local-css", ".woff2": "dataurl" }, define: { "process.env.NODE_ENV": '"production"' },
     plugins: [{ name: "demo-fixture", setup(builder) {
       builder.onResolve({ filter: /^next\/(dynamic|image|navigation|link)$/ }, args => ({ path: args.path, namespace: "fixture" }));
       builder.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ loader: "tsx", resolveDir: process.cwd(),
@@ -73,14 +73,26 @@ test("demo reader opens the two authored images from the text and the video time
     await page.getByRole("button", { name: /^展品 1\.4/ }).click();
     await checkImage(2);
     await mount("video");
-    for (const [number, seconds] of [[1, 37], [2, 160]]) {
+    for (const [number, seconds] of [[1, 37], [2, 164]]) {
       await page.locator("video").evaluate((video, time) => {
         Object.defineProperty(video, "duration", { configurable: true, value: 1800 });
         Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: time });
-        video.dispatchEvent(new Event("timeupdate"));
+        video.dispatchEvent(new Event(time === 37 ? "timeupdate" : "seeked"));
       }, seconds);
-      await page.getByRole("button", {name: "Click to explore more"}).click();
+      const prompt = page.getByRole("button", {name: "Click to explore more", exact: true});
+      await prompt.nth(1).waitFor();
+      const surface = page.locator(".la-video-surface");
+      await surface.hover({position: {x: 20, y: 20}});
+      assert.equal(await surface.evaluate(button => getComputedStyle(button).backgroundColor), "rgba(0, 0, 0, 0)");
+      await prompt.nth(number === 1 ? 1 : 0).click();
       await checkImage(number);
+      await prompt.nth(1).click();
+      await checkImage(number);
+      await page.locator("video").evaluate((video, time) => {
+        (video as HTMLVideoElement).currentTime = time;
+        video.dispatchEvent(new Event("timeupdate"));
+      }, seconds + 15);
+      await prompt.first().waitFor({state: "hidden"});
     }
   } finally { await browser.close(); }
 });
