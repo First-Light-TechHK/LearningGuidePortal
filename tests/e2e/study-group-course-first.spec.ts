@@ -125,6 +125,9 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
         await visitor.close();
       }
 
+      // Start without a selection so retaining the previous group cannot pass.
+      await page.goto(`/${locale}/portal/study-groups`);
+      await expect(card).toHaveAttribute("aria-current", "false");
       await page.getByRole("button", { name: `+ ${copy.create}` }).click();
       await selectCourse(otherCourse.title);
       await title.fill("Second title for the same course");
@@ -132,8 +135,9 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
       await expect(form.getByRole("heading", { name: copy.errors.group_already_exists })).toBeVisible();
       await form.getByRole("button", { name: copy.confirmDuplicateGroup }).click();
       await expect(form).toHaveCount(0);
-      await expect(page).not.toHaveURL(/\?group=/);
-      await expect(card).toBeVisible();
+      await expect(card).toHaveAttribute("aria-current", "true");
+      await expect(page.getByRole("heading", { name: savedTitle, level: 2 })).toBeVisible();
+      await expect(page).toHaveURL(/\?group=/);
       await expect(page.getByText("Second title for the same course", { exact: true })).toHaveCount(0);
     });
   });

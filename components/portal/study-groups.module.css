@@ -153,6 +153,30 @@
 /* BUG-0096: the Create dialog shares this module's centred overlay; the form keeps the
    design's wider 760px card, without the old inline page-panel margins. */
 .modal .createForm { width: min(760px, 100%); margin: 0; }
+.modal .duplicateGroup {
+  width: min(400px, 100%);
+  padding: 28px clamp(20px, 5vw, 32px);
+  border-radius: 16px;
+  box-shadow: 0 16px 48px rgba(16, 24, 40, .16);
+  text-align: center;
+}
+.duplicateGroup::before {
+  content: "";
+  display: block;
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 16px;
+  border-radius: 50%;
+  background: #edf4ff url("/portal/subscription-selection/info.svg") center / 28px no-repeat;
+}
+.duplicateGroup h2 {
+  color: #101828;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.45;
+  text-wrap: balance;
+}
+.duplicateGroup .primary { min-width: min(144px, 100%); height: 42px; margin-top: 24px; }
 .modal .waitingBanner { display: grid; justify-items: center; gap: 10px; margin: 0 0 25px; padding: 16px; border: 1px solid #1d6bff; border-radius: 12px; background: #f1f7ff; color: #1d6bff; font-size: 14px; font-weight: 500; }
 .waitingTitle { margin: 0 0 12px; font-size: 20px; font-weight: 700; color: #111827; overflow-wrap: anywhere; }
 .waitingFacts { list-style: none; margin: 0 0 16px; padding: 12px; display: grid; gap: 12px; background: #fbfbfb; border: 1px solid #e4e7ec; border-radius: 8px; font-size: 14px; font-weight: 500; color: rgba(0,0,0,.4); }

@@ -85,6 +85,7 @@ const SEARCH_DEBOUNCE_MS = 300;
 export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale; signedIn: boolean; nickname?: string }) {
   const copy = getMessages(locale).studyGroupsPage;
   const router = useRouter();
+  const [duplicateCourseId, setDuplicateCourseId] = useState("");
   const [mine, setMine] = useState<Card[]>([]);
   const [discover, setDiscover] = useState<Card[]>([]);
   // null until the server has answered: an empty list then means no Course
@@ -495,6 +496,10 @@ export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale;
       });
       if (!result.ok) {
         if (result.code === "group_already_exists") {
+          const courseId = String(form.get("courseId"));
+          setDuplicateCourseId(courseId);
+          // Another tab may have created the group since the last list refresh.
+          if (!hostedGroup(courseId)) await loadLists();
           setErrorCode("idle");
           setDialog("duplicate-group");
         } else setErrorCode(result.code);
@@ -507,6 +512,22 @@ export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale;
     } finally {
       setCreating(false);
     }
+  }
+
+  function hostedGroup(courseId: string) {
+    return mine.find(group => group.role === "host" && group.courseId === courseId);
+  }
+
+  function confirmDuplicateGroup() {
+    const existing = hostedGroup(duplicateCourseId);
+    if (!existing) return returnToGroupList();
+    closeDialog();
+    void openGroup(existing.id, { reveal: true });
+    requestAnimationFrame(() => {
+      if (window.matchMedia("(min-width: 801px)").matches) {
+        sidebarRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+      }
+    });
   }
 
   function returnToGroupList() {
@@ -866,11 +887,9 @@ export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale;
         ) : null}
         {dialog === "duplicate-group" ? (
           <PortalDialog className={styles.modal} labelledBy="study-group-duplicate-title" onClose={returnToGroupList}>
-            <form method="dialog" onSubmit={(event) => { event.preventDefault(); returnToGroupList(); }}>
+            <form className={styles.duplicateGroup} method="dialog" onSubmit={(event) => { event.preventDefault(); confirmDuplicateGroup(); }}>
               <h2 id="study-group-duplicate-title">{copy.errors.group_already_exists}</h2>
-              <div className={styles.dialogActions}>
-                <button className={styles.primary} type="submit">{copy.confirmDuplicateGroup}</button>
-              </div>
+              <button className={styles.primary} type="submit">{copy.confirmDuplicateGroup}</button>
             </form>
           </PortalDialog>
         ) : null}
