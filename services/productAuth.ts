@@ -5,6 +5,7 @@ import { classifyLoginDevice } from "@/lib/loginDeviceLabels";
 import type { LoginDeviceLabels } from "@/contracts/login-devices";
 import type { Locale } from "@/lib/i18n/config";
 import { adminHosts, isAdminHost, isKnowledgeAdminPath, requestOriginMatches } from "./adminHost";
+import { devicesForDisplay } from "./loginDevice";
 import { completePortalSessionDevice, getPortalSessionByToken, getSettingsAccountBySessionToken, getUserBySessionToken } from "./loginSessions";
 import type { ProductData, ProductUser } from "@/contracts/product";
 import { canAuthorCourses, canOperateBackoffice } from "./backofficeAccess";
@@ -36,7 +37,9 @@ export function completeCurrentPortalSessionDevice(request: Request, proof: stri
 export async function currentSettingsAccount() {
   const cookieStore = await cookies();
   const requestHeaders = await headers();
-  return getSettingsAccountBySessionToken(cookieStore.get(SESSION_COOKIE)?.value, classifyLoginDevice(requestHeaders.get("user-agent")));
+  const account = await getSettingsAccountBySessionToken(cookieStore.get(SESSION_COOKIE)?.value, classifyLoginDevice(requestHeaders.get("user-agent")));
+  if (!account) return null;
+  return { ...account, displayDevices: devicesForDisplay(account.devices, account.currentDeviceIndex, requestHeaders) };
 }
 
 export async function currentOperatorUser(): Promise<ProductUser | null> {
