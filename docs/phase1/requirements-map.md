@@ -1,5 +1,7 @@
 # Phase 1：七份 PRD 实施地图
 
+All Courses subscription display (2026-12-14). `messages/en-GB.json` and `messages/zh-CN.json` use All Courses and 全部课程 across Pricing, upgrade, confirmation and My Subscription. `lib/subscriptionPlanLabel.ts` updates historical names when the Portal renders order details or demo receipts. The notification inbox updates subscription labels at read time. The CSS-generated subscription cover uses the same localised label. Provider images, payment configuration, stored records and subscription scope identifiers retain their existing values. Browser and Route Handler regressions cover both locales, legacy plan names and stored notification copies.
+
 ## Study video visibility (2026-12-14)
 
 - The regular player and the Demo both keep playback controls disabled until handlers are attached. If the browser already loaded the metadata, show the duration immediately and accept the first enabled activation. Both implementations run the same delayed-script checks in `tests/unit/video-player-hydration.test.ts`.

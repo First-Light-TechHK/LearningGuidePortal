@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { getMessages } from "@/lib/i18n/messages";
+import { isAllCoursesPlanName, subscriptionPlanLabel } from "@/lib/subscriptionPlanLabel";
 import { keepFocusInDialog } from "@/lib/dialogFocus";
 import type { SubscriptionRecordSubscription as Subscription, SubscriptionRecordOrder as Order } from "@/contracts/subscription-records";
 import type { SubscriptionCancelReason } from "@/contracts/subscription-management";
@@ -40,7 +41,7 @@ export function SubscriptionManager({ initialSubscriptions, initialOrders, local
   const nameOf = (subscription: Subscription | null, order?: Order) => {
     const scope = subscription?.scope || subscription?.plan?.scope;
     const name = subscription?.scopeId || subscription?.plan?.scopeId || subscription?.plan?.category || order?.presentation?.name || subscription?.plan?.name || copy.plan;
-    return scope === "everything" ? messages.pricingDesign.everything : scope === "category" ? `${messages.pricingDesign.category} – ${name}` : order?.presentation?.name || subscription?.plan?.name || copy.plan;
+    return scope === "everything" ? messages.pricingDesign.everything : scope === "category" ? `${messages.pricingDesign.category} – ${name}` : subscriptionPlanLabel(order?.presentation?.name || subscription?.plan?.name || copy.plan, locale);
   };
   const requireSignIn = (response: Response) => {
     if (response.status !== 401) return false;
@@ -107,8 +108,10 @@ export function SubscriptionManager({ initialSubscriptions, initialOrders, local
     const name = nameOf(subscription, order) + (simulation ? view.localSimulation : "");
     const fallbackImage = localSubscriptionProductImage(subscription?.plan);
     const image = order?.presentation?.image && order.presentation.image !== fallbackImage && !["/portal/subscriptions/everything.png", "/portal/subscriptions/science.png", "/portal/subscriptions/chinese_human.png", "/portal/subscriptions/european_human.png"].includes(order.presentation.image) ? order.presentation.image : null;
-    const coverLabel = (subscription?.scope === "everything" || subscription?.plan?.scope === "everything" ? "Everything" : subscription?.scopeId || subscription?.plan?.scopeId || subscription?.plan?.category || order?.presentation?.name || subscription?.plan?.name || copy.plan).toUpperCase();
-    const colour = /CHINESE/.test(coverLabel) ? "chinese" : /EUROPEAN/.test(coverLabel) ? "european" : /SCIENCE/.test(coverLabel) ? "science" : /EVERYTHING/.test(coverLabel) ? "everything" : "other";
+    const coverName = subscription?.scopeId || subscription?.plan?.scopeId || subscription?.plan?.category || order?.presentation?.name || subscription?.plan?.name || copy.plan;
+    const allCourses = (subscription?.scope || subscription?.plan?.scope) === "everything" || isAllCoursesPlanName(coverName);
+    const coverLabel = allCourses ? messages.pricingDesign.everything : coverName.toUpperCase();
+    const colour = allCourses ? "everything" : /CHINESE/.test(coverLabel) ? "chinese" : /EUROPEAN/.test(coverLabel) ? "european" : /SCIENCE/.test(coverLabel) ? "science" : "other";
     const until = state === "grace" ? subscription?.graceEndsAt || subscription?.validTo : subscription?.validTo || order?.servicePeriodEnd;
     const status = state === "active" ? subscription?.source === "trial" ? copy.trial : view.active : state === "cancel_at_period_end" ? view.renewalCanceled : state === "grace" ? view.paymentFailed : state === "trial_canceled" ? copy.canceled : state === "expired" ? view.expired : view.statusUnavailable;
     return <article className={styles.card} key={record.id} data-subscription-id={record.id} data-past={record.past}>
@@ -127,7 +130,7 @@ export function SubscriptionManager({ initialSubscriptions, initialOrders, local
         <div className={styles.historyClip}><div className={styles.history}>
         {record.orders.length ? <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>{view.paymentDate}</th><th>{copy.amount}</th><th>{view.status}</th><th>{copy.validPeriod}</th><th>{copy.receipt}</th></tr></thead><tbody>{record.orders.map(payment => {
           const note = payment.kind === "upgrade" ? payment.upgradeProration ? view.proratedUpgrade : view.upgradeType : payment.plan?.id !== subscription?.plan?.id ? payment.presentation?.name || payment.plan?.name : null;
-          return <tr key={payment.id}><td><span className={styles.dateValue}>{date(payment.createdAt)}</span></td><td><span className={styles.amountValue}>{formatPlanPrice(locale, payment)}</span>{note && <small>{note}</small>}</td><td data-status={payment.status}>{paymentStatus(payment)}</td><td>{payment.servicePeriodStart && payment.servicePeriodEnd ? <span className={styles.period}><span className={styles.dateValue}>{date(payment.servicePeriodStart)} – </span><span className={styles.dateValue}>{date(payment.servicePeriodEnd)}</span></span> : "—"}</td><td>{canViewSubscriptionReceipt(payment) ? <a href={`/api/my-learning/orders/${encodeURIComponent(payment.id)}/receipt?locale=${locale}`} target="_blank" rel="noreferrer">{view.viewReceipt}</a> : "—"}</td></tr>;
+          return <tr key={payment.id}><td><span className={styles.dateValue}>{date(payment.createdAt)}</span></td><td><span className={styles.amountValue}>{formatPlanPrice(locale, payment)}</span>{note && <small>{subscriptionPlanLabel(note, locale)}</small>}</td><td data-status={payment.status}>{paymentStatus(payment)}</td><td>{payment.servicePeriodStart && payment.servicePeriodEnd ? <span className={styles.period}><span className={styles.dateValue}>{date(payment.servicePeriodStart)} – </span><span className={styles.dateValue}>{date(payment.servicePeriodEnd)}</span></span> : "—"}</td><td>{canViewSubscriptionReceipt(payment) ? <a href={`/api/my-learning/orders/${encodeURIComponent(payment.id)}/receipt?locale=${locale}`} target="_blank" rel="noreferrer">{view.viewReceipt}</a> : "—"}</td></tr>;
         })}</tbody></table></div> : <p>{view.noHistory}</p>}
         </div></div>
       </div>
