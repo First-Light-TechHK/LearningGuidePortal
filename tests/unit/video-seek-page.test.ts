@@ -9,7 +9,7 @@ test("video toolbar reveals on hover or keyboard focus during playback and prese
   const browser=await chromium.launch();
   try{for(const locale of ["en-GB","zh-CN"]) for(const touch of [false,true]){
     const context=await browser.newContext({viewport:{width:touch?390:1100,height:800},hasTouch:touch});const page=await context.newPage();
-    await page.setContent('<div id="root"></div>');await page.addScriptTag({content:'window.__name=value=>value'});for(const file of ["app/styles.css","app/portal-design.css","components/portal/lesson-authoring.css", "components/video-player/video-player.css"])await page.addStyleTag({content:await readFile(file,"utf8")});
+    await page.setContent('<!doctype html><div id="root"></div>');await page.addScriptTag({content:'window.__name=value=>value'});for(const file of ["app/styles.css","app/portal-design.css","components/portal/lesson-authoring.css", "components/video-player/video-player.css"])await page.addStyleTag({content:await readFile(file,"utf8")});
     await page.addScriptTag({content:bundle.outputFiles[0].text});await page.evaluate(locale=>(window as any).mount(locale),locale);
     const seek=page.locator(".la-video-seek");await seek.waitFor();assert.equal(await seek.isDisabled(),true);
     await page.locator("video").evaluate(video=>{Object.defineProperty(video,"duration",{value:120});let position=0;Object.defineProperty(video,"currentTime",{get:()=>position,set:value=>{position=value;video.dataset.seeks=String(Number(video.dataset.seeks||0)+1);},configurable:true});video.dispatchEvent(new Event("loadedmetadata"));});
@@ -69,7 +69,7 @@ test("lesson button feedback cannot obscure the video, regardless of stylesheet 
     const player = await readFile("components/video-player/video-player.css", "utf8");
     for (const styles of [[lesson, player], [player, lesson]]) {
       const page = await browser.newPage();
-      await page.setContent(`
+      await page.setContent(`<!doctype html>
         <div class="la">
           <div class="la-toolbar">
             <button class="la-icon" aria-pressed="false">B</button>
