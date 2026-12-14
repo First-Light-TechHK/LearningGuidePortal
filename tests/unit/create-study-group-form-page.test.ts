@@ -1,12 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile, mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 import { getMessages } from "../../lib/i18n/messages";
 
 test("Ant Design create-group form validates, counts, selects inside the modal and preserves retry/busy behavior", async () => {
-  const bundle=await build({stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {CreateStudyGroupForm} from './components/portal/CreateStudyGroupForm';import {PortalDialog} from './components/portal/PortalDialog';import styles from './components/portal/study-groups.module.css';const root=createRoot(document.getElementById('root'));function Fixture(p){const [open,setOpen]=React.useState(true),[busy,setBusy]=React.useState(false),[error,setError]=React.useState('');return open?<PortalDialog className={styles.modal} labelledBy="study-group-dialog-title" busy={busy} onClose={()=>setOpen(false)}><CreateStudyGroupForm {...p} className={styles.createForm} creating={busy} error={error} onInvalid={()=>{}} onCancel={()=>setOpen(false)} onSubmit={async data=>{setBusy(true);setError('');try{const response=await fetch('/api/study-groups',{method:'POST',body:JSON.stringify(Object.fromEntries(data))});if(response.ok)setOpen(false);else setError(p.duplicateMessage);}finally{setBusy(false)}}}/></PortalDialog>:<p role="status">Closed</p>};window.mount=p=>flushSync(()=>root.render(<Fixture key={p.key} {...p}/>));`},bundle:true,write:false,outfile:"create-group.js",platform:"browser",jsx:"automatic",loader:{".css":"local-css"},define:{"process.env.NODE_ENV":'"production"'}});
+  const bundle=await build({stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {CreateStudyGroupForm} from './components/portal/CreateStudyGroupForm';import {PortalDialog} from './components/portal/PortalDialog';import styles from './components/portal/study-groups.module.css';const root=createRoot(document.getElementById('root'));function Fixture(p){const [open,setOpen]=React.useState(true),[busy,setBusy]=React.useState(false),[error,setError]=React.useState('');return open?<PortalDialog className={styles.modal} labelledBy="study-group-dialog-title" busy={busy} onClose={()=>setOpen(false)}><CreateStudyGroupForm {...p} className={styles.createForm} creating={busy} error={error} onInvalid={()=>{}} onCancel={()=>setOpen(false)} onSubmit={async data=>{setBusy(true);setError('');try{const response=await fetch('/api/study-groups',{method:'POST',body:JSON.stringify(Object.fromEntries(data))});if(response.ok)setOpen(false);else setError(p.duplicateMessage);}finally{setBusy(false)}}}/></PortalDialog>:<p role="status">Closed</p>};window.mount=p=>flushSync(()=>root.render(<Fixture key={p.key} {...p}/>));`},bundle:true,write:false,outfile:"create-group.js",platform:"browser",jsx:"automatic",
+    // Match Next's public URL root and make a missing SVG a build failure.
+    loader: { ".css": "local-css", ".svg": "dataurl" },
+    plugins: [{
+      name: "portal-public-svg",
+      setup(builder) {
+        builder.onResolve({ filter: /^\/portal\/.*\.svg$/ }, args =>
+          args.kind === "url-token" ? { path: join(process.cwd(), "public", args.path) } : undefined);
+      },
+    }],
+    define: { "process.env.NODE_ENV": '"production"' },
+  });
   const browser=await chromium.launch();await mkdir("test-results/create-study-group-antd",{recursive:true});
   try {for(const locale of ["en-GB","zh-CN"] as const) {
     const page=await browser.newPage({viewport:{width:1280,height:900}}),copy=getMessages(locale).studyGroupsPage;
