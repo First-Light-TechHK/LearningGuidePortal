@@ -165,6 +165,38 @@ test("the login endpoint accepts country codes only from the configured trusted 
   }
 });
 
+test("trusted login and settings support the runtime region catalogue across all two-letter codes", async t => {
+  const { restore } = await isolate("lg-login-region-catalogue-");
+  t.after(restore);
+  const { loginDeviceFromRequest, devicesForDisplay } = await import("../../services/loginDevice");
+  const proof = "local-only-device-country-test-2026";
+  process.env.PORTAL_LOGIN_GEO_EDGE_TOKEN = proof;
+  const names = new Intl.DisplayNames("en-GB", { type: "region", fallback: "none" });
+  const excluded = new Set(["EU", "EZ", "QO", "UN", "XA", "XB", "ZZ"]);
+  const unknown = { type: null, system: null, browser: null, countryCode: null };
+  const saved = [unknown, unknown, { ...unknown, countryCode: "CA" }];
+  const check = (code: string, expected: string | null) => {
+    const request = new Request(origin, { headers: { "cloudfront-viewer-country": code } });
+    assert.equal(loginDeviceFromRequest(request).countryCode, null, code);
+    request.headers.set("x-lg-login-geo-edge-token", proof);
+    assert.equal(loginDeviceFromRequest(request).countryCode, expected, code);
+    const display = devicesForDisplay(saved, 1, request.headers);
+    assert.deepEqual(display.map(device => device.countryCode), [null, expected, "CA"], code);
+    assert.deepEqual(saved.map(device => device.countryCode), [null, null, "CA"], code);
+  };
+
+  for (const code of ["US", "GB", "SG", "JP", "AU", "CA", "HK", "CN", "MO", "TW"]) check(code, code);
+  for (const code of ["", "us", "gb", "UK,GB", "XX", "ZZ", "USA", "U1", "01"]) check(code, null);
+  // ICU can add or retire aliases. Keep the policy stable without freezing its size.
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  for (const first of alphabet) {
+    for (const second of alphabet) {
+      const code = first + second;
+      check(code, !excluded.has(code) && names.of(code) ? code : null);
+    }
+  }
+});
+
 test("only the current missing location may use the trusted settings request, without mutating the login facts", async t => {
   const { restore } = await isolate("lg-settings-request-region-");
   t.after(restore);

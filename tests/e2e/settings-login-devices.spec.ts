@@ -1,4 +1,4 @@
-import { expect, test } from "playwright/test";
+import { expect, test, type Page } from "playwright/test";
 
 const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -14,19 +14,100 @@ test("Personal Settings lists the signed-in device in both languages", async ({ 
   await expect(page.getByRole("heading", { name: "Personal settings", exact: true })).toBeVisible();
   const devices = page.getByRole("table", { name: "Device management" });
   await expect(devices).toBeVisible();
-  await expect(devices.getByRole("row").filter({ hasText: "Mac · Chrome" })).toContainText("Unknown");
-  await expect(devices.getByRole("row").filter({ hasText: "Mobile" })).toContainText("None");
+  await expect(devices.locator("tbody tr")).toHaveCount(1);
+  await expect(devices.getByRole("cell")).toHaveText(["PC", "Mac · Chrome", "Unknown"]);
 
   await page.setViewportSize({ width: 320, height: 900 });
   await page.goto("/zh-CN/account/my-learning/settings");
   const chinese = page.getByRole("table", { name: "设备管理" });
-  await expect(chinese.getByRole("row").filter({ hasText: "Mac · Chrome" })).toContainText("未知");
-  await expect(chinese.getByRole("row").filter({ hasText: "移动设备" })).toContainText("无");
+  await expect(chinese.locator("tbody tr")).toHaveCount(1);
+  await expect(chinese.getByRole("cell")).toHaveText(["电脑", "Mac · Chrome", "未知"]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321);
 
   expect((await page.request.post("/api/auth/logout")).ok()).toBe(true);
   await page.goto("/en-GB/account/my-learning/settings", { waitUntil: "domcontentloaded" });
   await expect(page).toHaveURL(/\/portal\/sign-in/);
+});
+
+test("only active devices appear after independent phone and desktop logins, refresh and logout", async ({ page, browser, baseURL }) => {
+  const phone = await browser.newContext({ baseURL, viewport: { width: 375, height: 810 }, isMobile: true,
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Mobile/15E148 Safari/604.1" });
+  const mobile = await phone.newPage();
+  const credentials = { email: `device-pair-${Date.now()}@example.test`, password: "Passw0rd!123" };
+  const path = "/account/my-learning/settings";
+  const login = async (tab: Page, region: string) => {
+    await tab.route("**/api/auth/login", route => route.continue({ headers: {
+      ...route.request().headers(), "cloudfront-viewer-country": region,
+      "x-lg-login-geo-edge-token": "test-only-location-edge-token-2026",
+    } }));
+    const destination = "/en-GB" + path;
+    const query = new URLSearchParams({ step: "password", email: credentials.email, returnTo: destination });
+    await tab.goto("/en-GB/portal/sign-in?" + query);
+    await tab.locator('input[autocomplete="current-password"]').fill(credentials.password);
+    await tab.locator('form.auth-credential-form button[type="submit"]').click();
+    await tab.waitForURL(url => url.pathname === destination);
+  };
+  const verify = async (tab: Page, both: boolean) => {
+    for (const locale of ["en-GB", "zh-CN"] as const) {
+      const en = locale === "en-GB";
+      const target = "/" + locale + path;
+      if (new URL(tab.url()).pathname === target) await tab.reload();
+      else await tab.goto(target);
+      const table = tab.getByRole("table", { name: en ? "Device management" : "设备管理" });
+      const desktop = [en ? "PC" : "电脑", "Mac · Chrome", en ? "United States" : "美国"];
+      const handset = [en ? "Mobile" : "移动设备", "iPhone · Safari", en ? "Japan" : "日本"];
+      await expect(table.locator("tbody tr")).toHaveCount(both ? 2 : 1);
+      await expect(table.getByRole("cell")).toHaveText(both ? [...desktop, ...handset] : handset);
+    }
+  };
+  try {
+    const enrolled = await page.request.post("/api/auth/register", {
+      data: { ...credentials, nickname: "Device Pair", termsAccepted: true },
+    });
+    expect(enrolled.ok()).toBe(true);
+    expect((await page.request.post("/api/auth/logout")).ok()).toBe(true);
+    await login(mobile, "JP");
+    await verify(mobile, false);
+    await login(page, "US");
+    await expect(page.getByRole("table", { name: "Device management" }).getByRole("cell")).toHaveText([
+      "PC", "Mac · Chrome", "United States", "Mobile", "iPhone · Safari", "Japan",
+    ]);
+    await page.locator('label[for="settings-country"] .ant-select-selector').click();
+    await page.locator(".ant-select-item-option-content").filter({ hasText: /^Canada$/ }).click();
+    const [save] = await Promise.all([
+      page.waitForResponse(reply => reply.url().endsWith("/api/me/profile") && reply.request().method() === "PATCH"),
+      page.locator(".settings-save-row button").click(),
+    ]);
+    expect(save.status()).toBe(200);
+    expect((await (await page.request.get("/api/me/profile")).json()).user.country).toBe("Canada");
+    await verify(page, true);
+    await verify(mobile, true);
+    expect((await page.request.post("/api/auth/logout")).ok()).toBe(true);
+    await mobile.reload();
+    await verify(mobile, false);
+  } finally {
+    await phone.close();
+  }
+});
+
+test("a live unclassified device remains visible without empty PC or Mobile rows", async ({ browser, baseURL }) => {
+  const unknown = await browser.newContext({ baseURL, userAgent: "Amazon CloudFront" });
+  try {
+    const response = await unknown.request.post("/api/auth/register", {
+      data: { email: `device-unknown-${Date.now()}@example.test`, password: "Passw0rd!123",
+        nickname: "Unknown Device", termsAccepted: true },
+    });
+    expect(response.ok()).toBe(true);
+    const page = await unknown.newPage();
+    for (const [locale, heading, label] of [["en-GB", "Device management", "Unknown"], ["zh-CN", "设备管理", "未知"]]) {
+      await page.goto("/" + locale + "/account/my-learning/settings");
+      const table = page.getByRole("table", { name: heading });
+      await expect(table.locator("tbody tr")).toHaveCount(1);
+      await expect(table.getByRole("cell")).toHaveText([label, label, label]);
+    }
+  } finally {
+    await unknown.close();
+  }
 });
 
 
@@ -196,6 +277,20 @@ test("Google OAuth landing completes a proxied device before opening Personal Se
     const settings = await second.request.get("/en-GB/account/my-learning/settings");
     expect(await settings.text()).toContain("Mac · Chrome");
     expect(await settings.text()).toContain("iPhone · Safari");
+    const third = await browser.newContext({ baseURL, userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0" });
+    try {
+      expect((await third.request.get("/api/auth/google?locale=en-GB", { maxRedirects: 0 })).status()).toBe(307);
+      const tab = await third.newPage();
+      await tab.goto("/en-GB/account/my-learning/settings");
+      const rows = tab.getByRole("table", { name: "Device management" }).locator("tbody tr");
+      await expect(rows).toHaveCount(3);
+      await expect(rows.getByRole("cell")).toHaveText([
+        "PC", "Mac · Chrome", "Unknown", "PC", "Windows · Chrome", "Unknown", "Mobile", "iPhone · Safari", "Unknown",
+      ]);
+      expect((await third.request.post("/api/auth/logout")).ok()).toBe(true);
+    } finally {
+      await third.close();
+    }
     expect((await second.request.post("/api/auth/logout")).ok()).toBe(true);
   } finally {
     await second.close();
