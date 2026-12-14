@@ -5,7 +5,7 @@ import { ConfigProvider, Input, Select } from "antd";
 import { PortalProvider } from "./ui/PortalProvider";
 import { PortalButton } from "./ui/PortalButton";
 import styles from "./settings-form-controls.module.css";
-import { countryOptions, regions } from "@/lib/settingsCountries";
+import { countryOptions, isCountryRegionCode, matchesCountryOption, normaliseCountryRegion, type CountryOption } from "@/lib/settingsCountries";
 import { getMessages } from "@/lib/i18n/messages";
 import { AvatarCropper } from './AvatarCropper';
 import { isNameTooLong, isValidAccountName, normaliseName, normalisePastedName } from "@/lib/nameValidation";
@@ -22,7 +22,7 @@ const ageRanges = ["Under 18", "18–24", "25–34", "35–44", "45–54", "55�
 const educationLevels = ["Secondary education", "Undergraduate", "Postgraduate", "Doctorate", "Other"];
 const interestOptions = ["Humanities", "Science", "History", "Philosophy", "Mathematics", "Literature", "Arts"];
 
-export function SettingsForm({ countries, uiLocale, initialNickname, initialEmail, initialLocale, initialCountry, initialAgeRange, initialEducation, initialAreasOfInterest, hasAvatar, copy, children }: { countries: string[]; uiLocale: "en-GB" | "zh-CN"; initialNickname: string; initialEmail: string; initialLocale: "en-GB" | "zh-CN"; initialCountry?: string | null; initialAgeRange?: string | null; initialEducation?: string | null; initialAreasOfInterest?: string[]; hasAvatar: boolean; copy: Copy; children?: ReactNode }) {
+export function SettingsForm({ uiLocale, initialNickname, initialEmail, initialLocale, initialCountry, initialAgeRange, initialEducation, initialAreasOfInterest, hasAvatar, copy, children }: { uiLocale: "en-GB" | "zh-CN"; initialNickname: string; initialEmail: string; initialLocale: "en-GB" | "zh-CN"; initialCountry?: string | null; initialAgeRange?: string | null; initialEducation?: string | null; initialAreasOfInterest?: string[]; hasAvatar: boolean; copy: Copy; children?: ReactNode }) {
   const design = getMessages(uiLocale).settingsDesign;
   const nameCopy = getMessages(uiLocale).auth;
   const [nickname, setNickname] = useState(initialNickname);
@@ -39,10 +39,10 @@ export function SettingsForm({ countries, uiLocale, initialNickname, initialEmai
   const [avatarVersion, setAvatarVersion] = useState(0);
   const [cropFile, setCropFile] = useState<File | null>(null);
   useEffect(() => {
-    if (initialCountry) return;
-    const region = navigator.language.split("-").slice(-1)[0].toUpperCase();
-    if (regions[region] && countries.includes(regions[region])) setCountry(regions[region]);
-  }, [initialCountry, countries]);
+    if (initialCountry || !navigator.language) return;
+    const region = new Intl.Locale(navigator.language).region;
+    if (region && isCountryRegionCode(region)) setCountry(region);
+  }, [initialCountry]);
 
   function selectAvatar(file: File | undefined) {
     if (!file) return;
@@ -118,7 +118,7 @@ export function SettingsForm({ countries, uiLocale, initialNickname, initialEmai
       <h2 id="settings-details-heading">{design.personalDetails}</h2>
       <p className="settings-section-intro">{design.detailsIntro}</p>
       <div className="settings-details-grid">
-        <label htmlFor="settings-country">{copy.country}<Select id="settings-country" aria-label={copy.country} style={{ width: "100%", height: 38 }} value={country || undefined} onChange={setCountry} showSearch={false} placeholder={copy.countryPlaceholder} options={countryOptions(countries, uiLocale)}/></label>
+        <label htmlFor="settings-country">{copy.country}<Select<string, CountryOption> id="settings-country" aria-label={copy.country} style={{ width: "100%", height: 38 }} value={normaliseCountryRegion(country) || undefined} onChange={setCountry} showSearch={{ filterOption: matchesCountryOption }} placeholder={copy.countryPlaceholder} options={countryOptions(uiLocale, initialCountry)}/></label>
         <div className="settings-interest-field">
           <span id="settings-interests-label">{copy.areasOfInterest}</span>
           <Select aria-labelledby="settings-interests-label" style={{ width: "100%", minHeight: 38 }} mode="multiple" showSearch={false} maxCount={5} maxTagCount="responsive"

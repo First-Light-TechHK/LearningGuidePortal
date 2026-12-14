@@ -135,6 +135,8 @@ Overview display progress is distinct from the Study resume cursor: `getOverview
 
 `PATCH /api/me/profile` retains its existing request/success shapes and adds stable failure `code` values: `CURRENT_PASSWORD_INCORRECT`, `NEW_PASSWORD_TOO_SHORT`, `NEW_PASSWORD_TOO_LONG`, `NEW_PASSWORD_INVALID`, or `PROFILE_UPDATE_FAILED` (400). The existing `error` string remains for compatibility; Settings renders localised native messages by code using the current UI locale. Invalid password changes leave the password and sessions unchanged; successful changes retain session revocation.
 
+In Personal Settings, a new Country/Region selection sends its ISO 3166-1 alpha-2 code in the existing `country` string field. The profile endpoints continue to accept and return stored legacy country names. Settings resolves familiar names for display and keeps the stored value on unrelated edits. An unrecognised saved name remains available to its account until replaced. The Student Management projection displays the English region name for a standard code.
+
 **Password lengths (A01)**
 
 - The Portal registration routes, profile password changes and password-reset confirmation use `lib/passwordValidation.ts`. New passwords require 8–72 UTF-16 code units, inclusive, matching the pre-existing HTML and JavaScript length unit. Do not trim, normalize or truncate. Registration and reset return HTTP 400 with `PASSWORD_TOO_SHORT`, `PASSWORD_TOO_LONG` or `PASSWORD_INVALID`. Both profile endpoints prefix these codes with `NEW_`. Omitted password fields or two empty fields still allow profile-only saves.
