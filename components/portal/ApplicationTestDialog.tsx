@@ -5,7 +5,7 @@ import { normaliseApplicationResponseBand, type ApplicationAssessmentResult } fr
 import { AssessmentAnswerInput, AssessmentText } from "./AssessmentAnswerInput";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { APPLICATION_TEST_ANSWER_LIMIT, type ApplicationTestAttempt, type ApplicationTestEntrySource } from "@/contracts/application-test";
-import type { AssessmentFailureReason } from "@/contracts/lesson-assessment";
+import type { AssessmentFailureReason, AssessmentProgress } from "@/contracts/lesson-assessment";
 import type { ApplicationQuestion } from "@/contracts/lesson-resources";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
@@ -13,7 +13,11 @@ import { applicationEvaluationProgress, canSubmitApplicationAnswer, getApplicati
 import { PortalDialog } from "./PortalDialog";
 import styles from "./application-test-dialog.module.css";
 
-export function ApplicationTestDialog({ locale, lessonNumber, lessonTitle, onBack, onDone, onNextLesson, onKnowledgeTest, knowledgeCompleted = false, entrySource = "lesson", initialAnswer = "", initialView = "answer", initialAttempt, onAttemptChange, onSubmitAnswer, onEvaluationComplete, saveMessage, saveFailed, onRetrySave, question, onEvaluateAnswer, initialResult, submissionState, onRevise, onCheckStatus, requestReference, draftConflict, evaluationFailureReason }: { question?: ApplicationQuestion;
+import { ApplicationReport } from "./ApplicationReport";
+import { ApplicationTutor } from "./ApplicationTutor";
+
+export function ApplicationTestDialog({ progressReport, tutorEndpoint, locale, lessonNumber, lessonTitle, onBack, onDone, onNextLesson, onKnowledgeTest, knowledgeCompleted = false, entrySource = "lesson", initialAnswer = "", initialView = "answer", initialAttempt, onAttemptChange, onSubmitAnswer, onEvaluationComplete, saveMessage, saveFailed, onRetrySave, question, onEvaluateAnswer, initialResult, submissionState, onRevise, onCheckStatus, requestReference, draftConflict, evaluationFailureReason }: { question?: ApplicationQuestion; tutorEndpoint?: string;
+  progressReport?: AssessmentProgress & {evaluationId:string};
   evaluationFailureReason?: AssessmentFailureReason;
   submissionState?: "pending" | "failed" | "unknown"; onRevise?: (answer: string) => void;
   onCheckStatus?: () => void;
@@ -46,7 +50,11 @@ export function ApplicationTestDialog({ locale, lessonNumber, lessonTitle, onBac
   const title = useRef<HTMLHeadingElement>(null);
   const submitLock = useRef(false), finishLock = useRef(false), mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const { answer, phase } = attempt;
+  const answer=attempt.answer;
+  const phase=progressReport || initialResult ? "result" : attempt.phase;
+  const currentResult=initialResult??evaluation;
+  const reference=progressReport ? progressReport.referenceAnswer : currentResult?.referenceAnswer;
+  const chatId=!progressReport && reference?.status==="available" ? currentResult?.evaluationId : undefined;
   const finish = useCallback(async () => {
     if (finishLock.current) return;
     finishLock.current = true; setSubmitError("");
@@ -56,7 +64,10 @@ export function ApplicationTestDialog({ locale, lessonNumber, lessonTitle, onBac
     } catch { if (mounted.current) setSubmitError(getMessages(locale).assessmentRecords.saveError); }
   }, [answer, locale, onEvaluationComplete]);
   useEffect(() => { title.current?.focus(); }, [phase]);
-  useEffect(() => { if (!onEvaluateAnswer || attempt.phase === "answer") onAttemptChange?.(attempt); }, [attempt, onAttemptChange, onEvaluateAnswer]);
+  useEffect(() => {
+    // A polled result can arrive one render before the local attempt switches to the result view.
+    if (!onEvaluateAnswer || (!progressReport && !initialResult && attempt.phase === "answer")) onAttemptChange?.(attempt);
+  }, [attempt, onAttemptChange, onEvaluateAnswer, initialResult, progressReport]);
   useEffect(() => {
     if (onEvaluateAnswer || phase !== "evaluating" || attempt.startedAt === null) return;
     const tick = () => {
@@ -86,6 +97,7 @@ export function ApplicationTestDialog({ locale, lessonNumber, lessonTitle, onBac
   }
   function beginRevision(nextAnswer: string) {
     onRevise?.(nextAnswer);
+    setEvaluation(undefined);
     setAttempt({ answer: nextAnswer, phase: "answer", startedAt: null });
     setProgress(0);
     setSubmitError("");
@@ -144,14 +156,16 @@ export function ApplicationTestDialog({ locale, lessonNumber, lessonTitle, onBac
                 <div className={styles.strengths}><h4>{copy.strengths}</h4><p>{sample.strengths}</p></div>
                 <div className={styles.improvement}><h4>{copy.improvement}</h4><p>{sample.improvement}</p></div>
               </section>}
-              {onEvaluateAnswer ? evaluation ? <section className={styles.feedback}>
-                <h3>{copy.feedback}</h3><strong>{assessmentCopy[normaliseApplicationResponseBand(evaluation.feedback.overallBand)]}</strong>
-                {evaluation.feedback.needsReview && <p role="status">{evaluation.feedback.reviewReason || assessmentCopy.needsReview}</p>}
-                <div className={styles.strengths}><h4>{copy.strengths}</h4>{evaluation.feedback.whatYouDidWell.length ? evaluation.feedback.whatYouDidWell.map((text,index)=><AssessmentText key={index} text={text} locale={locale}/>) : <p>{assessmentCopy.noStrengths}</p>}</div>
-                <div className={styles.improvement}><h4>{copy.improvement}</h4>{evaluation.feedback.areasToImprove.length ? evaluation.feedback.areasToImprove.map((text,index)=><AssessmentText key={index} text={text} locale={locale}/>) : <p>{assessmentCopy.noImprovements}</p>}</div>
+              {progressReport ? <ApplicationReport progress={progressReport} answer={answer} locale={locale}/> : onEvaluateAnswer ? currentResult ? currentResult.feedback.dimensions?.length ?
+                <ApplicationReport evaluation={currentResult} locale={locale}/> : <section className={styles.feedback}>
+                <h3>{copy.feedback}</h3><strong>{assessmentCopy[normaliseApplicationResponseBand(currentResult.feedback.overallBand)]}</strong>
+                {currentResult.feedback.needsReview && <p role="status">{currentResult.feedback.reviewReason || assessmentCopy.needsReview}</p>}
+                <div className={styles.strengths}><h4>{copy.strengths}</h4>{currentResult.feedback.whatYouDidWell.length ? currentResult.feedback.whatYouDidWell.map((text,index)=><AssessmentText key={index} text={text} locale={locale}/>) : <p>{assessmentCopy.noStrengths}</p>}</div>
+                <div className={styles.improvement}><h4>{copy.improvement}</h4>{currentResult.feedback.areasToImprove.length ? currentResult.feedback.areasToImprove.map((text,index)=><AssessmentText key={index} text={text} locale={locale}/>) : <p>{assessmentCopy.noImprovements}</p>}</div>
               </section> : <p role="status">{assessmentCopy.legacy}</p> : question && <p role="status">{getMessages(locale).assessmentRecords.submitted}</p>}
-              <section className={styles.response}><h3>{copy.yourAnswer}</h3><AssessmentText text={answer} locale={locale}/></section>
-              <section className={styles.reference}><h3>{common.reference}</h3>{onEvaluateAnswer ? evaluation?.referenceAnswer.status === "available" ? <AssessmentText text={evaluation.referenceAnswer.contentMarkdown} locale={locale}/> : <p>{assessmentCopy.referenceUnavailable}</p> : sample.reference.map((paragraph,index)=><AssessmentText key={index} text={paragraph} locale={locale}/>)}</section>
+              {!progressReport && !currentResult?.feedback.dimensions?.length && <section className={styles.response}><h3>{copy.yourAnswer}</h3><AssessmentText text={answer} locale={locale}/></section>}
+              {tutorEndpoint && chatId && <ApplicationTutor key={chatId} evaluationId={chatId} endpoint={tutorEndpoint} locale={locale}/>}
+              <section className={styles.reference}><details key={progressReport?.evaluationId??currentResult?.evaluationId} open={!onEvaluateAnswer || undefined}><summary>{common.reference}</summary>{onEvaluateAnswer ? reference?.status === "available" ? <AssessmentText text={reference.contentMarkdown} locale={locale}/> : <p>{progressReport && !reference && progressReport.stage!=="unavailable"?assessmentCopy.report.waiting:assessmentCopy.referenceUnavailable}</p> : sample.reference.map((paragraph,index)=><AssessmentText key={index} text={paragraph} locale={locale}/>)}</details></section>
             </div>
             <footer className={styles.resultFooter}>{!fromOverview && <button type="button" className={styles.secondary} onClick={() => beginRevision(answer)}>{flow.revise}</button>}
               {fromOverview ? <button type="button" className={styles.primary} onClick={() => beginRevision(answer)}>{copy.retake}</button> : !knowledgeCompleted && onKnowledgeTest ? <><button type="button" className={styles.secondary} onClick={next}>{onNextLesson ? copy.nextLesson : common.done}</button><button type="button" className={styles.primary} onClick={onKnowledgeTest}>{copy.tryKnowledge}</button></>
@@ -192,9 +206,9 @@ export function ApplicationTestDialog({ locale, lessonNumber, lessonTitle, onBac
                 ) : <>
                   {evaluationFailed && <button type="button" className={styles.secondary} onClick={() => beginRevision(answer)}>{flow.revise}</button>}
                   <button type="button" className={styles.secondary} disabled={busy || !answer} onClick={() => setConfirmation("clear")}>{flow.clear}</button>
-                  <button type="button" className={styles.primary} disabled={busy || !canSubmitApplicationAnswer(answer)} onClick={() => evaluationFailed ? void submit() : setConfirmation("submit")}>
-                    {evaluationFailed ? flow.retryEvaluation : copy.submit}
-                  </button>
+                  {!evaluationFailed && <button type="button" className={styles.primary} disabled={busy || !canSubmitApplicationAnswer(answer)} onClick={() => setConfirmation("submit")}>
+                    {copy.submit}
+                  </button>}
                 </>}
               </div>
             </footer> : <div className={styles.evaluation}>

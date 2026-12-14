@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { AssessmentKind, SavedAssessment } from "@/contracts/lesson-assessment";
 import { AssessmentError } from "@/contracts/lesson-assessment";
@@ -8,7 +8,28 @@ import { persistenceEnabled } from "@/services/persistence/config";
 import { ensureSchema, getPool, query } from "@/services/persistence/db";
 import { isManagedEnvironment } from "@/services/runtimeConfig";
 
-type Stored = { record: SavedAssessment; lastEventId: string; payloadHash: string };
+import type { EvaluationRow } from "@/services/ksTutorClient";
+import type { ApplicationAssessmentRequest } from "@/contracts/application-assessment";
+
+export type AssessmentJob = {
+  userId: string; courseId: string; requestId: string;
+  contentLanguage: string; discipline?: ApplicationAssessmentRequest["discipline"];
+  dueAt: string; expiresAt: string; attempts: number; preparations: number;
+  leaseId?: string; issues: string[]; accepted: EvaluationRow[]; reviewReason?: string;
+};
+export type JobRecord = SavedAssessment & { assessmentJob: AssessmentJob };
+export type InternalRecord = SavedAssessment & {
+  assessmentJob?: AssessmentJob;
+  teaching?: Record<string, unknown>;
+};
+export function publicAssessment(record:InternalRecord):SavedAssessment {
+  const visible={...record};
+  delete visible.assessmentJob;
+  delete visible.teaching;
+  return visible;
+}
+
+type Stored = { record: InternalRecord; lastEventId: string; payloadHash: string };
 const identity = (userId: string, courseId: string) => createHash("sha256").update(JSON.stringify([userId, courseId])).digest("hex");
 function localPath(userId: string, courseId: string) {
   if (isManagedEnvironment() || !["local", "fs", "filesystem"].includes((process.env.STORAGE_BACKEND || "").toLowerCase())) throw new AssessmentError("ASSESSMENT_UNAVAILABLE", 503);
@@ -19,8 +40,43 @@ async function localRead(file: string): Promise<Stored[]> {
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
 }
 export async function listLessonAssessments(userId: string, courseId: string): Promise<SavedAssessment[]> {
-  if (persistenceEnabled()) return (await query<{ record: SavedAssessment }>("SELECT record FROM lesson_assessments WHERE user_id=$1 AND course_id=$2", [userId, courseId])).rows.map(row => row.record);
-  return (await localRead(localPath(userId, courseId))).map(row => row.record);
+  if (persistenceEnabled()) return (await query<{ record: SavedAssessment }>("SELECT record FROM lesson_assessments WHERE user_id=$1 AND course_id=$2 AND NOT (record ? 'tutorSession')", [userId, courseId])).rows.map(row => publicAssessment(row.record));
+  return (await localRead(localPath(userId, courseId))).filter(row => !("tutorSession" in row.record)).map(row => publicAssessment(row.record));
+}
+
+export async function dueAssessments(now: string, limit = 6): Promise<JobRecord[]> {
+  if (persistenceEnabled()) {
+    const rows=await query<{record:JobRecord}>(`SELECT record FROM lesson_assessments
+      WHERE kind='application' AND record ? 'assessmentJob' AND record->'assessmentJob'->>'dueAt' <= $1
+      ORDER BY record->'assessmentJob'->>'dueAt' LIMIT $2`, [now,limit]);
+    return rows.rows.map(row=>row.record);
+  }
+  const folder=path.dirname(localPath("",""));
+  let files:string[];
+  try { files=await readdir(folder); }
+  catch(error){ if((error as NodeJS.ErrnoException).code==="ENOENT")return []; throw error; }
+  const result:JobRecord[]=[];
+  for(const name of files){
+    if(!/^[0-9a-f]{64}\.json$/.test(name))continue;
+    let records:Stored[];
+    try { records=await localRead(path.join(folder,name)); }
+    catch { console.warn(JSON.stringify({event:"assessment_store_unreadable"})); continue; }
+    if(!Array.isArray(records))continue;
+    for(const {record} of records){
+      const job=record.assessmentJob;
+      if(job && job.dueAt<=now && identity(job.userId,job.courseId)+".json"===name)result.push(record as JobRecord);
+      if(result.length>=limit)return result;
+    }
+  }
+  return result;
+}
+
+export async function readTutorSession(userId: string, courseId: string, lessonId: string, contentLanguage?: string) {
+  const storageLessonId = contentLanguage ? JSON.stringify([lessonId, contentLanguage]) : lessonId;
+  const row = persistenceEnabled()
+    ? (await query<Stored>("SELECT record FROM lesson_assessments WHERE user_id=$1 AND course_id=$2 AND lesson_id=$3 AND kind='application'", [userId, courseId, storageLessonId])).rows[0]
+    : (await localRead(localPath(userId, courseId))).find(item => item.record.lessonId === lessonId && item.record.kind === "application" && item.record.contentLanguage === contentLanguage);
+  return row?.record;
 }
 export async function saveLessonAssessment(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, expectedVersion: number, clientEventId: string, payloadHash: string, record: SavedAssessment): Promise<SavedAssessment> {
   function validate(existing?: Stored) {

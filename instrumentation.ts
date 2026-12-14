@@ -8,6 +8,8 @@ export async function register() {
     startHelpdeskBackgroundJobs();
     const { startUpgradeCancellationJobs } = await import("./services/stripeCreditUpgradePayment");
     startUpgradeCancellationJobs();
+    const { startAssessmentWorker } = await import("./services/applicationAssessmentWorker");
+    startAssessmentWorker();
     const { startNotificationScheduler } = await import("./services/notifications/scheduler");
     startNotificationScheduler();
   }
