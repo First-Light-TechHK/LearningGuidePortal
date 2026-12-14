@@ -31,6 +31,8 @@ test("Modeling life renders authored bilingual text, timed video points, resourc
     const store=await import("../../services/productStore"),assessments=await import("../../services/lessonAssessmentService");
     const routes=await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/[kind]/route");
     const overview=await import("../../services/understandingOverview");
+    const {dueAssessments}=await import("../../repositories/lessonAssessmentRepository");
+    const {runAssessmentJob}=await import("../../services/applicationAssessmentWorker");
     const fixture=modelingLifeCourse("2026-10-23T00:00:00Z"),orm=createMemoryOrm({tables:{courses:[fixture]}});
     textExhibits.apply(orm,{store:"memory",dryRun:true,now:"2026-10-26T12:00:00Z"});
     videoStarts.apply(orm,{store:"memory",dryRun:true,now:"2026-10-26T12:00:00Z"});
@@ -45,7 +47,12 @@ test("Modeling life renders authored bilingual text, timed video points, resourc
       }
       const input=JSON.parse(String(init.body));
       assert.equal(input.releaseId,"fixture-release");
-      return Response.json({data:{evaluationId:input.evaluationId,status:"evaluated",yourAnswer:input.answer,releaseId:"fixture-release",referenceAnswer:{status:"available",contentMarkdown:first.assessments!.application!.reference.join("\n\n"),sourceTitle:"Fixture release Q&A"},feedback:{schemaVersion:"application_feedback.v2",overallBand:"developing",whatYouDidWell:["Provider fixture feedback."],areasToImprove:[],needsReview:false,reviewReason:null}}});
+      const dimensions=[{key:"d1",name:"Equilibrium"}];
+      const referenceAnswer={status:"available",contentMarkdown:first.assessments!.application!.reference.join("\n\n"),sourceTitle:"Fixture release Q&A"};
+      const step={evaluationId:input.evaluationId,attemptId:input.attemptId,releaseId:input.releaseId,dimensions,referenceAnswer,errors:[]};
+      if(!input.attempt)return Response.json({data:{...step,accepted:[]}});
+      const accepted=[{...dimensions[0],result:"correct",process:"partial",reason:"Explain the equilibrium calculation.",evidence:input.answer}];
+      return Response.json({data:{...step,accepted,feedback:{schemaVersion:"application_feedback.v4",diagnosis:"Provider fixture feedback.",dimensions:accepted,overallBand:"developing",whatYouDidWell:["Identified the equilibrium."],areasToImprove:[],needsReview:false,reviewReason:null}}});
     });
     const evaluationRoute=await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/application/evaluate/route");
     for(const locale of ["en-GB","zh-CN"] as const){
@@ -68,6 +75,7 @@ test("Modeling life renders authored bilingual text, timed video points, resourc
           const response=await evaluationRoute.POST(jsonRequest("POST","http://localhost"+url.pathname,request.postDataJSON()),{params:Promise.resolve({courseId:evaluate[1],lessonId:evaluate[2]})});
           return route.fulfill({status:response.status,body:await response.text(),contentType:"application/json"});
         }
+        if(url.pathname.endsWith("/assessments/application/tutor"))return route.fulfill({json:{data:{version:0,finished:false,status:"active",turns:[]}}});
         const match=url.pathname.match(/^\/api\/courses\/([^/]+)\/lessons\/([^/]+)\/assessments\/(knowledge|application)$/);
         if(match){
           const context={params:Promise.resolve({courseId:match[1],lessonId:match[2],kind:match[3]})};
@@ -232,7 +240,18 @@ test("Modeling life renders authored bilingual text, timed video points, resourc
       await page.screenshot({path:path.join(output,`${locale}-knowledge-result.png`),fullPage:true});
       await mount({view:"assessment",kind:"application",key:"application",locale,courseId:course.id,lessonId:first.id,lessonTitle:first.title,lessonNumber:"01"});
       await dialog.getByRole('textbox').waitFor();await dialog.getByRole('textbox').fill('The mixed equilibrium consists of two thirds hawks and one third doves.');
-      await dialog.getByRole('button',{name:messages.applicationTest.submit,exact:true}).click();await page.getByRole('button',{name:messages.assessmentFlow.confirm,exact:true}).click();await dialog.getByRole('heading',{name:messages.applicationTest.feedback,exact:true}).waitFor();
+      await dialog.getByRole('button',{name:messages.applicationTest.submit,exact:true}).click();
+      const submitted=page.waitForResponse(response=>response.url().endsWith("/application/evaluate") && response.request().method()==="POST");
+      await page.getByRole('button',{name:messages.assessmentFlow.confirm,exact:true}).click();
+      assert.equal((await submitted).status(),202);
+      // The page harness runs without Next instrumentation. Drive preparation and grading here.
+      for(const phase of ["prepare","grade"]){
+        const jobs=await dueAssessments(new Date().toISOString());
+        assert.equal(jobs.length,1,phase);
+        await runAssessmentJob(jobs[0]);
+      }
+      await dialog.getByRole('heading',{name:messages.applicationAssessment.report.diagnosis,exact:true}).waitFor();
+      await dialog.getByText(messages.knowledgeTest.reference,{exact:true}).click();
       await dialog.getByText(first.assessments!.application!.reference[0],{exact:true}).waitFor();
       assert.equal(await dialog.getByRole('button',{name:messages.applicationTest.retake,exact:true}).count(),1);await dialog.getByText("Provider fixture feedback.",{exact:true}).waitFor();
       await page.screenshot({path:path.join(output,`${locale}-application-result.png`),fullPage:true});
