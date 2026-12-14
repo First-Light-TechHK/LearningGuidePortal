@@ -1366,7 +1366,7 @@
       "raiseHand": "举手",
       "leave": "离开本节",
       "host": "主持人",
-      "chatPlaceholder": "输入消息或 @AI Tutor...",
+      "chatPlaceholder": "输入消息…",
       "send": "发送",
       "chatLiveOnly": "这里只显示本次加入后收发的消息。离开再加入时，聊天记录会清空。",
       "chatUnavailable": "只有浏览器已连接到直播课时才能聊天。",

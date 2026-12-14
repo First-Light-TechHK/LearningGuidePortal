@@ -316,8 +316,8 @@ test("a Live Session card names its state, attendance, and the plan reminder", (
 
 test("the ended screen and live clock follow the Live Session frames", () => {
   assert.equal(en.studyGroupsPage.room.endedBody, "The Session has ended. You can return to the lesson and continue learning.");
-  assert.equal(en.studyGroupsPage.room.chatPlaceholder, "Type your message or @AI Tutor...");
-  assert.equal(zh.studyGroupsPage.room.chatPlaceholder, "输入消息或 @AI Tutor...");
+  assert.equal(en.studyGroupsPage.room.chatPlaceholder, "Type your message…");
+  assert.equal(zh.studyGroupsPage.room.chatPlaceholder, "输入消息…");
   assert.equal(en.studyGroupsPage.room.tutorName, "AI Tutor");
   assert.equal(fill(en.studyGroupsPage.room.groupStudy, { count: 45 }), "45-minute Group Study");
   assert.equal(fill(en.studyGroupsPage.room.liveClock, { time: "32:18" }), "● Live 32:18");

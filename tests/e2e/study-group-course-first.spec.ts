@@ -55,7 +55,7 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
       await expect(about).toHaveValue(courseOption.shortDescription ?? "");
     });
 
-    test("preserves a custom group title across course changes and saves with blank About", async ({ page }) => {
+    test("preserves a custom group title across course changes and saves with blank About", async ({ page, browser }) => {
       const { copy, form, course, title, about, selectCourse, courseOption, otherCourse } = await openCreateForm(page, locale);
       await selectCourse(courseOption.title);
       const name = "My own Study Group";
@@ -65,7 +65,7 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
       await expect(title, "changing to a different course preserves the custom title").toHaveValue(name);
       await expect(about).toHaveValue(otherCourse.shortDescription!.slice(0, 200));
       const updatedDraft = locale === "en-GB" ? "My updated Study Group" : "我更新的学习小组";
-      const savedTitle = locale === "en-GB" ? "My updated Study Group again" : "我再次更新的学习小组";
+      const savedTitle = (locale === "en-GB" ? "My updated Study Group " : "我再次更新的学习小组 ") + Date.now().toString(36);
       await title.fill(updatedDraft);
       await about.fill("Keep this introduction when the course is unchanged");
       await selectCourse(otherCourse.title);
@@ -101,12 +101,29 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
       await page.getByRole("button", { name: copy.editGroup }).click();
       await about.fill(excerpt);
       await form.getByRole("button", { name: copy.save }).click();
-      const card = page.getByRole("complementary", { name: copy.title }).getByRole("button").filter({ hasText: savedTitle });
-      const summary = card.getByText(excerpt, { exact: true });
-      await expect(summary).toHaveCSS("white-space", "nowrap");
-      await expect(summary).toHaveCSS("text-overflow", "ellipsis");
-      await expect(card.getByRole("heading")).toHaveCSS("font-weight", "700");
-      expect(await summary.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
+      async function expectAboutCard(view: Page) {
+        const sidebar = view.getByRole("complementary", { name: copy.title });
+        const card = sidebar.getByRole("button").filter({ hasText: savedTitle });
+        const summary = card.getByText(excerpt, { exact: true });
+        await expect(card.getByRole("heading")).toHaveCSS("font-weight", "700");
+        await expect(summary).toHaveCSS("white-space", "nowrap");
+        await expect(summary).toHaveCSS("overflow", "hidden");
+        await expect(summary).toHaveCSS("text-overflow", "ellipsis");
+        expect(await summary.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
+        return card;
+      }
+      const card = await expectAboutCard(page);
+
+      // BUG-0440: a fresh visitor sees this same summary in Discover, without a My list.
+      const visitor = await browser.newPage();
+      try {
+        await visitor.goto(`/${locale}/portal/study-groups`);
+        await expect(visitor.getByRole("heading", { name: copy.discover })).toBeVisible();
+        await expect(visitor.getByRole("heading", { name: copy.myGroups })).toHaveCount(0);
+        await expectAboutCard(visitor);
+      } finally {
+        await visitor.close();
+      }
 
       await page.getByRole("button", { name: `+ ${copy.create}` }).click();
       await selectCourse(otherCourse.title);

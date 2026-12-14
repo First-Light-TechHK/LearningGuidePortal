@@ -1382,7 +1382,7 @@
       "raiseHand": "Raise Hand",
       "leave": "Leave Session",
       "host": "Host",
-      "chatPlaceholder": "Type your message or @AI Tutor...",
+      "chatPlaceholder": "Type your message…",
       "send": "Send",
       "chatLiveOnly": "Only messages from this visit appear here. If you leave and rejoin, chat starts empty.",
       "chatUnavailable": "Chat is available only while this browser is connected to the Live Session.",
