@@ -1,5 +1,10 @@
 # Phase 1：七份 PRD 实施地图
 
+## Study video visibility (2026-12-14)
+
+- The regular player and the Demo both keep playback controls disabled until handlers are attached. If the browser already loaded the metadata, show the duration immediately and accept the first enabled activation. Both implementations run the same delayed-script checks in `tests/unit/video-player-hydration.test.ts`.
+- The full-frame play/pause button must remain transparent in regular and Demo lessons. See [interaction contract](video-controls-integration.md), `components/portal/lesson-authoring.css`, `components/video-player/video-player.css`, `npm run lint:player` and the browser checks in `video-exhibit-page.test.ts`, `modeling-life-demo.test.ts` and `video-seek-page.test.ts`.
+
 ## Published learning and reporting regression coverage (2026-12-13)
 
 - Portal selects published text, images, exhibits and language-specific summaries through `lib/adminCourseAdapter.ts`. Refreshing the catalogue preserves detail for an unchanged version. See `tests/unit/published-learning.test.ts` and `tests/unit/admin-course-mirror.test.ts`.

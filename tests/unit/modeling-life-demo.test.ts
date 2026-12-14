@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { build } from "esbuild";
-import { chromium } from "playwright";
+import { chromium, expect, type Page } from "playwright/test";
+import { assertFlowerPicture } from "./helpers/video-picture";
 import { isModelingLifeDemoHost, modelingLifeDemo } from "../../services/modelingLifeDemo";
 import { previewLessonOutline } from "../../lib/previewLessonPresentation";
 import { buildTextLessonPreview } from "../../services/textLessonPreview";
@@ -16,7 +17,7 @@ test("the demo accepts both test site hostnames and excludes unrelated hosts", (
   }
 });
 
-test("demo reader opens the two authored images from the text and the video timeline", async () => {
+async function withDemoReader(check: (page: Page, mount: (mode: string) => Promise<void>) => Promise<void>) {
   const course = modelingLifeDemo();
   const lessons = course.sections.flatMap(section => section.lessons);
   assert.equal(lessons.length, 1);
@@ -40,7 +41,7 @@ test("demo reader opens the two authored images from the text and the video time
       builder.onResolve({ filter: /Course(Model|Pdf)Preview$/ }, args => ({ path: args.path, external: true }));
     }}],
   });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ["--mute-audio"] });
   try {
     const page = await browser.newPage();
     await page.route("**/*", async route => {
@@ -48,7 +49,7 @@ test("demo reader opens the two authored images from the text and the video time
       if (path.startsWith("/courses/") || path.startsWith("/portal/")) {
         return route.fulfill({ body: await readFile("public" + path), contentType: path.endsWith(".svg") ? "image/svg+xml" : "image/png" });
       }
-      return route.fulfill({ body: '<div id="root"></div>', contentType: "text/html" });
+      return route.fulfill({ body: '<!doctype html><div id="root"></div>', contentType: "text/html" });
     });
     await page.goto("http://demo.test");
     await page.addStyleTag({content: bundle.outputFiles.find(file => file.path.endsWith(".css"))!.text});
@@ -58,6 +59,12 @@ test("demo reader opens the two authored images from the text and the video time
         lesson: { ...lessons[0], contents }, outline: previewLessonOutline(course, "en-GB", true),
         entitled: true, initialCompleted: false, nextHref: null, tutorOnline: false, poster: course.cover });
     }
+    await check(page, mount);
+  } finally { await browser.close(); }
+}
+
+test("demo reader opens the two authored images from the text and the video timeline", async () => {
+  await withDemoReader(async (page, mount) => {
     async function checkImage(number: number) {
       const image = page.getByRole("dialog").locator(`img[src$="lesson1-exhibit-${number}.png"]`);
       await image.waitFor();
@@ -94,5 +101,38 @@ test("demo reader opens the two authored images from the text and the video time
       }, seconds + 15);
       await prompt.first().waitFor({state: "hidden"});
     }
-  } finally { await browser.close(); }
+  });
+});
+
+test("demo lesson keeps the playing picture visible when the pointer reveals the controls", async () => {
+  await withDemoReader(async (page, mount) => {
+    const clip = await readFile("tests/fixtures/media/flower.webm");
+    await page.route("**/*", route => route.request().resourceType() === "media"
+      ? route.fulfill({ contentType: "video/webm", body: clip })
+      : route.fallback());
+    await mount("video");
+    const video = page.locator(".la-video-stage video");
+    const toolbar = page.locator(".la-video-controls");
+    const position = () => video.evaluate(el => (el as HTMLVideoElement).currentTime);
+    await video.evaluate(el => {
+      const media = el as HTMLVideoElement;
+      media.muted = true;
+      media.loop = true; // Keep this five-second fixture playing on slower CI workers.
+    });
+    await toolbar.getByRole("button", { name: "Play", exact: true }).click();
+    await expect.poll(position).toBeGreaterThan(0);
+
+    await page.mouse.move(1, 1);
+    await expect(toolbar).toHaveCSS("opacity", "0");
+    await assertFlowerPicture(video, "in the Demo before hover", false);
+    await page.locator(".la-video-surface").hover();
+    await expect(toolbar).toHaveCSS("opacity", "1");
+    const frames = () => video.evaluate(el => (el as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames);
+    const entered = await frames();
+    await expect.poll(frames).toBeGreaterThan(entered);
+    await assertFlowerPicture(video, "in the Demo while hovering", true);
+    await page.mouse.move(1, 1);
+    await expect(toolbar).toHaveCSS("opacity", "0");
+    await assertFlowerPicture(video, "in the Demo after leaving", false);
+  });
 });

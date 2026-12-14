@@ -9,7 +9,7 @@ test("video toolbar reveals on hover or keyboard focus during playback and prese
   const browser=await chromium.launch();
   try{for(const locale of ["en-GB","zh-CN"]) for(const touch of [false,true]){
     const context=await browser.newContext({viewport:{width:touch?390:1100,height:800},hasTouch:touch});const page=await context.newPage();
-    await page.setContent('<div id="root"></div>');await page.addScriptTag({content:'window.__name=value=>value'});for(const file of ["app/styles.css","app/portal-design.css","components/portal/lesson-authoring.css", "components/video-player/video-player.css"])await page.addStyleTag({content:await readFile(file,"utf8")});
+    await page.setContent('<!doctype html><div id="root"></div>');await page.addScriptTag({content:'window.__name=value=>value'});for(const file of ["app/styles.css","app/portal-design.css","components/portal/lesson-authoring.css", "components/video-player/video-player.css"])await page.addStyleTag({content:await readFile(file,"utf8")});
     await page.addScriptTag({content:bundle.outputFiles[0].text});await page.evaluate(locale=>(window as any).mount(locale),locale);
     const seek=page.locator(".la-video-seek");await seek.waitFor();assert.equal(await seek.isDisabled(),true);
     await page.locator("video").evaluate(video=>{Object.defineProperty(video,"duration",{value:120});let position=0;Object.defineProperty(video,"currentTime",{get:()=>position,set:value=>{position=value;video.dataset.seeks=String(Number(video.dataset.seeks||0)+1);},configurable:true});video.dispatchEvent(new Event("loadedmetadata"));});
@@ -60,4 +60,48 @@ test("video toolbar reveals on hover or keyboard focus during playback and prese
     await page.waitForFunction(()=>getComputedStyle(document.querySelector(".la-video-controls")!).opacity==="1");
     await context.close();
   }}finally{await browser.close();}
+});
+
+test("lesson button feedback cannot obscure the video, regardless of stylesheet load order", async () => {
+  const browser = await chromium.launch({ args: ["--mute-audio"] });
+  try {
+    const lesson = await readFile("components/portal/lesson-authoring.css", "utf8");
+    const player = await readFile("components/video-player/video-player.css", "utf8");
+    for (const styles of [[lesson, player], [player, lesson]]) {
+      const page = await browser.newPage();
+      await page.setContent(`<!doctype html>
+        <div class="la">
+          <div class="la-toolbar">
+            <button class="la-icon" aria-pressed="false">B</button>
+            <button class="la-icon" disabled>I</button>
+          </div>
+          <div class="la-controlled-video" style="height:200px">
+            <button class="la-video-surface" aria-label="Play"></button>
+          </div>
+        </div>`);
+      for (const content of styles) await page.addStyleTag({ content });
+      const background = (selector: string) => page.locator(selector).evaluate(node => getComputedStyle(node).backgroundColor);
+      const icon = ".la-icon:enabled";
+      const normal = await background(icon);
+      await page.locator(icon).hover();
+      assert.notEqual(await background(icon), normal, "editor icon still shows hover feedback");
+      await page.locator(".la-icon:disabled").hover();
+      assert.equal(await background(".la-icon:disabled"), normal);
+      const surface = ".la-video-surface";
+      await page.locator(icon).focus();
+      await page.keyboard.press("Tab");
+      assert.equal(await page.locator(surface).evaluate(node => node.matches(":focus-visible")), true);
+      assert.equal(await background(surface), "rgba(0, 0, 0, 0)");
+      await page.locator(surface).hover();
+      assert.equal(await background(surface), "rgba(0, 0, 0, 0)");
+      await page.mouse.down();
+      assert.equal(await background(surface), "rgba(0, 0, 0, 0)");
+      await page.mouse.up();
+      await page.locator(surface).evaluate(node => node.setAttribute("disabled", ""));
+      assert.equal(await background(surface), "rgba(0, 0, 0, 0)");
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
 });

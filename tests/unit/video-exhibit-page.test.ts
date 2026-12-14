@@ -4,6 +4,8 @@ import { readFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { build } from "esbuild";
 import { chromium } from "playwright";
+import { assertFlowerPicture } from "./helpers/video-picture";
+import { locales } from "../../lib/i18n/config";
 import { getMessages } from "../../lib/i18n/messages";
 import { lessonMessages } from "../../messages/lesson-authoring";
 
@@ -19,10 +21,10 @@ test("video exhibit prompts expire after 15 seconds, reopen and respect seek/tri
     }}],
   });
   const videoFixture = await readFile("tests/fixtures/media/flower.webm");
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ["--mute-audio"] });
   await mkdir("test-results/video-exhibit",{recursive:true});
   try {
-    for(const locale of ["en-GB","zh-CN"] as const) {
+    for(const locale of locales) {
       const page = await browser.newPage({viewport:{width:1440,height:1024}});
       const studyEvents: {path:string; body:{event:string;clientEventId?:string;contentId?:string;learningMode?:string}}[]=[];
       let openFailure: "http" | "network" | null = null;
@@ -45,7 +47,7 @@ test("video exhibit prompts expire after 15 seconds, reopen and respect seek/tri
             ? route.fulfill({ body: videoFixture, contentType: "video/webm" })
             : route.fulfill({ status: 404, body: "" });
         }
-        return route.fulfill({contentType:"text/html",body:'<div id="root"></div>'});
+        return route.fulfill({contentType:"text/html",body:'<!doctype html><div id="root"></div>'});
       });
       await page.goto("http://exhibit.test");
       for(const file of ["app/styles.css","app/portal-design.css","components/portal/lesson-authoring.css", "components/video-player/video-player.css"])await page.addStyleTag({content:await readFile(file,"utf8")});
@@ -198,10 +200,19 @@ test("video exhibit prompts expire after 15 seconds, reopen and respect seek/tri
       });
       await page.mouse.move(0,0);
       assert.equal(await controls.evaluate(element=>getComputedStyle(element).opacity),"0","playing video hides controls when the pointer leaves");
+      const picture = page.locator("video.la-lesson-video");
+      const surface = page.locator(".la-video-surface");
+      await page.locator(".la-video-action-feedback").waitFor({state:"hidden"});
+      await assertFlowerPicture(picture, locale + " before hover", false);
       await page.screenshot({path:`test-results/video-exhibit/${locale}-playing-controls-hidden.png`,fullPage:true});
-      await page.locator(".la-video-surface").hover();
+      await surface.hover();
       assert.equal(await controls.evaluate(element=>getComputedStyle(element).opacity),"1","hovering over the player shows its controls");
       await page.screenshot({path:`test-results/video-exhibit/${locale}-playing-controls-hover.png`,fullPage:true});
+      await assertFlowerPicture(picture, locale + " on hover", true);
+      await controls.hover();
+      await assertFlowerPicture(picture, locale + " over controls", false);
+      await surface.hover();
+      await assertFlowerPicture(picture, locale + " returning to the picture", true);
       await page.screenshot({path:`test-results/video-exhibit/${locale}-silent-video-desktop.png`,fullPage:true});
       await page.setViewportSize({width:390,height:844});
       await page.screenshot({path:`test-results/video-exhibit/${locale}-silent-video-mobile.png`,fullPage:true});

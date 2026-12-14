@@ -7,12 +7,29 @@ import { test } from "node:test";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 
-test("hydration adopts already-loaded video metadata and enables the first play click", { timeout: 20000 }, async () => {
-  const pageComponent = `
-    import React from "react";
-    import {VideoPlayer} from "./components/video-player/VideoPlayer";
-    const player = <VideoPlayer src="/clip.webm" preload="auto" muted/>;
-  `;
+const english = { play: "Play", seek: "Seek", pip: "Enter picture-in-picture" };
+const players = [
+  {
+    name: "VideoPlayer",
+    component: `import {VideoPlayer} from "./components/video-player/VideoPlayer";
+      const player = <VideoPlayer src="/clip.webm" preload="auto" muted/>;`,
+    labels: english,
+  },
+  ...(["en-GB", "zh-CN"] as const).map(locale => ({
+    name: `Demo ControlledVideo (${locale})`,
+    component: `import {ControlledVideo} from "./components/portal/modeling-life-demo/ControlledVideo";
+      const player = <ControlledVideo locale="${locale}" src="/clip.webm" preload="auto" muted/>;`,
+    labels: locale === "en-GB" ? english : { play: "播放", seek: "播放进度", pip: "进入画中画" },
+  })),
+];
+
+for (const player of players) {
+  test(`${player.name}: hydration adopts already-loaded video metadata and enables the first play click`,
+    { timeout: 20000 }, () => checkHydration(player));
+}
+
+async function checkHydration({ component, labels }: (typeof players)[number]) {
+  const pageComponent = `import React from "react";\n${component}`;
   const [serverBundle, browserBundle, clip] = await Promise.all([
     build({
       stdin: { resolveDir: process.cwd(), loader: "tsx", contents: pageComponent + `
@@ -50,7 +67,7 @@ test("hydration adopts already-loaded video metadata and enables the first play 
       `<!doctype html><style>${style.text}</style><main>${compiled.exports.html}</main><script async src="/hydrate.js"></script>`,
     );
   });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ["--mute-audio"] });
   let releaseScript!: () => void;
   const holdScript = new Promise<void>(resolve => { releaseScript = resolve; });
   try {
@@ -72,7 +89,7 @@ test("hydration adopts already-loaded video metadata and enables the first play 
     const browserErrors: string[] = [];
     page.on("pageerror", error => browserErrors.push(error.message));
     await page.goto(`http://127.0.0.1:${address.port}/`, { waitUntil: "domcontentloaded" });
-    const play = page.getByRole("button", { name: "Play", exact: true });
+    const play = page.getByRole("button", { name: labels.play, exact: true });
     const surface = page.locator(".la-video-surface");
     assert.equal(await play.isDisabled(), true, "the visible server-rendered Play is disabled");
     assert.equal(await surface.isDisabled(), true, "the server-rendered video surface is disabled");
@@ -93,20 +110,22 @@ test("hydration adopts already-loaded video metadata and enables the first play 
 
     releaseScript();
     await play.and(page.locator("button:enabled")).waitFor();
+    assert.equal(await surface.isEnabled(), true, "the video surface is active after hydration");
     assert.equal(await serverVideo?.evaluate(node => node === document.querySelector("video")), true, browserErrors.join("\n"));
-    const seek = page.getByRole("slider", { name: "Seek" });
+    const seek = page.getByRole("slider", { name: labels.seek, exact: true });
     assert.equal(Number(await seek.getAttribute("max")), metadata.duration);
     assert.equal(await seek.isEnabled(), true);
-    const pip = page.getByRole("button", { name: "Enter picture-in-picture" });
+    const pip = page.getByRole("button", { name: labels.pip, exact: true });
     assert.equal(await pip.isEnabled(), metadata.pipSupported);
     await play.click();
     await page.waitForFunction(() => {
       const media = document.querySelector("video")!;
       return !media.paused && media.currentTime > 0.3 && media.getVideoPlaybackQuality().totalVideoFrames > 0;
     });
+    assert.deepEqual(browserErrors, []);
   } finally {
     releaseScript();
     await browser.close();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
-});
+}
