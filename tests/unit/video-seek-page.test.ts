@@ -61,3 +61,47 @@ test("video toolbar reveals on hover or keyboard focus during playback and prese
     await context.close();
   }}finally{await browser.close();}
 });
+
+test("lesson button feedback cannot obscure the video, regardless of stylesheet load order", async () => {
+  const browser = await chromium.launch({ args: ["--mute-audio"] });
+  try {
+    const lesson = await readFile("components/portal/lesson-authoring.css", "utf8");
+    const player = await readFile("components/video-player/video-player.css", "utf8");
+    for (const styles of [[lesson, player], [player, lesson]]) {
+      const page = await browser.newPage();
+      await page.setContent(`
+        <div class="la">
+          <div class="la-toolbar">
+            <button class="la-icon" aria-pressed="false">B</button>
+            <button class="la-icon" disabled>I</button>
+          </div>
+          <div class="la-controlled-video" style="height:200px">
+            <button class="la-video-surface" aria-label="Play"></button>
+          </div>
+        </div>`);
+      for (const content of styles) await page.addStyleTag({ content });
+      const background = (selector: string) => page.locator(selector).evaluate(node => getComputedStyle(node).backgroundColor);
+      const icon = ".la-icon:enabled";
+      const normal = await background(icon);
+      await page.locator(icon).hover();
+      assert.notEqual(await background(icon), normal, "editor icon still shows hover feedback");
+      await page.locator(".la-icon:disabled").hover();
+      assert.equal(await background(".la-icon:disabled"), normal);
+      const surface = ".la-video-surface";
+      await page.locator(icon).focus();
+      await page.keyboard.press("Tab");
+      assert.equal(await page.locator(surface).evaluate(node => node.matches(":focus-visible")), true);
+      assert.equal(await background(surface), "rgba(0, 0, 0, 0)");
+      await page.locator(surface).hover();
+      assert.equal(await background(surface), "rgba(0, 0, 0, 0)");
+      await page.mouse.down();
+      assert.equal(await background(surface), "rgba(0, 0, 0, 0)");
+      await page.mouse.up();
+      await page.locator(surface).evaluate(node => node.setAttribute("disabled", ""));
+      assert.equal(await background(surface), "rgba(0, 0, 0, 0)");
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});

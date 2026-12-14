@@ -4,6 +4,7 @@ import { forwardRef, useCallback, useEffect, useLayoutEffect, useImperativeHandl
 import { Play, Pause, Volume2, VolumeX, Maximize, PictureInPicture2, ChevronDown } from 'lucide-react';
 import { lessonMessages, type LessonLocale } from '@/messages/lesson-authoring';
 import { playbackDuration } from '@/lib/videoLessonCompletion';
+import '../../video-player/video-player.css';
 
 type ControlledVideoProps = VideoHTMLAttributes<HTMLVideoElement> & {
   locale: LessonLocale;

@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "typecheck:io": "tsc --noEmit -p tsconfig.io.json",
     "audit:i18n": "node scripts/i18n-audit.cjs",
-    "lint": "eslint .",
+    "lint": "eslint . && npm run lint:player",
+    "lint:player": "node scripts/lint-player-styles.mjs",
     "test:auth": "NODE_OPTIONS=\"--require ./scripts/register-tsconfig-paths.cjs\" playwright test --config=playwright.auth.config.ts",
     "test:unit": "node --import tsx --require ./scripts/register-tsconfig-paths.cjs --test --test-concurrency=1 $(ls tests/unit/*.test.ts tests/unit/*.test.mjs | grep -v 'tests/unit/exhibit-dialog-page.test.ts')",
     "test:e2e:learner": "bash tests/e2e/run-learner-regression.sh",
@@ -108,6 +109,8 @@
     "eslint": "^9.16.0",
     "eslint-config-next": "^15.0.4",
     "playwright": "^1.61.0",
+    "postcss": "8.5.28",
+    "postcss-selector-parser": "7.1.7",
     "typescript": "^5.7.2"
   }
 }

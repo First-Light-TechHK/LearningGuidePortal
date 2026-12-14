@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { build } from "esbuild";
-import { chromium } from "playwright";
+import { chromium, expect, type Page } from "playwright/test";
+import { assertFlowerPicture } from "./helpers/video-picture";
 import { isModelingLifeDemoHost, modelingLifeDemo } from "../../services/modelingLifeDemo";
 import { previewLessonOutline } from "../../lib/previewLessonPresentation";
 import { buildTextLessonPreview } from "../../services/textLessonPreview";
@@ -16,7 +17,7 @@ test("the demo accepts both test site hostnames and excludes unrelated hosts", (
   }
 });
 
-test("demo reader opens the two authored images from the text and the video timeline", async () => {
+async function withDemoReader(check: (page: Page, mount: (mode: string) => Promise<void>) => Promise<void>) {
   const course = modelingLifeDemo();
   const lessons = course.sections.flatMap(section => section.lessons);
   assert.equal(lessons.length, 1);
@@ -29,7 +30,7 @@ test("demo reader opens the two authored images from the text and the video time
       const root = createRoot(document.getElementById('root'));
       window.mount = props => root.render(<DemoLesson {...props}/>);` },
     platform: "browser", jsx: "automatic", bundle: true, write: false, outfile: "demo.js",
-    loader: { ".css": "local-css", ".woff2": "dataurl" }, define: { "process.env.NODE_ENV": '"production"' },
+    loader: { ".css": "css", ".module.css": "local-css", ".woff2": "dataurl" }, define: { "process.env.NODE_ENV": '"production"' },
     plugins: [{ name: "demo-fixture", setup(builder) {
       builder.onResolve({ filter: /^next\/(dynamic|image|navigation|link)$/ }, args => ({ path: args.path, namespace: "fixture" }));
       builder.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ loader: "tsx", resolveDir: process.cwd(),
@@ -40,7 +41,7 @@ test("demo reader opens the two authored images from the text and the video time
       builder.onResolve({ filter: /Course(Model|Pdf)Preview$/ }, args => ({ path: args.path, external: true }));
     }}],
   });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ["--mute-audio"] });
   try {
     const page = await browser.newPage();
     await page.route("**/*", async route => {
@@ -58,6 +59,12 @@ test("demo reader opens the two authored images from the text and the video time
         lesson: { ...lessons[0], contents }, outline: previewLessonOutline(course, "en-GB", true),
         entitled: true, initialCompleted: false, nextHref: null, tutorOnline: false, poster: course.cover });
     }
+    await check(page, mount);
+  } finally { await browser.close(); }
+}
+
+test("demo reader opens the two authored images from the text and the video timeline", async () => {
+  await withDemoReader(async (page, mount) => {
     async function checkImage(number: number) {
       const image = page.getByRole("dialog").locator(`img[src$="lesson1-exhibit-${number}.png"]`);
       await image.waitFor();
@@ -82,5 +89,38 @@ test("demo reader opens the two authored images from the text and the video time
       await page.getByRole("button", {name: "Click to explore more"}).click();
       await checkImage(number);
     }
-  } finally { await browser.close(); }
+  });
+});
+
+test("demo lesson keeps the playing picture visible when the pointer reveals the controls", async () => {
+  await withDemoReader(async (page, mount) => {
+    const clip = await readFile("tests/fixtures/media/flower.webm");
+    await page.route("**/*", route => route.request().resourceType() === "media"
+      ? route.fulfill({ contentType: "video/webm", body: clip })
+      : route.fallback());
+    await mount("video");
+    const video = page.locator(".la-video-stage video");
+    const toolbar = page.locator(".la-video-controls");
+    const position = () => video.evaluate(el => (el as HTMLVideoElement).currentTime);
+    await video.evaluate(el => {
+      const media = el as HTMLVideoElement;
+      media.muted = true;
+      media.loop = true; // Keep this five-second fixture playing on slower CI workers.
+    });
+    await toolbar.getByRole("button", { name: "Play", exact: true }).click();
+    await expect.poll(position).toBeGreaterThan(0);
+
+    await page.mouse.move(1, 1);
+    await expect(toolbar).toHaveCSS("opacity", "0");
+    await assertFlowerPicture(video, "in the Demo before hover");
+    await page.locator(".la-video-surface").hover();
+    await expect(toolbar).toHaveCSS("opacity", "1");
+    const frames = () => video.evaluate(el => (el as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames);
+    const entered = await frames();
+    await expect.poll(frames).toBeGreaterThan(entered);
+    await assertFlowerPicture(video, "in the Demo while hovering");
+    await page.mouse.move(1, 1);
+    await expect(toolbar).toHaveCSS("opacity", "0");
+    await assertFlowerPicture(video, "in the Demo after leaving");
+  });
 });
