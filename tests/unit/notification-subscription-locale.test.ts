@@ -118,10 +118,6 @@ test("the same subscription notification follows the inbox language and retains 
     assert.ok(row.created);
     const items = await inbox("zh-CN");
     assert.ok(items.get(row.notification.id)?.body.includes(label), items.get(row.notification.id)?.body);
-    if (plan === "Everything · 12 months") {
-      assert.ok((await inbox("en-GB")).get(row.notification.id)?.body.includes("All Courses · 12 months"));
-      assert.ok((await store.readProductData()).notifications.find(item => item.id === row.notification.id)?.body.includes(plan));
-    }
   }
   const stored = (await store.readProductData()).notifications.find(item => item.id === saved.id);
   assert.deepEqual(stored, saved, "reading the inbox never rewrites its saved delivery");

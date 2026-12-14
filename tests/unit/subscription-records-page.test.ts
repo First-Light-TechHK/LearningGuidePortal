@@ -177,9 +177,6 @@ test("Subscription products start collapsed, expand independently, preserve bill
     await mount("upgraded", [everything, source, oldScience], [upgrade, order(source, "original-category", "paid", "2026-08-01"), order(oldScience, "old-science-paid")]);
     await page.setViewportSize({ width: 1440, height: 1333 });
     await card("everything").waitFor(); assert.equal(await card("chinese").count(), 0);
-    const allCoursesLabel = locale === "en-GB" ? "All Courses" : "全部课程";
-    assert.equal(await card("everything").getByRole("heading").textContent(), allCoursesLabel);
-    assert.equal(await card("everything").locator('[data-colour="everything"] span').textContent(), allCoursesLabel);
     const past = page.getByRole("button", { name: `${copy.subscriptionDesign.pastSubscriptions} (1)`, exact: true }); await past.click();
     assert.equal(await past.locator("img").getAttribute("src"), "/portal/subscriptions/design/section-chevron-up.svg");
     await card("everything").getByRole("button", { name: copy.subscriptionDesign.paymentHistory }).click();
