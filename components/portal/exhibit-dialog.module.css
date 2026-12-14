@@ -22,9 +22,6 @@
 .about { box-sizing:border-box; min-width:0; padding:32px; border-left:1px solid #e2e0da; background:#fff; overflow:auto; }
 .dialog .about h3 { margin:0 0 20px; padding:0; color:#15233a; font:700 24px/normal Inter,Arial,sans-serif; }
 .dialog .about p { margin:0; padding:0; background:transparent; color:#384458; font:400 17px/normal Inter,Arial,sans-serif; }
-.asideLine { height:1px; margin:20px 0; background:#e2e0da; }
-.dialog .source h4 { margin:0; padding:0; color:#15233a; font:600 16px/normal Inter,Arial,sans-serif; }
-.dialog .source p { margin:6px 0 0; }
 .status { position:absolute; top:45%; left:20px; right:20px; text-align:center; color:#384458; font-size:14px; }
 .stage :global(.la-model),.stage :global(.la-model-canvas) { height:100%; background:transparent; }
 .stage :global(.la-model-status) { color:#384458; }

@@ -2,7 +2,7 @@
 .la *, .la *::before, .la *::after { box-sizing:border-box; }
 .la button, .la input, .la select, .la textarea { font:inherit; letter-spacing:0; }
 .la button { display:inline-flex; align-items:center; justify-content:center; gap:6px; border:1px solid var(--la-line); border-radius:5px; background:#fff; color:inherit; min-height:34px; padding:6px 10px; cursor:pointer; white-space:normal; }
-.la button:hover:not(:disabled) { background:#edf7f3; border-color:#6ca898; }
+.la button:hover:not(:disabled):where(:not(.la-video-surface)) { background:#edf7f3; border-color:#6ca898; }
 .la button:disabled { opacity:.4; cursor:not-allowed; }
 .la button[aria-pressed=true] { background:#d9eee7; color:#0c6256; border-color:#529987; }
 .la :focus-visible { outline:2px solid #167568; outline-offset:2px; }
