@@ -46,8 +46,13 @@ async function expectThreePersonLayout(page: Page, width: number, height: number
       const { x, y, width, bottom } = element.getBoundingClientRect();
       return { x, y, width, bottom, center: x + width / 2 };
     }
+    // A single mobile column fills the content area, inside the stage's padding and border.
+    const stage = node.parentElement!;
+    const style = getComputedStyle(stage);
+    const x = stage.getBoundingClientRect().left + stage.clientLeft + parseFloat(style.paddingLeft);
+    const width = stage.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
     return {
-      stage: bounds(node.parentElement!),
+      stage: { x, width, center: x + width / 2 },
       tiles: Array.from(node.children, bounds),
       overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     };
