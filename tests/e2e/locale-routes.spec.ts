@@ -58,6 +58,10 @@ async function fixtures(browser: Browser, origin: string, locale: Locale) {
   ].find(({ pattern }) => pattern.test(device.platform));
   expect(desktop, "native browser platform").toBeDefined();
   return {
+    // Browser locale determines the initial region. UI language only changes its label.
+    region: browserLocale === "zh-CN"
+      ? { code: "CN", "en-GB": "China", "zh-CN": "中国" }
+      : { code: "GB", "en-GB": "United Kingdom", "zh-CN": "英国" },
     guest: await guest.newPage(), account: page, materials, email: member.email,
     device: `${desktop!.name} · Chrome`,
     path: (route: string) => route.replace("[slug]", COURSE_ID).replace("[courseId]", COURSE_ID)
@@ -188,7 +192,7 @@ async function visit(f: Fixtures, row: Row) {
   if (route === settings) {
     const copy = getMessages(locale).settingsPage;
     const selected = page.locator('label[for="settings-country"]');
-    await expect(selected).toContainText(locale === "zh-CN" ? "英国" : "China");
+    await expect(selected).toContainText(f.region[locale]);
     await expect(page.locator("#settings-country")).toHaveAttribute("aria-label", copy.country);
     await expect(page.locator('label[for="settings-language"]')).toContainText(opposite === "zh-CN" ? copy.chinese : copy.english);
     expect((await profile(page.context())).country).toBeNull();
@@ -204,10 +208,16 @@ async function visit(f: Fixtures, row: Row) {
     await verifyPage(page, route, opposite, f, row);
     if (signed) expect((await profile(page.context())).locale).toBe(opposite);
     if (route === settings) {
+      const saved = page.waitForResponse(answer => answer.url().endsWith("/api/me/profile") && answer.request().method() === "PATCH");
       await page.locator(".settings-save-row button").click();
+      const result = await saved;
+      expect(result.status()).toBe(200);
+      expect(result.request().postDataJSON().country).toBe(f.region.code);
       await expect(page.getByRole("status").filter({ hasText: getMessages(opposite).settingsPage.saved })).toBeVisible();
-      expect((await profile(page.context())).country).toBe(locale === "zh-CN" ? "United Kingdom" : "China");
-      row.checks += 2;
+      expect((await profile(page.context())).country).toBe(f.region.code);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(page.locator('label[for="settings-country"]')).toContainText(f.region[opposite]);
+      row.checks += 5;
     }
     row.state += ", switch and reload";
     row.checks += signed ? 3 : 1;
