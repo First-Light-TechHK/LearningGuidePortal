@@ -1,4 +1,5 @@
 import { checkOAuthPreflight } from './oauth-preflight.mjs';
+import { releaseEnvironments } from './environments.mjs';
 import { verifyDevBuild } from './dev-identity.mjs';
 import { isTransientReadFailure } from './health-read.mjs';
 
@@ -246,7 +247,9 @@ export async function runLiveSmoke(input, request) {
     if (awsErrorLeak(probeRegister.body)) fail(failures, "registration.iam", "SES IAM still denies the recipient identity");
   }
 
-  const oauth = await checkOAuthPreflight(origin, http);
+  const dev = releaseEnvironments.DEV;
+  const canonicalOrigin = appEnv === dev.appEnv && new URL(origin).origin === dev.origin ? dev.oauthCanonicalOrigin : undefined;
+  const oauth = await checkOAuthPreflight(origin, http, { canonicalOrigin });
   failures.push(...oauth.failures);
 
   const learnerBackoffice = await http("/en-GB/backoffice");
