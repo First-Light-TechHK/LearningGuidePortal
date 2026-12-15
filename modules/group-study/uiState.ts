@@ -101,21 +101,6 @@ export function uniqueReminderBodies<T extends { body: string; sessionId?: strin
 }
 
 /**
- * QA N10: where a failed list load shows. Before the first load every failure
- * is the page's error pane. After it, a failed 3 s poll keeps what is on
- * screen and the next poll heals it; a lost sign-in is the exception, since no
- * poll heals it and the error pane carries the sign-in link (N10-b). A load
- * the viewer asked for always shows its failure (N10-c): a search or Course
- * filter under the search box, since only Discover failed and the open group
- * stays (QA3 groups N-b); anything else on the error pane.
- */
-export function studyGroupListFailurePlace(input: { poll: boolean; loadedOnce: boolean; discoverOnly: boolean; code: string }): "pane" | "discover" | "none" {
-  if (!input.loadedOnce || input.code === "unauthenticated") return "pane";
-  if (input.poll) return "none";
-  return input.discoverOnly ? "discover" : "pane";
-}
-
-/**
  * The newest request of a kind is the only one whose answer counts (QA M3,
  * QA3 groups #5): an older answer arriving late is dropped, so it cannot put
  * back what a newer read (after a change) already showed. `busy` is true

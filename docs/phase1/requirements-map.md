@@ -6,6 +6,13 @@ DEV OAuth release preflight (2026-12-14, Registration & Authentication). `script
 
 All Courses subscription display (2026-12-14). `messages/en-GB.json` and `messages/zh-CN.json` use All Courses and 全部课程 across Pricing, upgrade, confirmation and My Subscription. `lib/subscriptionPlanLabel.ts` updates historical names when the Portal renders order details or demo receipts. The notification inbox updates subscription labels at read time. The CSS-generated subscription cover uses the same localised label. Provider images, payment configuration, stored records and subscription scope identifiers retain their existing values. Browser and Route Handler regressions cover both locales, legacy plan names and stored notification copies.
 
+## Study Group opening and scheduling (2026-12-15)
+
+- `StudyGroupsApp` renders the selected Group independently of Mine, Discover, course choices and reminders. A host opens the schedule or edit dialog to request Tutor status. A related lesson title can load later. A suspended optional request must leave navigation, membership and attendance usable.
+- `StudySessionRoom` uses the session content for entry and end state. Group metadata and Tutor status update separately. A message addressed to the Tutor stays in the editor until availability is known. The service still enforces membership, course access, seats and explicit Tutor activation.
+- `modules/group-study/service.ts` and `repositories/learnerReads.ts` load names for visible participants together on supported snapshots. A retried schedule from the same form reuses its submission ID. The service validates the caller and compares the submitted fields before returning the existing session.
+- Regression coverage includes `study-group-async.spec.ts`, `study-group-mobile-async.spec.ts`, `study-group-round2-groups.spec.ts`, `study-group-round2-room.spec.ts`, Study Group service/API tests and the PostgreSQL reader and repository tests.
+
 ## Study video visibility (2026-12-14)
 
 - The regular player and the Demo both keep playback controls disabled until handlers are attached. If the browser already loaded the metadata, show the duration immediately and accept the first enabled activation. Both implementations run the same delayed-script checks in `tests/unit/video-player-hydration.test.ts`.

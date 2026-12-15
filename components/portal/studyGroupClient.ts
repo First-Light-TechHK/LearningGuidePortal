@@ -39,8 +39,6 @@ export type StudyGroupDetail = {
   // False when the related Course is no longer published: its title and
   // slug are then empty and the page says so instead.
   courseAvailable?: boolean;
-  /** KS 课程级 AI Tutor Online 状态；false 时主持人不能开启房间 Tutor */
-  tutorOnline?: boolean;
   about: string;
   role: "host" | "member" | null;
   memberCount: number;
@@ -48,7 +46,6 @@ export type StudyGroupDetail = {
   canJoin?: boolean;
   members?: StudyGroupMember[];
   sessions?: StudySession[] | null;
-  lessons?: Array<{ id: string; title: string }>;
 };
 
 export type StudyGroupResponse<T> = { ok: boolean; code: string; message: string; data: T };
@@ -204,6 +201,52 @@ export const PHONE_LAYOUT_QUERY = "(max-width: 800px)";
 
 export function revealOnPhone(element: { scrollIntoView: (options: ScrollIntoViewOptions) => void } | null, matchMedia: (query: string) => { matches: boolean }) {
   if (element && matchMedia(PHONE_LAYOUT_QUERY).matches) element.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+// A direct link may be ready before the sidebar above it. Keep its viewport
+// position through the first sidebar update, unless the viewer takes over.
+export function prepareStudyGroupPhoneReveal(detail: HTMLElement, sidebar: HTMLElement, isCurrent: () => boolean) {
+  const layout = window.matchMedia(PHONE_LAYOUT_QUERY);
+  if (!layout.matches) return null;
+
+  const interactions = ["pointerdown", "touchstart", "wheel", "keydown"] as const;
+  let stopped = false;
+  let viewportTop: number | null = null;
+  let observer: ResizeObserver | null = null;
+
+  function stop() {
+    stopped = true;
+    observer?.disconnect();
+    for (const event of interactions) window.removeEventListener(event, stop, true);
+  }
+
+  function keepPosition() {
+    if (viewportTop === null || stopped) return;
+    if (!layout.matches || !isCurrent()) {
+      stop();
+      return;
+    }
+    // Browsers with native scroll anchoring may have made this adjustment.
+    const delta = detail.getBoundingClientRect().top - viewportTop;
+    if (Math.abs(delta) > 1) window.scrollBy({ top: delta, behavior: "instant" });
+  }
+
+  for (const event of interactions) window.addEventListener(event, stop, { capture: true, passive: true });
+
+  return {
+    reveal() {
+      if (stopped || viewportTop !== null || !layout.matches || !isCurrent()) return;
+      detail.scrollIntoView({ behavior: "instant", block: "start" });
+      viewportTop = detail.getBoundingClientRect().top;
+      observer = new ResizeObserver(keepPosition);
+      observer.observe(sidebar);
+    },
+    finish() {
+      keepPosition();
+      stop();
+    },
+    stop
+  };
 }
 
 // Owner ruling 2026-10-15 (BUG-0128): Session Title allows 50 characters like the Study

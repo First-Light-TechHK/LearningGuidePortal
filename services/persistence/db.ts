@@ -99,6 +99,10 @@ const SCHEMA_PROBE = `
     AND to_regclass('study_groups') IS NOT NULL
     AND to_regclass('study_group_memberships') IS NOT NULL
     AND to_regclass('live_sessions') IS NOT NULL
+    AND EXISTS (
+      SELECT 1 FROM pg_attribute
+      WHERE attrelid = to_regclass('live_sessions') AND attname = 'schedule_aliases' AND NOT attisdropped
+    )
     AND to_regclass('study_group_attendance_intents') IS NOT NULL
     AND to_regclass('study_group_presences') IS NOT NULL
     AND to_regclass('study_group_meetings') IS NOT NULL
@@ -630,6 +634,8 @@ WHERE table_name = 'emailBindingTokens';
           CHECK (occupancy <= max_participants)   -- capacity backstop (hazard 1)
         );
         CREATE INDEX IF NOT EXISTS live_sessions_group_idx ON live_sessions (group_id);
+        -- Mirrors 032 for both existing rows and new databases.
+        ALTER TABLE live_sessions ADD COLUMN IF NOT EXISTS schedule_aliases TEXT[] NOT NULL DEFAULT '{}';
         -- 10/20/30/40-minute Sessions (owner 2026-10-29), keeping the earlier
         -- 45/60/90 for stored rows: swap 012's column CHECK for a named wider
         -- one. Idempotent boot self-heal mirroring

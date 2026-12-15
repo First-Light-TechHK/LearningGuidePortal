@@ -26,6 +26,8 @@ export type MembershipRow = {
 export type LiveSessionRow = {
   id: string;
   groupId: string;
+  /** Derived UUIDs for schedule attempts merged into this session. */
+  scheduleAliases?: string[];
   title: string;
   relatedLessonId: string | null;
   startsAt: string;

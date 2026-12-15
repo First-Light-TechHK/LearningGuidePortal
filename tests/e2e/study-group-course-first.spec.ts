@@ -173,7 +173,7 @@ test("BUG-0459: a slow detail finishes, and a later slow poll cannot hold or und
     let held = false;
     let stallDetails = false;
     let stalledReads = 0;
-    await page.route(`**/api/study-groups/${id}`, async (route) => {
+    await page.route(`**/api/study-groups/${id}?view=content`, async (route) => {
       const order = ++reads;
       if (stallDetails) {
         stalledReads++;
@@ -265,7 +265,7 @@ test("BUG-0460: membership changes immediately by group ID, even with old detail
     let oldReady = false;
     let oldDelivered = false;
     let freshReady = false;
-    await page.route(endpoint, async (route) => {
+    await page.route(endpoint + "?view=content", async (route) => {
       const order = ++detailReads;
       const response = await route.fetch();
       if (order === 2) {

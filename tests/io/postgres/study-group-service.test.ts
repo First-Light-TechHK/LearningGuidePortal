@@ -5,6 +5,7 @@
 // durable claim/settle/outbox statements can arbitrate.
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
+import { createStudyGroupService } from "@/modules/group-study/service";
 import {
   TEST_NOW,
   closePool,
@@ -47,6 +48,47 @@ test("eight processes racing to create for one host and course write one group a
   assert.equal(results.filter((result) => result.code === "group_already_exists").length, 7);
   assert.equal(await countScalar("SELECT count(*) FROM study_groups"), 1);
   assert.equal(await countScalar("SELECT count(*) FROM study_group_memberships"), 1);
+});
+
+test("concurrent keyed schedules and a late retry share one durable PostgreSQL session", async () => {
+  const repository = studyGroupRepository();
+  await seedGroupAndSession(repository, { sessionId: "schedule-replay", maxParticipants: 4, status: "scheduled" });
+  let clock = Date.parse(TEST_NOW);
+  const service = () => createStudyGroupService({
+    repository: studyGroupRepository(),
+    now: () => new Date(clock),
+    hasCourseAccess: async () => true,
+    courseSummary: async () => null,
+    accessibleCourses: async () => [],
+    userProfile: async () => null,
+    notify: async () => undefined,
+    listReminders: async () => [],
+    sendMail: async () => undefined,
+    liveKit: { url: "wss://livekit.example.test", apiKey: "fixture", apiSecret: "fixture-local-only-not-a-secret" },
+    tokenLogKey: () => Buffer.alloc(32, 7),
+  });
+  const input = {
+    actorUserId: "host", groupId: "g-schedule-replay", title: "New meeting",
+    clientEventId: "37a137df-7b97-4e92-adeb-efe4423e4633",
+    startsAt: new Date(clock + 5 * 60_000).toISOString(), durationSeconds: 1800, maxParticipants: 4, aiTutorEnabled: false,
+  };
+  const id = (await service().scheduleSession(input)).id;
+  const secondary = { ...input, clientEventId: "acd1c819-a720-463e-a5b4-b864a98d040f" };
+  const concurrent = await Promise.all([input, secondary, secondary, input].map((request) => service().scheduleSession(request)));
+  assert.deepEqual([...new Set(concurrent.map((session) => session.id))], [id]);
+  assert.equal(concurrent.some((session) => "scheduleAliases" in session), false);
+  const [stored] = await rows<{ schedule_aliases: string[] }>("SELECT schedule_aliases FROM live_sessions WHERE id = $1", [id]);
+  assert.equal(stored.schedule_aliases.length, 1);
+  assert.notEqual(stored.schedule_aliases[0], secondary.clientEventId);
+  clock += 16_000;
+  assert.equal((await service().scheduleSession(input)).id, id);
+  assert.equal((await service().scheduleSession(secondary)).id, id);
+  await assert.rejects(() => service().scheduleSession({ ...secondary, title: "Changed" }), { code: "conflict" });
+  await service().cancelSession({ actorUserId: "host", sessionId: id });
+  await assert.rejects(() => service().scheduleSession(input), { code: "conflict" });
+  await assert.rejects(() => service().scheduleSession(secondary), { code: "conflict" });
+  assert.equal(await countScalar("SELECT count(*) FROM live_sessions WHERE title = 'New meeting' AND status = 'removed'"), 1);
+  assert.equal(await countScalar("SELECT count(*) FROM live_sessions WHERE title = 'New meeting'"), 1);
 });
 
 test("two service instances racing near capacity seat exactly one and the loser is session_full", async () => {

@@ -125,3 +125,11 @@ test("every bootstrap index and ALTER follows the CREATE TABLE of its table (fre
     assert.ok((match.index ?? 0) > createdAt, `${collapse(match[0])} runs before CREATE TABLE ${table} in db.ts ensureSchema`);
   }
 });
+
+test("032 and bootstrap support schedule replay keys on pre-existing sessions", () => {
+  const sql = collapse(stripComments(readFileSync(path.join(ROOT, "db", "migrations", "032_live_session_schedule_aliases.sql"), "utf8")));
+  const source = collapse(stripComments(readFileSync(BOOTSTRAP_PATH, "utf8")));
+  assert.equal(sql, "ALTER TABLE live_sessions ADD COLUMN IF NOT EXISTS schedule_aliases TEXT[] NOT NULL DEFAULT '{}';");
+  assert.ok(source.includes(sql));
+  assert.ok(source.includes("attrelid = to_regclass('live_sessions') AND attname = 'schedule_aliases' AND NOT attisdropped"));
+});

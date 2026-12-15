@@ -21,7 +21,7 @@ test("schedule duration is a required dropdown of 10, 20, 30, and 40 minutes (ow
   assert.deepEqual(durationOptions(""), [10, 20, 30, 40]);
   assert.deepEqual(durationOptions("20"), [10, 20, 30, 40]);
   assert.deepEqual(durationOptions("60"), [10, 20, 30, 40, 60]);
-  assert.match(source, /\(selected\?\.lessons \|\| \[\]\)\.map/);
+  assert.match(source, /lessons\.items\.map/);
   assert.equal(en.studyGroupsPage.relatedLesson, "Related Lesson");
   assert.equal(zh.studyGroupsPage.relatedLesson, "相关课时");
   assert.match(source, /copy\.relatedLesson/);
@@ -191,7 +191,7 @@ test("a live tile says who is speaking, who has a microphone, and who is muted",
   // not in a hover. tests/e2e/study-group-ai-tutor-switch-1104.spec.ts locks the behaviour.
   for (const form of ["StudyGroupsApp.tsx", "ScheduleStudySessionForm.tsx"]) {
     const formSource = readFileSync(new URL(`../../components/portal/${form}`, import.meta.url), "utf8");
-    assert.match(formSource, /<AiTutorSwitchRow offline=\{tutorOffline\}[^>]*offlineHint=\{copy\.aiTutorOfflineHint\}>/);
+    assert.match(formSource, /<AiTutorSwitchRow tutor=\{tutor\} locale=\{locale\}[^>]*>/);
     assert.doesNotMatch(formSource, /tutorInfo/);
   }
   assert.equal(en.studyGroupsPage.notStartedBody, "This Live Session was not started.");
@@ -297,7 +297,6 @@ test("a Live Session card names its state, attendance, and the plan reminder", (
   assert.match(app, /view=reminders/);
   assert.match(app, /void readOpenGroup\(selectedId, true\)/);
   assert.match(app, /void loadLists\(\{ poll: true \}\); \}, 3_000\)/);
-  assert.match(app, /if \(!listRequests\.isLatest\(ticket\)\) return;/);
   assert.match(app, /openGroupId\.current !== id/);
   assert.match(app, /setAttendeeSessionId\(session\.id\)/);
   assert.match(app, /session\.attendees\.slice\(0, 4\)/);
@@ -560,7 +559,7 @@ test("typing @ in the chat opens a mention list for AI Tutor and the present mem
   // Candidates: AI Tutor first (only when enabled), members in roster order,
   // deduplicated, without the local participant, prefix-filtered, capped at 6.
   // The AI Tutor is offered only while the server says it is available.
-  assert.match(room, /session\.aiTutorEnabled && !tutorOffline \? \[\{ key: "tutor", name: roomCopy\.tutorName, tutor: true \}\] : \[\]/);
+  assert.match(room, /tutorAvailable \? \[\{ key: "tutor", name: roomCopy\.tutorName, tutor: true \}\] : \[\]/);
   assert.match(room, /person\.key === roomApi\?\.localParticipant\.identity \|\| seenNames\.has\(person\.name\)/);
   assert.match(room, /row\.name\.toLowerCase\(\)\.startsWith\(fragment\)/);
   assert.match(room, /if \(mentionRows\.length === 6\) break;/);
@@ -582,7 +581,7 @@ test("typing @ in the chat opens a mention list for AI Tutor and the present mem
   assert.match(room, /event\.key === "Escape"/);
   assert.match(room, /event\.key === "Enter"\) \{ event\.preventDefault\(\); chooseMention\(mentionRows\[mentionIndex\]\); \}/);
   // Submission: a typed "@AI Tutor " prefix queues the body without the prefix.
-  assert.match(room, /const mentionsTutor = \(addressTutor \|\| hasPrefix\) && session\.aiTutorEnabled/);
+  assert.match(room, /const mentionsTutor = session\.aiTutorEnabled && \(addressTutor \|\| draft\.trim\(\)\.startsWith\(prefix\)\)/);
   assert.match(room, /askTutor\(line\.id, \{ question: \(hasPrefix \? text\.slice\(prefix\.length\) : text\)\.trim\(\), clientEventId: tutorClientEventId\(\) \}\)/);
   assert.match(room, /JSON\.stringify\(tutorQueueBody\(ask\.question, ask\.clientEventId\)\)/);
 
@@ -671,7 +670,7 @@ test("identical reminder messages render as one row on the Study Groups sidebar"
   ];
   assert.deepEqual(uniqueReminderBodies(legacy), [legacy[1], legacy[2]]);
   const app = readFileSync(new URL("../../components/portal/StudyGroupsApp.tsx", import.meta.url), "utf8");
-  assert.match(app, /if \(reminderResult\.ok\) setReminders\(uniqueReminderBodies\(reminderResult\.data\)\);/);
+  assert.match(app, /const reminders = showPrivateLists \? uniqueReminderBodies\(reminderList\.data \?\? \[\]\) : \[\];/);
   // A reminder linked to its Live Session also offers to enter it (deep links, 2026-10-30).
   assert.match(app, /<ul className=\{styles\.reminders\}>\{reminders\.map\(\(item, index\) => <li role="status" key=\{item\.sessionId \?\? `\$\{item\.createdAt\}-\$\{item\.body\}`\}><span id=\{`study-group-reminder-\$\{index\}`\}>\{item\.body\}<\/span>\{item\.sessionId \? <button className=\{styles\.reminderLink\}/);
 });
@@ -700,7 +699,7 @@ test("one error is shown in exactly one place: the failing pane, create form, di
   // renders for it, so the "dialog" error still shows once.
   assert.equal(app.split('{errorPlace === "').length - 1, 5);
   assert.match(app, /<ScheduleStudySessionForm [^>]*\s+error=\{errorPlace === "dialog" \? errorText : undefined\}/);
-  assert.match(app, /\{dialog === "edit" \|\| dialog === "edit-session" \|\| dialog === "waiting" \|\| dialog === "attendees" \? \(/);
+  assert.match(app, /\{!listAccessLost && \(dialog === "edit" \|\| dialog === "edit-session" \|\| dialog === "waiting" \|\| dialog === "attendees"\) \? \(/);
   assert.match(app, /error=\{errorPlace === "create" \? errorText : undefined\}/);
   assert.match(app, /\{errorPlace === "sheet" \? <p className=\{styles\.alert\} role="alert">\{errorText\}<\/p> : null\}/);
   assert.match(app, /\{errorPlace === "dialog" \? <p className=\{styles\.alert\} role="alert">\{errorText\}<\/p> : null\}/);
@@ -795,8 +794,9 @@ test("signed-out visitors see only Discover Study Groups, without the My Study G
   // All / Hosted by Me tabs above Discover, though neither can hold anything for them.
   // The whole block (heading, Create button, tabs) now renders only when signed in;
   // Discover keeps its heading and filters for everyone.
-  assert.match(app, /\{signedIn \? <div className=\{styles\.sectionHead\}>\s*<h2>\{copy\.myGroups\}<\/h2>\s*<button className=\{styles\.create\}/);
-  assert.match(app, /\{signedIn \? <div className=\{styles\.tabs\} role="group" aria-label=\{copy\.myGroups\}>/);
+  assert.match(app, /const showPrivateLists = signedIn && !listAccessLost;/);
+  assert.match(app, /\{showPrivateLists \? <div className=\{styles\.sectionHead\}>\s*<h2>\{copy\.myGroups\}<\/h2>\s*<button className=\{styles\.create\}/);
+  assert.match(app, /\{showPrivateLists \? <div className=\{styles\.tabs\} role="group" aria-label=\{copy\.myGroups\}>/);
   assert.equal(app.includes("<h2 className={styles.sectionHead}>{copy.discover}</h2>"), true);
 });
 
@@ -828,7 +828,7 @@ test("Cancel Group confirms in the module's own dialog with cancel/confirm butto
   assert.match(app, /<button className=\{styles\.danger\} type="button" onClick=\{\(\) => setDialog\("cancel-group"\)\}>\{copy\.cancelGroup\}<\/button>/);
   assert.match(app, /async function submitCancelGroup\(\) \{\s*if \(!selected \|\| cancelling\) return;/);
   // L2: the confirm renders through the shared native modal (PortalDialog) with the module's centred overlay.
-  assert.match(app, /\{dialog === "cancel-group" \? \(\r?\n\s*<PortalDialog className=\{styles\.modal\} labelledBy="study-group-dialog-title" onClose=\{closeDialog\} busy=\{cancelling\}>/);
+  assert.match(app, /\{dialog === "cancel-group" && !listAccessLost \? \(\r?\n\s*<PortalDialog className=\{styles\.modal\} labelledBy="study-group-dialog-title" onClose=\{closeDialog\} busy=\{cancelling\}>/);
   assert.match(app, /<h2 id="study-group-dialog-title">\{copy\.cancelGroupConfirmTitle\}<\/h2>/);
   assert.match(app, /<p className=\{styles\.confirmBody\}>\{copy\.confirmCancelGroup\}<\/p>/);
   // BUG-0099 follow-up: the two buttons no longer both read "Cancel" (取消 / 取消小组).
@@ -890,7 +890,7 @@ test("the Create Study Group dialog is centred on the viewport like the module's
   // BUG-0096: the create form was an inline page panel (160px top margin inside the
   // column right of the 460px sidebar), so it sat below/right of the viewport centre.
   // It now renders inside the shared native modal (PortalDialog) with the same fixed, centred overlay.
-  assert.match(app, /\{dialog === "create" \? \(\r?\n\s*<PortalDialog className=\{styles\.modal\} labelledBy="study-group-dialog-title" onClose=\{closeDialog\} busy=\{creating\}>/);
+  assert.match(app, /\{dialog === "create" && showPrivateLists \? \(\r?\n\s*<PortalDialog className=\{styles\.modal\} labelledBy="study-group-dialog-title" onClose=\{closeDialog\} busy=\{creating\}>/);
   assert.match(app, /<CreateStudyGroupForm locale=\{locale\}/);
   assert.equal(app.includes("<form className={styles.panel} onSubmit"), false);
   // Centring comes from the shared overlay: fixed full-viewport backdrop, grid centre.
@@ -931,27 +931,12 @@ test("camera and microphone buttons check permission state and surface targeted 
   assert.equal(zh.studyGroupsPage.room.mediaDeviceBlocked, "未找到摄像头或麦克风，或设备正被其他应用占用。请关闭占用后重试。");
 });
 
-test("a rejected list fetch lands the anonymous first screen on the error pane instead of a permanent Loading", () => {
+test("a rejected Discover fetch gives visitors a local Retry and lost access still offers Sign In", () => {
   const app = readFileSync(new URL("../../components/portal/StudyGroupsApp.tsx", import.meta.url), "utf8");
-  // M6: loadLists had no catch, so a rejected fetch (network blip, a non-JSON gateway
-  // page) left status "loading" forever for the anonymous visitor - the signed-in 3s
-  // poll is the only self-healing path and it does not run for guests. The catch lands
-  // on the existing pane error, whose Retry button re-runs loadLists.
-  // The lists load through latestOnly (QA3 groups #5 / N-d, behaviour in
-  // study-group-groups-page.test.ts): a poll never supersedes a load in flight.
-  assert.match(app, /if \(options\.poll && listRequests\.busy\) return;/);
-  assert.match(app, /\} finally \{\s*listRequests\.settle\(ticket\);\s*\}/);
-  // Only a list that never loaded, a lost sign-in or a load the viewer asked for
-  // shows its failure; a failed poll keeps the screen (QA N10, studyGroupListFailurePlace).
-  assert.match(app, /\} catch \{\r?\n(?:\s*\/\/[^\n]*\r?\n)*\s*if \(!listRequests\.isLatest\(ticket\)\) return;\s*showFailure\("error"\);\s*\}/);
-  // The same landing covers the ?group= deep link: a rejected detail fetch must not
-  // leave a silently empty pane with no way to retry (groupAnswerStep "error").
+  assert.match(app, /discoverError \? <div className=\{styles\.discoverError\} role="alert">/);
+  assert.match(app, /copy\.loadDiscoverError.*onClick=\{\(\) => void loadLists\(\{ discoverOnly: true \}\)\}>\{copy\.retry\}/);
+  assert.match(app, /listAccessLost \|\| errorCode === "unauthenticated" \? <a className=\{styles\.primary\} href=\{signInHref\}>\{copy\.signIn\}/);
   assert.match(app, /if \(step === "error"\) setGroupError\(result\.code\);/);
-  // The pane error is driven by status (studyGroupPane), so the synthetic code still
-  // renders the generic copy and the Retry button.
-  assert.match(app, /\{pane\.kind === "error" \? <div className=\{styles\.panel\} role="alert"><p className=\{styles\.alert\}>\{errorText\}<\/p>(?:\{errorCode === "unauthenticated" \? <a className=\{styles\.primary\} href=\{signInHref\}>\{copy\.signIn\}<\/a> : )?<button className=\{styles\.primary\} type="button" onClick=\{\(\) => \{ setErrorCode\("idle"\); void loadLists\(\); \}\}>\{copy\.retry\}<\/button>\}?<\/div> : null\}/);
-  assert.equal(en.studyGroupsPage.errors.error, "Something went wrong. Try again.");
-  assert.equal(zh.studyGroupsPage.errors.error, "出了点问题。请重试。");
 });
 
 test("the Study Group popups are real modals: showModal, Escape close, focus in, focus back, Tab contained", () => {
@@ -1007,7 +992,7 @@ test("a rejected fetch or a non-JSON body resolves as a network failure instead 
   // renders for it, so the "dialog" error still shows once.
   assert.equal(app.split('{errorPlace === "').length - 1, 5);
   assert.match(app, /<ScheduleStudySessionForm [^>]*\s+error=\{errorPlace === "dialog" \? errorText : undefined\}/);
-  assert.match(app, /\{dialog === "edit" \|\| dialog === "edit-session" \|\| dialog === "waiting" \|\| dialog === "attendees" \? \(/);
+  assert.match(app, /\{!listAccessLost && \(dialog === "edit" \|\| dialog === "edit-session" \|\| dialog === "waiting" \|\| dialog === "attendees"\) \? \(/);
   assert.match(app, /if \(!outcome\.ok\) \{\s*setErrorCode\(outcome\.errorCode\);\s*return;\s*\}/);
   assert.match(app, /if \(!result\.ok\) \{\s*if \(openGroupId\.current === group\.id\) setErrorCode\(result\.code\);\s*return;\s*\}\s*showMembership\(result\.data\);/);
   assert.equal(en.studyGroupsPage.errors.error, "Something went wrong. Try again.");
@@ -1041,7 +1026,7 @@ test("the background group refresh and the unload release beacons never surface 
   // while the beacons, which run as the page unloads where no UI could ever render,
   // swallow their rejection explicitly instead of getting a feedback surface.
   const app = readFileSync(new URL("../../components/portal/StudyGroupsApp.tsx", import.meta.url), "utf8");
-  assert.match(app, /if \(openGroupId\.current !== id \|\| \(poll && groupRequests\.busy\)\) return;\s*const ticket = groupRequests\.start\(\);\s*const result = await studyGroupRequest<StudyGroupDetail>\(studyGroupPath\(id\)\);/);
+  assert.match(app, /if \(openGroupId\.current !== id \|\| \(poll && groupRequests\.busy\)\) return;\s*const ticket = groupRequests\.start\(\);\s*const result = await studyGroupRequest<StudyGroupDetail>\(`\$\{studyGroupPath\(id\)\}\?view=content`\);/);
   // Closing the waiting popup is the one remaining release beacon; the room page
   // sends none (its seat lapses on the server, QA 2026-10-19 seat lease).
   assert.equal(app.split("keepalive: true }).catch(() => undefined)").length - 1, 1);

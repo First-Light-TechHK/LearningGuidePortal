@@ -5,7 +5,7 @@ import en from "../../messages/en-GB.json";
 import zh from "../../messages/zh-CN.json";
 const createForm = readFileSync(new URL("../../components/portal/CreateStudyGroupForm.tsx", import.meta.url), "utf8");
 import { fillCount, groupCourseLabel, PHONE_LAYOUT_QUERY, revealOnPhone, sessionFullForViewer, STUDY_GROUP_REQUEST_TIMEOUT_MS, studyGroupFormProblem, studyGroupIdFromQuery, studyGroupPath, studyGroupRequest, studyGroupSignInHref, studyGroupsPageHref } from "../../components/portal/studyGroupClient";
-import { discoverEmptyCopy, groupAnswerStep, joinGate, latestOnly, mineEmptyCopy, paneStatusAfterGroup, studyGroupListFailurePlace, waitingDialogStep } from "../../modules/group-study/uiState";
+import { discoverEmptyCopy, groupAnswerStep, joinGate, latestOnly, mineEmptyCopy, paneStatusAfterGroup, waitingDialogStep } from "../../modules/group-study/uiState";
 
 // Round 2 of the SG groups-page QA fixes (lg-qa/sg-tutor-qa-2026-10-19.md
 // section 二 and the final review's r1/r2/r4 items). Each test names its item.
@@ -47,20 +47,9 @@ test("r1-F-3: a missing field is reported before a Start Time in the past", () =
   assert.equal(studyGroupFormProblem(form([{}, {}])), null);
 });
 
-test("r4-N10: group refresh clears its error, a lost sign-in always shows, asked-for loads show, the error code clears", () => {
-  // N10-a: a refresh that loads the group drops the failed-open panel.
+test("r4-N10: group detail recovery clears its error without changing list errors", () => {
   assert.equal(groupAnswerStep({ ok: true, code: "ok", shown: false, poll: true }), "show");
-  assert.match(app, /setSelected\(result\.data\);\s*\/\/[^\n]*\n\s*setGroupError\(null\);/);
-  // N10-b / N10-c: only a poll after the first load swallows its failure, and never a lost sign-in.
-  const place = (input: { poll: boolean; loadedOnce: boolean; code: string }) => studyGroupListFailurePlace({ ...input, discoverOnly: false });
-  assert.equal(place({ poll: true, loadedOnce: true, code: "error" }), "none");
-  assert.equal(place({ poll: true, loadedOnce: true, code: "network" }), "none");
-  assert.equal(place({ poll: true, loadedOnce: true, code: "unauthenticated" }), "pane");
-  assert.equal(place({ poll: false, loadedOnce: true, code: "error" }), "pane");
-  assert.equal(place({ poll: true, loadedOnce: false, code: "error" }), "pane");
-  assert.match(app, /showFailure\(myResult\.ok \? discoverResult\.code : myResult\.code\);/);
-  // N10-d: back from the error pane to the lists, the stale code goes.
-  assert.match(app, /setStatus\("ready"\);\s*if \(listFailed\.current\) \{\s*\/\/[^\n]*\n\s*listFailed\.current = false;\s*setErrorCode\("idle"\);\s*\}/);
+  assert.match(app, /setSelected\(result\.data\);[\s\S]{0,120}setGroupError\(null\);/);
 });
 
 test("r4-N12-a: on a phone the details scroll into view before the group request", () => {
@@ -116,7 +105,9 @@ test("M3: Discover says when nothing matches, and the search waits 300 ms and as
   assert.match(app, /window\.setTimeout\(\(\) => setQuery\(queryInput\), SEARCH_DEBOUNCE_MS\)/);
   assert.match(app, /<input value=\{queryInput\} onChange=\{\(event\) => setQueryInput\(event\.target\.value\)\}/);
   assert.match(app, /void loadLists\(\{ discoverOnly: true \}\);\s*\}, \[courseFilter, query\]\);/);
-  assert.match(app, /const fetchAll = signedIn && !discoverOnly;/);
+  assert.match(app, /const discoverLoad = discoverList\.load\(discoverUrl\(appliedFilters\.current\), options\);\s*if \(!signedIn \|\| options\.discoverOnly\) return discoverLoad;/);
+  assert.match(app, /void courseList\.load\(COURSES_URL, options\);\s*void reminderList\.load\(remindersUrl, options\);/);
+  assert.match(app, /return mineList\.load\(MINE_URL, options\);/);
   // The first load still asks for everything.
   assert.match(app, /useEffect\(\(\) => \{\s*void loadLists\(\);\s*\}, \[signedIn\]\);/);
 });
@@ -329,10 +320,7 @@ test("QA3 #9: a group never shown that is not found keeps its error panel; one o
 
 test("QA3 N-a / N-b: Discover's outcome is announced, and a failed search shows under the search box", () => {
   assert.match(app, /<div role="status">\{discoverEmpty && !discoverError \? <p className=\{styles\.noMine\}>/);
-  assert.equal(studyGroupListFailurePlace({ poll: false, loadedOnce: true, discoverOnly: true, code: "error" }), "discover");
-  assert.equal(studyGroupListFailurePlace({ poll: false, loadedOnce: true, discoverOnly: true, code: "unauthenticated" }), "pane");
-  assert.equal(studyGroupListFailurePlace({ poll: false, loadedOnce: false, discoverOnly: true, code: "error" }), "pane");
-  assert.equal(studyGroupListFailurePlace({ poll: true, loadedOnce: true, discoverOnly: false, code: "error" }), "none");
+  assert.match(app, /onClick=\{\(\) => void loadLists\(\{ discoverOnly: true \}\)\}>\{copy\.retry\}/);
   assert.match(css, /\.discoverError \{[^}]*\}/);
 });
 

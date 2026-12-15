@@ -50,6 +50,7 @@ type MembershipDbRow = {
 type SessionDbRow = {
   id: string;
   group_id: string;
+  schedule_aliases: string[];
   title: string;
   related_lesson_id: string | null;
   starts_at: Date;
@@ -189,6 +190,7 @@ function mapSession(row: SessionDbRow): LiveSessionRow {
   return {
     id: row.id,
     groupId: row.group_id,
+    ...(row.schedule_aliases?.length ? { scheduleAliases: row.schedule_aliases } : {}),
     title: row.title,
     relatedLessonId: row.related_lesson_id,
     startsAt: iso(row.starts_at),
@@ -482,19 +484,20 @@ async function persistDiff(client: PoolClient, before: StudyGroupStore, after: S
     await client.query(
       `INSERT INTO live_sessions
          (id, group_id, title, related_lesson_id, starts_at, duration_seconds, max_participants, focus, ai_tutor_enabled,
-          livekit_project_id, status, occupancy, started_at, completed_at, created_at, updated_at)
+          livekit_project_id, status, occupancy, started_at, completed_at, created_at, updated_at, schedule_aliases)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
          (SELECT count(*) FROM study_group_presences WHERE session_id = $1 AND entered_at IS NOT NULL AND left_at IS NULL),
-         $12, $13, $14, $15)
+         $12, $13, $14, $15, $16)
        ON CONFLICT (id) DO UPDATE SET group_id = EXCLUDED.group_id, title = EXCLUDED.title,
          related_lesson_id = EXCLUDED.related_lesson_id, starts_at = EXCLUDED.starts_at, duration_seconds = EXCLUDED.duration_seconds,
          max_participants = EXCLUDED.max_participants, focus = EXCLUDED.focus, ai_tutor_enabled = EXCLUDED.ai_tutor_enabled,
          livekit_project_id = EXCLUDED.livekit_project_id, status = EXCLUDED.status, occupancy = EXCLUDED.occupancy,
          started_at = EXCLUDED.started_at, completed_at = EXCLUDED.completed_at, created_at = EXCLUDED.created_at,
-         updated_at = EXCLUDED.updated_at`,
+         updated_at = EXCLUDED.updated_at, schedule_aliases = EXCLUDED.schedule_aliases`,
       [
         row.id, row.groupId, row.title, row.relatedLessonId, row.startsAt, row.durationSeconds, row.maxParticipants,
-        row.focus, row.aiTutorEnabled, row.liveKitProjectId, row.status, row.startedAt, row.completedAt, row.createdAt, row.updatedAt
+        row.focus, row.aiTutorEnabled, row.liveKitProjectId, row.status, row.startedAt, row.completedAt, row.createdAt, row.updatedAt,
+        row.scheduleAliases ?? []
       ]
     );
   }

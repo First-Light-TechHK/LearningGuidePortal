@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { RotateCcw } from "lucide-react";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
@@ -94,7 +94,7 @@ function elapsedClock(startedAt: string | null) {
 }
 
 type ChatLine = {
-  id: string; from: string; text: string; at: string; host?: boolean; tutor?: boolean; mode?: "course" | "general" | "unavailable"; failed?: boolean;
+  id: string; from: string; text: string; at: string; senderIdentity?: string; tutor?: boolean; mode?: "course" | "general" | "unavailable"; failed?: boolean;
   // AI Tutor lines: `pending` is the asker's own "answering" placeholder until
   // the answer with the same id replaces it; `replyTo` names the question an
   // answer belongs to.
@@ -154,6 +154,31 @@ function ParticipantCamera({ track }: { track: AttachableTrack | null }) {
 // The live room only. Whether and where a viewer goes before that (sign in,
 // buy, join, wait in the list, the Host's Start in the list) is the entry
 // check's (StudySessionEntry); a session found not live yet goes back to it.
+// These views decorate the room. Each read owns its own refresh timer and
+// never delays admission or the next authoritative session poll.
+function useRoomSupplement<T>(path: string | null, sessionId: string, refreshMs: number, keepLast = false) {
+  const request = useMemo(() => ({ path, sessionId }), [path, sessionId]);
+  const [snapshot, setSnapshot] = useState<{ request: typeof request; data: T | null }>();
+  useEffect(() => {
+    if (!request.path) return;
+    const url = request.path;
+    let active = true;
+    let timer = 0;
+    async function refresh() {
+      const result = await studyGroupRequest<T>(url);
+      if (!active) return;
+      if (result.ok || !keepLast) setSnapshot({ request, data: result.ok ? result.data : null });
+      timer = window.setTimeout(() => void refresh(), refreshMs);
+    }
+    void refresh();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [request, refreshMs, keepLast]);
+  return snapshot?.request === request ? snapshot.data : null;
+}
+
 export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Locale; sessionId: string; onNotLive?: () => void }) {
   const copy = getMessages(locale).studyGroupsPage;
   const roomCopy = copy.room;
@@ -163,7 +188,6 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
   useEffect(() => {
     sessionRef.current = session;
   }, [session]);
-  const [group, setGroup] = useState<StudyGroupDetail | null>(null);
   const [errorCode, setErrorCode] = useState("");
   const [connected, setConnected] = useState(false);
   const [seated, setSeated] = useState(false);
@@ -315,12 +339,22 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
   const heartbeatBusy = useRef(false);
   const leftShownRef = useRef(false);
   leftShownRef.current = left;
+  const roomSession = session?.id === sessionId && !accessLost ? session : null;
+  const group = useRoomSupplement<StudyGroupDetail>(
+    roomSession ? `/api/study-groups/${encodeURIComponent(roomSession.groupId)}?view=content` : null,
+    sessionId, 30_000, true
+  );
+  const tutorStatus = useRoomSupplement<{ tutor: StudySession["tutor"] | null }>(
+    roomSession?.state === "live" && roomSession.aiTutorEnabled && !left
+      ? `/api/study-groups/sessions/${sessionId}?view=tutor-status` : null,
+    sessionId, 10_000
+  );
   groupRef.current = group;
 
   async function load() {
     const accept = readOrder.begin();
     try {
-      const current = await studyGroupRequest<StudySession>(`/api/study-groups/sessions/${sessionId}`);
+      const current = await studyGroupRequest<StudySession>(`/api/study-groups/sessions/${sessionId}?view=content`);
       if (!current.ok) {
         if (sessionIdRef.current !== sessionId || !accept()) return;
         setPollError(current.code);
@@ -337,11 +371,9 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
         }
         return;
       }
-      const detail = await studyGroupRequest<StudyGroupDetail>(`/api/study-groups/${current.data.groupId}`);
       if (sessionIdRef.current !== sessionId || !accept()) return;
       setPollError("");
       setSession(current.data);
-      if (detail.ok) setGroup(detail.data);
     } catch {
       // A fetch rejection (network drop, a gateway's non-JSON error page) must
       // not surface as an unhandled rejection (audit F-7): the panel keeps its
@@ -420,7 +452,6 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
       if (!message) return;
       const participant = data.senderIdentity ? room.remoteParticipants.get(data.senderIdentity) : undefined;
       const from = roomDataSenderName({ participantName: participant?.name, identity: data.senderIdentity, members: groupRef.current?.members || [], fallback: roomCopy.participant });
-      const hostIds = new Set((groupRef.current?.members || []).filter((member) => member.role === "host").map((member) => member.userId));
       if (message.type === "tutor-progress") {
         setChat((items) => tutorProgressLines(items, { id: `tutor-${message.id}`, from: roomCopy.tutorName, text: message.text, at: chatStamp(), tutor: true, pending: true, progressSeq: message.sequence, ...(message.replyTo ? { replyTo: message.replyTo } : {}) }));
         setSideTab("chat");
@@ -447,7 +478,7 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
         return;
       }
       if (message.type === "chat") {
-        setChat((items) => [...items, { id: `${from}-${items.length}`, from, text: message.text, at: chatStamp(), host: hostIds.has(data.senderIdentity) }]);
+        setChat((items) => [...items, { id: `${from}-${items.length}`, from, text: message.text, at: chatStamp(), senderIdentity: data.senderIdentity }]);
         if (!chatVisibleRef.current) {
           setUnread((count) => count + 1);
           setPreview({ from, text: message.text, tutor: false });
@@ -731,8 +762,11 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
   useEffect(() => {
     void load();
     const timer = window.setInterval(() => void load(), 3000);
-    return () => window.clearInterval(timer);
-  }, [sessionId]);
+    return () => {
+      readOrder.seatChanged();
+      window.clearInterval(timer);
+    };
+  }, [sessionId, readOrder]);
 
   useEffect(() => {
     if (session?.state === "completed") void releaseRoom();
@@ -1150,6 +1184,9 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
   }
   if (session.state !== "live") return <p className={styles.panel} role="status">{copy.loading}</p>;
 
+  // Received messages keep the LiveKit packet identity. A group response
+  // can arrive after the message, so resolve the badge when rendering.
+  const hostIdentity = group?.members?.find((member) => member.role === "host")?.userId;
   const controls = sessionControls({ role: group?.role || "member", state: "live", occupancy: session.occupancy, maxParticipants: session.maxParticipants });
   const present = connected && tiles.length > 0 ? tiles.length : session.occupancy;
   const sharerName = sharerIdentity ? tiles.find((tile) => tile.identity === sharerIdentity)?.name ?? null : null;
@@ -1179,12 +1216,17 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
   // network blip heals on the next poll.
   const errorText = errorCode ? copy.errors[errorCode as keyof typeof copy.errors] || copy.errors.error : "";
 
-  // Why the room does not offer the AI Tutor right now (the server says), or null.
-  const tutorOffline = tutorOfflineReason(session);
+  // The room opens while Tutor availability is still unknown.
+  const tutor = tutorStatus?.tutor ?? undefined;
+  const tutorAvailable = session.aiTutorEnabled && tutor?.available === true;
+  const tutorOffline = tutorOfflineReason({ aiTutorEnabled: session.aiTutorEnabled, tutor });
+  const prefix = `${roomCopy.aiTutor} `;
+  const mentionsTutor = session.aiTutorEnabled && (addressTutor || draft.trim().startsWith(prefix));
+  const canSendChat = connected && (!mentionsTutor || tutorAvailable);
   const mentionRows: MentionRow[] = [];
   if (mention) {
     const fragment = mention.query.toLowerCase();
-    const candidates: MentionRow[] = session.aiTutorEnabled && !tutorOffline ? [{ key: "tutor", name: roomCopy.tutorName, tutor: true }] : [];
+    const candidates: MentionRow[] = tutorAvailable ? [{ key: "tutor", name: roomCopy.tutorName, tutor: true }] : [];
     const seenNames = new Set<string>();
     for (const person of roster) {
       if (person.key === roomApi?.localParticipant.identity || seenNames.has(person.name)) continue;
@@ -1215,6 +1257,7 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
   // carries its client event id, so a retry of a request the server did take
   // is answered once (QA M21).
   async function askTutor(lineId: string, ask: { question: string; clientEventId: string }) {
+    if (!tutorAvailable) return;
     setChat((items) => items.map((item) => item.id === lineId ? { ...item, tutorAsk: ask, tutorError: undefined, tutorAnswerId: undefined } : item));
     const visit = chatVisit.current;
     const queued = await studyGroupRequest<{ id: string; position?: number | null }>(`/api/study-groups/sessions/${sessionId}/ai-tutor`, { method: "POST", body: JSON.stringify(tutorQueueBody(ask.question, ask.clientEventId)) });
@@ -1427,7 +1470,7 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
               chatPinnedRef.current = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
             }}>
               {connected && chat.length === 0 ? <p className={styles.chatNotice}>{roomCopy.chatLiveOnly}</p> : null}
-              {chat.map((line) => <article className={styles.chatLine} key={line.id}><div className={styles.chatHead}>{line.tutor ? <span className={styles.tutorAvatar} aria-hidden="true">✦</span> : <span className={styles.rosterInitial}>{line.from.slice(0, 1)}</span>}<strong className={line.tutor ? styles.tutorName : undefined}>{line.from}</strong>{line.host ? <span className={styles.chatHost}>{roomCopy.host}</span> : null}{line.tutor ? null : <time dateTime={line.at}>{chatLabel(locale, line.at)}</time>}</div>{line.tutor ? (
+              {chat.map((line) => <article className={styles.chatLine} key={line.id}><div className={styles.chatHead}>{line.tutor ? <span className={styles.tutorAvatar} aria-hidden="true">✦</span> : <span className={styles.rosterInitial}>{line.from.slice(0, 1)}</span>}<strong className={line.tutor ? styles.tutorName : undefined}>{line.from}</strong>{line.senderIdentity && line.senderIdentity === hostIdentity ? <span className={styles.chatHost}>{roomCopy.host}</span> : null}{line.tutor ? null : <time dateTime={line.at}>{chatLabel(locale, line.at)}</time>}</div>{line.tutor ? (
                 <div className={`${styles.chatBody} ${styles.tutorBody}`}>
                   <div className={styles.tutorBubble}>
                   {line.replyTo ? <span className={styles.tutorDisclosure}>{fill(roomCopy.tutorReplyTo, { name: line.replyTo.name || roomCopy.participant, question: line.replyTo.question })}</span> : null}
@@ -1444,20 +1487,18 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
                   </div>
                   {!line.pending && line.mode !== "unavailable" ? <div className={styles.tutorActions}><TutorCopyButton text={line.text} copyLabel={roomCopy.tutorCopy} copiedLabel={roomCopy.tutorCopied} className={styles.chatAction} /></div> : null}
                 </div>
-              ) : <><p className={`${styles.chatBody} ${styles.chatText}`}>{line.text.startsWith(`${roomCopy.aiTutor} `) ? <><span className={styles.tutorMention}>{roomCopy.aiTutor}</span>{line.text.slice(roomCopy.aiTutor.length)}</> : line.text}</p>{line.failed ? <p className={styles.alert} role="alert">{copy.errors.error} <button className={styles.textButton} type="button" onClick={() => void sendChatLine(line)}>{roomCopy.send}</button></p> : null}{line.tutorError && line.tutorAsk ? <><p className={styles.alert} role="alert">{fill(roomCopy.tutorNotSent, { reason: tutorRefusalReason(line.tutorError, { errors: copy.errors, notLive: roomCopy.tutorNotLive }) })}</p><p className={styles.chatActionRow}><button className={styles.chatAction} type="button" aria-label={roomCopy.tutorRetry} title={roomCopy.tutorRetry} onClick={() => void askTutor(line.id, line.tutorAsk!)}><RotateCcw size={16} aria-hidden="true" /></button></p></> : null}{line.tutorWithdrawn ? <p className={styles.chatBody} role="status">{roomCopy.tutorWithdrawn}</p> : null}{!line.tutorError && line.tutorAsk && tutorAskAgain(chat, line.tutorAnswerId) ? <p className={styles.chatActionRow}><button className={styles.chatAction} type="button" aria-label={roomCopy.tutorRetry} title={roomCopy.tutorRetry} onClick={() => void askTutor(line.id, { question: line.tutorAsk!.question, clientEventId: tutorClientEventId() })}><RotateCcw size={16} aria-hidden="true" /></button></p> : null}</>}</article>)}
+              ) : <><p className={`${styles.chatBody} ${styles.chatText}`}>{line.text.startsWith(`${roomCopy.aiTutor} `) ? <><span className={styles.tutorMention}>{roomCopy.aiTutor}</span>{line.text.slice(roomCopy.aiTutor.length)}</> : line.text}</p>{line.failed ? <p className={styles.alert} role="alert">{copy.errors.error} <button className={styles.textButton} type="button" onClick={() => void sendChatLine(line)}>{roomCopy.send}</button></p> : null}{line.tutorError && line.tutorAsk ? <><p className={styles.alert} role="alert">{fill(roomCopy.tutorNotSent, { reason: tutorRefusalReason(line.tutorError, { errors: copy.errors, notLive: roomCopy.tutorNotLive }) })}</p><p className={styles.chatActionRow}><button className={styles.chatAction} type="button" disabled={!tutorAvailable} aria-label={roomCopy.tutorRetry} title={roomCopy.tutorRetry} onClick={() => void askTutor(line.id, line.tutorAsk!)}><RotateCcw size={16} aria-hidden="true" /></button></p></> : null}{line.tutorWithdrawn ? <p className={styles.chatBody} role="status">{roomCopy.tutorWithdrawn}</p> : null}{!line.tutorError && line.tutorAsk && tutorAskAgain(chat, line.tutorAnswerId) ? <p className={styles.chatActionRow}><button className={styles.chatAction} type="button" disabled={!tutorAvailable} aria-label={roomCopy.tutorRetry} title={roomCopy.tutorRetry} onClick={() => void askTutor(line.id, { question: line.tutorAsk!.question, clientEventId: tutorClientEventId() })}><RotateCcw size={16} aria-hidden="true" /></button></p> : null}</>}</article>)}
               {!connected ? <p>{roomCopy.chatUnavailable}</p> : null}
             </div>
             <form className={styles.chatForm} onSubmit={(event) => {
               event.preventDefault();
               const text = draft.trim();
-              if (!text || !connected) return;
+              if (!text || !canSendChat) return;
               // The room has no AI Tutor toggle: typing "@AI Tutor " (or picking
               // it from the mention list) is the only way to address the Tutor.
-              const prefix = `${roomCopy.aiTutor} `;
               const hasPrefix = text.startsWith(prefix);
-              const mentionsTutor = (addressTutor || hasPrefix) && session.aiTutorEnabled && !tutorOffline;
               const chatText = mentionsTutor && !hasPrefix ? `${roomCopy.aiTutor} ${text}` : text;
-              const line: ChatLine = { id: `local-${chatSequence.current++}`, from: roomCopy.you, text: chatText, at: chatStamp(), host: group?.role === "host" };
+              const line: ChatLine = { id: `local-${chatSequence.current++}`, from: roomCopy.you, text: chatText, at: chatStamp(), senderIdentity: roomApi?.localParticipant.identity };
               chatPinnedRef.current = true;
               setChat((items) => [...items, line]);
               void sendChatLine(line);
@@ -1494,10 +1535,10 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
               {/* 599:1392: the box holds only the placeholder and the send control; the @AI Tutor entry sits on the box's bottom-left edge instead of a label above the text (BUG-0197). */}
               {tutorOffline ? <p className={`${styles.chatBody} ${styles.tutorOffline}`} role="status" data-testid="tutor-offline">{roomCopy[`tutorOff_${tutorOffline}`]}</p> : null}
               <div className={styles.chatFormRow}>
-                {session.aiTutorEnabled ? <button className={styles.tutorEntry} type="button" aria-pressed={addressTutor} disabled={Boolean(tutorOffline)} title={tutorOffline ? roomCopy[`tutorOff_${tutorOffline}`] : undefined} onClick={() => setAddressTutor((on) => !on)}><ControlIcon kind="sparkle" />{roomCopy.aiTutor}</button> : null}
+                {session.aiTutorEnabled ? <button className={styles.tutorEntry} type="button" aria-pressed={addressTutor} disabled={!tutorAvailable && !addressTutor} title={tutorOffline ? roomCopy[`tutorOff_${tutorOffline}`] : undefined} onClick={() => setAddressTutor((on) => !on)}><ControlIcon kind="sparkle" />{roomCopy.aiTutor}</button> : null}
                 <span className={styles.enterHint} aria-hidden="true">{roomCopy.enterToSend}</span>
               </div>
-              <button className={styles.sendButton} type="submit" disabled={!connected} aria-label={roomCopy.send}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 8.5 14 2 9 14l-1.5-4.5L2 8.5Z" fill="currentColor" /></svg></button>
+              <button className={styles.sendButton} type="submit" disabled={!canSendChat} aria-label={roomCopy.send}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 8.5 14 2 9 14l-1.5-4.5L2 8.5Z" fill="currentColor" /></svg></button>
             </form>
           </>
         )}

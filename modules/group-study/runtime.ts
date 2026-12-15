@@ -4,6 +4,7 @@ import { isManagedEnvironment, publicAppOrigin } from "@/services/runtimeConfig"
 import { sendStudyGroupReminderEmail } from "@/services/emailService";
 import { checkEntitlement, getProductCourse, getUserById, listStudyGroupCourses, listStudyGroupReminders, recordUserNotification, withdrawStudyGroupReminders } from "@/services/productStore";
 import { createPostgresStudyGroupRepository } from "@/repositories/studyGroupRepository";
+import { readUserDisplayNames } from "@/repositories/learnerReads";
 import { STARTING_SOON_MS, type StudyGroupStore } from "./domain";
 import { createStudyGroupRepository } from "./repository";
 import { createStudyGroupService, tutorAvailabilityFromKs, webhookRejectionLogLine, type StudyGroupNotifyInput, type StudyGroupService, type UserProfile } from "./service";
@@ -334,6 +335,7 @@ export function studyGroupService() {
       const user = await getUserById(userId);
       return user ? studyGroupProfile(user) : null;
     },
+    readDisplayNames: readUserDisplayNames,
     notify: studyGroupNotify,
     // Student Management (owner 2026-11-03): a deactivated account keeps its
     // memberships and plans but is not notified.

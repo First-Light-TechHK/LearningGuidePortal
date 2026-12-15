@@ -57,7 +57,10 @@ export function parseEditGroupBody(body: Body) {
 }
 
 export function parseScheduleSessionBody(body: Body) {
+  const clientEventId = body.clientEventId;
+  if (clientEventId !== undefined && typeof clientEventId !== "string") invalid("Client event ID", "must be a UUID.");
   return {
+    ...(clientEventId === undefined ? {} : { clientEventId }),
     title: text(body, "title"),
     startsAt: text(body, "startsAt"),
     // The service rejects anything but the allowed durations and 2-6 participants; NaN here means "missing".
