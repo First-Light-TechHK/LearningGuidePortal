@@ -59,8 +59,12 @@ export type StudyGroupResponse<T> = { ok: boolean; code: string; message: string
 export const STUDY_GROUP_REQUEST_TIMEOUT_MS = 15_000;
 
 export async function studyGroupRequest<T>(url: string, init?: RequestInit, timeoutMs = STUDY_GROUP_REQUEST_TIMEOUT_MS): Promise<StudyGroupResponse<T>> {
+  const deadline = init?.signal ?? deadlineSignal(timeoutMs);
+  // Older browsers still need to release the polling slot after a stalled read.
+  const controller = deadline ? null : new AbortController();
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
   try {
-    const response = await fetch(url, { ...init, signal: init?.signal ?? deadlineSignal(timeoutMs), headers: { "content-type": "application/json", ...(init?.headers || {}) } });
+    const response = await fetch(url, { ...init, signal: deadline ?? controller?.signal, headers: { "content-type": "application/json", ...(init?.headers || {}) } });
     const result = await response.json() as StudyGroupResponse<T> | null;
     // Gateways can return JSON of their own. Only a matching HTTP status
     // and Study Group envelope can acknowledge an action or end a session.
@@ -78,6 +82,8 @@ export async function studyGroupRequest<T>(url: string, init?: RequestInit, time
     // that still carry a catch keep it as belt-and-braces only. A timed-out request
     // lands here too.
     return { ok: false, code: "network", message: "", data: null as T };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

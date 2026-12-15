@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "playwright/test";
 import { getMessages } from "../../lib/i18n/messages";
-import { antSelect, COURSE_ID, entitle, register } from "./study-group-helpers";
+import { antSelect, COURSE_ID, createGroup, entitle, newMember, register, scheduleSession } from "./study-group-helpers";
 
 const nickname = "Study host";
 type Locale = "en-GB" | "zh-CN";
@@ -142,3 +142,206 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
     });
   });
 }
+
+// The Create/Join regressions use the same local store and real API as the
+// course-first tests above. Only the delivery of selected responses is delayed.
+test("BUG-0459: a slow detail finishes, and a later slow poll cannot hold or undo a group switch", async ({ page, browser, baseURL }) => {
+  const locale = "en-GB";
+  const other = await newMember(browser, baseURL!, "0459-other", "Other Host");
+  let releaseLate = () => undefined as void;
+  let releaseTimeout = () => undefined as void;
+  const late = new Promise<void>((resolve) => { releaseLate = resolve; });
+  const timedOut = new Promise<void>((resolve) => { releaseTimeout = resolve; });
+  try {
+    const suffix = Date.now().toString(36);
+    const otherTitle = `Open while first group refreshes ${suffix}`;
+    const otherId = await createGroup(other, otherTitle, "Another host's group");
+    await page.context().addInitScript(() => localStorage.setItem("learning-guide-cookie-preference", "essential"));
+    await register(page.context(), "0459-host", nickname);
+    await entitle(page.context(), baseURL!, "everything-pc-6");
+    const { copy, form, title, courseOption, selectCourse } = await openCreateForm(page, locale);
+    const groupTitle = `Open my new Study Group ${suffix}`;
+    await selectCourse(courseOption.title);
+    await title.fill(groupTitle);
+    const creation = page.waitForResponse(response => response.url().endsWith("/api/study-groups") && response.request().method() === "POST");
+    await form.getByRole("button", { name: copy.create, exact: true }).click();
+    const { data: { id } } = await (await creation).json() as { data: { id: string } };
+
+    let reads = 0;
+    let inFlight = 0;
+    let peak = 0;
+    let held = false;
+    let stallDetails = false;
+    let stalledReads = 0;
+    await page.route(`**/api/study-groups/${id}`, async (route) => {
+      const order = ++reads;
+      if (stallDetails) {
+        stalledReads++;
+        await timedOut;
+        await route.abort("failed").catch(() => undefined);
+        return;
+      }
+      peak = Math.max(peak, ++inFlight);
+      try {
+        const response = await route.fetch();
+        if (order === 1) await new Promise(resolve => setTimeout(resolve, 4_200));
+        if (order === 2) {
+          held = true;
+          await late;
+        }
+        await route.fulfill({ response });
+      } finally {
+        inFlight--;
+      }
+    });
+
+    await page.getByRole("button", { name: copy.openGroup, exact: true }).click();
+    await expect(page.getByText(copy.loading, { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: groupTitle, level: 2 })).toBeVisible();
+    await expect(page.getByText(copy.hostingNote)).toBeVisible();
+    expect(peak).toBe(1);
+    await expect.poll(() => held).toBe(true);
+    const sidebar = page.getByRole("complementary", { name: copy.title });
+    const otherCard = sidebar.getByRole("button").filter({ has: page.getByRole("heading", { name: otherTitle, exact: true }) });
+    await otherCard.click();
+    await expect(page.getByRole("heading", { name: otherTitle, level: 2 })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`group=${otherId}$`));
+    releaseLate();
+    await expect.poll(() => inFlight).toBe(0);
+    await expect(otherCard).toHaveAttribute("aria-current", "true");
+    await expect(page.getByRole("heading", { name: otherTitle, level: 2 })).toBeVisible();
+
+    // Cover the timeout fallback in browsers that lack AbortSignal.timeout.
+    await page.evaluate(() => Object.defineProperty(AbortSignal, "timeout", { value: undefined, configurable: true }));
+    stallDetails = true;
+    await sidebar.getByRole("button").filter({ has: page.getByRole("heading", { name: groupTitle, exact: true }) }).click();
+    await expect(page.getByText(copy.errors.network)).toBeVisible({ timeout: 18_000 });
+    await expect(page.getByText(copy.loading, { exact: true })).toHaveCount(0);
+    // Keep the next automatic refresh pending until the viewer's retry succeeds.
+    await expect.poll(() => stalledReads).toBe(2);
+    const retry = page.getByRole("button", { name: copy.retry });
+    await expect(retry).toBeVisible();
+    stallDetails = false;
+    await retry.click();
+    await expect(page.getByRole("heading", { name: groupTitle, level: 2 })).toBeVisible();
+    releaseTimeout();
+  } finally {
+    releaseLate();
+    releaseTimeout();
+    await page.unrouteAll({ behavior: "wait" });
+    await other.context.close();
+  }
+});
+
+test("BUG-0460: membership changes immediately by group ID, even with old detail and list responses", async ({ browser, page, baseURL }) => {
+  const locale = "en-GB";
+  const copy = getMessages(locale).studyGroupsPage;
+  const [firstHost, secondHost] = await Promise.all([
+    newMember(browser, baseURL!, "0460-first", "First Host"),
+    newMember(browser, baseURL!, "0460-second", "Second Host")
+  ]);
+  let releaseOld = () => undefined as void;
+  let releaseFresh = () => undefined as void;
+  let releaseMine = () => undefined as void;
+  const oldResponse = new Promise<void>((resolve) => { releaseOld = resolve; });
+  const freshResponse = new Promise<void>((resolve) => { releaseFresh = resolve; });
+  const mineResponse = new Promise<void>((resolve) => { releaseMine = resolve; });
+  try {
+    const suffix = Date.now().toString(36);
+    const groupTitle = `Two groups share this title ${suffix}`;
+    const firstAbout = `First group identity ${suffix}`;
+    const secondAbout = `Second group identity ${suffix}`;
+    const firstId = await createGroup(firstHost, groupTitle, firstAbout);
+    const secondId = await createGroup(secondHost, groupTitle, secondAbout);
+    await scheduleSession(firstHost, firstId, { title: "Member-only session", startsInMs: 3 * 60 * 60 * 1000, aiTutorEnabled: false });
+    await page.context().addInitScript(() => localStorage.setItem("learning-guide-cookie-preference", "essential"));
+    await register(page.context(), "0460-learner", "Study Guest");
+    await entitle(page.context(), baseURL!);
+
+    const endpoint = `**/api/study-groups/${firstId}`;
+    const staleDiscover = await page.request.get("/api/study-groups?view=discover");
+    let writes = 0;
+    let detailReads = 0;
+    let oldReady = false;
+    let oldDelivered = false;
+    let freshReady = false;
+    await page.route(endpoint, async (route) => {
+      const order = ++detailReads;
+      const response = await route.fetch();
+      if (order === 2) {
+        oldReady = true;
+        await oldResponse;
+      }
+      if (order === 3) {
+        freshReady = true;
+        await freshResponse;
+      }
+      await route.fulfill({ response });
+      if (order === 2) oldDelivered = true;
+    });
+    await page.route(endpoint + "/join", async (route) => {
+      if (++writes === 1) {
+        await route.fulfill({ status: 403, json: { ok: false, code: "course_access_required", message: "Course access required.", data: null } });
+        return;
+      }
+      const response = await route.fetch();
+      await route.fulfill({ response });
+    });
+    await page.route("**/api/study-groups?view=mine", async (route) => {
+      if (writes >= 2) await mineResponse;
+      await route.continue();
+    });
+    await page.route(/\/api\/study-groups\?view=discover/, async (route) => {
+      await route.fulfill({ response: staleDiscover });
+    });
+
+    await page.goto(`/${locale}/portal/study-groups?group=${firstId}`);
+    const sidebar = page.getByRole("complementary", { name: copy.title });
+    const firstCard = sidebar.getByRole("button").filter({ hasText: firstAbout });
+    const secondCard = sidebar.getByRole("button").filter({ hasText: secondAbout });
+    const members = page.getByRole("complementary", { name: copy.members });
+    const join = page.getByRole("button", { name: copy.joinGroup });
+    const leave = page.getByRole("button", { name: copy.leaveGroup });
+    await expect(firstCard).toHaveAttribute("aria-current", "true");
+    await expect(secondCard).toBeVisible();
+    await join.click();
+    await expect(page.getByText(copy.errors.course_access_required, { exact: true })).toBeVisible();
+    await expect(leave).toHaveCount(0);
+    await expect(firstCard).toContainText("1 learner");
+
+    await expect.poll(() => oldReady).toBe(true);
+    const joined = page.waitForResponse(response => response.url().endsWith(`/${firstId}/join`) && response.ok());
+    await join.click();
+    expect(await (await joined).json()).toMatchObject({ ok: true, data: { id: firstId, role: "member", memberCount: 2 } });
+    await expect(leave).toBeVisible();
+    await expect(join).toHaveCount(0);
+    await expect(firstCard).toHaveCount(1);
+    await expect(firstCard).toContainText("2 learners");
+    await expect(members.getByRole("heading")).toHaveText("Members 2");
+    await expect(members.getByText("First Host", { exact: true })).toBeVisible();
+    await expect(page.getByText(copy.noSessions, { exact: true })).toHaveCount(0);
+    await expect.poll(() => freshReady).toBe(true);
+    releaseOld();
+    await expect.poll(() => oldDelivered).toBe(true);
+    await expect(join).toHaveCount(0);
+    const mineSynced = page.waitForResponse(response => response.url().includes("view=mine") && response.ok());
+    releaseFresh();
+    releaseMine();
+    await mineSynced;
+    await expect(page.getByRole("heading", { name: "Member-only session" })).toBeVisible();
+    await expect(firstCard).toHaveCount(1);
+
+    await secondCard.click();
+    await expect(page).toHaveURL(new RegExp(`group=${secondId}$`));
+    await expect(join).toBeVisible();
+    await expect(leave).toHaveCount(0);
+    await expect(firstCard).toContainText("2 learners");
+    await expect(secondCard).toContainText("1 learner");
+  } finally {
+    releaseOld();
+    releaseFresh();
+    releaseMine();
+    await page.unrouteAll({ behavior: "wait" });
+    await Promise.all([firstHost.context.close(), secondHost.context.close()]);
+  }
+});
