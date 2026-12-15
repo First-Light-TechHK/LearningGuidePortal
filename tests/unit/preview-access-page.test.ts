@@ -152,6 +152,28 @@ test("video previews choose access from the title row, share the cutoff modal an
     assert.notEqual(await page.evaluate(() => document.body.style.overflow), "hidden");
     await mount("text", { preferredMode: "text" }); assert.equal(await page.locator("header").getByRole("button", { name: copy.choosePlan, exact: true }).count(), 1);
     assert.equal(await page.getByRole("link", { name: messages.previewVideoDesign.unlock, exact: true }).count(), 0, "text now uses the title entry and inline preview prompt");
+    for (const failure of [false, true]) {
+      await page.evaluate(({ input, key }) => {
+        const deferred = Promise.withResolvers<unknown>();
+        const gate = { ...input.trialGate, recommendations: deferred.promise };
+        (window as any).settleCards = () => key === "unavailable"
+          ? deferred.reject(new Error("stream closed"))
+          : deferred.resolve(input.trialGate.recommendations);
+        (window as any).mount({ ...input, key, preferredMode: "text", trialGate: gate });
+      }, { input: props, key: failure ? "unavailable" : "pending" });
+      await page.locator("article > header").getByRole("button", { name: copy.choosePlan, exact: true }).click();
+      await dialog.getByText(copy.loadingRelated, { exact: true }).waitFor();
+      const action = dialog.getByRole("link", { name: copy.cta, exact: true });
+      assert.equal(await action.getAttribute("href"), pricingHref);
+      await action.focus();
+      await page.evaluate(() => (window as any).settleCards());
+      if (failure) await dialog.getByText(copy.relatedUnavailable, { exact: true }).waitFor();
+      else await dialog.locator(".la-trial-course").first().waitFor();
+      assert.ok(await action.evaluate(link => link === document.activeElement));
+      assert.equal(await action.getAttribute("href"), pricingHref);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+    }
     await mount("empty", { trialGate: undefined }); await choose.click();
     await dialog.getByText(copy.empty, { exact: true }).waitFor(); assert.equal(await dialog.getByRole("link", { name: copy.cta, exact: true }).getAttribute("href"), pricingHref);
     await page.keyboard.press("Escape");

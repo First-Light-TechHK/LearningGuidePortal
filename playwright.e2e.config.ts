@@ -11,6 +11,7 @@ const sessionSecret = "e2e-session-secret-at-least-32-chars!!";
 
 const localEnv = {
   APP_ENV: "DEV",
+  ...(localBuild ? { KS_TUTOR_BASE_URL: `http://127.0.0.1:${port + 1}` } : {}),
   PAYMENT_MODE: "demo",
   LOCAL_SOCIAL_LOGIN: "1",
   STORAGE_BACKEND: "local",
@@ -84,6 +85,7 @@ export default defineConfig({
             testMatch: [
               ...(!ci ? ["**/E2E-B1-purchase-learn.spec.ts"] : []),
               "**/E2E-B1-local-learner.spec.ts",
+              ...(localBuild ? ["**/lesson-optional.spec.ts"] : []),
               "**/catalogue-featured-course.spec.ts",
               "**/settings-login-devices.spec.ts",
               "**/password-roundtrip.spec.ts",

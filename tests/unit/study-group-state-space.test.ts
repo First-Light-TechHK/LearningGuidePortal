@@ -145,6 +145,7 @@ function gatedRepository(base: StudyGroupRepository, gate: ReturnType<typeof cre
     abandonStaleWebhookReceipts: (input) => base.abandonStaleWebhookReceipts(input),
     listLiveSessionsWithOpenPresences: (limit) => base.listLiveSessionsWithOpenPresences(limit),
     listSessionsWithPendingTutorWork: (input) => base.listSessionsWithPendingTutorWork(input),
+    listPendingReschedules: (input) => base.listPendingReschedules(input),
     studyGroupOperationalMetrics: () => base.studyGroupOperationalMetrics()
   };
 }

@@ -491,6 +491,8 @@
     "unlock": "解锁完整课程"
   },
   "previewAccess": {
+    "loadingRelated": "正在加载相关课程…",
+    "relatedUnavailable": "相关课程暂时无法加载。",
     "previewEnds": "免费试看已结束",
     "choosePlan": "选择访问方案",
     "heroTitle": "喜欢这门课程吗？",

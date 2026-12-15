@@ -507,6 +507,8 @@
     "unlock": "Unlock the full course"
   },
   "previewAccess": {
+    "loadingRelated": "Loading related courses…",
+    "relatedUnavailable": "Related courses are temporarily unavailable.",
     "previewEnds": "Free preview ends here",
     "choosePlan": "Choose access plan",
     "heroTitle": "Enjoying the course so far?",

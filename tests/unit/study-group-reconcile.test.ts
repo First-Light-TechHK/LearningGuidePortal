@@ -102,6 +102,7 @@ async function reconcileFixture(options: {
       return [...state.sessions];
     },
     listSessionsWithPendingTutorWork: (input) => base.listSessionsWithPendingTutorWork(input),
+    listPendingReschedules: (input) => base.listPendingReschedules(input),
     studyGroupOperationalMetrics: () => base.studyGroupOperationalMetrics()
   };
   const listed = options.listParticipants;

@@ -772,3 +772,10 @@ Portal 的 TutorChat 在测试环境通过输入指令开启反馈入口，Tutor
 `[feedback:on]` 和 `[feedback:off]` 按 Portal 用户持久化。默认关闭，重新登录或换浏览器会恢复该账号的偏好。开启后，支持反馈的 Tutor 回答在复制图标右侧显示可键盘操作的反馈图标。
 
 Temporary Modeling life exhibit demonstration (local development, ilovelearningguide.com and www.ilovelearningguide.com only). Its catalogue card opens the dedicated course detail and study routes under `app/[locale]/portal/courses/modeling-life-demo` in the current tab. Demo views live in `components/portal/modeling-life-demo` and reuse the portal styles. The temporary course comes from `services/modelingLifeDemo.ts`. Regression coverage lives in `tests/unit/modeling-life-demo.test.ts`.
+
+## Independent loading on learner paths (2026-12-16)
+
+- A signed-in learner may read and use a Lesson as soon as identity, access, the allowed content, media and progress are ready. Tutor status and published courseware can arrive in either order. A missing helper cannot hide the Lesson, restart its video or close an open exploration. Preview uses the existing cut and offers the plan action even while suggested courses load.
+- Contact Support permits editing an authenticated manual ticket, including attachments, before the optional assistant and FAQ panel settles. Suggestions during submission retain their own deadline. A late panel cannot change the draft, move focus or create a second ticket.
+- A Host can move a future session without waiting for notification delivery. The new time is visible to other members after the save commits. Retrying the same time leaves one pending change. Recheck plans, membership and the current time before sending.
+- Regression coverage includes the local learner suite (`lesson-optional`), player-session and preview route tests, Helpdesk bilingual browser tests, Study Group creation and rescheduling browser tests and PostgreSQL worker tests. Keep delayed responses open until the interaction assertion and test both timeout and successful recovery.

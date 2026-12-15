@@ -866,3 +866,9 @@ Reading-navigation dev integration (2026-11-19): retain saved Course-mode routin
 ## Admin multi-video compatibility
 
 Verify Admin and Portal together before enabling publication of multi-video content. Test v2 course-pack round trips, per-language playback, legacy video resume, and direct protected media and Range requests from a learner without course access. Standalone single-video packages remain v1.
+
+## Verifying asynchronous session moves (2026-12-16)
+
+1. Check the additive migration 033 or equivalent bootstrap and the partial due index. Confirm the Node server starts its reschedule worker. Existing sessions need no backfill.
+2. In an isolated environment, plan attendance, move a future session, drop its acknowledgement and retry. Check the time from a second member and restart the server before the next sweep. Verify exactly one current move notice per eligible planner and no stale reminder. Use an isolated mail sink only.
+3. Check `study_group.reschedule_failed`, `study_group.reschedule_retry` and notification job outcomes separately. A saved change and an email delivery have separate outcomes. If rolling back to a build without the worker, drain or record pending changes first, retain the column and index, and verify delivery after recovery.

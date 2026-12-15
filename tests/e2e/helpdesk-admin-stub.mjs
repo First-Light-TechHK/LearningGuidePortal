@@ -28,6 +28,10 @@ const token = process.argv[3] || "";
 const suggestions = [];
 const outcomes = new Map();
 
+// Hold a real cold-cache request from the Portal until the test releases it
+// or the Portal's own HTTP timeout closes it. Only the local stub has this control.
+const releaseGates = new Map();
+
 const resetSteps = {
   "en-GB": "Follow the steps to regain access to your Learning Guide account.\n\n1. **Check your spam folder**\nThe password reset email might be in your spam or junk folder. Search for an email from \"Learning Guide\".\n2. **Make sure you're using the correct email address**\nUse the same email address you used to sign up for your Learning Guide account.\n3. **Resend the password reset email**\nGo to the [sign-in page](https://www.ilovelearningguide.com/en-GB/portal/sign-in) and click \"Forgot password?\".\n\nIf the above steps do not resolve the issue, you can still submit your enquiry to our support team.",
   "zh-CN": "按照以下步骤重新登录你的 Learning Guide 账号。\n\n1. **检查垃圾邮件文件夹**\n密码重置邮件可能在垃圾邮件文件夹中，请搜索来自 “Learning Guide” 的邮件。\n2. **确认使用了正确的邮箱**\n请使用注册 Learning Guide 账号时的邮箱。\n3. **重新发送密码重置邮件**\n前往[登录页](https://www.ilovelearningguide.com/zh-CN/portal/sign-in)并点击“忘记密码？”。\n\n如果以上步骤没有解决问题，你仍然可以把问题提交给客服团队。"
@@ -128,6 +132,19 @@ createServer(async (request, response) => {
   if (url.pathname === "/__suggestions") return send(response, 200, { suggestions });
   const outcomeLookup = /^\/__outcomes\/([^/]+)$/.exec(url.pathname);
   if (outcomeLookup) return send(response, 200, { outcome: outcomes.get(outcomeLookup[1]) ?? null });
+  if (url.pathname === "/__release-gate") {
+    const locale = url.searchParams.get("locale");
+    const gate = releaseGates.get(locale);
+    if (request.method === "POST") {
+      gate?.open?.();
+      releaseGates.set(locale, { state: "armed" });
+    }
+    if (request.method === "DELETE") {
+      gate?.open?.();
+      releaseGates.delete(locale);
+    }
+    return send(response, 200, { state: releaseGates.get(locale)?.state ?? "off" });
+  }
   if (request.headers.authorization !== `Bearer ${token}`) return send(response, 401, { code: "invalid_token" });
   const locale = url.searchParams.get("locale") === "zh-CN" ? "zh-CN" : "en-GB";
   if (request.method === "GET" && url.pathname === "/api/integration/helpdesk/faqs") {
@@ -167,6 +184,18 @@ createServer(async (request, response) => {
     return send(response, 200, turn ? { suggestion, alternatives, ...turn } : { suggestion, alternatives });
   }
   if (request.method === "GET" && url.pathname === "/api/integration/helpdesk/faq-release/current") {
+    const gate = releaseGates.get(locale);
+    if (gate?.state === "armed") {
+      gate.state = "pending";
+      await new Promise((resolve) => {
+        gate.open = resolve;
+        response.once("close", () => {
+          if (!response.writableEnded) gate.state = "aborted";
+          resolve();
+        });
+      });
+      if (response.destroyed) return;
+    }
     if (url.searchParams.get("locale") !== "zh-CN") return send(response, 404, { type: "about:blank", title: "No release", status: 404, code: "no_release" }, { "Content-Type": "application/problem+json" });
     const etag = `"v${RELEASE_VERSION}"`;
     const match = (request.headers["if-none-match"] || "").split(",").map((tag) => tag.trim().replace(/^W\//, ""));

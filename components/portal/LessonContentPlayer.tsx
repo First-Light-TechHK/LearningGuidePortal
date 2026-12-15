@@ -22,13 +22,15 @@ import { playbackDuration } from '@/lib/videoLessonCompletion';
 import { sameVideoSource, sourceKey, videoLessonPoint } from '@/lib/videoLessonPoint';
 import { textExhibitCardIds } from '@/lib/textExhibitLayout';
 import { getMessages } from '@/lib/i18n/messages';
+import { useLessonResource } from './useLessonResource';
 import { PortalDialog } from './PortalDialog';
 
 type TrialRecommendation = { title: string; href: string; image?: string | null };
-export type TrialGate = { pricingHref: string; recommendations: TrialRecommendation[]; videoLimitSeconds?: number };
+export type TrialGate = { pricingHref: string; recommendations: TrialRecommendation[] | Promise<TrialRecommendation[] | null>; videoLimitSeconds?: number };
 
 export function TrialLimitModal({ gate, locale, onClose }: { gate: TrialGate; locale: LessonLocale; onClose: () => void }) {
   const copy = getMessages(locale).previewAccess;
+  const recommendations = useLessonResource(gate.recommendations, null);
   const [target, setTarget] = useState<HTMLElement | null>(null);
   useEffect(() => { setTarget(document.body); }, []);
   return target ? createPortal(<PortalDialog className="la-trial-modal" labelledBy="la-trial-title" describedBy="la-trial-description" onClose={onClose}>
@@ -40,7 +42,10 @@ export function TrialLimitModal({ gate, locale, onClose }: { gate: TrialGate; lo
       </div>
       <div className="la-trial-related">
         <strong>{copy.other}</strong>
-        <div className="la-trial-course-list">{gate.recommendations.length ? gate.recommendations.slice(0, 2).map((course, index) => <a className="la-trial-course" href={course.href} key={course.href}>
+        <div className="la-trial-course-list" aria-busy={recommendations === undefined}>
+          {recommendations === undefined ? <p className="la-trial-empty" role="status">{copy.loadingRelated}</p>
+            : recommendations === null ? <p className="la-trial-empty" role="status">{copy.relatedUnavailable}</p>
+            : recommendations.length ? recommendations.slice(0, 2).map((course, index) => <a className="la-trial-course" href={course.href} key={course.href}>
           {course.image ? <img src={course.image} alt=""/> : <span className={`la-trial-course-placeholder la-trial-course-placeholder-${index + 1}`} aria-hidden="true"/>}
           <span><b>{course.title}</b><small>{copy.relatedBody}</small><em>{copy.viewCourse}<ArrowRight size={15} aria-hidden="true" /></em></span>
         </a>) : <p className="la-trial-empty">{copy.empty}</p>}</div>

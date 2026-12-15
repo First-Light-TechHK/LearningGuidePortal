@@ -134,7 +134,9 @@ export function AssistantChat({ locale, copy, questionMax, accountId, chips, onI
   /** v8: the fixed line for the asks of one message that found no card (the handover card follows the reply). */
   const missedLine = (missed: number) => (missed === 1 ? text.missedOne : fillTemplate(text.missedMany, { n: missed }));
   const ids = useId();
-  const storageKey = chatStorageKey(accountId);
+  // The newest stored answer determines the next turn's session. Keep a
+  // verified order's conversation separate from other orders and plain chat.
+  const storageKey = orderId ? `lg-helpdesk-order-chat:v1:${JSON.stringify([accountId, orderId])}` : chatStorageKey(accountId);
   const [entries, setEntriesState] = useState<ChatEntry[]>([]);
   /** The transcript as last set, so a change computed after an await (a reply, a vote) builds on the newest one. */
   const latest = useRef<ChatEntry[]>([]);

@@ -1,6 +1,6 @@
 import { expect, test } from "playwright/test";
 import { getMessages } from "../../lib/i18n/messages";
-import { createGroup, fillScheduleDialog, groupPath, joinGroup, newMember, scheduleSession } from "./study-group-helpers";
+import { createGroup, fillScheduleDialog, groupPath, joinGroup, localDate, localTime, newMember, scheduleSession, sessionView } from "./study-group-helpers";
 
 const copy = getMessages("en-GB").studyGroupsPage;
 const ok = (data: unknown) => ({ json: { ok: true, code: "ok", message: "", data } });
@@ -177,6 +177,59 @@ test("a late Tutor answer cannot change a schedule retry after the server alread
   } finally {
     slow.resolve();
     await host.context.close();
+  }
+});
+
+test("a reschedule remains visible to another member through a timed-out acknowledgement and retry", async ({ browser, baseURL }) => {
+  const host = await newMember(browser, baseURL!, "move-host", "Study Host");
+  const member = await newMember(browser, baseURL!, "move-user", "Member");
+  const release = Promise.withResolvers<void>();
+  try {
+    const id = await createGroup(host, "Moving " + Date.now());
+    await joinGroup(member, id);
+    const sid = await scheduleSession(host, id, { title: "History", startsInMs: 90 * 60_000, aiTutorEnabled: false });
+    const plan = await member.context.request.post(`/api/study-groups/sessions/${sid}/plan`, { data: {} });
+    expect(plan.ok()).toBe(true);
+    const page = await host.context.newPage();
+    const attempts: string[] = [];
+    await page.route(`**/api/study-groups/sessions/${sid}`, async route => {
+      if (route.request().method() !== "PATCH") return route.continue();
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      attempts.push(route.request().postDataJSON().startsAt);
+      if (attempts.length === 1) {
+        await release.promise;
+        return route.abort("failed").catch(() => undefined);
+      }
+      await route.fulfill({ response });
+    });
+    await page.goto(groupPath(id));
+    await page.getByRole("button", { name: copy.editSession, exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    const moved = new Date(Date.now() + 4 * 60 * 60_000);
+    moved.setSeconds(0, 0);
+    await dialog.locator('input[name="date"]').fill(localDate(moved));
+    await dialog.locator('input[name="time"]').fill(localTime(moved));
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Network.enable");
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: false, latency: 250, downloadThroughput: 100_000, uploadThroughput: 50_000, connectionType: "cellular3g",
+    });
+    const save = dialog.getByRole("button", { name: copy.save, exact: true });
+    await save.click();
+    await expect.poll(() => attempts.length).toBe(1);
+    expect(Date.parse((await sessionView(member, sid)).startsAt)).toBe(moved.getTime());
+    await expect(save).toBeDisabled();
+    await expect(save).toBeEnabled({ timeout: 25_000 });
+    release.resolve();
+    await save.click();
+    await expect(dialog).toHaveCount(0);
+    expect(attempts).toEqual([moved.toISOString(), moved.toISOString()]);
+    expect(Date.parse((await sessionView(member, sid)).startsAt)).toBe(moved.getTime());
+    await expect(page.getByRole("heading", { name: "History", exact: true })).toHaveCount(1);
+  } finally {
+    release.resolve();
+    await Promise.all([host.context.close(), member.context.close()]);
   }
 });
 

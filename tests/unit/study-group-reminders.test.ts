@@ -186,6 +186,7 @@ test("the view hides legacy, foreign, rescheduled and started reminders", async 
   // Moving the Start Time withdraws the reminder for the old time (QA
   // 2026-10-19 N9); the new time gets its own when its window opens.
   await service.editSession({ actorUserId: "host", groupId: group.id, sessionId: session.id, startsAt: minutesFromNow(180) });
+  await service.dispatchReschedules();
   assert.deepEqual(await view(), []);
   assert.deepEqual(await linkedReminders("host", session.id), []);
 
@@ -255,6 +256,7 @@ test("a moved Start Time shows its notice in the strip until the member stops pl
   assert.deepEqual(await service.listReminders("member"), []);
 
   await service.editSession({ actorUserId: "host", groupId: group.id, sessionId: session.id, startsAt: minutesFromNow(240) });
+  await service.dispatchReschedules();
   const shown = await service.listReminders("member");
   assert.equal(shown.length, 1);
   assert.equal(shown[0].kind, "rescheduled");
@@ -265,6 +267,7 @@ test("a moved Start Time shows its notice in the strip until the member stops pl
 
   // A second move: still one row for the Session (the newest).
   await service.editSession({ actorUserId: "host", groupId: group.id, sessionId: session.id, startsAt: minutesFromNow(300) });
+  await service.dispatchReschedules();
   assert.equal((await service.listReminders("member")).length, 1);
 
   await service.cancelAttendance({ actorUserId: "member", sessionId: session.id });
@@ -284,6 +287,7 @@ test("a move inside the reminder window shows the new reminder, not the moved no
   assert.match((await service.listReminders("member"))[0]?.body ?? "", /starts in [56] minutes\.$/);
 
   await service.editSession({ actorUserId: "host", groupId: group.id, sessionId: session.id, startsAt: minutesFromNow(9) });
+  await service.dispatchReschedules();
   const shown = await service.listReminders("member");
   assert.equal(shown.length, 1);
   assert.equal(shown[0].kind, undefined, "the reminder, not the moved notice");

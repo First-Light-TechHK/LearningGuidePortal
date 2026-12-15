@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { HELPDESK_ATTACHMENT_TYPES, HELPDESK_LIMITS, HelpdeskProblem, STATUS_LABELS, TICKET_CATEGORIES, TICKET_STATUSES, parseCreateTicketInput, isContactEmail, type TicketDetail } from "../../contracts/helpdesk";
 import { getMessages } from "../../lib/i18n/messages";
+import { supportAssistant } from "../../modules/helpdesk/learnerPages";
 import { helpdeskUiConfig } from "../../modules/helpdesk/learnerUiConfig";
 import { assistIdsOf, chatStorageKey, conversationItems, linkedAssistIds, readSeenAnswers, rememberSeenAnswer, SEEN_ANSWER_WINDOW_MS, seenStorageKey, fileSignature, fillTemplate, firstName, formatBytes, initials, isValidEmail, isValidText, linkify, nextFocusIndex, pastedFiles, problemMessageKey, readTranscript, relativeTime, settleTranscript, reloadsTicket, RetryableSubmit, screenFiles, submissionSignature, SubmissionKeys } from "../../modules/helpdesk/learnerUi";
 
@@ -318,4 +319,48 @@ test("the chat's two hand-over buttons share one name, and the Help Centre fallb
   }
   assert.equal(getMessages("en-GB").helpdesk.chat.contactPerson, "Contact Support");
   assert.equal(getMessages("zh-CN").helpdesk.chat.contactPerson, "联系客服");
+});
+
+test("Contact Support: disabled or unavailable feature checks never start a session or ask for popular FAQs", async () => {
+  const calls: string[] = [];
+  for (const enabled of [async () => false, async () => { throw new Error("unavailable"); }]) {
+    const panel = await supportAssistant({
+      enabled,
+      startSession: async () => { calls.push("session"); throw new Error("disabled"); },
+      popular: async () => { calls.push("popular"); return []; }
+    });
+    assert.equal(panel, null);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("Contact Support: one session for a pending panel, preserving its situational chips and waiting ticket", async () => {
+  const session = {
+    sessionId: "session-one", releaseVersion: 7, situational: true,
+    chips: [{ id: "first", question: "我的订单在哪？", reason: "signal" as const }],
+    waitingTicket: { id: "ticket-one", number: "LG-123456-0001" }
+  };
+  const calls: string[] = [];
+  const panel = supportAssistant({
+    enabled: async () => true,
+    startSession: async () => { calls.push("session"); return session; },
+    popular: async () => { calls.push("popular"); return []; }
+  });
+  const [first, second] = await Promise.all([panel, panel]);
+  assert.deepEqual(first, { session, chips: session.chips });
+  assert.deepEqual(second, first);
+  assert.deepEqual(calls, ["session"]);
+});
+
+test("Contact Support: an empty or failed session gets only popular questions and never marks them as personal", async () => {
+  const session = { sessionId: "session-two", releaseVersion: null, situational: true, chips: [], waitingTicket: null };
+  const popular = async () => [{ id: "first", question: "Where can I study?", answer: "Private test text" }];
+  const chips = [{ id: "first", question: "Where can I study?", reason: "popular" }];
+  const enabled = async () => true;
+  const unavailable = async () => { throw new Error("unavailable"); };
+  assert.deepEqual(await supportAssistant({ enabled, startSession: async () => session, popular }), {
+    session: { ...session, chips, situational: false }, chips
+  });
+  assert.deepEqual(await supportAssistant({ enabled, startSession: unavailable, popular }), { session: null, chips });
+  assert.deepEqual(await supportAssistant({ enabled, startSession: unavailable, popular: unavailable }), { session: null, chips: [] });
 });

@@ -13,6 +13,7 @@ import {
   type EffectiveSessionState,
   type GroupRole,
   type LiveSessionRow,
+  type PendingReschedule,
   type StudyGroupRow,
   type StudyGroupStore,
   type TutorReplyTo
@@ -63,6 +64,8 @@ export type StudyGroupCatalogueNotice = {
   eventKey: string;
   /** Defaults to the template's own channels. */
   channels?: Array<"in_app" | "email">;
+  deferReminderEmail?: boolean;
+  moveId?: string;
   now?: string;
 };
 
@@ -90,6 +93,7 @@ export type StudyGroupDeps = {
   accessibleCourses: (userId: string) => Promise<Array<CourseSummary & { shortDescription?: string }>>;
   userProfile: (userId: string) => Promise<UserProfile | null>;
   readDisplayNames?: (userIds: readonly string[]) => Promise<ReadonlyMap<string, string> | undefined>;
+  wakeReschedules?: () => void;
   notify: (input: StudyGroupNotifyInput) => Promise<void>;
   /**
    * Whether the account can still be reached (Student Management, owner 2026-11-03): a deactivated account keeps its
@@ -104,7 +108,7 @@ export type StudyGroupDeps = {
   // recorded before `sentBefore` (a reschedule withdraws only the old time's
   // reminder). Optional so existing wiring keeps its shape; the runtime
   // always provides it.
-  withdrawReminders?: (input: { sessionIds: string[]; userId?: string; sentBefore?: string }) => Promise<void>;
+  withdrawReminders?: (input: { sessionIds: string[]; userId?: string; sentBefore?: string; move?: { id: string; startsAt: string } }) => Promise<void>;
   // `link` is the Live Session's own page (a deep link), when one can be
   // built; the T-10 reminder carries it so the recipient enters in one click.
   sendMail: (input: { to: string; subject: string; text: string; locale: "en-GB" | "zh-CN"; link?: string | null }) => Promise<void>;
@@ -1022,12 +1026,38 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     };
   }
 
-  async function dispatchDueReminders(snapshot?: StudyGroupStore, onlySessionId?: string) {
+  function recordReminder(store: StudyGroupStore, sessionId: string, userId: string, sentAt: string) {
+    const existing = store.reminders.find((item) => item.sessionId === sessionId && item.userId === userId);
+    if (existing) existing.sentAt = sentAt;
+    else store.reminders.push({ id: randomUUID(), sessionId, userId, sentAt });
+  }
+
+  function sendReminder(job: ReminderJob, locale: UserProfile["locale"] | undefined, now: Date, move?: PendingReschedule) {
+    const copy = reminderCopy(job, locale, now);
+    return deps.notify({
+      userId: job.userId,
+      title: copy.title,
+      body: copy.body,
+      sessionId: job.sessionId,
+      copies: reminderCopies(job, now),
+      catalogue: {
+        templateId: "LIVE_SESSION_REMINDER",
+        params: noticeParams({ id: job.sessionId, title: job.sessionTitle, startsAt: job.startsAt }, job.groupTitle, locale),
+        eventKey: `live-session-reminder:${job.sessionId}:${job.userId}:${job.startsAt}${move ? `:move:${move.id}` : ""}`,
+        channels: ["in_app", "email"],
+        deferReminderEmail: Boolean(move),
+        moveId: move?.id,
+        now: move && move.movedAt > now.toISOString() ? move.movedAt : now.toISOString(),
+      },
+    });
+  }
+
+  async function dispatchDueReminders(snapshot?: StudyGroupStore) {
     const now = deps.now();
     const dueJobs = (store: StudyGroupStore, record: boolean) => {
       const jobs: ReminderJob[] = [];
       for (const session of store.sessions) {
-        if (session.status !== "scheduled" || (onlySessionId && session.id !== onlySessionId)) continue;
+        if (session.status !== "scheduled") continue;
         const startsAt = new Date(session.startsAt).getTime();
         if (now.getTime() < startsAt - STARTING_SOON_MS || now.getTime() >= startsAt) continue;
         const group = store.groups.find((item) => item.id === session.groupId && item.status === "active");
@@ -1038,6 +1068,9 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         }
         for (const userId of audience) {
           if (!activeMembership(store, group.id, userId)) continue;
+          // The move owns its T-10 reminders until their catalogue rows commit.
+          // New bookings and other sessions remain eligible on ordinary ticks.
+          if (session.pendingReschedule?.remind.includes(userId)) continue;
           // One reminder per Start Time, not per Session (QA 2026-10-19 N9):
           // a reminder sent before the current reminder window belongs to a
           // Start Time the Host has since moved, so the new time gets its
@@ -1045,10 +1078,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
           // PostgreSQL), its sentAt moved to this send.
           const existing = store.reminders.find((item) => item.sessionId === session.id && item.userId === userId);
           if (existing && Date.parse(existing.sentAt) >= startsAt - STARTING_SOON_MS) continue;
-          if (record) {
-            if (existing) existing.sentAt = now.toISOString();
-            else store.reminders.push({ id: randomUUID(), sessionId: session.id, userId, sentAt: now.toISOString() });
-          }
+          if (record) recordReminder(store, session.id, userId, now.toISOString());
           jobs.push({ userId, sessionId: session.id, sessionTitle: session.title, groupTitle: group.title, startsAt: session.startsAt });
         }
       }
@@ -1075,74 +1105,126 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       // One recipient's failure must not cost the rest their reminder, nor
       // fail the page poll that triggered the dispatch (QA M11).
       try {
-        const profile = profiles[index];
-        // The row title is localised at write time and doubles as the reminders
-        // view's marker (hunt L1): the en-GB title must stay exactly this
-        // string — the view filters on the known per-locale titles — and the
-        // zh-CN title is its Chinese counterpart. Both match the email subject.
-        // The body names the group and the minutes really left (QA M10-a): a
-        // reminder sent again after a reschedule rarely lands at T-10.
-        const copy = reminderCopy(job, profile?.locale, now);
-        await deps.notify({
-          userId: job.userId,
-          title: copy.title,
-          body: copy.body,
-          sessionId: job.sessionId,
-          copies: reminderCopies(job, now),
-          catalogue: {
-            templateId: "LIVE_SESSION_REMINDER",
-            params: noticeParams({ id: job.sessionId, title: job.sessionTitle, startsAt: job.startsAt }, job.groupTitle, profile?.locale),
-            // One reminder per learner per Start Time: a moved Start Time gets
-            // its own key, the same one never reminds twice.
-            eventKey: `live-session-reminder:${job.sessionId}:${job.userId}:${job.startsAt}`,
-            channels: ["in_app", "email"],
-            now: now.toISOString(),
-          },
-        });
+        await sendReminder(job, profiles[index]?.locale, now);
       } catch {
         // Best-effort per recipient; the reminder row is already written.
       }
     }
   }
 
-  // A moved Start Time (QA 2026-10-19 N9): the move's own write already reset
-  // the session's reminder rows, so a reminder is due again for the new time
-  // (final review N9-a). Here the reminders sent before the move, for the old
-  // time, are withdrawn; one a dispatch sent after the move is for the new
-  // time and stays, and counts as sent, so the new time is reminded once
-  // (N9-b, r3 server 7a). Then this session's reminders are dispatched
-  // (only this session's: r3 server 7b) and every member who planned to
-  // attend is told. Best-effort throughout: the move itself has been saved.
-  async function announceReschedule(session: { id: string; title: string; startsAt: string; groupTitle: string; planned: string[]; movedAt: string }) {
-    await deps.withdrawReminders?.({ sessionIds: [session.id], sentBefore: session.movedAt })?.catch(() => undefined);
-    await dispatchDueReminders(undefined, session.id).catch(() => undefined);
-    for (const userId of session.planned) {
-      if (!(await reachable(userId))) continue;
-      try {
-        const profile = await deps.userProfile(userId);
-        const copies = rescheduleCopies(session.title);
-        const copy = profile?.locale === "zh-CN" ? copies["zh-CN"] : copies["en-GB"];
-        // Linked to its Session so the reminders strip on the Study Group page
-        // shows it until the Session starts (there is no in-site inbox).
-        await deps.notify({
-          userId,
-          title: copy.title,
-          body: copy.body,
-          sessionId: session.id,
-          copies,
-          catalogue: {
-            templateId: "LIVE_SESSION_RESCHEDULED",
-            params: noticeParams(session, session.groupTitle, profile?.locale),
-            // One notice per time change (the move's timestamp).
-            eventKey: `live-session-rescheduled:${session.id}:${userId}:${session.movedAt}`,
-            channels: ["in_app"],
-            now: session.movedAt,
-          },
-        });
-      } catch {
-        // One recipient's failure never blocks the others.
-      }
+  // Recheck the lease, start and attendance AFTER the potentially slow profile
+  // read. Replayed catalogue writes use the same event key even after a crash
+  // between creating the notification and settling this session's lease.
+  async function deliverMove(sessionId: string, pending: PendingReschedule, userId: string, reminder: boolean) {
+    if (deps.accountActive && !await withTimeout(deps.accountActive(userId), 5_000)) return;
+    const profile = await withTimeout(deps.userProfile(userId), 5_000);
+    const current = await withTimeout(deps.repository.read({ session: sessionId }), 5_000);
+    const session = current.sessions.find((row) => row.id === sessionId);
+    const now = deps.now();
+    if (!session || session.pendingReschedule?.leaseOwner !== pending.leaseOwner ||
+        session.status !== "scheduled" || session.startsAt !== pending.startsAt ||
+        now.getTime() >= Date.parse(session.startsAt) || now.getTime() >= Date.parse(pending.availableAt)) return;
+    const group = current.groups.find((row) => row.id === session.groupId && row.status === "active");
+    if (!group || !activeMembership(current, group.id, userId)) return;
+    if (userId !== group.hostUserId && !current.intents.some((item) =>
+      item.sessionId === sessionId && item.userId === userId && !item.cancelledAt && item.plannedAt <= pending.movedAt
+    )) return;
+    if (reminder) {
+      await withTimeout(sendReminder({
+        sessionId, userId, startsAt: session.startsAt, sessionTitle: session.title, groupTitle: group.title,
+      }, profile?.locale, now, pending), 5_000);
+      return now.toISOString();
     }
+    const copies = rescheduleCopies(session.title);
+    const copy = copies[profile?.locale ?? "en-GB"];
+    await withTimeout(deps.notify({
+      userId, ...copy, sessionId, copies,
+      catalogue: {
+        templateId: "LIVE_SESSION_RESCHEDULED",
+        params: noticeParams(session, group.title, profile?.locale),
+        eventKey: `live-session-rescheduled:${sessionId}:${userId}:${pending.id}`,
+        moveId: pending.id,
+        channels: ["in_app"],
+        now: pending.movedAt,
+      },
+    }), 5_000);
+  }
+
+  async function dispatchReschedule(sessionId: string) {
+    const scope = { session: sessionId };
+    const claim = await deps.repository.update((store) => {
+      const session = store.sessions.find((row) => row.id === sessionId);
+      const pending = session?.pendingReschedule;
+      const now = deps.now();
+      if (!session || !pending || pending.availableAt > now.toISOString()) return;
+      if (session.status !== "scheduled" || session.startsAt !== pending.startsAt ||
+          Date.parse(session.startsAt) <= now.getTime() || !store.groups.some((group) => group.id === session.groupId && group.status === "active")) {
+        delete session.pendingReschedule;
+        return;
+      }
+      pending.leaseOwner = randomUUID();
+      pending.availableAt = new Date(now.getTime() + 45_000).toISOString();
+      pending.attempts++;
+      return pending;
+    }, scope);
+    if (!claim) return;
+
+    // No database lock during product lookups, withdrawal or delivery. Bound
+    // work even for sessions with many planners. Successful recipients leave
+    // the job, while an interrupted lease is reclaimed by another tick.
+    // Alternate reminder and reschedule recipients. Rotate failed deliveries
+    // behind untouched ones, even when every send in the first batch fails.
+    const tasks: Array<{ userId: string; reminder: boolean }> = [];
+    for (let i = 0; tasks.length < 8 && i < Math.max(claim.remind.length, claim.planned.length); i++) {
+      if (claim.remind[i]) tasks.push({ userId: claim.remind[i], reminder: true });
+      if (claim.planned[i] && tasks.length < 8) tasks.push({ userId: claim.planned[i], reminder: false });
+    }
+    const completed: Array<{ userId: string; reminder: boolean; sentAt?: string }> = [];
+    let failed = false;
+    try {
+      if (deps.withdrawReminders) {
+        await withTimeout(deps.withdrawReminders({
+          sessionIds: [sessionId], sentBefore: claim.movedAt, move: { id: claim.id, startsAt: claim.startsAt },
+        }), 5_000);
+      }
+      await Promise.all(tasks.map(async (task) => {
+        try {
+          const sentAt = await deliverMove(sessionId, claim, task.userId, task.reminder);
+          completed.push({ ...task, sentAt });
+        } catch {
+          failed = true;
+        }
+      }));
+    } catch {
+      failed = true;
+    }
+    await deps.repository.update((store) => {
+      const session = store.sessions.find((row) => row.id === sessionId);
+      const pending = session?.pendingReschedule;
+      const now = deps.now();
+      if (!session || !pending || pending.leaseOwner !== claim.leaseOwner || pending.availableAt <= now.toISOString()) return;
+      for (const { userId, reminder } of tasks) {
+        const recipients = reminder ? pending.remind : pending.planned;
+        const result = completed.find((item) => item.userId === userId && item.reminder === reminder);
+        recipients.shift();
+        if (!result) recipients.push(userId);
+        if (result?.sentAt) recordReminder(store, sessionId, userId, result.sentAt);
+      }
+      if (!failed && !pending.planned.length && !pending.remind.length) {
+        delete session.pendingReschedule;
+        return;
+      }
+      delete pending.leaseOwner;
+      if (!failed) pending.attempts = 0;
+      const retryMs = failed ? Math.min(120_000, 5_000 * 2 ** (pending.attempts - 1)) : 0;
+      pending.availableAt = new Date(now.getTime() + retryMs).toISOString();
+    }, scope);
+    if (failed) deps.operationalLog?.({ type: "study_group.reschedule_retry", count: 1 });
+  }
+
+  async function dispatchReschedules(ids?: string[]) {
+    const due = ids ?? await deps.repository.listPendingReschedules({ now: deps.now().toISOString(), limit: 8 });
+    for (const id of due) await dispatchReschedule(id);
   }
 
   // The LiveKit identities in a live session's room, or null when the
@@ -1842,8 +1924,8 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
           throw new StudyGroupError("tutor_unavailable", "AI Tutor is offline for this course.");
         }
       }
-      const now = deps.now().toISOString();
-      const session = await deps.repository.update((store) => {
+      const { session, moved } = await deps.repository.update((store) => {
+        const now = deps.now().toISOString();
         const current = store.sessions.find((item) => item.id === input.sessionId && item.groupId === input.groupId);
         if (!current || current.status === "removed") throw new StudyGroupError("not_found", "Live Session was not found.");
         if (activeMembership(store, current.groupId, input.actorUserId)?.role !== "host") throw new StudyGroupError("forbidden", "Only the Host can edit a Live Session.");
@@ -1864,20 +1946,27 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         const previousStartsAt = current.startsAt;
         // Same instant written another way is not a move (no reschedule notice).
         if (startsAt && startsAt.getTime() !== new Date(current.startsAt).getTime()) current.startsAt = startsAt.toISOString();
-        current.updatedAt = now;
         const moved = current.startsAt !== previousStartsAt;
+        // Give even two moves in one millisecond an ordered withdrawal cutoff.
+        current.updatedAt = new Date(Math.max(Date.parse(now), Date.parse(current.updatedAt) + Number(moved))).toISOString();
         if (moved) {
-          // In the same write as the move: from the moment the new time is
-          // saved, its reminder is due (announceReschedule).
+          // The scoped write both invalidates the old reminder and records
+          // this generation. Repeating the same Start Time leaves it alone.
           for (const row of store.reminders) {
             if (row.sessionId === current.id) row.sentAt = new Date(0).toISOString();
           }
+          const planned = store.intents
+            .filter((item) => item.sessionId === current.id && !item.cancelledAt && item.userId !== input.actorUserId)
+            .map((item) => item.userId);
+          current.pendingReschedule = {
+            id: randomUUID(), startsAt: current.startsAt, movedAt: current.updatedAt, planned,
+            remind: Date.parse(current.startsAt) - Date.parse(now) <= STARTING_SOON_MS ? [input.actorUserId, ...planned] : [],
+            availableAt: now, attempts: 0,
+          };
         }
-        const group = store.groups.find((item) => item.id === current.groupId);
-        const planned = store.intents.filter((item) => item.sessionId === current.id && !item.cancelledAt && item.userId !== group?.hostUserId).map((item) => item.userId);
-        return { ...current, moved, planned, movedAt: now, groupTitle: group?.title ?? "" };
+        return { session: current, moved };
       }, { session: input.sessionId });
-      if (session.moved) await announceReschedule(session);
+      if (moved) deps.wakeReschedules?.();
       return sessionView(await deps.repository.read({ session: input.sessionId }), session, input.actorUserId);
     },
 
@@ -2423,6 +2512,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       return { sessions: sessions.length };
     },
 
+    dispatchReschedules,
     dispatchDueReminders: () => dispatchDueReminders(),
     dispatchDueRemindersOnRequest,
 

@@ -269,6 +269,9 @@ export type CatalogueNotificationInput = {
   /** Defaults to the template's own channels; filtered to those it supports. */
   channels?: NotificationChannel[];
   related?: string | null;
+  /** A move into T-10 hands email off with the reminder row, outside the room worker lease. */
+  deferReminderEmail?: boolean;
+  moveId?: string;
   /** Live Session link carried by the reminders strip. */
   sessionId?: string;
   /** Refresh an unread row of the same template/ticket instead of stacking. */
@@ -314,24 +317,32 @@ export async function emitCatalogueNotification(input: CatalogueNotificationInpu
   // frozen row. A caller asking for email only is a programming error.
   if (!channels.includes("in_app")) return { created: false, reason: "invalid_template", channels };
 
-  const result = await editProductData((data) => createNotificationInData(data, {
-    userId: input.userId,
-    templateId: input.templateId,
-    eventKey: input.eventKey,
-    params: input.params,
-    isTest: input.isTest,
-    related: input.related || input.sessionId || null,
-    sessionId: input.sessionId,
-    replaceUnreadEventKeyPrefix: input.replaceUnreadEventKeyPrefix,
-    // This path owns the email send below; the deferred dispatcher must not
-    // mail the same row again.
-    freezeEmailParams: false,
-    now: input.now,
-  }));
+  const deferEmail = input.templateId === "LIVE_SESSION_REMINDER" && input.deferReminderEmail === true && channels.includes("email");
+  const result = await editProductData((data) => {
+    if (input.moveId) {
+      const move = input.sessionId ? data.studyGroupMoves?.[input.sessionId] : undefined;
+      if (!move || move.id !== input.moveId || move.withdrawnFor?.includes(input.userId) || Date.parse(move.startsAt) <= Date.now()) {
+        return { created: false, reason: "duplicate" } as const;
+      }
+    }
+    return createNotificationInData(data, {
+      userId: input.userId,
+      templateId: input.templateId,
+      eventKey: input.eventKey,
+      params: input.params,
+      isTest: input.isTest,
+      related: input.related || input.sessionId || null,
+      sessionId: input.sessionId,
+      replaceUnreadEventKeyPrefix: input.replaceUnreadEventKeyPrefix,
+      // Exactly one owner: either the deferred dispatcher or the send below.
+      freezeEmailParams: deferEmail,
+      now: input.now,
+    });
+  });
   if (!result.created) return { ...result, channels };
 
   let email: SendNotificationEmailResult | undefined;
-  if (channels.includes("email")) {
+  if (!deferEmail && channels.includes("email")) {
     email = await sendNotificationEmailForUser({
       userId: input.userId,
       templateId: input.templateId,

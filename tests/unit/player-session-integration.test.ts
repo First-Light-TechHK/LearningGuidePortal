@@ -13,6 +13,14 @@ test("language switches replace the playback session, signature refreshes retain
       import { flushSync } from "react-dom";
       import { PreviewLessonView } from "./components/portal/PreviewLessonView";
       const root = createRoot(document.getElementById("root"));
+      const tutor = Promise.withResolvers();
+      const extras = Promise.withResolvers();
+      const nextTutor = Promise.withResolvers();
+      const nextExtras = Promise.withResolvers();
+      // Published metadata only. Do not load a package or run an experiment.
+      const refs = [{ id: "published", releaseId: "v1", manifest: { title: "Activity" } }];
+      window.finishExtras = () => { tutor.resolve(true); extras.resolve(refs); };
+      window.finishRefresh = () => { nextTutor.resolve(true); nextExtras.resolve(refs); };
       window.mount = (locale, signature) => {
         const clips = ["a", "b"].map((id, index) => ({
           id, type: "video", title: id, mode: "lecture", exhibitMode: "authored", nodes: [],
@@ -24,7 +32,8 @@ test("language switches replace the playback session, signature refreshes retain
             { ...clips[1], id: "b-zero", startSeconds: 0 }] };
         flushSync(() => root.render(<PreviewLessonView locale={locale} courseId="course"
           courseTitle="Course" lesson={lesson} outline={[{id:"l",number:"01",title:"Lesson",href:"/l",modes:["video"]}]}
-          entitled tutorOnline={false} initialCompleted={false} preferredMode="video"
+          entitled tutorOnline={signature === "old" ? tutor.promise : signature === "renewed" ? nextTutor.promise : false}
+          courseware={signature === "old" ? extras.promise : signature === "renewed" ? nextExtras.promise : []} initialCompleted={false} preferredMode="video"
           category="" description="" poster="" nextHref={null} studyEndpoint="/api/study/events" />));
       };` },
     bundle: true, write: false, outfile: "player.js", platform: "browser", jsx: "automatic",
@@ -73,9 +82,30 @@ test("language switches replace the playback session, signature refreshes retain
     const video = page.locator("video.la-lesson-video");
     const old = await video.elementHandle();
     await video.evaluate(node => { (node as HTMLVideoElement).currentTime = 2; });
+    await video.evaluate(async node => {
+      const media = node as HTMLVideoElement;
+      media.muted = true;
+      await media.play();
+    });
+    await page.evaluate(() => (window as unknown as { finishExtras(): void }).finishExtras());
+    await page.locator("[data-reading-tools] button[aria-expanded]").waitFor({ state: "attached" });
+    await page.waitForFunction(() => (document.querySelector("video.la-lesson-video") as HTMLVideoElement).currentTime > 2.1);
+    assert.ok(await old!.evaluate(node => node.isConnected && !(node as HTMLVideoElement).paused));
+    await video.evaluate(node => {
+      const media = node as HTMLVideoElement;
+      media.pause();
+      media.currentTime = 2;
+    });
+    const tutorButton = await page.locator("[data-reading-tools] button[aria-expanded]").elementHandle();
+    const activity = await page.locator('section[aria-label="Activity"]').elementHandle();
     await mount("en-GB", "renewed");
+    assert.ok(await tutorButton!.evaluate(node => node.isConnected), "a refresh must retain Tutor until the status arrives");
+    assert.ok(await activity!.evaluate(node => node.isConnected), "a refresh must preserve the mounted activity");
     assert.equal(await old!.evaluate(node => node.isConnected && (node as HTMLVideoElement).currentTime), 2);
     await mount("zh-CN", "new");
+    await page.evaluate(() => (window as unknown as { finishRefresh(): void }).finishRefresh());
+    assert.equal(await page.locator("[data-reading-tools] button[aria-expanded]").count(), 0);
+    assert.equal(await page.locator('section[aria-label="Activity"]').count(), 0);
     assert.equal(await old!.evaluate(node => node.isConnected), false);
     await old!.evaluate(node => node.dispatchEvent(new Event("ended")));
     assert.equal(await video.evaluate(node => (node as HTMLVideoElement).currentTime), 0);

@@ -24,7 +24,7 @@ import type { AssistantTurn } from "../../contracts/helpdesk";
 import { getMessages } from "../../lib/i18n/messages";
 import { CHAT_SESSION_RULES } from "../../modules/helpdesk/chatSession";
 import { fillTemplate } from "../../modules/helpdesk/learnerUi";
-import { LOCALES, TICKET_ID, mountDetail, ticketFixture, isAssistant, isAssistantClick, isAssistantFeedback, isAssistantRating, isExpanded, isSessionEnd, isSessionStart, mountContact, mountHelp, openHarness, waitForCalls, type ApiCall, type ChatSessionProp, type Handler, type Harness, type Locale, type Reply } from "./helpers/helpdesk-browser";
+import { LOCALES, TICKET_ID, mountDetail, ticketFixture, isTicketCreate, isSuggestion, isAssistant, isAssistantClick, isAssistantFeedback, isAssistantRating, isExpanded, isSessionEnd, isSessionStart, mountContact, mountHelp, openHarness, waitForCalls, type ApiCall, type ChatSessionProp, type Handler, type Harness, type Locale, type Reply } from "./helpers/helpdesk-browser";
 
 let browser: Browser;
 before(async () => { browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || undefined }); });
@@ -469,4 +469,35 @@ test("v5 Part C tokens reach the enquiry pages too: the primary button keeps its
   } finally {
     await harness.page.close();
   }
+});
+
+test("a change of verified order resets the linked order and chat while an assistant refresh preserves the draft", async () => {
+  const locale = "en-GB";
+  const first = { id: "order_1761640741859_9f3a2c1d" };
+  const second = { id: "order_1761640741869_9f3a2c2d" };
+  const harness = await open(locale, (call) => {
+    if (isAssistant(call)) return answer(id(41), NODE.payment, "Q", "A.", { sessionId: String(call.json?.sessionId) });
+    if (isSuggestion(call)) return { json: { suggestion: null } };
+    if (isTicketCreate(call)) return { status: 201, json: ticketFixture("OPEN") };
+    return { status: 500 };
+  }, { order: first });
+  const { page } = harness;
+  const { all, answers } = ui(page, locale);
+  const subject = page.getByRole("textbox", { name: all.subject, exact: true });
+  await subject.fill("First order only");
+  await say(harness, locale, "Where is my first order?");
+  await mountContact(page, { inPlace: true, locale, order: first, session: session(locale, { sessionId: ROLLED }) });
+  assert.equal(await subject.inputValue(), "First order only");
+  await mountContact(page, { inPlace: true, locale, order: second, session: session(locale, { sessionId: NEXT_SESSION }) });
+  assert.equal(await page.locator(".helpdesk-order-number").textContent(), second.id);
+  assert.equal(await subject.inputValue(), "");
+  assert.equal(await answers.count(), 0);
+  await say(harness, locale, "Where is my second order?");
+  assert.deepEqual(harness.calls.filter(isAssistant).map((call) => call.json?.sessionId), [SESSION, NEXT_SESSION]);
+  await subject.fill("Second order");
+  await page.getByRole("textbox", { name: all.message, exact: true }).fill("Please check this order");
+  await page.getByRole("button", { name: all.submit, exact: true }).click();
+  await waitForCalls(harness, (calls) => calls.some(isTicketCreate));
+  assert.equal(harness.calls.find(isTicketCreate)!.fields.orderId, second.id);
+  await page.close();
 });

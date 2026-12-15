@@ -4,6 +4,8 @@
 // own pool — so only PostgreSQL, the advisory-lock serialization and the
 // durable claim/settle/outbox statements can arbitrate.
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { after, before, beforeEach, test } from "node:test";
 import { createStudyGroupService } from "@/modules/group-study/service";
 import {
@@ -39,6 +41,108 @@ type EnterResult = { role: string; ok: boolean; code: string | null; occupancy?:
 type DrainResult = { role: string; tutorCalls: number; published: string[]; delivered: string | null };
 type StartResult = { role: string; ok: boolean; state?: string; code?: string | null; ensureRoomCalls: string[]; incidents: Array<{ projectId: string | null }> };
 type ReminderResult = { role: string; notifications: number; mails: number };
+
+test("one transaction records the moved time and pending notices, reclaimed by one process after restart", async () => {
+  const repository = studyGroupRepository();
+  const sessionId = "move";
+  await seedGroupAndSession(repository, { sessionId, maxParticipants: 4, status: "scheduled" });
+  await repository.update((store) => {
+    store.memberships.push({ id: "planner", groupId: "g-move", userId: "planner", role: "member", joinedAt: TEST_NOW, leftAt: null });
+    store.intents.push({ id: "intent", sessionId, userId: "planner", plannedAt: TEST_NOW, cancelledAt: null });
+  });
+  const startsAt = new Date(Date.parse(TEST_NOW) + 5 * 60_000).toISOString();
+  const service = createStudyGroupService({
+    repository,
+    now: () => new Date(TEST_NOW),
+    hasCourseAccess: async () => true,
+    courseSummary: async () => null,
+    accessibleCourses: async () => [],
+    userProfile: async () => null,
+    notify: async () => assert.fail("the request cannot send notifications"),
+    listReminders: async () => [],
+    sendMail: async () => undefined,
+    liveKit: { url: "", apiKey: "", apiSecret: "" },
+    tokenLogKey: () => null,
+  });
+  const move = () => service.editSession({ actorUserId: "host", groupId: "g-move", sessionId, startsAt });
+  // An outbox write failure must roll back the new time too. This also
+  // checks an existing scheduled row is not treated as pending by default.
+  assert.equal((await repository.read()).sessions[0].pendingReschedule, undefined);
+  await rows("ALTER TABLE live_sessions ADD CONSTRAINT reject_move CHECK (pending_reschedule IS NULL)");
+  try {
+    await assert.rejects(move, { code: "23514" });
+    assert.equal((await repository.read()).sessions[0].startsAt, TEST_NOW);
+  } finally {
+    await rows("ALTER TABLE live_sessions DROP CONSTRAINT reject_move");
+  }
+  await Promise.all([move(), move()]);
+  const saved = (await repository.read({ session: sessionId })).sessions[0];
+  assert.equal(saved.startsAt, startsAt);
+  assert.deepEqual(saved.pendingReschedule?.planned, ["planner"]);
+  assert.equal(await countScalar("SELECT count(*) FROM study_group_reminders"), 0);
+  await repository.update((store) => {
+    const pending = store.sessions[0].pendingReschedule!;
+    pending.leaseOwner = "departed";
+    pending.availableAt = new Date(Date.parse(TEST_NOW) + 10_000).toISOString();
+  }, { session: sessionId });
+  await service.dispatchReschedules();
+  assert.equal((await repository.read()).sessions[0].pendingReschedule?.leaseOwner, "departed");
+  await repository.update((store) => { store.sessions[0].pendingReschedule!.availableAt = TEST_NOW; }, { session: sessionId });
+  const results = (await runWorkers([{ mode: "service-reschedules" }, { mode: "service-reschedules" }]))
+    .map((outcome) => workerResult<ReminderResult>(outcome));
+  assert.equal(results.reduce((sum, result) => sum + result.notifications, 0), 3, "two reminders plus the member's move");
+  assert.equal(results.reduce((sum, result) => sum + result.mails, 0), 2);
+  await move();
+  assert.equal((await repository.read()).sessions[0].pendingReschedule, undefined);
+  assert.equal(await countScalar("SELECT count(*) FROM study_group_reminders"), 2);
+});
+
+test("a late withdrawal cannot roll back the PostgreSQL product snapshot or recreate a stale notification", async () => {
+  const env = { ...process.env };
+  try {
+    process.env.STORAGE_BACKEND = "postgresql";
+    process.env.DATA_S3_BUCKET = "lg-io-unused";
+    process.env.APP_ENV = "DEV";
+    delete process.env.SMTP_HOST;
+    const { ensureSchema } = await import("../../../services/persistence/db");
+    await ensureSchema();
+    await rows(readFileSync("db/migrations/009_product_payment_keys.sql", "utf8"));
+    const { editProductData, readProductData, withdrawStudyGroupReminders } = await import("../../../services/productStore");
+    const { emitCatalogueNotification } = await import("../../../services/notifications/service");
+    const sessionId = randomUUID();
+    const userId = randomUUID();
+    const first = new Date(Date.now() - 5_000).toISOString();
+    const second = new Date().toISOString();
+    const startsAt = new Date(Date.now() + 5 * 60_000).toISOString();
+    await editProductData((data) => {
+      data.users.push({ id: userId, email: `${userId}@example.test`, nickname: "Planner", locale: "en-GB", status: "active", emailVerifiedAt: second, createdAt: first, passwordHash: null, role: "student" });
+    });
+    const withdraw = (id: string, sentBefore: string) => withdrawStudyGroupReminders({ sessionIds: [sessionId], sentBefore, move: { id, startsAt } });
+    const notify = (moveId: string) => emitCatalogueNotification({
+      templateId: "LIVE_SESSION_REMINDER", userId, sessionId, moveId, deferReminderEmail: true,
+      eventKey: `live-session-reminder:${sessionId}:${userId}:${moveId}`,
+      params: { session_title: "Seminar", group_name: "Study", session_date: startsAt, session_time: startsAt, session_link: "/portal/study-groups/sessions/" + sessionId },
+    });
+    await withdraw("new", second);
+    assert.equal((await notify("new")).created, true);
+    await withdraw("old", first);
+    assert.equal((await notify("old")).created, false);
+    const snapshot = await readProductData();
+    assert.equal(snapshot.studyGroupMoves?.[sessionId]?.id, "new");
+    assert.equal(snapshot.notifications.filter((item) => item.sessionId === sessionId).length, 1);
+    const independent = await rows<{ move: string; frozen: string }>(
+      `SELECT f.content::jsonb->'studyGroupMoves'->$1::text->>'id' AS move, n.payload->'params'->>'session_time' AS frozen
+       FROM app_files f JOIN orm_rows n ON n.table_name = 'notifications' AND n.payload->>'sessionId' = $1
+       WHERE f.path = 'learning_guide/product.json'`, [sessionId]);
+    assert.deepEqual(independent, [{ move: "new", frozen: startsAt }]);
+    await withdrawStudyGroupReminders({ sessionIds: [sessionId], userId });
+    await withdraw("new", second);
+    assert.equal((await readProductData()).notifications.some((row) => row.sessionId === sessionId), false);
+    assert.deepEqual((await readProductData()).studyGroupMoves?.[sessionId]?.withdrawnFor, [userId]);
+  } finally {
+    process.env = env;
+  }
+});
 
 test("eight processes racing to create for one host and course write one group and one membership", async () => {
   const env = { LG_IO_USER: "race-host", LG_IO_COURSE: "race-course" };
