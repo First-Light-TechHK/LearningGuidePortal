@@ -538,3 +538,9 @@ BackOffice 员工会话访问 `GET /api/orders`、`GET /api/orders/:id`、`GET /
 The optional Admin course projection field `mediaByLanguage` carries language-specific video segments, durations, and trial cutoffs. Portal authorizes segment media before proxying Range requests. The player applies the cutoff within the last permitted segment.
 
 For Admin-projected video, a segment timeline entry and its learning point may both reference the same timed exhibit ID. Both must carry the same segment identity, source media URL and exhibit fields (including asset and trigger time). Each entry can reference it once, in either order. Other duplicate IDs are invalid. Both references count towards the lesson node and byte limits and both assets must belong to the course.
+
+## Lesson, support and reschedule timing (2026-12-16)
+
+The lesson routes stream independent server results for Tutor status and entitled courseware. A preview can stream related course cards independently. While pending or unavailable, the learner can still use the allowed lesson and plan action. No extra client endpoint or change to authorization. The support form verifies the account and optional order first, with the assistant rendered in a separate boundary. Ticket creation still checks ownership and uses the existing submission key.
+
+A successful `PATCH /api/study-groups/sessions/:sessionId` confirms the authorized session update and, for a changed instant, persistence of the work to withdraw stale reminders and notify eligible attendees. It makes no delivery guarantee. Repeating the same instant leaves the original job intact. The pending job, lease and recipient IDs are private storage fields, excluded from the response.

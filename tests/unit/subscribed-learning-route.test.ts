@@ -21,11 +21,11 @@ test("subscribed learning renders the shared preview player after session and En
     b.onResolve({filter:/next\/navigation|services\/(productStore|productAuth|lessonContent|courseMediaSigning|courseware|persistence\/s3)$|components\/portal\/(PreviewLessonView|PortalHeader|CourseThumbnail)$/},args=>({path:args.path,namespace:"mock"}));
     b.onLoad({filter:/.*/,namespace:"mock"},args=>({contents:
       args.path==="next/navigation" ? "export function redirect(url){throw new Error('redirect:'+url)};export function notFound(){throw new Error('not-found')}"
-      : args.path.endsWith("productStore") ? "export async function getEnrolledCourse(){return globalThis.learningRouteState.course};export async function checkEntitlement(user,course){globalThis.learningRouteState.calls.push(user+':'+course);return {allowed:globalThis.learningRouteState.allowed}};export async function getLessonBookmarks(){return globalThis.learningRouteState.bookmarks};export async function getCourseLearningModeSelection(){return {mode:globalThis.learningRouteState.courseMode,preferredMode:globalThis.learningRouteState.preferredMode}};export async function getLearningOverview(){return {courses:[{courseId:'course',completedLessonIds:['private']}]}}"
+      : args.path.endsWith("productStore") ? "export async function listPreviewCourseRecommendations(){throw new Error('no upsell on subscribed lessons')};export async function getEnrolledCourse(){return globalThis.learningRouteState.course};export async function checkEntitlement(user,course){globalThis.learningRouteState.calls.push(user+':'+course);return {allowed:globalThis.learningRouteState.allowed}};export async function getLessonBookmarks(){return globalThis.learningRouteState.bookmarks};export async function getCourseLearningModeSelection(){return {mode:globalThis.learningRouteState.courseMode,preferredMode:globalThis.learningRouteState.preferredMode}};export async function getLearningOverview(){return {courses:[{courseId:'course',completedLessonIds:['private']}]}}"
       : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.learningRouteState.user}"
       : args.path.endsWith("lessonContent") ? "export function sanitiseLessonContents(contents){return contents}"
       : args.path.endsWith("courseMediaSigning") ? "export async function signCourseMediaReferences(contents){globalThis.learningRouteState.calls.push('sign');return contents}"
-      : args.path.endsWith("courseware") ? "export async function publishedCourseware(course,lesson){globalThis.learningRouteState.calls.push('courseware:'+course+':'+lesson);return []}"
+      : args.path.endsWith("courseware") ? "export async function publishedCourseware(course,lesson){globalThis.learningRouteState.calls.push('courseware:'+course+':'+lesson);return [null, {id: 'broken'}]}"
       : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(url){return url}"
       : args.path.endsWith("CourseThumbnail") ? "export function courseImageFor(){return '/fallback.jpg'}"
       : "export const PreviewLessonView=()=>null;export const PortalHeader=()=>null;"}));
@@ -40,7 +40,7 @@ test("subscribed learning renders the shared preview player after session and En
     const props=element.props.children[1].props;
     assert.equal(props.lesson.id,"private");assert.equal(props.courseTitle,"Actual Course");assert.equal(props.entitled,true);
     assert.equal(props.description,"Current lesson summary");
-    assert.deepEqual(props.courseware,[]);assert.ok(state.calls.includes("courseware:course:private"));
+    assert.deepEqual(await props.courseware,[]);assert.ok(state.calls.includes("courseware:course:private"));
     assert.doesNotMatch(JSON.stringify(props),/ASSESSMENT-REFERENCE-SECRET/);assert.equal(props.assessmentAvailability.knowledge,1,"pages carry availability only, never test reference answers");
     assert.equal(props.studyEndpoint,"/api/study/events");assert.equal(props.preferredMode,"text");assert.equal(props.initialCompleted,true);assert.deepEqual(props.completedContentIds,[]);
     assert.equal(props.trialGate,undefined);assert.equal(props.poster,"/cover.jpg");

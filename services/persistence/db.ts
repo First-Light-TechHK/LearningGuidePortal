@@ -103,6 +103,11 @@ const SCHEMA_PROBE = `
       SELECT 1 FROM pg_attribute
       WHERE attrelid = to_regclass('live_sessions') AND attname = 'schedule_aliases' AND NOT attisdropped
     )
+    AND EXISTS (
+      SELECT 1 FROM pg_attribute
+      WHERE attrelid = to_regclass('live_sessions') AND attname = 'pending_reschedule' AND NOT attisdropped
+    )
+    AND to_regclass('live_sessions_pending_reschedule_idx') IS NOT NULL
     AND to_regclass('study_group_attendance_intents') IS NOT NULL
     AND to_regclass('study_group_presences') IS NOT NULL
     AND to_regclass('study_group_meetings') IS NOT NULL
@@ -636,6 +641,9 @@ WHERE table_name = 'emailBindingTokens';
         CREATE INDEX IF NOT EXISTS live_sessions_group_idx ON live_sessions (group_id);
         -- Mirrors 032 for both existing rows and new databases.
         ALTER TABLE live_sessions ADD COLUMN IF NOT EXISTS schedule_aliases TEXT[] NOT NULL DEFAULT '{}';
+        ALTER TABLE live_sessions ADD COLUMN IF NOT EXISTS pending_reschedule JSONB;
+        CREATE INDEX IF NOT EXISTS live_sessions_pending_reschedule_idx
+          ON live_sessions ((pending_reschedule->>'availableAt'), id) WHERE pending_reschedule IS NOT NULL;
         -- 10/20/30/40-minute Sessions (owner 2026-10-29), keeping the earlier
         -- 45/60/90 for stored rows: swap 012's column CHECK for a named wider
         -- one. Idempotent boot self-heal mirroring

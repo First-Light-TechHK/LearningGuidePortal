@@ -353,6 +353,7 @@ export type ProductData = {
   notificationTemplates?: NotificationTemplate[];
   notificationBroadcasts?: NotificationBroadcast[];
   notificationLog?: NotificationLogEntry[];
+  studyGroupMoves?: Record<string, { id: string; movedAt: string; startsAt: string; withdrawnFor?: string[] }>;
   stripeEvents: Array<{ id: string; type: string; processedAt: string }>;
   verificationTokens: ProductToken[];
   passwordResetTokens: ProductToken[];

@@ -275,3 +275,11 @@ Application submission snapshots (2026-11-16): submissions are server-owned JSON
 ## Admin video segments
 
 A lesson can have an ordered list of video segments per learning language. Segment IDs remain stable through reordering. Point and exhibit times are segment-local. Trial cutoffs measure the elapsed position from the start of the lesson.
+
+## Live session reschedule delivery (2026-12-16)
+
+The session owns an optional `pendingReschedule` value (PostgreSQL `live_sessions.pending_reschedule`, migration 033). An unchanged timestamp leaves it untouched. A move invalidates the prior reminder markers and replaces the pending generation atomically with its new start, move time, planned recipients, immediately due reminders and availability time. Old rows without this value have no queued work.
+
+After commit, coalesced wake-ups start the move worker and, when needed, the separate reminder mail dispatcher. A periodic scan and startup recovery cover restarts. The notification store tracks the current move per session so a delayed writer cannot supersede a later withdrawal. Only confirmed pre-delivery connection failures qualify for another mail attempt.
+
+The worker claims a generation with an expiring lease, releases the database transaction before external work and checks ownership again before settling. The catalogue event key identifies a move per recipient or a reminder per recipient and start. Successful work leaves the queue. The next move supersedes outstanding work. An expired, cancelled or superseded session cannot authorize a new delivery. SMTP delivery runs through the existing notification scheduler and rechecks the current booking.

@@ -282,6 +282,7 @@ test("H2 editSession (reschedule) and cancelSession: reminders and notices conce
   assert.equal(reminders("cleo").length, 1);
   assert.equal(reminders("host").length, 2, "the Host is reminded of both");
   await service.editSession({ actorUserId: "host", groupId: g1.id, sessionId: a.id, startsAt: "2026-09-19T02:08:00.000Z" });
+  await service.dispatchReschedules();
   assert.deepEqual(notes.filter((note) => note.title === "Live Session rescheduled").map((note) => note.userId), ["ben"], "only A's planner is told");
   assert.equal(reminders("ben").length, 2, "A's reminder rows were re-armed in the move's own write");
   assert.equal(reminders("cleo").length, 1, "B's reminder rows were not");

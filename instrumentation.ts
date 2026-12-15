@@ -12,5 +12,7 @@ export async function register() {
     startAssessmentWorker();
     const { startNotificationScheduler } = await import("./services/notifications/scheduler");
     startNotificationScheduler();
+    const { startStudyGroupRescheduleWorker } = await import("./modules/group-study/runtime");
+    startStudyGroupRescheduleWorker();
   }
 }

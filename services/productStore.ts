@@ -2624,11 +2624,31 @@ export async function listStudyGroupReminders(
 // reminder rows are touched; other notifications are left untouched. A moved
 // Start Time withdraws only the rows recorded before the move (`sentBefore`):
 // a reminder already sent for the new time stays.
-export async function withdrawStudyGroupReminders(input: { sessionIds: ReadonlyArray<string>; userId?: string; sentBefore?: string }) {
+export async function withdrawStudyGroupReminders(input: {
+  sessionIds: ReadonlyArray<string>; userId?: string; sentBefore?: string; move?: { id: string; startsAt: string };
+}) {
   const sessionIds = new Set(input.sessionIds.filter(Boolean));
   if (!sessionIds.size) return 0;
   const sentBefore = input.sentBefore ? Date.parse(input.sentBefore) : null;
   return editData((data) => {
+    // Store the latest move alongside withdrawal. A slow catalogue writer
+    // can check this under the same product lock, without a second DB client.
+    if (input.move || data.studyGroupMoves) {
+      const moves = data.studyGroupMoves ??= {};
+      const now = Date.now();
+      for (const [id, move] of Object.entries(moves)) if (Date.parse(move.startsAt) <= now) delete moves[id];
+      for (const id of sessionIds) {
+        const current = moves[id];
+        if (input.move && input.sentBefore) {
+          if ((!current || current.movedAt < input.sentBefore) && Date.parse(input.move.startsAt) > now) {
+            moves[id] = { ...input.move, movedAt: input.sentBefore };
+          }
+        } else if (current && !input.sentBefore) {
+          if (!input.userId) delete moves[id];
+          else if (!current.withdrawnFor?.includes(input.userId)) (current.withdrawnFor ??= []).push(input.userId);
+        }
+      }
+    }
     const remaining = data.notifications.filter((item) => {
       if (!item.sessionId || !sessionIds.has(item.sessionId)) return true;
       // Only the reminder and moved-time notices are withdrawn here; a booked

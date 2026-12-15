@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useLessonResource } from "./useLessonResource";
 import { useReportingPageView } from "./reportingClient";
 import type { LessonBookmarkRestore, LessonBookmarkSnapshot } from "@/contracts/lesson-bookmark";
 import { useLessonBookmarks } from "./useLessonBookmarks";
@@ -39,12 +40,12 @@ type PreviewLessonProps = {
   locale: Locale; courseId: string; courseTitle: string; category: string; description: string;
   lesson: { id: string; title: string; body: string; durationMinutes: number; contents?: LessonContent[]; preview?: LessonPreviewConfiguration };
   explorationData?: ExplorationDisplay; assessmentAvailability?: AssessmentAvailability;
-  courseware?: CoursewareReference[];
+  courseware?: CoursewareReference[] | Promise<CoursewareReference[]>;
   outline: ReturnType<typeof previewLessonOutline>; poster: string; trialGate?: TrialGate;
   textPreview?: TextLessonPreview;
   initialCompleted: boolean; completedContentIds?: string[]; nextHref: string | null; entitled: boolean;
   /** KS 课程级 Online 状态；false 时隐藏「询问 AI 导师」入口（2026-10-22）；页面必须显式传入 */
-  tutorOnline?: boolean;
+  tutorOnline?: boolean | Promise<boolean>;
   preferredMode?: CourseLearningMode | null;
   preferredCourseMode?: CourseLearningMode | null;
   initialContentId?: string | null;
@@ -64,7 +65,9 @@ export function PreviewLessonView(props: PreviewLessonProps) {
   return <LessonSession key={key} {...props} />;
 }
 
-function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapshot, bookmarkOwnerId, locale, courseId, courseTitle, category, description, lesson, outline, poster, trialGate, textPreview, initialCompleted, completedContentIds, nextHref, entitled, tutorOnline = true, preferredMode = null, preferredCourseMode = null, initialContentId = null, studyEndpoint = "/api/study/preview", explorationData, assessmentAvailability, courseware = [] }: PreviewLessonProps) {
+function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapshot, bookmarkOwnerId, locale, courseId, courseTitle, category, description, lesson, outline, poster, trialGate, textPreview, initialCompleted, completedContentIds, nextHref, entitled, tutorOnline: tutorStatus = true, preferredMode = null, preferredCourseMode = null, initialContentId = null, studyEndpoint = "/api/study/preview", explorationData, assessmentAvailability, courseware: references }: PreviewLessonProps) {
+  const tutorOnline = useLessonResource(tutorStatus) === true;
+  const courseware = useLessonResource(references) ?? [];
   const [lessonCompleted, setLessonCompleted] = useState(initialCompleted);
   const pageRef = useRef<HTMLDivElement>(null);
   const toolId = useId();

@@ -960,6 +960,7 @@ test("a member start in flight cannot poison the Host's start", async () => {
     abandonStaleWebhookReceipts: (input) => repository.abandonStaleWebhookReceipts(input),
     listLiveSessionsWithOpenPresences: (limit) => repository.listLiveSessionsWithOpenPresences(limit),
     listSessionsWithPendingTutorWork: (input) => repository.listSessionsWithPendingTutorWork(input),
+    listPendingReschedules: (input) => repository.listPendingReschedules(input),
     studyGroupOperationalMetrics: () => repository.studyGroupOperationalMetrics()
   };
   const local = serviceWith({ repository: gatedRepository });
@@ -2314,6 +2315,7 @@ test("rescheduling tells the planned members and the new time gets its own remin
   notes.length = 0;
   mails.length = 0;
   await local.editSession({ actorUserId: "host", groupId: group.id, sessionId: session.id, startsAt: "2026-09-19T03:00:00.000Z" });
+  await local.dispatchReschedules();
   assert.deepEqual(notes.filter((item) => item.title === "Live Session rescheduled").map((item) => item.userId), ["planner"]);
   const movedNotices = notes.filter((item) => item.catalogue?.templateId === "LIVE_SESSION_RESCHEDULED");
   assert.deepEqual(movedNotices.map((item) => item.userId), ["planner"]);
@@ -2322,6 +2324,7 @@ test("rescheduling tells the planned members and the new time gets its own remin
   // Saving the same Start Time again is not a move.
   notes.length = 0;
   await local.editSession({ actorUserId: "host", groupId: group.id, sessionId: session.id, startsAt: "2026-09-19T03:00:00.000Z" });
+  await local.dispatchReschedules();
   assert.equal(notes.length, 0);
 
   clock = Date.parse("2026-09-19T02:52:00.000Z");
@@ -2521,6 +2524,7 @@ test("deactivated account (owner 2026-11-03): no reminder, reschedule or cancell
   assert.deepEqual(notes.filter((item) => item.body.includes("Soon session")).map((item) => item.userId).sort(), ["host", "stays"], "the T-10 reminder skips the deactivated account");
   assert.deepEqual(notes.filter((item) => item.catalogue?.templateId === "LIVE_SESSION_REMINDER" && item.catalogue.params.session_title === "Soon session").map((item) => item.userId).sort(), ["host", "stays"]);
   await service.editSession({ actorUserId: "host", groupId: group.id, sessionId: soon.id, startsAt: "2026-09-19T02:40:00.000Z" });
+  await service.dispatchReschedules();
   assert.equal(notes.some((item) => item.userId === "gone" && item.title === "Live Session rescheduled"), false, "no reschedule notice");
   await service.cancelSession({ actorUserId: "host", sessionId: soon.id });
   assert.equal(notes.some((item) => item.userId === "gone" && item.title === "Live Session cancelled"), false, "no cancellation notice");

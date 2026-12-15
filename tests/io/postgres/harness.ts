@@ -1,7 +1,7 @@
 // Harness for the PostgreSQL Study Group repository I/O tests (design §4.1).
 // Unlike tests/io/harness.ts this helper does NOT isolate to the file store:
 // it requires DATABASE_URL (fail-closed, never a silent skip), applies the
-// 012 and 032 artifacts as the schema under test, truncates the Study
+// 012, 032 and 033 artifacts as the schema under test, truncates the Study
 // Group tables between tests, and spawns independent worker processes so the
 // database — not an in-process lock — arbitrates every race.
 import { spawn, type ChildProcess } from "node:child_process";
@@ -51,7 +51,7 @@ export function requireDatabaseUrl(): string {
   return url;
 }
 
-/** Drop any prior Study Group schema, then apply the base tables and schedule retry column. */
+/** Drop any prior Study Group schema, then apply the base tables and schedule retry and notification columns. */
 export async function resetSchema() {
   requireDatabaseUrl();
   const client = await getPool().connect();
@@ -59,6 +59,7 @@ export async function resetSchema() {
     await client.query(`DROP TABLE IF EXISTS ${STUDY_GROUP_TABLES.join(", ")} CASCADE`);
     await client.query(readFileSync(MIGRATION_FILE, "utf8"));
     await client.query(readFileSync(path.join(PRODUCT_ROOT, "db", "migrations", "032_live_session_schedule_aliases.sql"), "utf8"));
+    await client.query(readFileSync(path.join(PRODUCT_ROOT, "db", "migrations", "033_live_session_reschedules.sql"), "utf8"));
   } finally {
     client.release();
   }
