@@ -103,6 +103,7 @@ test("study group pane shows empty, error, and a selected group without inventin
   assert.equal(studyGroupPane({ status: "error", selected: null }).kind, "error");
   assert.equal(studyGroupPane({ status: "ready", selected: null }).kind, "empty");
   assert.equal(studyGroupPane({ status: "ready", selected: { role: null, sessions: null } }).kind, "join-gate");
+  assert.equal(studyGroupPane({ status: "ready", selected: { role: "member", sessions: null } }).kind, "sessions-loading");
   assert.equal(studyGroupPane({ status: "ready", selected: { role: "member", sessions: [] } }).kind, "sessions");
 });
 
@@ -1008,7 +1009,7 @@ test("a rejected fetch or a non-JSON body resolves as a network failure instead 
   assert.match(app, /<ScheduleStudySessionForm [^>]*\s+error=\{errorPlace === "dialog" \? errorText : undefined\}/);
   assert.match(app, /\{dialog === "edit" \|\| dialog === "edit-session" \|\| dialog === "waiting" \|\| dialog === "attendees" \? \(/);
   assert.match(app, /if \(!outcome\.ok\) \{\s*setErrorCode\(outcome\.errorCode\);\s*return;\s*\}/);
-  assert.match(app, /if \(!result\.ok\) \{\s*setErrorCode\(result\.code\);\s*return;\s*\}\s*await loadLists\(\);\s*await openGroup\(group\.id\);/);
+  assert.match(app, /if \(!result\.ok\) \{\s*if \(openGroupId\.current === group\.id\) setErrorCode\(result\.code\);\s*return;\s*\}\s*showMembership\(result\.data\);/);
   assert.equal(en.studyGroupsPage.errors.error, "Something went wrong. Try again.");
   assert.equal(zh.studyGroupsPage.errors.error, "出了点问题。请重试。");
 });
@@ -1040,7 +1041,7 @@ test("the background group refresh and the unload release beacons never surface 
   // while the beacons, which run as the page unloads where no UI could ever render,
   // swallow their rejection explicitly instead of getting a feedback surface.
   const app = readFileSync(new URL("../../components/portal/StudyGroupsApp.tsx", import.meta.url), "utf8");
-  assert.match(app, /async function readOpenGroup\(id: string, poll: boolean\) \{\r?\n\s*const ticket = groupRequests\.start\(\);\r?\n\s*const result = await studyGroupRequest<StudyGroupDetail>\(studyGroupPath\(id\)\);/);
+  assert.match(app, /if \(openGroupId\.current !== id \|\| \(poll && groupRequests\.busy\)\) return;\s*const ticket = groupRequests\.start\(\);\s*const result = await studyGroupRequest<StudyGroupDetail>\(studyGroupPath\(id\)\);/);
   // Closing the waiting popup is the one remaining release beacon; the room page
   // sends none (its seat lapses on the server, QA 2026-10-19 seat lease).
   assert.equal(app.split("keepalive: true }).catch(() => undefined)").length - 1, 1);

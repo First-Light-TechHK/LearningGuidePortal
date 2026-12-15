@@ -59,6 +59,7 @@ function localDateTime(startsAt: string) {
   };
 }
 type Card = { id: string; title: string; about: string; courseTitle: string; courseAvailable?: boolean; role: "host" | "member" | null; memberCount: number; live: boolean; courseId: string };
+type MembershipSummary = Card & { courseSlug: string; role: "host" | "member" };
 
 // Keeps the open group in the address (?group=id), so a reload, the language
 // switch and the header's Sign In come back to it (QA M6).
@@ -170,7 +171,7 @@ export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale;
     }
   }
 
-  async function loadLists(options: { poll?: boolean; discoverOnly?: boolean } = {}) {
+  async function loadLists(options: { poll?: boolean; discoverOnly?: boolean; keepVisible?: boolean } = {}) {
     // A poll never supersedes a load still in flight: when the lists take
     // longer than the poll interval, superseding every answer would leave the
     // page on "loading" for good. An explicit load (after a change) still does.
@@ -181,8 +182,9 @@ export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale;
     // first load there is nothing to keep, so it loads everything.
     const discoverOnly = Boolean(options.discoverOnly) && loadedOnce.current;
     const ticket = listRequests.start();
+    const { courseFilter, query } = appliedFilters.current;
     const showFailure = (code: string) => {
-      const place = studyGroupListFailurePlace({ poll: Boolean(options.poll), loadedOnce: loadedOnce.current, discoverOnly, code });
+      const place = studyGroupListFailurePlace({ poll: Boolean(options.poll || options.keepVisible), loadedOnce: loadedOnce.current, discoverOnly, code });
       if (place === "discover") setDiscoverError(code);
       if (place !== "pane") return;
       listFailed.current = true;
@@ -275,6 +277,9 @@ export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale;
   // One read of the open group, from opening it (after a change too) or from
   // the 3 s refresh; an answer older than the newest read is dropped (QA3 #5).
   async function readOpenGroup(id: string, poll: boolean) {
+    // A slow detail must be allowed to finish even when it takes more than one
+    // poll interval. Opening a group or refreshing after a write still supersedes it.
+    if (openGroupId.current !== id || (poll && groupRequests.busy)) return;
     const ticket = groupRequests.start();
     const result = await studyGroupRequest<StudyGroupDetail>(studyGroupPath(id));
     groupRequests.settle(ticket);
@@ -473,6 +478,9 @@ export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale;
 
   const pane = studyGroupPane({ status, selected: selected ? { role: selected.role, sessions: selected.sessions ?? null } : null });
   const visibleMine = mine.filter((group) => mineFilter === "all" || group.role === "host");
+  // Independent Mine and Discover reads can straddle a membership change.
+  const mineIds = new Set(mine.map((group) => group.id));
+  const visibleDiscover = discover.filter((group) => !mineIds.has(group.id));
   const errorText = copy.errors[errorCode as keyof typeof copy.errors] || copy.errors.error;
   const timeOnly = dialog === "edit-session";
   // Edit Session keeps the shown Start Time valid after it passes (the server
@@ -481,16 +489,21 @@ export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale;
   const tutorOffline = selected?.tutorOnline === false;
   const signInHref = studyGroupSignInHref(locale, studyGroupsPageHref(locale, selectedId));
   const mineEmpty = mineEmptyCopy({ signedIn, listsLoaded, filter: mineFilter, count: visibleMine.length });
-  const discoverEmpty = discoverEmptyCopy({ listsLoaded, count: discover.length, filtered: Boolean(query || courseFilter) });
+  const discoverEmpty = discoverEmptyCopy({ listsLoaded, count: visibleDiscover.length, filtered: Boolean(query || courseFilter) });
   // QA M4: no Course to create a group for; the Create dialog says why.
   const gate = selected ? joinGate({ signedIn, canJoin: selected.canJoin, courseAvailable: selected.courseAvailable }) : null;
   const errorPlace = studyGroupErrorPlace({ status, dialog, hasSelected: Boolean(selected), hasError: studyGroupHasError(errorCode) });
+
+  function showMembership(group: MembershipSummary) {
+    setMine((current) => [group, ...current.filter((item) => item.id !== group.id)]);
+    setDiscover((current) => current.filter((item) => item.id !== group.id));
+  }
 
   async function submitCreate(form: FormData) {
     if (creating) return;
     setCreating(true);
     try {
-      const result = await studyGroupRequest<StudyGroupDetail>("/api/study-groups", {
+      const result = await studyGroupRequest<MembershipSummary>("/api/study-groups", {
         method: "POST",
         body: JSON.stringify({ title: form.get("title"), courseId: form.get("courseId"), about: form.get("about") })
       });
@@ -506,9 +519,10 @@ export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale;
         return;
       }
       setCreatedGroup({ id: result.data.id, title: result.data.title, courseTitle: result.data.courseTitle });
+      showMembership(result.data);
       setDialog(null);
       setErrorCode("idle");
-      await loadLists();
+      void loadLists({ keepVisible: true });
     } finally {
       setCreating(false);
     }
@@ -738,13 +752,24 @@ export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale;
 
   async function joinGroup(group: StudyGroupDetail) {
     await guarded(async () => {
-      const result = await studyGroupRequest(`/api/study-groups/${group.id}/join`, { method: "POST", body: "{}" });
+      const result = await studyGroupRequest<MembershipSummary>(`${studyGroupPath(group.id)}/join`, { method: "POST", body: "{}" });
       if (!result.ok) {
-        setErrorCode(result.code);
+        if (openGroupId.current === group.id) setErrorCode(result.code);
         return;
       }
-      await loadLists();
-      await openGroup(group.id);
+      showMembership(result.data);
+      if (openGroupId.current === group.id) {
+        // The write confirms membership immediately. Sessions still need the
+        // full detail, and a request started before Join cannot restore its gate.
+        setErrorCode("idle");
+        setGroupError(null);
+        setSelected((current) => {
+          const previous = current?.id === group.id ? current : group;
+          return previous.role ? previous : { ...result.data, members: previous.members, sessions: null };
+        });
+        void readOpenGroup(group.id, false);
+      }
+      void loadLists({ keepVisible: true });
     });
   }
 
@@ -857,7 +882,7 @@ export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale;
         {/* QA3 groups N-a: always rendered, so a search's outcome is announced. */}
         <div role="status">{discoverEmpty && !discoverError ? <p className={styles.noMine}>{copy[discoverEmpty]}</p> : null}</div>
         {discoverError ? <div className={styles.discoverError} role="alert"><p className={styles.alert}>{copy.errors[discoverError as keyof typeof copy.errors] || copy.errors.error}</p><button className={styles.ghost} type="button" onClick={() => void loadLists({ discoverOnly: true })}>{copy.retry}</button></div> : null}
-        {discoverError ? null : discover.map((group) => (
+        {discoverError ? null : visibleDiscover.map((group) => (
           <button className={styles.card} type="button" key={group.id} aria-current={selectedId === group.id} onClick={() => void openGroup(group.id, { reveal: true })}>
             <h3>{group.title}</h3>
             {group.live ? <span className={styles.live}>{copy.live}</span> : null}
@@ -914,6 +939,7 @@ export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale;
                   {gate?.action ? <div className={styles.joinAction}>{gate.action === "join" ? <button className={styles.primary} type="button" disabled={submitting} onClick={() => void joinGroup(selected)}>{copy.joinGroup}</button> : <a className={styles.primary} href={gate.action === "get-course" ? studyGroupCourseHref(locale, selected) : signInHref}>{gate.action === "get-course" ? copy.getCourseAccess : copy.signIn}</a>}</div> : null}
                 </>
               ) : null}
+              {pane.kind === "sessions-loading" && !groupError ? <p role="status">{copy.loading}</p> : null}
               {pane.kind === "sessions" && (selected.sessions || []).length === 0 ? <div className={styles.emptySessions}><p>{copy.noSessions}</p><Image src="/portal/study-groups/empty-sessions.png" width={150} height={113} alt="" /></div> : null}
               {pane.kind === "sessions" ? (selected.sessions || []).map((session) => (
                 <article className={styles.session} key={session.id}>

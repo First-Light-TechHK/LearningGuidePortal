@@ -1376,6 +1376,72 @@ function serviceWith(extra: Partial<StudyGroupDeps>) {
   });
 }
 
+test("group details reuse display-name reads within a request and refresh them for the next one", async () => {
+  const lookups: string[] = [];
+  let memberName = "Current Name";
+  let profileError: Error | null = null;
+  const local = serviceWith({
+    userProfile: async (userId) => {
+      lookups.push(userId);
+      if (userId === "former" && profileError) throw profileError;
+      if (userId === "missing") return null;
+      const displayName = userId === "member" ? memberName : userId;
+      return { id: userId, displayName, email: null, locale: "en-GB" };
+    }
+  });
+  const group = await local.createGroup({ actorUserId: "host", title: "Group", courseId: "course-1" });
+  for (const userId of ["member", "missing", "former"]) {
+    access.add(`${userId}:course-1`);
+    await local.joinGroup({ actorUserId: userId, groupId: group.id });
+  }
+  await local.leaveGroup({ actorUserId: "former", groupId: group.id });
+  const schedule = { actorUserId: "host", groupId: group.id, title: "Session", startsAt: "2026-09-19T02:06:00.000Z", durationSeconds: 1800, maxParticipants: 4 };
+  const sessions = [
+    await local.scheduleSession(schedule),
+    await local.scheduleSession({ ...schedule, title: "Second session", startsAt: "2026-09-19T02:46:00.000Z" })
+  ];
+  await repository.update((store) => {
+    for (const row of store.sessions.filter((session) => session.groupId === group.id)) {
+      row.status = "completed";
+      for (const userId of ["member", "missing", "former"]) {
+        store.presences.push({ id: `${row.id}-${userId}`, sessionId: row.id, userId, requestedAt: NOW, enteredAt: NOW, lastSeenAt: NOW, leftAt: NOW, phase: "live" });
+      }
+    }
+  });
+
+  for (const actorUserId of ["host", "member"]) {
+    lookups.length = 0;
+    const detail = await local.getGroup({ actorUserId, groupId: group.id });
+    assert.equal(detail.role, actorUserId);
+    assert.deepEqual(detail.members, [
+      { userId: "host", displayName: "host", role: "host" },
+      { userId: "member", displayName: memberName, role: "member" },
+      { userId: "missing", displayName: "", role: "member" }
+    ]);
+    assert.deepEqual(detail.sessions?.map((session) => session.id).sort(), sessions.map((session) => session.id).sort());
+    for (const session of detail.sessions ?? []) {
+      assert.deepEqual(session.attendees, [
+        { userId: "member", displayName: memberName },
+        { userId: "missing", displayName: "" },
+        { userId: "former", displayName: "former" }
+      ]);
+    }
+    assert.deepEqual(lookups.sort(), ["former", "host", "member", "missing"]);
+    memberName = "Updated Name";
+  }
+
+  for (const actorUserId of [null, "former"]) {
+    lookups.length = 0;
+    const detail = await local.getGroup({ actorUserId, groupId: group.id });
+    assert.equal(detail.sessions, null);
+    assert.equal(detail.members.find((member) => member.userId === "member")?.displayName, "Updated Name");
+    assert.deepEqual(lookups.sort(), ["host", "member", "missing"]);
+  }
+
+  profileError = new Error("Profile lookup unavailable");
+  await assert.rejects(() => local.getGroup({ actorUserId: "host", groupId: group.id }), (error) => error === profileError);
+});
+
 test("the group lists look each course up once, however many groups share it", async () => {
   const lookups: string[] = [];
   const local = serviceWith({

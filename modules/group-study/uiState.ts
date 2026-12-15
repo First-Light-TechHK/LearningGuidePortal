@@ -4,7 +4,9 @@ export function studyGroupPane(input: { status: PaneStatus; selected: { role: "h
   if (input.status === "loading") return { kind: "loading" as const };
   if (input.status === "error") return { kind: "error" as const };
   if (!input.selected) return { kind: "empty" as const };
-  if (input.selected.sessions === null) return { kind: "join-gate" as const };
+  if (input.selected.sessions === null) {
+    return input.selected.role ? { kind: "sessions-loading" as const } : { kind: "join-gate" as const };
+  }
   return { kind: "sessions" as const };
 }
 

@@ -732,7 +732,12 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     return Math.max(0, session.maxParticipants - seats - reserved);
   }
 
-  async function sessionView(store: StudyGroupStore, session: LiveSessionRow, actorUserId: string) {
+  async function readDisplayName(userId: string): Promise<string> {
+    const profile = await deps.userProfile(userId);
+    return profile?.displayName || "";
+  }
+
+  async function sessionView(store: StudyGroupStore, session: LiveSessionRow, actorUserId: string, displayName = readDisplayName) {
     const state = effectiveSessionState(session, deps.now());
     if (state === "removed") throw new StudyGroupError("not_found", "Live Session was not found.");
     // PRD 6.6: View attendees shows the PLANNED attendees for an unstarted
@@ -747,8 +752,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       : store.intents.filter((item) => item.sessionId === session.id && !item.cancelledAt);
     const attendees = [];
     for (const person of people) {
-      const profile = await deps.userProfile(person.userId);
-      attendees.push({ userId: person.userId, displayName: profile?.displayName || "" });
+      attendees.push({ userId: person.userId, displayName: await displayName(person.userId) });
     }
     const tutorGroup = store.groups.find((item) => item.id === session.groupId);
     return {
@@ -1330,13 +1334,23 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       if (!group) throw new StudyGroupError("not_found", "Study Group was not found.");
       const active = store.memberships.filter((item) => item.groupId === group.id && !item.leftAt);
       const mine = active.find((item) => item.userId === input.actorUserId) || null;
+      // Members and attendees can overlap across sessions. Keep pending reads
+      // here as well so parallel session views share the same lookup.
+      const displayNames = new Map<string, Promise<string>>();
+      const displayName = (userId: string) => {
+        let pending = displayNames.get(userId);
+        if (!pending) {
+          pending = readDisplayName(userId);
+          displayNames.set(userId, pending);
+        }
+        return pending;
+      };
       const members = [];
       for (const membership of active) {
-        const profile = await deps.userProfile(membership.userId);
-        members.push({ userId: membership.userId, displayName: profile?.displayName || "", role: membership.role });
+        members.push({ userId: membership.userId, displayName: await displayName(membership.userId), role: membership.role });
       }
       const view = await toView(group, store, active.length, mine?.role || null);
-      const sessions = mine ? sortSessions(await Promise.all(store.sessions.filter((item) => item.groupId === group.id && item.status !== "removed").map((item) => sessionView(store, item, input.actorUserId || "")))) : null;
+      const sessions = mine ? sortSessions(await Promise.all(store.sessions.filter((item) => item.groupId === group.id && item.status !== "removed").map((item) => sessionView(store, item, input.actorUserId || "", displayName)))) : null;
       // A group whose Course is gone cannot be joined (QA r3 groups 3), the
       // same rule that keeps it out of Discover.
       const canJoin = !mine && Boolean(input.actorUserId) && view.courseAvailable && await deps.hasCourseAccess(input.actorUserId || "", group.courseId);
