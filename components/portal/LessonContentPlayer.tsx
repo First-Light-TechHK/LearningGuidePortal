@@ -91,7 +91,9 @@ function ContentPlayer({
   const activeRef = useRef<LessonNode | null>(null);
   const [exhibits] = useState(() => new VideoExerciseQueue());
   const resumeAfterExhibit = useRef(false);
-  const exhibitPosition = useRef<{ media: HTMLVideoElement; time: number } | null>(null);
+  // The browser settles the playhead during pause. Seeking back to the
+  // pre-pause sample can stall an incomplete stream on an index lookup.
+  const exhibitMedia = useRef<HTMLVideoElement | null>(null);
   const previousTarget = useRef<VideoSeekTarget | undefined>(undefined);
   const previousNodeRequest = useRef<typeof nodeRequest>(undefined);
   const promptRef = useRef<LessonNode | null>(null);
@@ -168,7 +170,7 @@ function ContentPlayer({
   }
 
   function resetExhibits(start: number) {
-    exhibitPosition.current = null;
+    exhibitMedia.current = null;
     resumeAfterExhibit.current = false;
     activeRef.current = null;
     setActive(null);
@@ -211,7 +213,7 @@ function ContentPlayer({
     if (media) {
       if (!activeRef.current) {
         resumeAfterExhibit.current = !media.ended;
-        exhibitPosition.current = { media, time: media.currentTime };
+        exhibitMedia.current = media;
       }
       policy.suspend("exhibit");
     } else if (document.fullscreenElement) {
@@ -233,10 +235,9 @@ function ContentPlayer({
     activeRef.current = null;
     setActive(null);
     const media = video.current;
-    const position = exhibitPosition.current;
-    exhibitPosition.current = null;
-    if (!media || position?.media !== media) return;
-    if (Math.abs(media.currentTime - position.time) > 0.001) player.current?.seek(position.time);
+    const pausedMedia = exhibitMedia.current;
+    exhibitMedia.current = null;
+    if (!media || pausedMedia !== media) return;
     policy.release("exhibit");
     if (wasExercise && !invalidated) nextExercise();
     if (activeRef.current) { resumeAfterExhibit.current = resume; return; }
