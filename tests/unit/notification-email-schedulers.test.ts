@@ -244,7 +244,7 @@ test("an unverified address is neither emailed nor logged", async () => {
 });
 
 /* ------------------------------------------------------------------ *
- * §7 daily renewal reminder (10:00 HKT, 5 days before, per billing period)
+ * §7 daily renewal reminders (10:00 HKT, D-30 and D-5 per billing period)
  * ------------------------------------------------------------------ */
 
 test("renewal reminder: due only five HKT days before the period end and not before 10:00 HKT", () => {

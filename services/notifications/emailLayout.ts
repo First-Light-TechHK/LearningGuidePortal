@@ -1,7 +1,7 @@
 /**
  * Notification P0 transactional email layout (design §6, Figma B03).
  *
- * One fixed layout for all three P0 emails: brand/logo header, the template
+ * One fixed layout for all P0 emails: brand/logo header, the template
  * body, an optional single button, then the footer with the reason the learner
  * receives the message and the privacy link. Only the body, button label and
  * button link come from the editable template; the shell never does.

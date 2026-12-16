@@ -1,7 +1,8 @@
 import type { NotificationTemplate } from "./types";
 
 /**
- * The fixed 13-template P0 catalogue (PRD §5, Figma B01–B06/F01–F02).
+ * The fixed system-notification catalogue (PRD §5, Figma B01–B06/F01–F02),
+ * with the owner-requested D-30 renewal reminder alongside the original D-5.
  *
  * English copy is the required default. Chinese copy is an initial draft from
  * the PRD/Figma examples and is marked for product replacement (template sheet
@@ -27,6 +28,7 @@ function template(value: Omit<NotificationTemplate, "updatedAt" | "updatedBy">):
 /** Fixed BackOffice catalogue names (B01). Not user-facing copy and not stored; editing a title never renames a template. */
 export const TEMPLATE_NAMES: Record<string, string> = {
   SUB_SUCCESS: "Subscription successful",
+  SUB_RENEWAL_REMINDER_D30: "Renewal reminder (D-30)",
   SUB_RENEWAL_REMINDER: "Renewal reminder (D-5)",
   SUB_RENEWAL_FAILED: "Renewal payment failed",
   SUB_RENEWAL_SUCCESS: "Renewal successful",
@@ -61,6 +63,33 @@ export const NOTIFICATION_TEMPLATES: NotificationTemplate[] = [
       title: "订阅成功",
       message: "你的{{plan_name}}订阅已生效，有效期至{{valid_to}}。账户已增加 {{ai_points}} 个 AI 点数。",
       buttonText: "开始学习",
+    },
+  }),
+  template({
+    id: "SUB_RENEWAL_REMINDER_D30",
+    category: "subscription",
+    channels: ["in_app", "email"],
+    locked: true,
+    enabled: true,
+    triggerText: "30 days before the subscription end date, daily job at 10:00 HKT. Skipped if auto-renewal is off.",
+    recipientText: "The subscriber",
+    sendsText: "Once per billing period · skipped if auto-renewal is off",
+    buttonLink: LINK.subscription,
+    en: {
+      title: "Your subscription renews soon",
+      message: "Your {{plan_name}} subscription will renew automatically on {{renewal_date}} for {{renewal_amount}}. If you'd like to continue, there's nothing you need to do.",
+      buttonText: "Manage subscription",
+      subject: "Your subscription renews soon",
+      emailBody: "Hi {{user_name}},\n\nYour {{plan_name}} subscription will renew automatically on {{renewal_date}} for {{renewal_amount}}. If you'd like to continue, there's nothing you need to do.\n\nYou can manage your subscription at any time.\n\nThe Learning Guide Team",
+      emailButtonText: "Manage subscription",
+    },
+    zh: {
+      title: "你的订阅即将续费",
+      message: "你的{{plan_name}}订阅将于{{renewal_date}}自动续费 {{renewal_amount}}。如希望继续，你无需操作。",
+      buttonText: "管理订阅",
+      subject: "你的订阅即将续费",
+      emailBody: "你好 {{user_name}}：\n\n你的{{plan_name}}订阅将于{{renewal_date}}自动续费 {{renewal_amount}}。如希望继续，你无需操作。\n\n你可以随时管理订阅。\n\nLearning Guide 团队",
+      emailButtonText: "管理订阅",
     },
   }),
   template({
@@ -345,6 +374,7 @@ export const TEMPLATE_CATEGORY_ORDER: Array<NotificationTemplate["category"]> = 
  */
 const VARIABLES: Record<string, string[]> = {
   SUB_SUCCESS: ["plan_name", "scope_name", "valid_to", "ai_points"],
+  SUB_RENEWAL_REMINDER_D30: ["plan_name", "scope_name", "renewal_date", "renewal_amount", "user_name"],
   SUB_RENEWAL_REMINDER: ["plan_name", "scope_name", "renewal_date", "renewal_amount", "user_name"],
   SUB_RENEWAL_FAILED: ["user_name", "plan_name", "scope_name", "renewal_amount", "grace_end_date"],
   SUB_RENEWAL_SUCCESS: ["plan_name", "new_valid_to", "renewal_amount", "ai_points"],
@@ -390,6 +420,7 @@ export function isNotificationTemplateId(value: unknown): value is string {
  */
 const SAMPLE_PARAMS: Record<string, Record<string, unknown>> = {
   SUB_SUCCESS: { plan_name: "Everything · 12 months", scope_name: "Everything", valid_to: "2026-11-16T10:00:00.000Z", ai_points: 10000 },
+  SUB_RENEWAL_REMINDER_D30: { plan_name: "Everything · 12 months", scope_name: "Everything", renewal_date: "2026-11-16T10:00:00.000Z", renewal_amount: 14900, user_name: "Margaret" },
   SUB_RENEWAL_REMINDER: { plan_name: "Everything · 12 months", scope_name: "Everything", renewal_date: "2026-11-16T10:00:00.000Z", renewal_amount: 14900, user_name: "Margaret" },
   SUB_RENEWAL_FAILED: { user_name: "Margaret", plan_name: "Everything · 12 months", scope_name: "Everything", renewal_amount: 14900, grace_end_date: "2026-11-19T10:00:00.000Z" },
   SUB_RENEWAL_SUCCESS: { plan_name: "Everything · 12 months", new_valid_to: "2027-11-16T10:00:00.000Z", renewal_amount: 14900, ai_points: 10000 },
@@ -411,6 +442,20 @@ export function sampleTemplateParams(templateId: string): Record<string, unknown
 }
 
 /** A fresh clone for seeding, so a caller cannot mutate the catalogue. */
-export function templateSeedRows(): NotificationTemplate[] {
-  return NOTIFICATION_TEMPLATES.map((item) => structuredClone(item));
+export function templateSeedRows(currentD5?: NotificationTemplate): NotificationTemplate[] {
+  const rows = NOTIFICATION_TEMPLATES.map((item) => structuredClone(item));
+  const d30Index = rows.findIndex((item) => item.id === "SUB_RENEWAL_REMINDER_D30");
+  const d5 = currentD5 || rows.find((item) => item.id === "SUB_RENEWAL_REMINDER");
+  if (d30Index >= 0 && d5) {
+    const d30 = structuredClone(d5);
+    d30.id = "SUB_RENEWAL_REMINDER_D30";
+    d30.triggerText = rows[d30Index].triggerText;
+    d30.updatedAt = null;
+    d30.updatedBy = null;
+    delete d30.name;
+    delete d30.metadata;
+    delete d30.audit;
+    rows[d30Index] = d30;
+  }
+  return rows;
 }

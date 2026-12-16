@@ -55,7 +55,7 @@ test("GET integration templates and audiences expose read-only catalogue data", 
   const catalogue = await templates(request("/api/integration/notifications/templates", TOKEN, undefined, "GET"));
   assert.equal(catalogue.status, 200);
   const body = await catalogue.json();
-  assert.equal(body.templates.length, 13);
+  assert.equal(body.templates.length, 14);
   assert.equal(body.templates.find((item: { id: string }) => item.id === "SUB_SUCCESS").locked, true);
   const counts = await audiences(request("/api/integration/notifications/audiences", TOKEN, undefined, "GET"));
   assert.equal(counts.status, 200);
