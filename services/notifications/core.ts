@@ -67,7 +67,8 @@ export function notificationTables(data: ProductData) {
 export function ensureNotificationTemplatesInData(data: ProductData): string[] {
   const { templates } = notificationTables(data);
   const added: string[] = [];
-  for (const row of templateSeedRows()) {
+  const currentD5 = templates.find((item) => item.id === "SUB_RENEWAL_REMINDER");
+  for (const row of templateSeedRows(currentD5)) {
     if (templates.some((item) => item.id === row.id)) continue;
     templates.push(row);
     added.push(row.id);
@@ -79,7 +80,8 @@ export function ensureNotificationTemplatesInData(data: ProductData): string[] {
 export function ensureNotificationTemplatesInOrm(orm: MigrationOrm): string[] {
   const table = orm.table<NotificationTemplate>("notificationTemplates");
   const added: string[] = [];
-  for (const row of templateSeedRows()) {
+  const currentD5 = table.findById("SUB_RENEWAL_REMINDER");
+  for (const row of templateSeedRows(currentD5)) {
     if (table.findById(row.id)) continue;
     table.insert(row);
     added.push(row.id);

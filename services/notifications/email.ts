@@ -11,12 +11,12 @@ import type { NotificationLanguage, NotificationTemplate } from "./types";
 /**
  * Notification P0 email channel (design §6).
  *
- * The three P0 emails are rendered from the operator's stored template in the
+ * P0 emails are rendered from the operator's stored template in the
  * learner's language with the frozen variable values, wrapped in the one fixed
  * layout, and sent without creating a send-log entry.
  */
 
-export const EMAIL_TEMPLATE_IDS = ["SUB_RENEWAL_REMINDER", "SUB_RENEWAL_FAILED", "LIVE_SESSION_REMINDER"] as const;
+export const EMAIL_TEMPLATE_IDS = ["SUB_RENEWAL_REMINDER_D30", "SUB_RENEWAL_REMINDER", "SUB_RENEWAL_FAILED", "LIVE_SESSION_REMINDER"] as const;
 export type EmailTemplateId = (typeof EMAIL_TEMPLATE_IDS)[number];
 
 export function isEmailTemplateId(value: string | null | undefined): value is EmailTemplateId {

@@ -21,6 +21,7 @@ import { isLocalRenewalSubscription } from "@/contracts/subscription-records";
  */
 
 export const RENEWAL_REMINDER_DAYS_BEFORE = 5;
+export const RENEWAL_REMINDER_D30_DAYS_BEFORE = 30;
 export const RENEWAL_REMINDER_HOUR_HKT = 10;
 export const NOTIFICATION_JOB_TICK_MS = 60_000;
 // The timer runs once a minute. A short catch-up window covers a brief restart
@@ -77,7 +78,7 @@ function dayNumber(key: string): number {
   return Date.UTC(year, month - 1, day) / DAY_MS;
 }
 
-/** True on the HKT calendar day exactly five days before the period end. */
+/** True on the HKT calendar day exactly `daysBefore` days before the period end. */
 export function isRenewalReminderDue(validTo: string, now: Date | string, daysBefore = RENEWAL_REMINDER_DAYS_BEFORE): boolean {
   const end = Date.parse(validTo);
   if (!Number.isFinite(end)) return false;
@@ -109,8 +110,14 @@ export function renewalReminderParams(plan: ProductPlan, subscription: ProductSu
 
 export type NotificationJobState = {
   renewalReminderDay?: string;
+  renewalReminder30Day?: string;
   retentionDay?: string;
 };
+
+const RENEWAL_REMINDER_WINDOWS = [
+  { daysBefore: RENEWAL_REMINDER_D30_DAYS_BEFORE, templateId: "SUB_RENEWAL_REMINDER_D30", stateKey: "renewalReminder30Day" },
+  { daysBefore: RENEWAL_REMINDER_DAYS_BEFORE, templateId: "SUB_RENEWAL_REMINDER", stateKey: "renewalReminderDay" },
+] as const;
 
 type NotificationJobData = ProductData & { notificationJobState?: NotificationJobState };
 
@@ -137,15 +144,14 @@ type RenewalClaim = {
   due: number;
   created: number;
   skipped: number;
-  jobs: Array<{ userId: string; notificationId: string; params: Record<string, unknown> }>;
+  jobs: Array<{ userId: string; notificationId: string; templateId: string; params: Record<string, unknown> }>;
 };
 
 /**
- * The daily renewal reminder. Runs on the first scheduler tick at/after 10:00
- * HKT (a manual run may force another time), once per HKT day; the billing
- * period event key makes a rerun a no-op. The in-app row is written inside the
- * serialised product transaction; the email is sent afterwards so SMTP never
- * holds that lock.
+ * The daily D-30 and D-5 renewal reminders. Runs on the first scheduler tick
+ * at/after 10:00 HKT (a manual run may force another time); each window has its
+ * own per-HKT-day marker and billing-period event key. The in-app row is written
+ * inside the serialised product transaction; email is sent afterwards.
  */
 export async function runRenewalReminderJob(options: {
   now?: Date | string;
@@ -164,14 +170,19 @@ export async function runRenewalReminderJob(options: {
   }
   // Read-only pre-check: a day with nothing due must not open a write transaction.
   const snapshot = await readProductData();
-  if (!snapshot.subscriptions.some((subscription) => renewalReminderEligible(subscription) && isRenewalReminderDue(subscription.validTo, now))) {
+  const snapshotState = (snapshot as NotificationJobData).notificationJobState || {};
+  // A deployment after today's D-5 run must still be able to send the newly
+  // introduced D-30 window, without replaying the already-claimed D-5 window.
+  const snapshotWindows = RENEWAL_REMINDER_WINDOWS.filter((window) => options.force || snapshotState[window.stateKey] !== day);
+  if (!snapshot.subscriptions.some((subscription) => renewalReminderEligible(subscription) && snapshotWindows.some((window) => isRenewalReminderDue(subscription.validTo, now, window.daysBefore)))) {
     renewalDayRun = day;
     return { ran: true, due: 0, created: 0, emailsSent: 0, emailsFailed: 0, skipped: 0 };
   }
 
   const claim: RenewalClaim = await editProductData((data) => {
     const state = ((data as NotificationJobData).notificationJobState ||= {});
-    if (!options.force && state.renewalReminderDay === day) {
+    const windows = RENEWAL_REMINDER_WINDOWS.filter((window) => options.force || state[window.stateKey] !== day);
+    if (windows.length === 0) {
       return { ran: false, reason: "already_ran", due: 0, created: 0, skipped: 0, jobs: [] };
     }
     let due = 0;
@@ -179,36 +190,38 @@ export async function runRenewalReminderJob(options: {
     const jobs: RenewalClaim["jobs"] = [];
     for (const subscription of data.subscriptions) {
       if (!renewalReminderEligible(subscription)) continue;
-      if (!isRenewalReminderDue(subscription.validTo, now)) continue;
-      due += 1;
-      const user = data.users.find((item) => item.id === subscription.userId);
-      if (!user || user.status !== "active" || user.deactivatedAt || user.mergedIntoUserId) {
-        skipped += 1;
-        continue;
+      for (const window of windows) {
+        if (!isRenewalReminderDue(subscription.validTo, now, window.daysBefore)) continue;
+        due += 1;
+        const user = data.users.find((item) => item.id === subscription.userId);
+        if (!user || user.status !== "active" || user.deactivatedAt || user.mergedIntoUserId) {
+          skipped += 1;
+          continue;
+        }
+        const plan = data.plans.find((item) => item.id === subscription.planId);
+        if (!plan) {
+          skipped += 1;
+          continue;
+        }
+        const params = renewalReminderParams(plan, subscription, user, data);
+        const result = createNotificationInData(data, {
+          userId: user.id,
+          templateId: window.templateId,
+          eventKey: `${subscription.id}:${subscription.validTo}:${window.templateId}`,
+          params,
+          related: subscription.id,
+          now: nowIso,
+        });
+        if (!result.created) {
+          skipped += 1;
+          continue;
+        }
+        // Claim the email now: the dispatcher skips the row while this job sends it.
+        notificationEmailRow(result.notification).emailClaimedAt = nowIso;
+        jobs.push({ userId: user.id, notificationId: result.notification.id, templateId: window.templateId, params });
       }
-      const plan = data.plans.find((item) => item.id === subscription.planId);
-      if (!plan) {
-        skipped += 1;
-        continue;
-      }
-      const params = renewalReminderParams(plan, subscription, user, data);
-      const result = createNotificationInData(data, {
-        userId: user.id,
-        templateId: "SUB_RENEWAL_REMINDER",
-        eventKey: `${subscription.id}:${subscription.validTo}:SUB_RENEWAL_REMINDER`,
-        params,
-        related: subscription.id,
-        now: nowIso,
-      });
-      if (!result.created) {
-        skipped += 1;
-        continue;
-      }
-      // Claim the email now: the dispatcher skips the row for its lease while this job sends it.
-      notificationEmailRow(result.notification).emailClaimedAt = nowIso;
-      jobs.push({ userId: user.id, notificationId: result.notification.id, params });
     }
-    state.renewalReminderDay = day;
+    for (const window of windows) state[window.stateKey] = day;
     return { ran: true, due, created: jobs.length, skipped, jobs };
   });
 
@@ -223,7 +236,7 @@ export async function runRenewalReminderJob(options: {
   for (const job of claim.jobs) {
     const result = await sendNotificationEmailForUser({
       userId: job.userId,
-      templateId: "SUB_RENEWAL_REMINDER",
+      templateId: job.templateId,
       params: job.params,
       claim: { notificationId: job.notificationId, claimedAt: nowIso },
       now: nowIso,
