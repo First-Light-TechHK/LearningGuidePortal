@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { isolate } from "../io/harness";
+import { isolate, setCookie, SESSION_COOKIE, jsonRequest } from "../io/harness";
 import { verifiedUser } from "./helpers/my-learning";
 import { resetAdminCatalogueForTests } from "../../services/adminCatalogue";
 import { resetAdminCourseMirrorForTests } from "../../services/adminCourseMirror";
@@ -58,7 +58,7 @@ async function openedPage(t: TestContext) {
   await store.saveCourseLearningMode(userId, courseId, "text", "lesson", "entitled");
   assert.equal(await mode(), "text");
   paths.length = 0;
-  return { upstream, paths, read, save, progress, mode, switchMode };
+  return { upstream, paths, read, save, progress, mode, switchMode, userId, courseId, contentVersion };
 }
 
 async function savedState() {
@@ -146,4 +146,38 @@ test("a temporary verification failure displays a reload path and keeps the same
   page.upstream.detail = async () => success(detail);
   assert.equal((await page.save(1)).revision, 2);
   assert.equal((await page.save(1)).revision, 2);
+});
+
+test("bookmark HTTP distinguishes an outage from withdrawal and replays exactly once", async t => {
+  const page = await openedPage(t);
+  const { POST, GET } = await import("../../app/api/study/bookmarks/route");
+  setCookie(SESSION_COOKIE, (await store.createSession(page.userId)).token);
+  const url = "http://localhost/api/study/bookmarks";
+  const input = {
+    courseId: page.courseId, lessonId: "lesson", contentId: "point", mode: "text",
+    paragraphId: "point:paragraph:0", contentVersion: page.contentVersion,
+    clientEventId: "retained-during-outage", expectedRevision: 1, expectedLessonRevision: 1,
+  };
+  const read = () => GET(new Request(url + "?courseId=" + encodeURIComponent(page.courseId)));
+  const send = () => POST(jsonRequest("POST", url, input));
+  const before = await savedState();
+  page.upstream.detail = async () => new Response(null, { status: 503 });
+  for (const request of [read, send]) {
+    const response = await request();
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).error, "bookmark_unavailable");
+  }
+  assert.deepEqual(await savedState(), before);
+  page.upstream.detail = async () => success(detail);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await send();
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).data.revision, 2);
+  }
+  page.upstream.detail = async () => new Response(null, { status: 404 });
+  for (const request of [read, send]) {
+    const response = await request();
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).error, "forbidden");
+  }
 });
