@@ -69,6 +69,14 @@ jobs:
             tests/io/postgres/product-lock-directory.test.ts \
             tests/io/postgres/schema-fresh-vs-migrations.test.ts
 
+      - name: Check read-time and persisted expiry with isolated legacy fixtures
+        run: |
+          set -eo pipefail
+          env -u DATABASE_URL node --import tsx --require ./scripts/register-tsconfig-paths.cjs --test --test-concurrency=1 --test-reporter=tap tests/io/dev-science-expiry.test.ts | tee "$RUNNER_TEMP/learner-expiry.tap"
+          grep -qx '# pass 2' "$RUNNER_TEMP/learner-expiry.tap"
+          grep -qx '# skipped 0' "$RUNNER_TEMP/learner-expiry.tap"
+          grep -qx '# cancelled 0' "$RUNNER_TEMP/learner-expiry.tap"
+
       - name: Check scoped learner reads and the AWS SDK against loopback storage
         run: |
           bash scripts/pg-io-postgres.sh \
