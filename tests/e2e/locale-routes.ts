@@ -40,7 +40,7 @@ export const unavailable: Record<string, string> = {
 };
 
 export const switches = ["/portal", "/portal/courses", "/portal/courses/[slug]", "/account/learn/[courseId]",
-  "/portal/study-groups", "/account/my-learning", "/account/my-learning/settings"];
+  "/portal/courses/[slug]/public-lesson", "/portal/study-groups", "/account/my-learning", "/account/my-learning/settings"];
 
 export function landmarks(locale: Locale): Record<string, string[]> {
   const m = getMessages(locale);

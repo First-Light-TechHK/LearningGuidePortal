@@ -150,6 +150,20 @@ async function verifyPage(page: Page, target: string, locale: Locale, f: Fixture
   row.checks++;
 }
 
+async function localeResponse(request: import("playwright/test").Request) {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      request.response(),
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error("No locale response or cancellation within 7.5 s")), 7500);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function preference(page: Page, locale: Locale) {
   const answer = await page.request.post("/api/me/locale", { data: { locale } });
   expect(answer.status()).toBe(200);
@@ -200,15 +214,43 @@ async function visit(f: Fixtures, row: Row) {
   }
   if (switches.includes(route)) {
     if (signed) expect((await profile(page.context())).locale).toBe(initial);
-    const reply = page.waitForResponse(answer => answer.url().endsWith("/api/me/locale") && answer.request().method() === "POST");
-    await page.getByRole("link", { name: switchLabel[locale], exact: true }).click();
-    expect((await reply).status()).toBe(signed ? 200 : 401);
+    // Lesson navigation replaces the document. Chromium can detach a keepalive
+    // response even after the server has committed the preference.
+    const replacesDocument = target.includes("/learn/") || target.endsWith("/public-lesson");
+    const current = new URL(page.url());
+    const endpoint = new URL("/api/me/locale", current).href;
+    const [request] = await Promise.all([
+      page.waitForRequest(r => r.url() === endpoint && r.method() === "POST",
+        { timeout: 7500 }),
+      page.getByRole("link", { name: switchLabel[locale], exact: true }).click(),
+    ]);
+    expect(request.postDataJSON()).toEqual({ locale: opposite });
     await verifyPage(page, route, opposite, f, row);
+    if (replacesDocument) {
+      const params = new URL(page.url()).searchParams;
+      expect(params.get("resume")).toBe("1");
+      expect(params.get("lessonId")).toBe(current.searchParams.get("lessonId"));
+      for (const key of ["autoplay", "contentId", "modeSwitch"]) expect(params.has(key)).toBe(false);
+      row.checks += 5;
+    }
+    const response = await localeResponse(request);
+    if (response || !signed || !replacesDocument) {
+      expect(response?.status()).toBe(signed ? 200 : 401);
+    } else {
+      expect(request.failure()?.errorText).toBe("net::ERR_ABORTED");
+    }
+    if (signed) {
+      await expect.poll(async () => (await profile(page.context())).locale, {
+        timeout: 7500, message: "the account preference must change before reloading " + route,
+      }).toBe(opposite);
+      row.checks++;
+    }
+    row.checks++;
     await page.reload({ waitUntil: "domcontentloaded" });
     await verifyPage(page, route, opposite, f, row);
     if (signed) expect((await profile(page.context())).locale).toBe(opposite);
     if (route === settings) {
-      const saved = page.waitForResponse(answer => answer.url().endsWith("/api/me/profile") && answer.request().method() === "PATCH");
+      const saved = page.waitForResponse(answer => answer.url().endsWith("/api/me/profile") && answer.request().method() === "PATCH", { timeout: 7500 });
       await page.locator(".settings-save-row button").click();
       const result = await saved;
       expect(result.status()).toBe(200);
