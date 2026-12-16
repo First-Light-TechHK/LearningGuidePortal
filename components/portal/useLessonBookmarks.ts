@@ -13,7 +13,9 @@ import { createLessonBookmarkSyncStorage } from "@/lib/lessonBookmarkSync";
 type Position = Pick<LessonBookmarkInput, "contentId" | "positionMs" | "paragraphId">;
 const blocks = "p,h1,h2,h3,h4,h5,h6,li,blockquote";
 // Bound both response headers and body consumption, including conflict refreshes.
-const bookmarkSignal = () => AbortSignal.timeout(1500);
+// A 1.5 s server write plus the response must finish before navigation.
+// Retain unsent events for replay when the request actually stalls.
+const bookmarkSignal = () => AbortSignal.timeout(3000);
 const validVideoPosition = (value: Position | undefined, contents: LessonContent[]) => Boolean(value && value.contentId
   && value.positionMs !== undefined && Number.isFinite(value.positionMs) && value.positionMs >= 0
   && (!contents.length || contents.some(content => content.id === value.contentId && content.type === "video" && content.active !== false)));
@@ -179,10 +181,6 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
           if (!active) return;
           if (!result.ok || result.data?.clientEventId !== request.clientEventId) throw new Error("bookmark-response");
           lastRequestSucceeded = true;
-          if (!active) {
-            if (!dirty) clearRemembered(request);
-            return;
-          }
           const next = { ...snapshot.current!.bookmarks, [lessonId]: { ...snapshot.current!.bookmarks[lessonId], [mode]: result.data } };
           snapshot.current = { ...snapshot.current!, bookmarks: next };
           pending = undefined;
@@ -195,7 +193,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     };
 
     let media: HTMLVideoElement | null = null, detachMedia: (() => void) | undefined, applyVideoRestore: () => void = () => {};
-    let sampleVideo: ((force?: boolean) => void) | undefined;
+    let sampleVideo: (() => void) | undefined;
     let restored = false, restoring = false, restoredVideoTarget: string | null = null, textTimer: ReturnType<typeof setTimeout> | undefined;
     let restoreFrame = 0, lastTextScroll: number | undefined;
     let restoredTextAnchor: { element: HTMLElement; top: number } | undefined;
@@ -280,8 +278,8 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       if (!media) return;
       const element = media;
       let used = false, timer: ReturnType<typeof setInterval> | undefined;
-      const sample = (force?: boolean | Event) => {
-        if ((!used && force !== true) || restoring || element.seeking || !Number.isFinite(element.currentTime) || element.currentTime < 0) return;
+      const sample = () => {
+        if (!used || restoring || element.seeking || !Number.isFinite(element.currentTime) || element.currentTime < 0) return;
         const contentId = element.dataset.bookmarkContentId;
         if (contentId) capture({ contentId, positionMs: Math.round(element.currentTime * 1000) });
       };
@@ -321,6 +319,9 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
         restoring = true;
         element.currentTime = Math.min(restore.positionMs / 1000, element.duration);
         latest = { contentId: target, positionMs: Math.round(element.currentTime * 1000) };
+        // Once the requested source has actually restored, a paused seek
+        // can be captured by the breadcrumb even before a play event.
+        used = true;
         requestAnimationFrame(() => { restoring = false; });
       };
       applyVideoRestore = tryRestoreVideo;
