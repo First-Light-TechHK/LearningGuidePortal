@@ -4,6 +4,7 @@ import { NOTIFICATION_TEMPLATES, TEMPLATE_IDS, templateVariables } from "../../s
 
 const subscriptionIds = [
   "SUB_SUCCESS",
+  "SUB_RENEWAL_REMINDER_D30",
   "SUB_RENEWAL_REMINDER",
   "SUB_RENEWAL_FAILED",
   "SUB_RENEWAL_SUCCESS",
@@ -12,17 +13,17 @@ const subscriptionIds = [
   "SUB_EXPIRED",
 ];
 
-test("notification catalogue is fixed at the 13 P0 templates, grouped 7/1/1/4", () => {
-  assert.equal(NOTIFICATION_TEMPLATES.length, 13);
-  assert.equal(new Set(TEMPLATE_IDS).size, 13);
+test("notification catalogue has 14 templates, grouped 8/1/1/4", () => {
+  assert.equal(NOTIFICATION_TEMPLATES.length, 14);
+  assert.equal(new Set(TEMPLATE_IDS).size, 14);
   const counts = NOTIFICATION_TEMPLATES.reduce<Record<string, number>>((total, item) => {
     total[item.category] = (total[item.category] || 0) + 1;
     return total;
   }, {});
-  assert.deepEqual(counts, { subscription: 7, support: 1, course: 1, study_group: 4 });
+  assert.deepEqual(counts, { subscription: 8, support: 1, course: 1, study_group: 4 });
 });
 
-test("subscription templates are locked on; only the three P0 emails carry email", () => {
+test("subscription templates are locked on; only renewal and live-session notifications carry email", () => {
   for (const id of subscriptionIds) {
     const template = NOTIFICATION_TEMPLATES.find((item) => item.id === id);
     assert.ok(template, id);
@@ -31,7 +32,7 @@ test("subscription templates are locked on; only the three P0 emails carry email
     assert.equal(template.channels.includes("in_app"), true, id);
   }
   const emailTemplates = NOTIFICATION_TEMPLATES.filter((item) => item.channels.includes("email")).map((item) => item.id);
-  assert.deepEqual(emailTemplates.sort(), ["LIVE_SESSION_REMINDER", "SUB_RENEWAL_FAILED", "SUB_RENEWAL_REMINDER"].sort());
+  assert.deepEqual(emailTemplates.sort(), ["LIVE_SESSION_REMINDER", "SUB_RENEWAL_FAILED", "SUB_RENEWAL_REMINDER", "SUB_RENEWAL_REMINDER_D30"].sort());
   for (const template of NOTIFICATION_TEMPLATES) {
     assert.ok(template.en.title?.trim(), `${template.id} has an English title`);
     assert.ok(template.en.message?.trim(), `${template.id} has an English message`);
