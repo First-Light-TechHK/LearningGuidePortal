@@ -40,7 +40,7 @@ export type NotificationWriteMetadata = {
   [key: string]: unknown;
 };
 
-/** One of the 13 fixed system-notification templates (PRD §5). */
+/** One of the fixed system-notification templates (PRD §5 plus owner-approved additions). */
 export type NotificationTemplate = {
   id: string;
   /** read-only, from the code catalogue */

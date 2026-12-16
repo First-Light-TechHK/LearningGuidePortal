@@ -42,10 +42,10 @@ test("boot seeds the fixed template catalogue idempotently", async () => {
   await store.ensureProductData();
   await store.persistDataMigrations();
   const first = await notifications.listTemplates();
-  assert.equal(first.length, 13);
+  assert.equal(first.length, 14);
   await store.persistDataMigrations();
-  assert.equal((await notifications.listTemplates()).length, 13);
-  assert.equal(first.filter((item) => item.locked).length, 7);
+  assert.equal((await notifications.listTemplates()).length, 14);
+  assert.equal(first.filter((item) => item.locked).length, 8);
 });
 
 test("an event renders and stores one in-app message; the same event key never sends twice", async () => {
