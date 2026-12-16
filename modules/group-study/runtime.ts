@@ -2,10 +2,10 @@ import path from "node:path";
 import { systemRoot } from "@/services/fileStore";
 import { isManagedEnvironment, publicAppOrigin } from "@/services/runtimeConfig";
 import { sendStudyGroupReminderEmail } from "@/services/emailService";
-import { checkEntitlement, getLearnerCatalogue, getProductCourse, getUserById, listStudyGroupCourses, listStudyGroupReminders, recordUserNotification, withdrawStudyGroupReminders } from "@/services/productStore";
+import { readLearnerCourse, getUserById, listStudyGroupCourses, listStudyGroupReminders, recordUserNotification, withdrawStudyGroupReminders } from "@/services/productStore";
 import { createPostgresStudyGroupRepository } from "@/repositories/studyGroupRepository";
 import { readUserDisplayNames } from "@/repositories/learnerReads";
-import { STARTING_SOON_MS, type StudyGroupStore } from "./domain";
+import { STARTING_SOON_MS, StudyGroupError, type StudyGroupStore } from "./domain";
 import { coalescedWake } from "./rescheduleWorker";
 import { createStudyGroupRepository } from "./repository";
 import { createStudyGroupService, tutorAvailabilityFromKs, webhookRejectionLogLine, type StudyGroupNotifyInput, type StudyGroupService, type UserProfile } from "./service";
@@ -355,10 +355,20 @@ export function startStudyGroupRescheduleWorker() {
 
 // Groups persist canonical keys. A route alias can belong to a different course.
 async function groupCourseById(courseId: string) {
-  const { courses } = await getLearnerCatalogue();
-  if (!courses.some(course => course.id === courseId && course.status === "published")) return null;
-  const course = await getProductCourse(courseId);
-  return course?.id === courseId && course.status === "published" ? course : null;
+  const result = await readLearnerCourse(courseId);
+  return result.status === "available" ? result.course : null;
+}
+
+// Admission and token refresh need the same live verdict as joining. Hidden
+// courses may support enrolled members but cannot be offered to new members.
+async function groupCourseAccess(userId: string, courseId: string) {
+  const result = await readLearnerCourse(courseId, userId);
+  if (result.status === "unavailable") {
+    throw new StudyGroupError("course_verification_unavailable", "Course access could not be verified. Please try again in a moment.");
+  }
+  if (result.status === "missing") return { course: null, allowed: false };
+  const { id, title, slug, adminHidden } = result.course;
+  return { course: adminHidden ? null : { id, title, slug }, allowed: result.entitled };
 }
 
 export function studyGroupService() {
@@ -378,7 +388,8 @@ export function studyGroupService() {
   const service = createStudyGroupService({
     repository,
     now: () => new Date(),
-    hasCourseAccess: async (userId, courseId) => (await checkEntitlement(userId, courseId)).allowed,
+    hasCourseAccess: async (userId, courseId) => (await groupCourseAccess(userId, courseId)).allowed,
+    courseAccess: groupCourseAccess,
     courseSummary: async (courseId) => {
       const course = await groupCourseById(courseId);
       return course ? { id: course.id, title: course.title, slug: course.slug } : null;

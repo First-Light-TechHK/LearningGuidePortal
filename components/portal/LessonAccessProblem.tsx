@@ -10,7 +10,7 @@ export function lessonAccessProblem(error: unknown) {
   throw error;
 }
 
-export function LessonAccessProblem({locale, error}: {locale: Locale; error: LessonBookmarkError}) {
+export function LessonAccessProblem({locale, error}: {locale: Locale; error: Pick<LessonBookmarkError, "status">}) {
   const messages = getMessages(locale);
   return <main className="portal-page">
     <p role="alert">{error.status === 503 ? messages.lessonAccessUnavailable : messages.courseNotFound}</p>

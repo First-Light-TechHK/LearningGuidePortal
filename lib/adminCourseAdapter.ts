@@ -28,7 +28,7 @@ const FALLBACK_CATEGORY: AdminCourseCategory = "European Humanities";
 const MEDIA_PROXY_BASE = "/api/admin-course-media";
 
 function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function stringValue(value: unknown): string | undefined {
@@ -116,6 +116,7 @@ function mapNode(adminCourseId: string, raw: unknown, index: number, language?: 
     id: nonEmptyString(raw.id) ?? `node-${index}`,
     title: nonEmptyString(raw.title) ?? `Exhibit ${index + 1}`,
     type: type as LessonNode["type"],
+    ...(raw.active !== undefined && raw.active !== true ? { active: false } : {}),
     triggerTime: finiteNumber(raw.triggerTime) ?? 0,
     ...(finiteNumber(raw.triggerEndTime) != null ? { triggerEndTime: finiteNumber(raw.triggerEndTime)! } : {}),
   };
@@ -141,7 +142,7 @@ function publishedResources(value: unknown, courseId: string, language: string) 
   });
   const exhibits = list(value.exhibits).flatMap((raw, i) => {
     const node = mapNode(courseId, raw, i, language);
-    if (!node?.url || !["image","video","model3d"].includes(node.type)) return [];
+    if (!node?.url || node.active === false || !["image","video","model3d"].includes(node.type)) return [];
     node.title = fitPublishedCopy("title", node.title);
     if (node.description) node.description = fitPublishedCopy("description", node.description);
     if (node.source) node.source = fitPublishedCopy("source", node.source);
@@ -302,8 +303,18 @@ export function lessonEditionLanguage(lesson: ProductLesson | undefined, default
 export function lessonForLanguage<T extends ProductLesson>(lesson: T, language: string, defaultLanguage?: string): T {
   const media = lesson.mediaByLanguage;
   const variant = media && Object.prototype.hasOwnProperty.call(media, language) ? media[language] : media?.[defaultLanguage || ""];
-  const assessments = lesson.assessmentByLanguage?.[language] ?? lesson.assessmentByLanguage?.[defaultLanguage || ""] ?? lesson.assessments;
-  const localizedLesson = { ...lesson, title: localizedTitle(lesson.title, lesson.titlesByLanguage, language), ...(assessments ? { assessments } : {}) };
+  const definitions = lesson.assessmentByLanguage;
+  const definition = definitions && Object.prototype.hasOwnProperty.call(definitions, language)
+    ? definitions[language] : definitions?.[defaultLanguage || ""] ?? lesson.assessments;
+  // Only an entirely absent definition denotes the legacy sample questions.
+  const assessments = definition === undefined ? undefined : mapAssessment(definition) ?? { knowledge: [], application: null };
+  const localizedLesson = {
+    ...lesson,
+    title: localizedTitle(lesson.title, lesson.titlesByLanguage, language),
+    body: stringValue(lesson.body) ?? "",
+    summary: stringValue(lesson.summary),
+    ...(assessments ? { assessments } : {}),
+  };
   // Never shift an authored preview boundary by dropping a malformed
   // learning point. Quarantine just this edition, including its body fallback.
   const contents = variant ? variant.contents : lesson.contents;
@@ -316,7 +327,7 @@ export function lessonForLanguage<T extends ProductLesson>(lesson: T, language: 
   const hasTextCutoff = Object.prototype.hasOwnProperty.call(variant, "textCutoffLearningPointId") || Object.prototype.hasOwnProperty.call(variant, "textCutoffCode");
   return {
     ...localizedLesson,
-    summary: variant.summary ?? lesson.summary,
+    summary: stringValue(variant.summary) ?? localizedLesson.summary,
     ...(variant.exploration ? { exploration: variant.exploration } : {}),
     contents: variant.contents,
     videoDurationSeconds: variant.durationSeconds,
@@ -332,7 +343,9 @@ export function lessonForLanguage<T extends ProductLesson>(lesson: T, language: 
 }
 
 function mapSection(adminCourseId: string, raw: unknown, index: number, selected?: ReadonlySet<string>): ProductSection | null {
-  if (!isObject(raw)) return null;
+  // Do not turn a structurally incomplete upstream detail into an empty,
+  // apparently current syllabus when the catalogue omitted its lesson count.
+  if (!isObject(raw) || !Array.isArray(raw.lessons)) return null;
   const payload = raw as AdminProjectionSection;
   return {
     id: nonEmptyString(payload.id) ?? `section-${index}`,
@@ -442,9 +455,22 @@ export function toProductCourseDetail(detail: AdminCourseDetail, now: string, pr
   // An explicitly disabled, empty or malformed selection cannot grant a preview.
   const selected = detail.trial === undefined ? undefined
     : new Set(detail.trial?.enabled === true ? stringList(detail.trial.lessonIds) : []);
-  course.sections = list(detail.sections)
-    .map((section, index) => mapSection(detail.id, section, index, selected))
-    .filter((section): section is ProductSection => Boolean(section));
+  if (!Array.isArray(detail.sections)) return course;
+  const sections: ProductSection[] = [];
+  let firstSlot: "pending" | "missing" | "resolved" = "pending";
+  for (const [index, raw] of detail.sections.entries()) {
+    const section = mapSection(detail.id, raw, index, selected);
+    if (!section) return course;
+    // The first projected slot owns the public boundary, even if damaged.
+    const lessons = list(raw.lessons);
+    if (firstSlot === "pending" && lessons.length) firstSlot = isObject(lessons[0]) ? "resolved" : "missing";
+    if (firstSlot === "missing" && section.lessons.length) {
+      section.lessons[0].isPublic = false;
+      firstSlot = "resolved";
+    }
+    sections.push(section);
+  }
+  course.sections = sections;
   if (course.adminPublishedVersionId) {
     for (const section of course.sections) for (const lesson of section.lessons) {
       if (!lesson.assessmentByLanguage) lesson.assessments = { knowledge: [], application: null };

@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { afterEach, test } from "node:test";
-import { isolate } from "../io/harness";
+import { isolate, SESSION_COOKIE } from "../io/harness";
+import { adminAssetProxyUrl } from "../../lib/adminCourseAdapter";
+import { locales } from "../../lib/i18n/config";
 import { resetAdminCatalogueForTests } from "../../services/adminCatalogue";
 import { resetAdminCourseMirrorForTests } from "../../services/adminCourseMirror";
 import { AdminMediaError, proxyAdminCourseMedia } from "../../services/adminCourseMedia";
@@ -332,10 +334,124 @@ async function currentPolicyFixture() {
     new Request(`https://portal.test/api/admin-course-media/${ADMIN_ID}/assets/${asset}`, { headers: { range: "bytes=0-0" } }),
     anonymous ? null : reader, "asset", ADMIN_ID, asset,
   );
-  return { grant, read, paths, upstream, store, mirror };
+  return { grant, read, paths, upstream, store, mirror, reader };
 }
 
 const mediaDenied = (status: number) => (error: unknown) => error instanceof AdminMediaError && error.status === status;
+
+test("a Range on an unscanned page requires independent live authorization, including after withdrawal", async () => {
+  await withAdminEnv(async () => {
+    const { grant, store, mirror, read, paths, upstream } = await currentPolicyFixture();
+    await grant("course", mirror.id);
+    await store.editProductData(data => {
+      data.courses.find(course => course.id === mirror.id)!.adminCatalogueUnavailable = true;
+      data.adminCatalogueSnapshot = { revision: "interrupted", digest: "test", completeness: "partial", interruptedAfterId: "01" };
+    });
+    const detail = "/api/portal/v1/courses/" + ADMIN_ID;
+    assert.equal((await read("asset-private")).status, 206);
+    assert.deepEqual(paths.splice(0), [detail, "/api/portal/v1/media/" + ADMIN_ID + "/assets/asset-private"]);
+    upstream.detail = () => new Response(null, { status: 503 });
+    await assert.rejects(read("asset-private"), mediaDenied(502));
+    upstream.detail = () => new Response(null, { status: 404 });
+    await assert.rejects(read("asset-private"), mediaDenied(404));
+    assert.deepEqual(paths, [detail, detail]);
+  });
+});
+
+test("GET and HEAD for a later lesson survive incomplete translated mirror rows", async () => {
+  await withAdminEnv(async () => {
+    const { grant, store, mirror, reader } = await currentPolicyFixture();
+    const route = await import("../../app/api/admin-course-media/[courseId]/assets/[assetId]/route");
+    await grant("course", mirror.id);
+    const { token } = await store.createSession(reader.id);
+    const assetId = "asset-private";
+    const calls: string[] = [];
+    mediaFetch((url, init) => {
+      calls.push(`${init?.method} ${new URL(url).pathname}`);
+      assert.equal(new Headers(init?.headers).get("range"), "bytes=0-0");
+      return new Response(init?.method === "HEAD" ? null : "v", { status: 206, headers: { "content-range": "bytes 0-0/20" } });
+    });
+    const cases = [
+      null, {}, { contents: [null] }, { contents: [{ id: "text", type: "text", nodes: [null] }] },
+      { contents: [], exploration: { readings: [] } },
+      { contents: [], exploration: { exhibits: [null, {}] } },
+      mirror.sections[0].lessons[0].mediaByLanguage!["zh-CN"],
+    ];
+    for (const variant of cases) {
+      await store.editProductData(data => {
+        const lesson = data.courses.find(course => course.id === mirror.id)!.sections[0].lessons[0];
+        Object.assign(lesson.mediaByLanguage!, { "zh-CN": variant });
+      });
+      for (const method of ["GET", "HEAD"] as const) {
+        const request = new Request(`https://portal.test/api/admin-course-media/${ADMIN_ID}/assets/${assetId}?language=en-GB`, {
+          method, headers: { cookie: `${SESSION_COOKIE}=${token}`, range: "bytes=0-0" },
+        });
+        const response = await route[method](request, { params: Promise.resolve({ courseId: ADMIN_ID, assetId }) });
+        assert.equal(response.status, 206, `${method} with ${JSON.stringify(variant)}`);
+        assert.equal(response.headers.get("content-range"), "bytes 0-0/20");
+        assert.equal(await response.text(), method === "GET" ? "v" : "");
+        assert.deepEqual(calls.splice(0), [`${method} /api/portal/v1/media/${ADMIN_ID}/assets/${assetId}`]);
+      }
+    }
+  });
+});
+
+test("old default and localized Admin exhibit references still use the direct media path", async () => {
+  await withAdminEnv(async () => {
+    const { grant, store, mirror, read, paths } = await currentPolicyFixture();
+    await grant("course", mirror.id);
+    const asset = (id: string, language: string) =>
+      adminAssetProxyUrl(ADMIN_ID, `/api/portal/v1/media/${ADMIN_ID}/assets/${id}`, language)!;
+    await store.editProductData(data => {
+      const lesson = data.courses.find(course => course.id === mirror.id)!.sections[0].lessons[0];
+      lesson.mediaByLanguage = Object.fromEntries(locales.map(language => [language, {
+        contents: [], durationSeconds: null,
+        exploration: { readings: [], exhibits: [{
+          lessonNumber: "01", thumbnail: asset("thumbnail-" + language, language),
+          node: { id: "picture", title: "Picture", type: "image" as const, triggerTime: 0, url: asset("picture-" + language, language) },
+        }] },
+      }]));
+    });
+    for (const id of ["asset-node", "asset-thumbnail", ...locales.flatMap(language => ["picture-" + language, "thumbnail-" + language])]) {
+      assert.equal((await read(id)).status, 206);
+      assert.deepEqual(paths.splice(0), [`/api/portal/v1/media/${ADMIN_ID}/assets/${id}`]);
+    }
+  });
+});
+
+test("unusable mirror references require confirmation from live Admin detail", async () => {
+  await withAdminEnv(async () => {
+    const { grant, store, mirror, paths, read, upstream } = await currentPolicyFixture();
+    await grant("course", mirror.id);
+    const base = `/api/admin-course-media/${ADMIN_ID}/assets/`;
+    await store.editProductData(data => {
+      const course = data.courses.find(item => item.id === mirror.id)!;
+      const lesson = course.sections[0].lessons[1];
+      const video = lesson.contents![0];
+      lesson.contents = [
+        { ...video, active: false, url: base + "inactive" },
+        { ...video, id: "foreign", url: "/api/admin-course-media/other/assets/foreign" },
+        { ...video, id: "external", url: "https://example.test/assets/external" },
+        { ...video, id: "incomplete", url: base + "invalid?other=1" },
+        { ...video, id: "duplicate", url: base + "duplicate?language=en-GB&language=zh-CN" },
+        { ...video, id: "unknown", url: base + "unknown?language=invalid" },
+      ];
+      // Only the live projection still contains the real private video.
+      Object.assign(lesson, { mediaByLanguage: { "zh-CN": { contents: [],
+        exploration: { exhibits: [{ node: {}, thumbnail: base + "orphan" }] } } } });
+    });
+    const detail = `/api/portal/v1/courses/${ADMIN_ID}`;
+    for (const asset of ["inactive", "foreign", "external", "invalid", "duplicate", "unknown", "orphan"]) {
+      await assert.rejects(read(asset), mediaDenied(404));
+      assert.deepEqual(paths.splice(0), [detail]);
+    }
+    assert.equal((await read("asset-private")).status, 206);
+    assert.deepEqual(paths.splice(0), [detail, `/api/portal/v1/media/${ADMIN_ID}/assets/asset-private`]);
+    upstream.detail = () => new Response(null, { status: 503 });
+    await assert.rejects(read("asset-private"), mediaDenied(502));
+    assert.deepEqual(paths, [detail]);
+  });
+});
 
 test("an old Range URL follows the live category, not the cached lesson or display fallback", async () => {
   await withAdminEnv(async () => {

@@ -312,9 +312,19 @@ test("Reporting preserves source integrity and historical course identity", {
       process.env.PORTAL_COURSE_SOURCE = "admin";
       process.env.ADMIN_PORTAL_BASE_URL = "https://admin.example";
       process.env.ADMIN_PORTAL_API_TOKEN = "test-catalogue-token";
-      assert.equal((await collect(earlierEvent, "previous-slug")).status, 204);
-      await writeMirror("new-slug");
-      assert.equal((await collect(laterEvent, "new-slug")).status, 204);
+      const reportClock = Date.now();
+      const wallClock = Number((await query("SELECT floor(extract(epoch from now()) * 1000) AS ms")).rows[0].ms);
+      try {
+        t.mock.timers.setTime(wallClock - 86400_000);
+        assert.equal((await collect(earlierEvent, "previous-slug")).status, 409);
+        assert.equal((await query("SELECT 1 FROM reporting_page_events WHERE event_id=$1", [earlierEvent])).rows.length, 0);
+        t.mock.timers.setTime(wallClock);
+        assert.equal((await collect(earlierEvent, "previous-slug")).status, 204);
+        await writeMirror("new-slug");
+        assert.equal((await collect(laterEvent, "new-slug")).status, 204);
+      } finally {
+        t.mock.timers.setTime(reportClock);
+      }
 
       // The real database clock is independent of the route's fixed reporting clock.
       await query("UPDATE reporting_page_events SET occurred_at = '2026-12-03T02:00:00Z' WHERE event_id = ANY($1::uuid[])", [[earlierEvent, laterEvent]]);

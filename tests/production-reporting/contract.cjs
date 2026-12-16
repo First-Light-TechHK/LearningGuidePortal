@@ -54,7 +54,18 @@ module.exports = async function reportingContract({ portal, token, today, sql, o
   }
   assert.equal(await post(headers, event), 403)
   assert.equal(sql('SELECT count(*) FROM reporting_page_events WHERE event_id=' + quote(event.id)).trim(), '0')
-  assert.equal(await post(optedIn, event), 204)
+  const approval = await fetch(portal + '/api/reporting/events', {
+    headers: { ...optedIn, 'x-reporting-event': event.id }, redirect: 'error',
+  })
+  assert.equal(approval.status, 200)
+  assert.equal((await approval.json()).enabled, true)
+  const context = approval.headers.get('x-reporting-context')
+  assert.ok(context)
+  const retry = { ...optedIn, 'x-reporting-context': context }
+  assert.equal(await post(retry, { ...event, id: uid(503) }), 409)
+  assert.equal(sql('SELECT count(*) FROM reporting_page_events WHERE event_id=' + quote(uid(503))).trim(), '0')
+  assert.equal(await post(retry, event), 204)
+  assert.equal(await post(retry, event), 204)
   assert.equal(await post(optedIn, event), 204)
   assert.equal(await post({ ...optedIn, 'User-Agent': 'QABot' }, { ...event, id: uid(501) }), 204)
   const rows = sql(`SELECT event_id,visitor_id,event_type FROM reporting_page_events

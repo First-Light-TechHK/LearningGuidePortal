@@ -4,8 +4,23 @@ export type LessonBookmarkPosition = Pick<LessonBookmarkInput, "contentId" | "po
 export type StoredLessonBookmarkSync = { request?: LessonBookmarkInput; latest?: LessonBookmarkPosition; contentVersion?: string; language?: string; latestRevision?: number; latestLessonRevision?: number };
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
+// Keep the existing key for a compatible pending write, including old clients.
+// A replacement edition gets its own slot while the original is unacknowledged.
+function editionKey(key: string, storage: () => StorageLike, version?: string) {
+  if (!version) return key;
+  const scoped = key + ":edition:" + version;
+  try {
+    const source = storage();
+    if (source.getItem(scoped) !== null) return scoped;
+    const prior = JSON.parse(source.getItem(key) || "null") as StoredLessonBookmarkSync | null;
+    const queued = prior?.request?.contentVersion ?? prior?.contentVersion;
+    return queued && queued !== version ? scoped : key;
+  } catch { return key; }
+}
+
 /** Owns the page-local durable queue. Every sampled position is persisted before a network flush. */
-export function createLessonBookmarkSyncStorage(key: string, getStorage: () => StorageLike = () => sessionStorage) {
+export function createLessonBookmarkSyncStorage(baseKey: string, getStorage: () => StorageLike = () => sessionStorage, version?: string) {
+  const key = editionKey(baseKey, getStorage, version);
   let cached: StoredLessonBookmarkSync | null | undefined;
   const read = (): StoredLessonBookmarkSync | null => {
     try {

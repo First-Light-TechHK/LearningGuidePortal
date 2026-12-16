@@ -87,6 +87,7 @@ export type StudyGroupDeps = {
   repository: StudyGroupRepository;
   now: () => Date;
   hasCourseAccess: (userId: string, courseId: string) => Promise<boolean>;
+  courseAccess?: (userId: string, courseId: string) => Promise<{ course: CourseSummary | null; allowed: boolean }>;
   courseSummary: (courseId: string) => Promise<CourseSummary | null>;
   listCourseSummaries?: () => Promise<CourseSummary[]>;
   courseLessons?: (courseId: string) => Promise<Array<{ id: string; title: string }>>;
@@ -715,6 +716,13 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
 
   function groupIsLive(store: StudyGroupStore, groupId: string) {
     return store.sessions.some((session) => session.groupId === groupId && effectiveSessionState(session, deps.now()) === "live");
+  }
+
+  // Use a single course projection for both the summary and the viewer's grant.
+  async function courseAccess(userId: string, courseId: string) {
+    if (deps.courseAccess) return deps.courseAccess(userId, courseId);
+    const course = await deps.courseSummary(courseId);
+    return { course, allowed: await deps.hasCourseAccess(userId, courseId) };
   }
 
   // A list shares one lazy snapshot, indexed by canonical course ID. Single
@@ -1405,8 +1413,10 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     for (const { attendeeIds } of visibleSessions) {
       for (const userId of attendeeIds) userIds.add(userId);
     }
+    const joinAccess = !mine && input.actorUserId && deps.courseAccess
+      ? deps.courseAccess(input.actorUserId, group.courseId) : undefined;
     const [view, displayNames] = await Promise.all([
-      toView(group, store, active.length, mine?.role || null),
+      toView(group, store, active.length, mine?.role || null, joinAccess ? async () => (await joinAccess).course : deps.courseSummary),
       groupDisplayNames([...userIds])
     ]);
     const members = active.map(({ userId, role }) => ({ userId, displayName: displayNames.get(userId) || "", role }));
@@ -1415,7 +1425,8 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     ))) : null;
     // A group whose Course is gone cannot be joined (QA r3 groups 3), the
     // same rule that keeps it out of Discover.
-    const canJoin = !mine && Boolean(input.actorUserId) && view.courseAvailable && await deps.hasCourseAccess(input.actorUserId || "", group.courseId);
+    const canJoin = !mine && Boolean(input.actorUserId) && view.courseAvailable
+      && (joinAccess ? (await joinAccess).allowed : await deps.hasCourseAccess(input.actorUserId || "", group.courseId));
     return { ...view, members, sessions, canJoin };
   }
 
@@ -1514,10 +1525,10 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       const about = boundedText(input.about, "About this Study Group", 200);
       const courseId = clean(input.courseId || "");
       if (!courseId) throw new StudyGroupError("validation", "Related Course is required.");
-      if (!await deps.hasCourseAccess(input.actorUserId, courseId)) {
+      const { course, allowed } = await courseAccess(input.actorUserId, courseId);
+      if (!allowed) {
         throw new StudyGroupError("course_access_required", "Valid Course access is required.");
       }
-      const course = await deps.courseSummary(courseId);
       if (!course) throw new StudyGroupError("validation", "Related Course is required.");
       const now = deps.now().toISOString();
       const group = await deps.repository.update((store) => {
@@ -1545,7 +1556,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         });
         return row;
       });
-      return toView(group, await deps.repository.read({ group: group.id }), 1, "host");
+      return toView(group, await deps.repository.read({ group: group.id }), 1, "host", async () => course);
     },
 
     async listMine(actorUserId: string) {
@@ -1616,19 +1627,22 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       const store = await deps.repository.read({ group: input.groupId });
       const group = store.groups.find((item) => item.id === input.groupId && item.status === "active");
       if (!group) throw new StudyGroupError("not_found", "Study Group was not found.");
-      const courseAvailable = Boolean(await deps.courseSummary(group.courseId));
-      const alreadyMember = store.memberships.some(item => item.groupId === input.groupId && item.userId === input.actorUserId && !item.leftAt);
-      if (!courseAvailable && !alreadyMember) throw new StudyGroupError("course_unavailable", "This Course is no longer available.");
-      if (!await deps.hasCourseAccess(input.actorUserId, group.courseId)) {
+      // A retry acknowledges an existing membership only. It cannot grant
+      // course or session access and must not depend on a fresh permission check.
+      const membership = activeMembership(store, group.id, input.actorUserId);
+      if (membership) {
+        const count = store.memberships.filter(item => item.groupId === group.id && !item.leftAt).length;
+        return toView(group, store, count, membership.role);
+      }
+      const access = await courseAccess(input.actorUserId, group.courseId);
+      if (!access.course) throw new StudyGroupError("course_unavailable", "This Course is no longer available.");
+      if (!access.allowed) {
         throw new StudyGroupError("course_access_required", "Valid Course access is required.");
       }
       const now = deps.now().toISOString();
       const memberCount = await deps.repository.update((current) => {
         const existing = current.memberships.find((item) => item.groupId === input.groupId && item.userId === input.actorUserId);
         if (existing && !existing.leftAt) return current.memberships.filter((item) => item.groupId === input.groupId && !item.leftAt).length;
-        // Joining needs the Course the group studies (QA r3 groups 3); a
-        // member already in stays in, so a repeated Join still answers.
-        if (!courseAvailable) throw new StudyGroupError("course_unavailable", "This Course is no longer available.");
         if (existing) {
           existing.leftAt = null;
           existing.joinedAt = now;
@@ -1638,7 +1652,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         }
         return current.memberships.filter((item) => item.groupId === input.groupId && !item.leftAt).length;
       }, { group: input.groupId });
-      return { ...(await toView(group, await deps.repository.read({ group: input.groupId }), memberCount, "member")), role: "member" as const, memberCount };
+      return toView(group, await deps.repository.read({ group: input.groupId }), memberCount, "member", async () => access.course);
     },
 
     async leaveGroup(input: { actorUserId: string; groupId: string }) {
@@ -2063,7 +2077,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       const effective = session && group ? effectiveSessionState(session, now) : "removed";
       const state = effective === "removed" ? null : effective;
       if (!session || !group || !state) return nothing(true);
-      const course = await deps.courseSummary(group.courseId);
+      const { course, allowed } = await courseAccess(userId, group.courseId);
       const member = Boolean(activeMembership(store, group.id, userId));
       const host = group.hostUserId === userId;
       const own = store.presences.find((item) => item.sessionId === session.id && item.userId === userId && Boolean(item.enteredAt));
@@ -2080,7 +2094,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         state,
         missed: state === "starting_soon" && !seatRenewable(session, now),
         courseAvailable: Boolean(course),
-        courseAccess: await deps.hasCourseAccess(userId, group.courseId),
+        courseAccess: allowed,
         member,
         host,
         seatForViewer: seated || reseat || seatsOpen(store, session, state) > 0

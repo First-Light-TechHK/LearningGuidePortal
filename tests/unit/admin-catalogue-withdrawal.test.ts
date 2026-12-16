@@ -160,7 +160,7 @@ test("concurrent page and detail readers validate one projection and skip unchan
   assert.equal(requests, 2, "an independent request checks visibility again");
 });
 
-test("an independent entitlement lookup cannot use an old grant after withdrawal or failed verification", async t => {
+test("an independent entitlement lookup needs live detail even during catalogue failure", async t => {
   const upstream = await fixture(t);
   await editProductData(data => {
     data.entitlements.push({ id: "grant", userId: "reader", courseId: row.slug, state: "active",
@@ -168,12 +168,16 @@ test("an independent entitlement lookup cannot use an old grant after withdrawal
   });
   assert.equal((await checkEntitlement("reader", row.slug)).allowed, true);
   upstream.list = async () => new Response("", { status: 503 });
+  assert.equal((await checkEntitlement("reader", row.slug)).allowed, true, "the UUID detail is independently verifiable");
+  upstream.detail = async () => new Response("", { status: 503 });
   assert.equal((await checkEntitlement("reader", row.slug)).allowed, false);
   assert.equal(await visible(), false, "an outage cannot verify the last known catalogue");
   assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, "published");
   assert.equal((await getCoursePage(row.slug, "reader")).pageState, "failed");
   assert.equal(await courseNoticeTarget(row.id), null);
   upstream.list = async () => success([]);
+  assert.equal(await visible(), false);
+  upstream.detail = async () => success({ ...row, sections: [] });
   assert.equal((await checkEntitlement("reader", row.slug)).allowed, false);
   assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, "archived");
 });
@@ -272,6 +276,8 @@ test("an unknown Admin category cannot confer access through the display fallbac
   });
   for (const [category, allowed] of [["European Humanities", true], ["Unmapped code", false], ["Science", false], ["European Humanities", true]] as const) {
     upstream.list = async () => success([{ ...row, category }]);
+    upstream.detail = async () => success({ ...row, category, sections: [] });
+    await visible();
     assert.equal((await checkEntitlement("reader", row.slug)).allowed, allowed, category);
   }
 });
@@ -325,13 +331,20 @@ test("a cached public text URL stops serving HTML when trial is revoked or its l
 test("failed or mismatched live detail never authorizes cached text, while the catalogue survives", async t => {
   const { upstream, open, detail } = await previewReader(t);
   for (const response of [() => new Response("", { status: 503 }), () => success({ ...detail, id: "other" }),
-    () => success({ ...detail, slug: "other" }), () => success({ ...detail, category: "Society" })]) {
+    () => success({ ...detail, slug: "other" })]) {
     upstream.detail = async () => response();
-    await assert.rejects(open(), notFound);
+    const failed = await open();
+    assert.equal(failed.props.error?.status, 503);
+    assert.doesNotMatch(JSON.stringify(failed.props), /READABLE|PRIVATE/);
   }
+  upstream.detail = async () => success({ ...detail, category: "Society" });
+  await assert.rejects(open(), notFound);
   upstream.detail = async () => success(detail);
   upstream.list = async () => new Response("", { status: 503 });
-  await assert.rejects(open(), notFound);
+  const independent = (await open()).props.children[1].props;
+  assert.equal(independent.entitled, false);
+  assert.match(JSON.stringify(independent.lesson), /READABLE/);
+  assert.doesNotMatch(JSON.stringify(independent.lesson), /PRIVATE/);
   assert.equal(await visible(), false);
   assert.equal((await readProductData()).courses.find(course => course.adminCourseId === row.id)?.status, "published");
 });
@@ -375,7 +388,10 @@ test("public text is rendered from current detail without changing the ordinary 
     data.entitlements.push({ id: "paid", userId: user.id, courseId: row.slug, state: "active",
       source: "purchase", validTo: "2099-01-01T00:00:00Z", scope: "course", scopeId: row.slug });
   });
+  let details = 0;
+  upstream.detail = async () => ++details === 1 ? success(updated) : new Response(null, { status: 503 });
   const paid = (await open()).props.children[1].props;
+  assert.equal(details, 1, "a successful publication check supplies both the lesson and the learner's rights");
   assert.equal(paid.entitled, true);
   assert.match(JSON.stringify(paid.lesson), /PRIVATE/);
 });
@@ -388,10 +404,12 @@ test("BUG-0422: an online course without its own price follows the current categ
   });
   const access = async (user: string) => (await checkEntitlement(user, row.slug)).allowed;
   upstream.list = async () => success([]);
+  upstream.detail = async () => new Response(null, { status: 404 });
   await grant("existing", "Science");
   await grant("other", "Chinese Humanities");
   assert.equal(await access("existing"), false);
   upstream.list = async () => success([row]);
+  upstream.detail = async () => success({ ...row, sections: [] });
   assert.equal(await visible(), true);
   assert.equal((await readProductData()).plans.some(plan => plan.courseId === row.slug), false);
   assert.equal(await access("existing"), true);
@@ -401,12 +419,19 @@ test("BUG-0422: an online course without its own price follows the current categ
   assert.equal(await access("new"), true);
 
   upstream.list = async () => success([{ ...row, category: "Chinese Humanities" }]);
+  await visible();
+  assert.equal(await access("existing"), false, "a stale detail cannot overrule a newer category restriction");
+  assert.equal(await access("other"), false, "a mismatched detail cannot confer the new category either");
+  upstream.detail = async () => success({ ...row, category: "Chinese Humanities", sections: [] });
   assert.equal(await access("existing"), false);
   assert.equal(await access("new"), false);
   assert.equal(await access("other"), true);
   upstream.list = async () => success([]);
+  await visible();
   assert.equal(await access("other"), false);
   upstream.list = async () => success([row]);
+  upstream.detail = async () => success({ ...row, sections: [] });
+  await visible();
   assert.equal(await access("existing"), true);
   assert.equal(await access("new"), true);
   assert.equal(await access("other"), false);
@@ -441,6 +466,7 @@ test("Hidden preserves enrolled learners but excludes catalogue visitors and sco
   assert.equal((await checkEntitlement("scope-only", row.slug)).allowed, false);
   assert.equal((await checkEntitlement("preview-only", row.slug)).allowed, false);
   upstream.list = async () => success([]);
+  assert.equal(await visible(), false);
   assert.equal((await checkEntitlement("started", row.slug)).allowed, false);
   assert.equal((await readProductData()).studyRecords.find(record => record.userId === "started")?.totalSeconds, 12);
   upstream.list = async () => success([row]);

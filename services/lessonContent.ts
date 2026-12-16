@@ -1,4 +1,5 @@
 import { deliveryIssue, deliverySizeIssue, fitPublishedCopy, LESSON_COPY_LIMITS, type LessonCopyField } from "@/contracts/lesson-delivery";
+import { isLocale } from "@/lib/i18n/config";
 import { parseVideoSegmentIdentity } from "@/lib/lessonVideoSegments";
 import sanitizeHtml from "sanitize-html";
 import { createHash } from "node:crypto";
@@ -172,14 +173,16 @@ function isAdminMirrorMedia(value: unknown, mirror?: ReadMirror): boolean {
   const query = new URLSearchParams(queryParts[0]);
   return [...query.keys()].length === 1 &&
     query.getAll("language").length === 1 &&
-    ["en-GB", "zh-CN"].includes(query.get("language") || "");
+    isLocale(query.get("language") || "");
 }
 
 export function validateLessonContents(value: unknown, courseId: string, options: { allowExternalMedia?: boolean } = {}): LessonContent[] {
-  return validateLessonContentsInternal(value, courseId, options);
+  return validateLessonContentsInternal(value, courseId, { allowExternalMedia: options.allowExternalMedia });
 }
 
-function validateLessonContentsInternal(value: unknown, courseId: string, options: { allowExternalMedia?: boolean; mirror?: ReadMirror; historicalRead?: boolean } = {}): LessonContent[] {
+type HistoricalRead = { omittedExhibits: number; missingFields: number };
+
+function validateLessonContentsInternal(value: unknown, courseId: string, options: { allowExternalMedia?: boolean; mirror?: ReadMirror; history?: HistoricalRead }): LessonContent[] {
   if (!isContentId(courseId) || !Array.isArray(value) || value.length > LIMITS.contents) throw new LessonContentError();
   try {
     if (deliverySizeIssue(value)) throw new LessonContentError("Lesson content is too large.");
@@ -214,19 +217,40 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
     const reference: VideoExhibitReference | undefined = segment && typeof input.url === "string"
       ? { segment, mediaUrl: input.url, entry: input.startSeconds === undefined ? "segment" : "learningPoint" }
       : undefined;
-    const nodes: LessonNode[] = input.nodes.map(item => {
+    const checked = input.nodes.map((item): LessonNode | null => {
       const node = record(item);
-      if (++nodeCount > LIMITS.nodesPerLesson || !["text", "video", "image", "audio", "model3d", "exercise"].includes(node.type as string) || typeof node.triggerTime !== "number" || !Number.isFinite(node.triggerTime) || node.triggerTime < 0 || node.triggerTime > LIMITS.triggerSeconds) throw new LessonContentError();
-      // Hidden historical nodes do not participate in playback. Still claim
-      // their identities and check ownership even when their timing is stale.
-      const hidden = options.historicalRead && node.active === false;
-      if (!hidden && node.triggerEndTime != null && (typeof node.triggerEndTime !== "number" || !Number.isFinite(node.triggerEndTime) || node.triggerEndTime <= node.triggerTime || node.triggerEndTime > LIMITS.triggerSeconds)) throw new LessonContentError();
-      const result: LessonNode = { id: identities.claimExhibit(node, reference), title: displayText("title", node.title), type: node.type as LessonNode["type"], active: active(node.active), triggerTime: node.triggerTime, ...(typeof node.triggerEndTime === "number" ? { triggerEndTime: node.triggerEndTime } : {}) };
-      if (["video", "image", "audio", "model3d"].includes(result.type)) result.url = url(node.url, result.type === "image");
-      else if (node.url) throw new LessonContentError();
-      if (node.thumbnail !== undefined && !(options.historicalRead && node.thumbnail === null)) result.thumbnail = url(node.thumbnail, true);
-      if (node.description !== undefined) result.description = displayText("description", node.description);
-      if (node.source !== undefined) result.source = displayText("source", node.source);
+      if (++nodeCount > LIMITS.nodesPerLesson || !["text", "video", "image", "audio", "model3d", "exercise"].includes(node.type as string)) throw new LessonContentError();
+      // Claim the original object (including paired video references) and verify
+      // media before deciding which historical display fields are usable.
+      const nodeId = identities.claimExhibit(node, reference);
+      const enabled = active(node.active);
+      const type = node.type as LessonNode["type"];
+      const hasMedia = ["video", "image", "audio", "model3d"].includes(type);
+      if (!hasMedia && node.url) throw new LessonContentError();
+      const media = hasMedia ? url(node.url, type === "image") : undefined;
+      const history = options.history;
+      const emptyThumbnail = node.thumbnail === null || (typeof node.thumbnail === "string" && !node.thumbnail.trim());
+      const thumbnail = node.thumbnail === undefined || (history && emptyThumbnail) ? undefined : url(node.thumbnail, true);
+      if (history) {
+        if (typeof node.html === "string" && node.html.length > LIMITS.htmlCharacters) throw new LessonContentError();
+        if (!enabled) return null;
+        // A nameless exhibit has no usable label. Keep the learning point
+        // and all its siblings, but remove this exhibit and its markup links.
+        if (typeof node.title !== "string" || !node.title.trim()) {
+          history.omittedExhibits++;
+          return null;
+        }
+        if (emptyThumbnail) history.missingFields++;
+        if (node.description === null) history.missingFields++;
+        if (node.source === null) history.missingFields++;
+      }
+      if (typeof node.triggerTime !== "number" || !Number.isFinite(node.triggerTime) || node.triggerTime < 0 || node.triggerTime > LIMITS.triggerSeconds) throw new LessonContentError();
+      if (node.triggerEndTime != null && (typeof node.triggerEndTime !== "number" || !Number.isFinite(node.triggerEndTime) || node.triggerEndTime <= node.triggerTime || node.triggerEndTime > LIMITS.triggerSeconds)) throw new LessonContentError();
+      const result: LessonNode = { id: nodeId, title: displayText("title", node.title), type, active: enabled, triggerTime: node.triggerTime, ...(typeof node.triggerEndTime === "number" ? { triggerEndTime: node.triggerEndTime } : {}) };
+      if (media) result.url = media;
+      if (thumbnail) result.thumbnail = thumbnail;
+      if (node.description !== undefined && !(history && node.description === null)) result.description = displayText("description", node.description);
+      if (node.source !== undefined && !(history && node.source === null)) result.source = displayText("source", node.source);
       if (result.type === "exercise") {
         result.question = text(node.question, 10_000);
         if (node.options !== undefined) {
@@ -243,8 +267,11 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
       } else if (node.question !== undefined || node.answer !== undefined || node.options !== undefined || node.correctOptions !== undefined) throw new LessonContentError();
       return result;
     });
+    const nodes = checked.filter(node => node !== null);
     const nodeIds = nodes.map(node => node.id);
-    nodes.forEach((node, index) => {
+    // Keep raw indexes aligned even if a previous exhibit was withheld.
+    checked.forEach((node, index) => {
+      if (!node) return;
       const raw = input.nodes as Record<string, unknown>[];
       if (raw[index].html !== undefined) node.html = html(raw[index].html, nodeIds);
     });
@@ -287,7 +314,10 @@ export function sanitiseLessonContents(value: unknown, courseId: string, mirror?
         value = (value as {type?:string}[]).filter(row => row?.type !== "text");
       }
     }
-    return validateLessonContentsInternal(restoreLegacyLessonNodes(value, courseId), courseId, { allowExternalMedia: true, mirror, historicalRead: true }).filter(content => content.active !== false).map(content => {
+    const history: HistoricalRead = { omittedExhibits: 0, missingFields: 0 };
+    const clean = validateLessonContentsInternal(restoreLegacyLessonNodes(value, courseId), courseId, { allowExternalMedia: true, mirror, history });
+    if (history.omittedExhibits || history.missingFields) console.warn("lesson_exhibits_degraded", history);
+    return clean.filter(content => content.active !== false).map(content => {
       const nodes = content.nodes.filter(node => node.active !== false);
       const ids = nodes.map(node => node.id);
       const images = new Set(nodes.flatMap(node => node.type === "image" && node.url && isAdminMirrorMedia(node.url, mirror) ? [node.url] : []));

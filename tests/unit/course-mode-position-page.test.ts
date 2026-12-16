@@ -20,7 +20,7 @@ test("mode switching resumes the last visited point after backward review, with 
         : "import React from 'react';export default function Image({unoptimized,fill,...p}){return <img {...p}/>}" }));
     } }],
   });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ["--mute-audio"] });
   await mkdir("test-results/course-mode-position", { recursive: true });
   try {
     for (const locale of ["en-GB", "zh-CN"] as const) {
@@ -33,6 +33,7 @@ test("mode switching resumes the last visited point after backward review, with 
         const url = new URL(route.request().url());
         if (url.pathname.endsWith("/learning-mode")) {
           const body = route.request().postDataJSON(); modeRequests.push(body);
+          if (fail && modeRequests.length === 2) return; // simulate a request that never gets headers
           return route.fulfill({ status: fail ? 503 : 200, json: { ok: !fail, data: { courseId: "course", mode: body.mode, position: positions[body.mode as "text" | "video"] } } });
         }
         if (url.pathname.endsWith(".webm")) {
@@ -102,6 +103,12 @@ test("mode switching resumes the last visited point after backward review, with 
       await page.waitForFunction(() => document.querySelector<HTMLVideoElement>("video.la-lesson-video")!.readyState >= 2);
       await modeSwitch.focus(); await page.keyboard.press("ArrowDown"); await page.keyboard.press("Enter"); await page.getByRole("alert").filter({ hasText: getMessages(locale).courseLearningMode.saveError }).waitFor();
       assert.equal((await modeControl.innerText()).includes(getMessages(locale).previewVideoDesign.videoMode), true, "failed saves retain the current Lesson/mode for retry");
+      if (locale === "en-GB") {
+        await setMode("text");
+        await page.getByRole("alert").filter({ hasText: getMessages(locale).courseLearningMode.saveError }).waitFor({ timeout: 8500 });
+        assert.ok((await modeControl.innerText()).includes(getMessages(locale).previewVideoDesign.videoMode));
+        assert.equal(await modeSwitch.isEnabled(), true, "a stalled mode change must release the lesson controls");
+      }
       fail = false; await setMode("text");
       await page.locator('[data-lesson-id="b"] [data-text-reader]').waitFor();
       await page.waitForFunction(() => document.querySelector('[data-lesson-id="b"] [aria-current="step"]')?.textContent?.includes("text 2"));
@@ -109,7 +116,7 @@ test("mode switching resumes the last visited point after backward review, with 
       // The active point updates before the browser applies the reader's scheduled scroll.
       await waitForReadingPoint("b-text-2");
       assert.equal(await page.locator("[data-text-reader]").evaluate(element => element.scrollTop), 0, "desktop reading also uses page scrolling");
-      assert.deepEqual(modeRequests[1], { mode: "text", lessonId: "a", accessContext: "entitled" });
+      assert.deepEqual(modeRequests.at(-1), { mode: "text", lessonId: "a", accessContext: "entitled" });
       await page.screenshot({ path: `test-results/course-mode-position/${locale}-text-last-position.png` });
       await modeSwitch.click();
       await popup.waitFor();

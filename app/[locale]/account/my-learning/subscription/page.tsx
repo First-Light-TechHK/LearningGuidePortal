@@ -7,7 +7,7 @@ import { localeFrom } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import { subscriptionOrdersPath } from "@/lib/subscriptionOrdersPath";
 import { currentProductUser } from "@/services/productAuth";
-import { getLearningOverview } from "@/services/productStore";
+import { getSubscriptionOverview } from "@/services/productStore";
 import { presentSubscriptionOrders } from "@/services/subscriptionPresentationService";
 
 export default async function SubscriptionPage({ params, searchParams }: { params: Promise<{ locale: string }>; searchParams: Promise<{ orderId?: string | string[] }> }) {
@@ -21,7 +21,7 @@ export default async function SubscriptionPage({ params, searchParams }: { param
     redirect(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(returnTo)}`);
   }
 
-  const overview = await getLearningOverview(user.id);
+  const overview = await getSubscriptionOverview(user.id);
   const selectedOrder = selected ? overview.orders.find(order => order.id === selected) : undefined;
   if (selectedOrder && selectedOrder.status !== "paid" && selectedOrder.status !== "refunded") redirect(subscriptionOrdersPath(locale, selected));
   const orders = await presentSubscriptionOrders(overview.orders.filter(order => order.status !== "pending"));

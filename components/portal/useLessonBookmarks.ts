@@ -20,6 +20,19 @@ const validVideoPosition = (value: Position | undefined, contents: LessonContent
   && value.positionMs !== undefined && Number.isFinite(value.positionMs) && value.positionMs >= 0
   && (!contents.length || contents.some(content => content.id === value.contentId && content.type === "video" && content.active !== false)));
 
+// A reflow can scroll without any reader action. After another device wins a
+// conflict, only an explicit chapter selection or reading input can take over.
+const scrollKeys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+function isReadingInput(event: Event) {
+  const target = event.target instanceof Element ? event.target : null;
+  if (event.type === "click") return Boolean(target?.closest("button[data-reading-point]:enabled"));
+  if (target?.closest("[data-reading-outline], [role=dialog], input, textarea, select, [contenteditable=true]")) return false;
+  if (event.type === "touchmove") return true;
+  if (event instanceof WheelEvent) return !event.ctrlKey && event.deltaY !== 0;
+  return event instanceof KeyboardEvent && !event.altKey && !event.ctrlKey && !event.metaKey
+    && !target?.closest("button, [role=combobox]") && scrollKeys.has(event.key);
+}
+
 /** Reading position is independent of completion. Preview never activates this hook. */
 export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ownerId, initial, contents, language, onRestoreContent, restorePolicy = "position", initialContentId, selectedContentId }: {
   root: RefObject<HTMLDivElement | null>; courseId: string; lessonId: string; mode: "video" | "text";
@@ -32,7 +45,9 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
   const [bookmarks, setBookmarks] = useState(initial?.bookmarks || {});
   const [error, setError] = useState(false), [reloadRequired, setReloadRequired] = useState(false);
   const snapshot = useRef(initial), mounted = useRef(true);
-  const scope = useRef(`${ownerId}:${courseId}:${lessonId}:${language}`);
+  const edition = initial?.versions[lessonId];
+  const nextScope = JSON.stringify([ownerId, courseId, lessonId, language, edition?.video, edition?.text]);
+  const scope = useRef(nextScope);
   const flushRef = useRef<() => Promise<void>>(async () => {});
   const restoreContent = useRef(onRestoreContent);
   const selectedContent = useRef(selectedContentId);
@@ -45,7 +60,6 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   useEffect(() => {
-    const nextScope = `${ownerId}:${courseId}:${lessonId}:${language}`;
     if (scope.current !== nextScope) {
       scope.current = nextScope;
       snapshot.current = initial;
@@ -60,7 +74,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     const surface = root.current;
     if (!enabled || !ownerId || !version || !surface) { flushRef.current = async () => {}; return; }
     const key = `learning-guide:bookmark:${ownerId}:${courseId}:${lessonId}:${mode}:${language}`;
-    const persistence = createLessonBookmarkSyncStorage(key);
+    const persistence = createLessonBookmarkSyncStorage(key, undefined, version);
     let active = true, blocked = false, dirty = false, awaitingInteraction = false, needsRefresh = false;
     let originRejected = false;
     let latest: Position | undefined, inFlight: Promise<void> | undefined, pending: LessonBookmarkInput | undefined, lastRequestSucceeded = false;
@@ -157,6 +171,13 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
               blocked = true;
               clearTimeout(cacheTimer);
               cacheTimer = undefined;
+              if (response.status === 409 && failure?.error === "content_changed") {
+                // Stop this edition's writes until it is opened with a matching
+                // server snapshot. Never rebase its position onto different media.
+                if (dirty && persistence.read()?.request?.clientEventId === request.clientEventId) remember();
+                if (mounted.current) { setError(true); setReloadRequired(true); }
+                return;
+              }
               pending = undefined;
               dirty = false;
               if (response.status === 401 || response.status === 403) persistence.discardDeniedRequest(request);
@@ -193,7 +214,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     };
 
     let media: HTMLVideoElement | null = null, detachMedia: (() => void) | undefined, applyVideoRestore: () => void = () => {};
-    let sampleVideo: (() => void) | undefined;
+    let sampleVideo: ((reason?: "language") => void) | undefined;
     let restored = false, restoring = false, restoredVideoTarget: string | null = null, textTimer: ReturnType<typeof setTimeout> | undefined;
     let restoreFrame = 0, lastTextScroll: number | undefined;
     let restoredTextAnchor: { element: HTMLElement; top: number } | undefined;
@@ -278,9 +299,15 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       if (!media) return;
       const element = media;
       let used = false, timer: ReturnType<typeof setInterval> | undefined;
-      const sample = () => {
-        if (!used || restoring || element.seeking || !Number.isFinite(element.currentTime) || element.currentTime < 0) return;
+      const sample = (reason?: "language" | Event) => {
+        if (restoring || element.seeking || !Number.isFinite(element.currentTime) || element.currentTime < 0) return;
         const contentId = element.dataset.bookmarkContentId;
+        // A deliberate replay can start at zero. Only a language handoff
+        // needs that initial position. Never replace an unresolved checkpoint.
+        const replay = reason === "language" && restorePolicy === "start" && !restore && !pending && !latest
+          && (!server || (restored && restoredVideoTarget === contentId))
+          && (!selectedContent.current || selectedContent.current === contentId);
+        if (!used && !replay) return;
         if (contentId) capture({ contentId, positionMs: Math.round(element.currentTime * 1000) });
       };
       sampleVideo = sample;
@@ -338,7 +365,11 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
         element.removeEventListener("seeked", seeked); element.removeEventListener("timeupdate", sample); element.removeEventListener("ended", pause);
       };
     };
-    const sampleAndFlush = () => { if (mode === "text") sampleText(); else sampleVideo?.(); return flush(); };
+    const sampleAndFlush = (reason?: "language") => {
+      if (mode === "text") sampleText();
+      else sampleVideo?.(reason);
+      return flush();
+    };
     flushRef.current = () => sampleAndFlush();
     const scroll = () => {
       if (mode !== "text" || !restored || restoring) return;
@@ -351,6 +382,8 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     };
     const deliberateInput = (event: Event) => {
       if (!event.isTrusted || !awaitingInteraction) return;
+      if (mode === "text" && !isReadingInput(event)) return;
+      if (mode === "video" && event instanceof KeyboardEvent && ![" ", "Enter", "ArrowLeft", "ArrowRight", "Home", "End", "k"].includes(event.key)) return;
       awaitingInteraction = false;
       if (needsRefresh) {
         blocked = true;
@@ -371,7 +404,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     };
     const languageEvent = (event: Event) => {
       const detail = (event as CustomEvent<LessonLanguageSave>).detail;
-      detail.setMode(mode); detail.waitUntil(sampleAndFlush());
+      detail.setMode(mode); detail.waitUntil(sampleAndFlush("language"));
     };
     const observer = new MutationObserver(scan);
     observer.observe(surface, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bookmark-ready", "data-bookmark-content-id"] });
@@ -379,21 +412,28 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     window.addEventListener("scroll", scroll, true); window.addEventListener("pagehide", leave);
     if (mode === "text") {
       window.addEventListener("wheel", deliberateInput, true);
-      window.addEventListener("touchstart", deliberateInput, true);
+      window.addEventListener("touchmove", deliberateInput, true);
+      surface.addEventListener("click", deliberateInput, true);
       window.addEventListener("keydown", deliberateInput, true);
     }
     window.addEventListener("online", online); document.addEventListener("visibilitychange", visibility);
     window.addEventListener(lessonLanguageSaveEvent, languageEvent);
     return () => {
-      void sampleAndFlush(); active = false; observer.disconnect(); detachMedia?.(); clearTimeout(textTimer); clearTimeout(cacheTimer); cancelAnimationFrame(restoreFrame);
+      // A remount will replay an unacknowledged request. Don't submit it a
+      // second time from this effect's cleanup while the new page starts.
+      if (pending && !inFlight) {
+        if (dirty && !blocked) remember();
+      } else void sampleAndFlush();
+      active = false; observer.disconnect(); detachMedia?.(); clearTimeout(textTimer); clearTimeout(cacheTimer); cancelAnimationFrame(restoreFrame);
       window.removeEventListener("scroll", scroll, true); window.removeEventListener("pagehide", leave);
       window.removeEventListener("wheel", deliberateInput, true);
-      window.removeEventListener("touchstart", deliberateInput, true);
+      window.removeEventListener("touchmove", deliberateInput, true);
+      surface.removeEventListener("click", deliberateInput, true);
       window.removeEventListener("keydown", deliberateInput, true);
       window.removeEventListener("online", online); document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener(lessonLanguageSaveEvent, languageEvent);
     };
-  }, [courseId, lessonId, mode, enabled, ownerId, root, restorePolicy, language]);
+  }, [courseId, lessonId, mode, enabled, ownerId, root, restorePolicy, language, nextScope]);
 
   const flush = useCallback(() => flushRef.current(), []);
   // An explicit click can target the same id before metadata arrives.

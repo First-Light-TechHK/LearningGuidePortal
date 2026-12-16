@@ -7,7 +7,8 @@ import { Client } from "pg";
 import { isolate, SESSION_COOKIE } from "../harness";
 import { verifiedUser } from "../../unit/helpers/my-learning";
 import * as store from "@/services/productStore";
-import { POST } from "@/app/api/reporting/events/route";
+import { syncCatalogueIfStale } from "@/services/adminCourseMirror";
+import { GET, POST } from "@/app/api/reporting/events/route";
 import { ensureSchema, getPool } from "@/services/persistence/db";
 
 test("reporting route validates cold public and current hidden enrollment before inserting", async () => {
@@ -33,12 +34,18 @@ test("reporting route validates cold public and current hidden enrollment before
       ADMIN_PORTAL_API_TOKEN: "fixture", ADMIN_PORTAL_CACHE_TTL_SECONDS: "3600",
       REPORTING_ANALYTICS_APPROVED: "true", REPORTING_ANALYTICS_START_DATE: "2026-12-01" });
     let liveStatus = "ONLINE";
+    let reads = 0, unavailable = false;
     const row = () => ({ id: "admin-aa", slug: "case-aa", title: "A", category: "Science",
       publishedVersionId: "v1", lessonCount: 1, liveStatus });
     globalThis.fetch = async input => {
       const url = new URL(String(input));
       if (url.hostname !== "projection.invalid") throw Error("unexpected network");
-      const data = url.pathname.endsWith("/courses") ? [row()] : { ...row(),
+      reads++;
+      if (unavailable) return new Response(null, { status: 503 });
+      if (liveStatus === "OFFLINE" && !url.pathname.endsWith("/courses")) return new Response(null, { status: 404 });
+      const data = url.pathname.endsWith("/courses") ? {
+        courses: liveStatus === "OFFLINE" ? [] : [row()], unavailableIds: [], completeness: "complete", nextAfterId: null,
+      } : { ...row(),
         trial: { enabled: true, lessonIds: ["lesson"] },
         sections: [{ id: "s", lessons: [{ id: "lesson", title: "Lesson", isPublic: true,
           durationSeconds: 120, contents: [{ id: "point", type: "text", mode: "lecture", html: "<p>Hello</p>", nodes: [] }] }] }] };
@@ -51,8 +58,8 @@ test("reporting route validates cold public and current hidden enrollment before
       state: "active", source: "purchase", validTo: "2099-01-01T00:00:00Z", scope: "course", scopeId: "case-aa" }));
     const token = (await store.createSession(learner.id)).token;
     const other = (await store.createSession(outsider.id)).token;
-    const send = async (session: string, lessonId = "lesson", id = randomUUID()) => POST(new Request("https://site.example/api/reporting/events", {
-      method: "POST", headers: { host: "site.example", origin: "https://site.example",
+    const send = async (session: string, lessonId = "lesson", id = randomUUID(), context?: string) => POST(new Request("https://site.example/api/reporting/events", {
+      method: "POST", headers: { ...(context ? { "x-reporting-context": context } : {}), host: "site.example", origin: "https://site.example",
         cookie: SESSION_COOKIE + "=" + session + "; lg_analytics_consent=optional", "user-agent": "Browser/1" },
       body: JSON.stringify({ id, visitorId: randomUUID(), type: "lesson", courseId: "case-aa", lessonId }),
     }));
@@ -63,7 +70,7 @@ test("reporting route validates cold public and current hidden enrollment before
     assert.equal(await count(), 1);
     assert.equal((await send(other, "missing")).status, 400);
     liveStatus = "HIDDEN";
-    await store.getEnrolledCourse("case-aa", learner.id);
+    assert.equal(await syncCatalogueIfStale(true), true);
     assert.equal((await send( token)).status, 204);
     assert.equal((await send(other)).status, 400);
     assert.equal(await count(), 2);
@@ -72,13 +79,30 @@ test("reporting route validates cold public and current hidden enrollment before
     assert.equal(await count(), 2);
     await store.editProductData(data => { data.entitlements.find(g => g.id === "grant")!.state = "active"; });
     liveStatus = "OFFLINE";
-    await store.getEnrolledCourse("case-aa", learner.id);
+    assert.equal(await syncCatalogueIfStale(true), true);
     assert.equal((await send(token)).status, 400);
     assert.equal(await count(), 2);
     liveStatus = "ONLINE";
-    await store.getProductCourse("case-aa", "public-lesson");
+    assert.equal(await syncCatalogueIfStale(true), true);
     assert.equal((await send(other)).status, 204);
     assert.equal(await count(), 3);
+    const replay = randomUUID();
+    const preflight = await GET(new Request("https://site.example/api/reporting/events", { headers: {
+      host: "site.example", cookie: SESSION_COOKIE + "=" + other + "; lg_analytics_consent=optional", "x-reporting-event": replay,
+    } }));
+    const context = preflight.headers.get("x-reporting-context");
+    assert.ok(context);
+    assert.equal((await send(token, "lesson", replay, context)).status, 409, "never move a retry to another account");
+    assert.equal((await send(other, "lesson", randomUUID(), context)).status, 409, "never reuse another opening");
+    reads = 0;
+    unavailable = true;
+    assert.equal((await send(other, "lesson", replay, context)).status, 503);
+    assert.equal(reads, 1, "a transient verifier failure must not start a second catalogue read");
+    assert.equal(await count(), 3);
+    unavailable = false;
+    assert.equal((await send(other, "lesson", replay, context)).status, 204);
+    assert.equal((await send(other, "lesson", replay, context)).status, 204);
+    assert.equal(await count(), 4);
     const ids = (await client.query("SELECT DISTINCT course_id FROM reporting_page_events")).rows;
     assert.deepEqual(ids, [{ course_id: "admin-aa" }]);
   } finally {

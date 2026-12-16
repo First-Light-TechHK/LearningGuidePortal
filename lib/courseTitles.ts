@@ -4,7 +4,8 @@ export function localizedTitle(
   titlesByLanguage: Record<string, string> | undefined,
   locale: string,
 ): string {
-  return titlesByLanguage?.[locale]?.trim() || fallbackTitle;
+  const translation = titlesByLanguage?.[locale];
+  return (typeof translation === "string" && translation.trim()) || (typeof fallbackTitle === "string" ? fallbackTitle : "");
 }
 
 /** Use the published title of a course without unpacking its translation fields at each call site. */

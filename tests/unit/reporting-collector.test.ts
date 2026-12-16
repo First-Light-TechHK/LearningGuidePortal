@@ -7,11 +7,11 @@ test("collector stays off until approved and rejects requests without consent or
   const request = (cookie = "", origin = "https://site.example") => new Request("https://site.example/api/reporting/events", { method: "POST", headers: { host: "site.example", origin, cookie, "user-agent": "Browser/1.0" }, body: "{}" });
   try {
     delete process.env.REPORTING_ANALYTICS_APPROVED;
-    assert.deepEqual(await (await GET()).json(), { enabled: false });
+    assert.deepEqual(await (await GET(new Request("https://site.example/api/reporting/events"))).json(), { enabled: false });
     assert.equal((await POST(request())).status, 503);
     process.env.REPORTING_ANALYTICS_APPROVED = "true";
     process.env.REPORTING_ANALYTICS_START_DATE = "2026-12-01";
-    assert.deepEqual(await (await GET()).json(), { enabled: true });
+    assert.deepEqual(await (await GET(new Request("https://site.example/api/reporting/events"))).json(), { enabled: true });
     assert.equal((await POST(request())).status, 403);
     assert.equal((await POST(request("lg_analytics_consent=optional", "https://evil.example"))).status, 403);
   } finally {

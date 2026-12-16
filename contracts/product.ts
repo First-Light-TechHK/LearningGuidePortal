@@ -11,12 +11,14 @@ import type { LessonContent } from "@/contracts/lesson-content";
 import type { LessonResources } from "@/contracts/lesson-resources";
 import type { HighestCourseProgress, KnowledgePositions } from "@/contracts/knowledge-progress";
 import type { CoursewareCard, CoursewareReference, CoursewareState, CoursewareSuggestion } from "@/contracts/courseware";
-import type { CourseLearningMode, CourseLearningModePreferences } from "@/contracts/course-learning-mode";
+import type { CourseLearningMode, CourseLearningModePreferences, CourseLearningModeRevisions } from "@/contracts/course-learning-mode";
 import type { NotificationBroadcast, NotificationLogEntry, NotificationTemplate } from "@/services/notifications/types";
 
 export type Locale = "en-GB" | "zh-CN";
 export type ProductUser = {
   courseLearningModePreferences?: Record<string, CourseLearningModePreferences>;
+  /** Older records without a revision start at zero for each course and access context. */
+  courseLearningModeRevisions?: Record<string, CourseLearningModeRevisions>;
   tutorFeedbackEnabled?: boolean;
   /** Historical unscoped choices are retained, but cannot establish a formal-learning preference. */
   courseLearningModes?: Record<string, CourseLearningMode>;
@@ -338,7 +340,11 @@ export type ProductData = {
   catalogue?: CatalogueEntry[];
   catalogueMigrations?: string[];
   /** Optimistic guard for Admin catalogue snapshots across Portal workers. */
-  adminCatalogueSnapshot?: { revision: string; digest: string; completeness?: "complete" | "partial" };
+  adminCatalogueSnapshot?: {
+    revision: string; digest: string; completeness?: "complete" | "partial";
+    /** Only snapshot pages through this Admin UUID were verified before a transport interruption. */
+    interruptedAfterId?: string;
+  };
   dataMigrations?: string[];
   authoringActivities?: Array<{ id: string; actorId: string; courseId?: string; action: string; createdAt: string; targetUserId?: string }>;
   portalContent?: PortalContent;

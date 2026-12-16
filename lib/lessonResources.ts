@@ -1,19 +1,25 @@
+import { lessonSlots } from "@/lib/courseSyllabus";
 import type { LessonResources, AssessmentAvailability } from "@/contracts/lesson-resources";
 import type { ExplorationDisplay } from "@/contracts/exploration";
 import { getKnowledgeTestSamples } from "./knowledgeTestSamples";
 
 export function lessonAssessmentAvailability(lesson: Pick<LessonResources, "assessments">): AssessmentAvailability {
-  return lesson.assessments ? { knowledge: lesson.assessments.knowledge.length, application: Boolean(lesson.assessments.application) }
-    : { knowledge: getKnowledgeTestSamples("en-GB").length, application: true };
+  const definition = lesson.assessments;
+  if (definition === undefined) return { knowledge: getKnowledgeTestSamples("en-GB").length, application: true };
+  return {
+    knowledge: Array.isArray(definition?.knowledge) ? definition.knowledge.length : 0,
+    application: Boolean(definition?.application),
+  };
 }
 
 /** Only call after server Course access checks; no authored resources are sent to previews. */
 export function courseExploration(course: {defaultContentLanguage?: string; sections: {lessons: (LessonResources & {
   mediaByLanguage?: Record<string, {exploration?: ExplorationDisplay}>
 })[]}[]}, locale?: string): ExplorationDisplay | undefined {
-  const lessons = course.sections.flatMap(section => section.lessons);
+  const lessons = lessonSlots(course);
   const display: ExplorationDisplay = {readings: [], exhibits: []};
   lessons.forEach((lesson, index) => {
+    if (!lesson) return;
     const media = lesson.mediaByLanguage;
     const authored = (language?: string) => Boolean(language && media && Object.prototype.hasOwnProperty.call(media, language));
     const selected = authored(locale) ? locale : authored(course.defaultContentLanguage) ? course.defaultContentLanguage : undefined;

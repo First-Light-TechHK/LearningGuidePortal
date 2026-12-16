@@ -26,7 +26,8 @@ import { useLessonVideoTimeline } from "./useLessonVideoTimeline";
 import { PreviewProgress } from "./PreviewProgress";
 import styles from "./preview-lesson.module.css";
 import { ReadingNavigation } from "./ReadingNavigation";
-import type { CourseLearningMode, CourseLearningModeResult } from "@/contracts/course-learning-mode";
+import type { CourseLearningMode } from "@/contracts/course-learning-mode";
+import { useLearningModeRequest } from "./useLearningModeRequest";
 import { resolveLessonPresentation, modeLessonDestination } from "@/lib/courseLearningMode";
 import { TextLessonReader } from "./TextLessonReader";
 import { TextLessonCompletion } from "./TextLessonCompletion";
@@ -39,7 +40,9 @@ type PreviewLessonProps = {
   autoPlayVideo?: boolean; bookmarkRestore?: LessonBookmarkRestore; bookmarkSnapshot?: LessonBookmarkSnapshot; bookmarkOwnerId?: string;
   locale: Locale; courseId: string; courseTitle: string; category: string; description: string;
   lesson: { id: string; title: string; body: string; durationMinutes: number; contents?: LessonContent[]; preview?: LessonPreviewConfiguration };
-  explorationData?: ExplorationDisplay; assessmentAvailability?: AssessmentAvailability;
+  explorationData?: ExplorationDisplay | Promise<ExplorationDisplay | undefined>; assessmentAvailability?: AssessmentAvailability;
+  mediaContents?: Promise<LessonContent[]>;
+  posterResource?: Promise<string>;
   courseware?: CoursewareReference[] | Promise<CoursewareReference[]>;
   outline: ReturnType<typeof previewLessonOutline>; poster: string; trialGate?: TrialGate;
   textPreview?: TextLessonPreview;
@@ -65,9 +68,12 @@ export function PreviewLessonView(props: PreviewLessonProps) {
   return <LessonSession key={key} {...props} />;
 }
 
-function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapshot, bookmarkOwnerId, locale, courseId, courseTitle, category, description, lesson, outline, poster, trialGate, textPreview, initialCompleted, completedContentIds, nextHref, entitled, tutorOnline: tutorStatus = true, preferredMode = null, preferredCourseMode = null, initialContentId = null, studyEndpoint = "/api/study/preview", explorationData, assessmentAvailability, courseware: references }: PreviewLessonProps) {
+function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapshot, bookmarkOwnerId, locale, courseId, courseTitle, category, description, lesson, outline, poster: fallbackPoster, posterResource, mediaContents, trialGate, textPreview, initialCompleted, completedContentIds, nextHref, entitled, tutorOnline: tutorStatus = true, preferredMode = null, preferredCourseMode = null, initialContentId = null, studyEndpoint = "/api/study/preview", explorationData: explorationResource, assessmentAvailability, courseware: references }: PreviewLessonProps) {
   const tutorOnline = useLessonResource(tutorStatus) === true;
   const courseware = useLessonResource(references) ?? [];
+  const enrichedContents = useLessonResource(mediaContents, undefined, false);
+  const explorationData = useLessonResource(explorationResource, undefined, false);
+  const poster = useLessonResource(posterResource, undefined, false) ?? fallbackPoster;
   const [lessonCompleted, setLessonCompleted] = useState(initialCompleted);
   const pageRef = useRef<HTMLDivElement>(null);
   const toolId = useId();
@@ -80,7 +86,7 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
   const [exhibitContainer, setExhibitContainer] = useState<HTMLDivElement | null>(null);
   function openExploration() { playback.pauseAll(); setExploreOpen(true); }
   const messages = getMessages(locale), copy = messages.previewVideoDesign;
-  const contents = (lesson.contents || []).filter(content => content.active !== false);
+  const contents = (enrichedContents || lesson.contents || []).filter(content => content.active !== false);
   const previewPolicy = !entitled ? textPreview || textLessonPreviewPolicy(contents, lesson.preview) : undefined;
   const firstReadable = contents.find(content => previewPolicy?.points[content.id] === "full");
   const requestLocked = initialContentId && contents.some(content =>
@@ -100,6 +106,7 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
   const [coursePreference, setCoursePreference] = useState(preferredCourseMode);
   useEffect(() => { setCoursePreference(preferredCourseMode); }, [preferredCourseMode]);
   const playback = useLessonPlaybackBoundary(pageRef, exploreOpen || accessPlanOpen || modeSaving);
+  const saveMode = useLearningModeRequest(courseId, locale, lesson.id);
   const modeSaveLock = useRef(false);
   const modeMounted = useRef(true);
   useEffect(() => { modeMounted.current = true;return () => { modeMounted.current = false; }; }, []);
@@ -178,8 +185,9 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
     try {
       await resume.flush();
       if (!modeMounted.current) return;
-      const response = await fetch(`/api/courses/${encodeURIComponent(courseId)}/learning-mode`, { method: "PUT", keepalive: true, headers: { "Content-Type": "application/json", "Content-Language": locale }, body: JSON.stringify({ mode: nextMode, lessonId: lesson.id, accessContext: entitled ? "entitled" : "preview" }) });
-      const result = await response.json() as { ok: boolean; data?: CourseLearningModeResult };
+      const savedMode = await saveMode({ mode: nextMode, lessonId: lesson.id, accessContext: entitled ? "entitled" : "preview" });
+      if (!savedMode) return;
+      const { response, result } = savedMode;
       if (!response.ok || !result.ok) throw new Error("mode-save");
       if (!modeMounted.current) return;
       if (nextMode === mode) {

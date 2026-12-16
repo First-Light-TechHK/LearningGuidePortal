@@ -95,7 +95,7 @@ function ContentPlayer({
   const previousTarget = useRef<VideoSeekTarget | undefined>(undefined);
   const previousNodeRequest = useRef<typeof nodeRequest>(undefined);
   const promptRef = useRef<LessonNode | null>(null);
-  const [active, setActive] = useState<LessonNode | null>(null);
+  const [selection, setActive] = useState<{id:string;locale:typeof locale} | null>(null);
   const [trialOpen, setTrialOpen] = useState(false);
   const [started, setStarted] = useState(false);
   const [exhibitPrompt, setExhibitPrompt] = useState<LessonNode | null>(null);
@@ -104,6 +104,12 @@ function ContentPlayer({
   const [policy] = useState(() => new LessonPlaybackPolicy(() => player.current?.pause()));
 
   const nodes = useMemo(() => videoExhibitNodes(content, locale), [content, locale]);
+  const active = selection?.locale === locale ? nodes.find(node => node.id === selection.id && node.active !== false) : undefined;
+  useLayoutEffect(() => {
+    if (!selection) return;
+    if (active) activeRef.current = active;
+    else close(true, true);
+  }, [selection, active]);
   const titles = Object.fromEntries(nodes.map(node => [node.id, node.title || t.newNode]));
   const inlineCards = content.type === "text" ? textExhibitCardIds(content.html || "") : new Set<string>();
   const linkedNodes = nodes.filter(node => !node.id.startsWith("inline-") && (!inlineCards.has(node.id) || !["image", "video", "model3d"].includes(node.type)));
@@ -212,7 +218,7 @@ function ContentPlayer({
       void document.exitFullscreen().catch(() => undefined);
     }
     activeRef.current = node;
-    setActive(node);
+    setActive({ id: node.id, locale });
   }
 
   function nextExercise() {
@@ -220,7 +226,7 @@ function ContentPlayer({
     if (next) open(next);
   }
 
-  function close(resumePlayback: boolean) {
+  function close(resumePlayback: boolean, invalidated = false) {
     const wasExercise = activeRef.current?.type === "exercise";
     const resume = resumePlayback && resumeAfterExhibit.current;
     resumeAfterExhibit.current = false;
@@ -232,7 +238,7 @@ function ContentPlayer({
     if (!media || position?.media !== media) return;
     if (Math.abs(media.currentTime - position.time) > 0.001) player.current?.seek(position.time);
     policy.release("exhibit");
-    if (wasExercise) nextExercise();
+    if (wasExercise && !invalidated) nextExercise();
     if (activeRef.current) { resumeAfterExhibit.current = resume; return; }
     tick(media);
     settleVideoEnd(media);

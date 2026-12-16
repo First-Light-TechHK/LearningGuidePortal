@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { AdminCataloguePage, AdminCourseDetail, AdminCourseSummary, AdminProjectionEnvelope } from "@/contracts/admin-portal-catalogue";
 
 /**
@@ -37,12 +38,12 @@ export type AdminCatalogueConfig = {
 };
 
 const DEFAULT_TIMEOUT_MS = 5_000;
-// A 401/403 means the token is wrong or has been rotated. Retrying on every page
-// would turn one bad config into an upstream request storm, so keep a short cooldown.
+// Admin's ApiKeyGuard returns 401 for an invalid service credential. A 403
+// can be specific to one resource and must not block other courses.
 const UNAUTHORIZED_COOLDOWN_MS = 30_000;
 const LIST_LIMIT = 200;
 
-let cooldownUntil = 0;
+let credential: { key: string; retryAt: number; probing: boolean } | undefined;
 
 function positiveNumber(value: string | undefined, fallback: number) {
   const parsed = Number(value);
@@ -70,7 +71,7 @@ export function adminCatalogueEnabled() {
 
 /** Test seam: clears the authentication cooldown between cases. */
 export function resetAdminCatalogueForTests() {
-  cooldownUntil = 0;
+  credential = undefined;
 }
 
 function logDegraded(kind: AdminCatalogueErrorKind, status?: number) {
@@ -82,22 +83,32 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-async function request(path: string): Promise<unknown> {
+async function request(path: string, signal?: AbortSignal): Promise<unknown> {
   const config = adminCatalogueConfig();
   if (config.mode !== "admin" || !config.configured) throw new AdminCatalogueError("Admin catalogue is not configured.", "disabled");
-  if (Date.now() < cooldownUntil) {
-    throw new AdminCatalogueError("Admin catalogue is cooling down after an authentication error.", "unauthorized", 401);
-  }
   const baseUrl = process.env.ADMIN_PORTAL_BASE_URL?.trim().replace(/\/+$/, "") || "";
   const token = process.env.ADMIN_PORTAL_API_TOKEN?.trim() || "";
+  const key = createHash("sha256").update(JSON.stringify([baseUrl, token])).digest("hex");
+  if (credential?.key !== key) credential = { key, retryAt: 0, probing: false };
+  const state = credential;
+  if (state.probing || Date.now() < state.retryAt) {
+    throw new AdminCatalogueError("Admin catalogue is cooling down after an authentication error.", "unauthorized", 401);
+  }
+  const probe = state.retryAt !== 0;
+  if (probe) state.probing = true;
 
   let response: Response;
   try {
+    const timeout = AbortSignal.timeout(config.timeoutMs);
     response = await fetch(`${baseUrl}${path}`, {
       headers: { Accept: "application/json", "X-API-Key": token },
       cache: "no-store",
-      signal: AbortSignal.timeout(config.timeoutMs),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
+    if (response.status === 401 && credential === state) {
+      // A late response from an earlier generation cannot trip a recovered circuit.
+      credential = { key, retryAt: Date.now() + UNAUTHORIZED_COOLDOWN_MS, probing: false };
+    }
   } catch (error) {
     const name = error instanceof Error ? error.name : "";
     const kind: AdminCatalogueErrorKind = name === "AbortError" || name === "TimeoutError" ? "timeout" : "network";
@@ -106,11 +117,12 @@ async function request(path: string): Promise<unknown> {
       kind === "timeout" ? "Admin catalogue request timed out." : "Admin catalogue is unreachable.",
       kind,
     );
+  } finally {
+    if (probe && credential === state) credential = { key, retryAt: 0, probing: false };
   }
 
   if (!response.ok) {
-    const kind: AdminCatalogueErrorKind = response.status === 401 || response.status === 403 ? "unauthorized" : "http";
-    if (kind === "unauthorized") cooldownUntil = Date.now() + UNAUTHORIZED_COOLDOWN_MS;
+    const kind: AdminCatalogueErrorKind = response.status === 401 ? "unauthorized" : "http";
     logDegraded(kind, response.status);
     throw new AdminCatalogueError(`Admin catalogue returned HTTP ${response.status}.`, kind, response.status);
   }
@@ -129,7 +141,9 @@ async function request(path: string): Promise<unknown> {
   return body.data;
 }
 
-async function cataloguePages(includeHidden: boolean, requestSnapshot: boolean): Promise<Omit<AdminCataloguePage, "nextAfterId"> & { authoritative: boolean }> {
+async function cataloguePages(includeHidden: boolean, requestSnapshot: boolean): Promise<Omit<AdminCataloguePage, "nextAfterId"> & {
+  authoritative: boolean; interruptedAfterId?: string;
+}> {
   const rows: AdminCourseSummary[] = [];
   const seen = new Set<string>();
   const unavailableIds: string[] = [];
@@ -138,7 +152,18 @@ async function cataloguePages(includeHidden: boolean, requestSnapshot: boolean):
   let afterId: string | undefined;
   for (;;) {
     const cursor = afterId ? `&afterId=${encodeURIComponent(afterId)}` : "";
-    const data = await request(`/api/portal/v1/courses?limit=${LIST_LIMIT}&paged=1${cursor}${includeHidden ? "&audience=enrolled" : ""}${requestSnapshot ? "&snapshot=1" : ""}`);
+    let data: unknown;
+    try {
+      data = await request(`/api/portal/v1/courses?limit=${LIST_LIMIT}&paged=1${cursor}${includeHidden ? "&audience=enrolled" : ""}${requestSnapshot ? "&snapshot=1" : ""}`);
+    } catch (error) {
+      // Only the snapshot protocol proves the boundary of a validated prefix.
+      // Never downgrade an authentication, identity or protocol error to absence.
+      if (requestSnapshot && format === "snapshot" && afterId && error instanceof AdminCatalogueError
+        && (error.kind === "network" || error.kind === "timeout" || (error.status ?? 0) >= 500)) {
+        return { courses: rows, unavailableIds, completeness: "partial", authoritative: false, interruptedAfterId: afterId };
+      }
+      throw error;
+    }
     const legacy = Array.isArray(data);
     const pageFormat = legacy ? "legacy" : "snapshot";
     if (format && pageFormat !== format) throw new AdminCatalogueError("Admin catalogue changed pagination format.", "invalid");
@@ -191,9 +216,9 @@ export function readCatalogueSnapshot(includeHidden = false) {
   return cataloguePages(includeHidden, true);
 }
 
-export async function getCourse(id: string, enrolled = false): Promise<AdminCourseDetail> {
+export async function getCourse(id: string, enrolled = false, signal?: AbortSignal): Promise<AdminCourseDetail> {
   if (!id) throw new AdminCatalogueError("A course id is required.", "invalid");
-  const data = await request(`/api/portal/v1/courses/${encodeURIComponent(id)}${enrolled ? "?audience=enrolled" : ""}`);
+  const data = await request(`/api/portal/v1/courses/${encodeURIComponent(id)}${enrolled ? "?audience=enrolled" : ""}`, signal);
   if (!isObject(data) || data.id !== id || data.liveStatus !== undefined && data.liveStatus !== "ONLINE" && data.liveStatus !== "HIDDEN") {
     throw new AdminCatalogueError("Admin catalogue course is malformed.", "invalid");
   }

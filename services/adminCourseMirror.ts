@@ -149,7 +149,8 @@ async function reconcileCatalogue(force: boolean): Promise<boolean> {
       // not be read. Their presence is positive evidence; their absence is not.
       const complete = snapshot.authoritative && snapshot.completeness === "complete" && summaries.length === snapshot.courses.length;
       if (read < lastSuccessfulRead) return true;
-      const digest = createHash("sha256").update(JSON.stringify({ summaries, complete, mirrorSchemaVersion: 3 })).digest("hex");
+      const { interruptedAfterId } = snapshot;
+      const digest = createHash("sha256").update(JSON.stringify({ summaries, complete, interruptedAfterId, mirrorSchemaVersion: 3 })).digest("hex");
       if (!force && before.adminCatalogueSnapshot?.digest === digest) {
         const current = await readProductData();
         if (current.adminCatalogueSnapshot?.revision !== revision) continue;
@@ -203,7 +204,7 @@ async function reconcileCatalogue(force: boolean): Promise<boolean> {
             course.updatedAt = nowIso;
           }
         }
-        data.adminCatalogueSnapshot = { revision: randomUUID(), digest, completeness: complete ? "complete" : "partial" };
+        data.adminCatalogueSnapshot = { revision: randomUUID(), digest, completeness: complete ? "complete" : "partial", interruptedAfterId };
         return true;
       });
       if (committed) {
@@ -259,7 +260,7 @@ export async function readPublicLessonCourse(slugOrId: string): Promise<ProductC
     const detail = await getCourse(course.adminCourseId);
     if (!Array.isArray(detail.sections)) return null;
     const projected = toProductCourseDetail(detail, new Date().toISOString(), course);
-    if (!sameAdminCourseAccess(projected, course) || !syllabusMatchesSummary(course, projected.sections)) return null;
+    if (!hasCurrentSyllabus(projected) || !sameAdminCourseAccess(projected, course) || !syllabusMatchesSummary(course, projected.sections)) return null;
     const after = await readProductData();
     const current = findVisibleCourse(after.courses, slugOrId, true);
     if (current?.status !== "published" || current.adminAccessRevision !== course.adminAccessRevision
@@ -304,7 +305,7 @@ export async function refreshVerifiedCourseDetail(course: ProductCourse, force =
       const detail = await getCourse(adminCourseId, Boolean(course.adminHidden));
       if (!Array.isArray(detail.sections)) return false;
       const projected = toProductCourseDetail(detail, new Date().toISOString(), course);
-      if (!sameAdminCourseAccess(projected, course)) return false;
+      if (!hasCurrentSyllabus(projected) || !sameAdminCourseAccess(projected, course)) return false;
       return await editProductData(aggregate => {
         const row = aggregate.courses.find(item => item.origin === "admin" && item.adminCourseId === adminCourseId);
         if (row?.status !== "published" || row.adminAccessRevision !== revision

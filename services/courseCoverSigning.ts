@@ -1,4 +1,4 @@
-import { mediaDeadline } from "./mediaDeadline";
+import { boundedMediaTask } from "./mediaDeadline";
 import { signCourseMediaUrl } from "@/services/persistence/s3";
 
 const publicCoverFallback = "/portal/course-study.jpg";
@@ -8,7 +8,7 @@ const publicCoverFallback = "/portal/course-study.jpg";
 export async function signCourseCover(src: string, fallback = publicCoverFallback): Promise<string> {
   if (!src) return src;
   try {
-    return await mediaDeadline(() => signCourseMediaUrl(src), 3000);
+    return await boundedMediaTask(() => signCourseMediaUrl(src), 1000, undefined, undefined, true);
   } catch {
     return fallback;
   }

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { currentProductUser } from "@/services/productAuth";
-import { getLearningOverview } from "@/services/productStore";
+import { getSubscriptionOverview } from "@/services/productStore";
 import { changeUserSubscription } from "@/services/subscriptionManagementService";
 import { parseSubscriptionChange, SubscriptionManagementError } from "@/contracts/subscription-management";
 import { getMessages } from "@/lib/i18n/messages";
@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const user = await currentProductUser();
   if (!user) return NextResponse.json({ ok: false, error: "Sign in is required." }, { status: 401 });
-  return NextResponse.json({ ok: true, subscriptions: (await getLearningOverview(user.id)).subscriptions });
+  return NextResponse.json({ ok: true, subscriptions: (await getSubscriptionOverview(user.id)).subscriptions });
 }
 
 export async function POST(request: Request) {

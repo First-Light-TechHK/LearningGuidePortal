@@ -13,9 +13,9 @@ test("public Lesson server props exclude hidden text and media before signing, a
     b.onResolve({ filter: /next\/navigation|services\/(productStore|productAuth|courseMediaSigning|courseware|persistence\/s3)$|components\/portal\/(PreviewLessonView|PortalHeader|CourseThumbnail)$/ }, args => ({ path: args.path, namespace: "mock" }));
     b.onLoad({ filter: /.*/, namespace: "mock" }, args => ({ contents:
       args.path === "next/navigation" ? "export function redirect(url){throw new Error('redirect:'+url)};export function notFound(){throw new Error('not-found')}"
-      : args.path.endsWith("productStore") ? "export async function getProductCourse(){return globalThis.textPreviewRoute.course};export function publicFirstLesson(course){return course.sections[0].lessons[0]};export async function checkEntitlement(){return {allowed:globalThis.textPreviewRoute.allowed}};export async function getLessonBookmarks(){return {bookmarks:{},versions:{}}};export async function getCourseLearningModeSelection(){return {mode:'text',preferredMode:globalThis.textPreviewRoute.preferredMode}};export async function getCourseCompletion(){return {completedLessonIds:[],completedContentIds:[]}};export async function listPreviewCourseRecommendations(course){globalThis.textPreviewRoute.recommendationRequests.push(course);await globalThis.textPreviewRoute.pending;return [{id:'same',title:'Same category',cover:'/same.jpg'},{id:'other',title:'Other category'}]}"
+      : args.path.endsWith("productStore") ? "export async function readLessonSession(){const state=globalThis.textPreviewRoute;return {status:'available',course:state.course,entitled:state.allowed,bookmarkSnapshot:state.allowed?{bookmarks:{},versions:{}}:undefined,mode:'text',preferredMode:state.preferredMode,completion:{completedLessonIds:[],completedContentIds:[]}}};export function publicFirstLesson(course){return course.sections[0].lessons[0]};export async function listPreviewCourseRecommendations(course){globalThis.textPreviewRoute.recommendationRequests.push(course);await globalThis.textPreviewRoute.pending;return [{id:'same',title:'Same category',cover:'/same.jpg'},{id:'other',title:'Other category'}]}"
       : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.textPreviewRoute.user}"
-      : args.path.endsWith("courseMediaSigning") ? "export async function signExplorationMedia(display){return display} export async function signCourseMediaReferences(value){globalThis.textPreviewRoute.signed.push(value);return value}"
+      : args.path.endsWith("courseMediaSigning") ? "export async function signExplorationMedia(display){return display} export async function prepareCourseMediaReferences(value){globalThis.textPreviewRoute.signed.push(value);return {initial:value,enriched:Promise.resolve(value)}}"
       : args.path.endsWith("courseware") ? "export async function publishedCourseware(course,lesson){globalThis.textPreviewRoute.coursewareRequests.push([course,lesson]);return []}"
       : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(url){if(globalThis.textPreviewRoute.badCover && url==='/same.jpg')throw new Error('signing failed');return url}"
       : args.path.endsWith("CourseThumbnail") ? "export function courseImageFor(){return '/fallback.jpg'}"
@@ -35,6 +35,7 @@ test("public Lesson server props exclude hidden text and media before signing, a
     state.pending = null;
     assert.ok(result, "the preview lesson must render before recommendations resolve");
     const props = result.props.children[1].props;
+    assert.deepEqual(await props.mediaContents, props.lesson.contents);
     assert.equal(props.entitled, false); assert.equal(props.textPreview.rule, "first-point"); assert.equal(props.nextHref, null);
     assert.equal(state.recommendationRequests.at(-1), course);
     assert.deepEqual(await props.trialGate.recommendations, [

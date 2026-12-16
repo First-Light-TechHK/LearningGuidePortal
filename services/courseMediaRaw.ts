@@ -1,4 +1,4 @@
-import { mediaDeadline } from "./mediaDeadline";
+import { boundedMediaTask, createMediaScope, mediaDeadline } from "./mediaDeadline";
 import { awsRegion, dataS3Prefix } from "./persistence/config";
 import { s3HeadRaw } from "./persistence/s3";
 import type { CourseMediaAsset } from "@/contracts/lesson-content";
@@ -27,11 +27,20 @@ type RawMediaCacheEntry = {
 type RawMediaDeps = { head?: (key: string, signal?: AbortSignal) => Promise<boolean>; now?: () => number; signal?: AbortSignal; fileType?: CourseMediaAsset["fileType"] };
 
 const rawMediaKeys = new Map<string, RawMediaCacheEntry>();
+const MAX_RAW_KEYS = 512;
+function pruneRawKeys(now: number) {
+  for (const [key, entry] of rawMediaKeys) if (!entry.pending && entry.expiresAt <= now) rawMediaKeys.delete(key);
+  for (const [key, entry] of rawMediaKeys) {
+    if (rawMediaKeys.size < MAX_RAW_KEYS) break;
+    if (!entry.pending) rawMediaKeys.delete(key);
+  }
+}
 
 /** Test seam: clear cached positive and negative lookups. */
 export function resetRawCourseMediaCache() {
   rawMediaKeys.clear();
 }
+export function rawCourseMediaCacheSize() { return rawMediaKeys.size; }
 
 async function awaitRawLookup(entry: RawMediaCacheEntry, cacheKey: string, signal?: AbortSignal) {
   if (!entry.pending) return entry.promise;
@@ -104,9 +113,18 @@ export async function findRawCourseMediaKey(courseId: string, assetId: string, d
   const cacheKey = JSON.stringify([awsRegion(), process.env.DATA_S3_BUCKET, dataS3Prefix(), courseId, assetId, deps.fileType]);
   const clock = deps.now || Date.now;
   const now = clock();
+  for (const [key, entry] of rawMediaKeys) if (!entry.pending && entry.expiresAt <= now) rawMediaKeys.delete(key);
   const cached = rawMediaKeys.get(cacheKey);
-  if (cached && cached.expiresAt > now) return awaitRawLookup(cached, cacheKey, deps.signal);
-  const head = deps.head || s3HeadRaw;
+  if (cached && (cached.pending || cached.expiresAt > now)) {
+    rawMediaKeys.delete(cacheKey); rawMediaKeys.set(cacheKey, cached);
+    return awaitRawLookup(cached, cacheKey, deps.signal);
+  }
+  pruneRawKeys(now);
+  if (rawMediaKeys.size >= MAX_RAW_KEYS) throw new Error("Media lookup capacity exceeded");
+  const scope = createMediaScope(4);
+  const rawHead = deps.head || s3HeadRaw;
+  const head: NonNullable<RawMediaDeps["head"]> = (key, signal) =>
+    boundedMediaTask(s => rawHead(key, s), 5000, signal, scope);
   const keyFor = (extension: string) => `course-media/${courseId}/${assetId}.${extension}`;
   const controller = new AbortController();
   const promise = mediaDeadline(async signal => {

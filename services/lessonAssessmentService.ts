@@ -1,3 +1,4 @@
+import { lessonSlots } from "@/lib/courseSyllabus";
 import { normaliseApplicationResponseBand } from "@/contracts/application-assessment";
 import { createHash } from "node:crypto";
 import { APPLICATION_EVALUATION_LEASE_MS, AssessmentError, parseAssessmentWrite, type AssessmentKind, type AssessmentSummary, type SavedAssessment } from "@/contracts/lesson-assessment";
@@ -56,7 +57,7 @@ export function assessmentStorageLanguage(course: ProductCourse, lessonId: strin
 }
 
 function assessmentLesson(course: ProductCourse, lessonId: string, kind: AssessmentKind, locale?: string) {
-  const lesson = course.sections.flatMap(section => section.lessons).find(item => item.id === lessonId);
+  const lesson = lessonSlots(course).find(item => item?.id === lessonId);
   if (!lesson) throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
   const variant = assessmentVariant(course, lesson, locale);
   if (!lessonAssessmentAvailability(variant.lesson)[kind]) throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);

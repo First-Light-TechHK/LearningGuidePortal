@@ -75,6 +75,16 @@ export async function readProductAggregate({ defaultMissingCategories = true }: 
     if (defaultMissingCategories) course.category ||= "European Humanities";
     course.thumbnailPath ??= null;
   });
+  prepareStoredPlans(current, defaultMissingCategories);
+  if (persistenceEnabled()) {
+    await hydrateOrmFromSql(current as unknown as Record<string, unknown>, {
+      query: async (text, values) => query(text, values),
+    });
+  }
+  return current;
+}
+
+export function prepareStoredPlans(current: Pick<ProductData, "plans">, defaultMissingCategories = true) {
   current.plans.forEach((plan) => {
     if (plan.id.startsWith("epicureanism-pc-")) {
       plan.scope = "course";
@@ -98,12 +108,6 @@ export async function readProductAggregate({ defaultMissingCategories = true }: 
   seededPlans.forEach((seededPlan) => {
     if (!current.plans.some((plan) => plan.id === seededPlan.id)) current.plans.push(seededPlan);
   });
-  if (persistenceEnabled()) {
-    await hydrateOrmFromSql(current as unknown as Record<string, unknown>, {
-      query: async (text, values) => query(text, values),
-    });
-  }
-  return current;
 }
 
 export async function ensureProductData(options?: ProductReadOptions) {

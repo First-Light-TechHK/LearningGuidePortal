@@ -3,9 +3,16 @@ import { query } from "@/services/persistence/db";
 type Row = Record<string, unknown>;
 export type Query = (sql: string, params: unknown[]) => Promise<{ rows: Row[] }>;
 
-export function insertReportingEvent(event: { id: string; visitorId: string; type: string; courseId: string | null; lessonId: string | null }, studentId: string | null) {
-  return query("INSERT INTO reporting_page_events (event_id, visitor_id, event_type, course_id, lesson_id, student_id) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (event_id) DO NOTHING",
-    [event.id, event.visitorId, event.type, event.courseId, event.lessonId, studentId]);
+export function insertReportingEvent(event: { id: string; visitorId: string; type: string; courseId: string | null; lessonId: string | null }, studentId: string | null, day: string) {
+  // The database owns occurred_at. A verification spanning midnight must not
+  // shift the observation into a different reporting interval.
+  return query(`WITH cutoff AS (SELECT (now() AT TIME ZONE 'Asia/Hong_Kong')::date = $7::date AS valid),
+    recorded AS (
+      INSERT INTO reporting_page_events (event_id, visitor_id, event_type, course_id, lesson_id, student_id)
+        SELECT $1::uuid, $2::uuid, $3, $4, $5, $6 FROM cutoff WHERE valid
+        ON CONFLICT (event_id) DO NOTHING
+    ) SELECT valid FROM cutoff`,
+    [event.id, event.visitorId, event.type, event.courseId, event.lessonId, studentId, day]);
 }
 
 const interval = "occurred_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Hong_Kong') AND occurred_at < (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Hong_Kong')";

@@ -15,7 +15,7 @@ export function sameScope(left: { courseId: string; scope?: ProductEntitlement["
 
 // Only unambiguous historical evidence may associate an old access grant.
 // This projection is persisted by the next aggregate transaction, not by a read.
-export function bindLegacyEntitlements(data: ProductData) {
+export function bindLegacyEntitlements(data: Pick<ProductData, "entitlements" | "subscriptions">) {
   for (const entitlement of data.entitlements) {
     if (entitlement.subscriptionId) continue;
     const candidates = data.subscriptions.filter(subscription => subscription.userId === entitlement.userId

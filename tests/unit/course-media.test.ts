@@ -493,3 +493,32 @@ test("parallel video readers keep independent ranges, cancellation and backpress
   await drain(readers[6]);
   t.diagnostic(`${total} open readers, 6 cancelled, 18 verified in ${Math.round(performance.now() - started)} ms`);
 });
+
+test("historical display gaps preserve the public exhibit through GET, Range and HEAD without granting hidden or later assets", async () => {
+  const id = "legacy-exhibit";
+  const now = new Date().toISOString();
+  await editFixture(data => { data.courses.push({
+    id, slug: id, title: "Historical", description: "Test", status: "published", authorIds: [teacher.id],
+    sections: [{id:"s",title:"S",lessons:[{id:"l",title:"First",body:"",durationMinutes:5,isPublic:true}]}],
+    createdAt: now, updatedAt: now,
+  }); });
+  const visible = await media.uploadCourseMedia(teacher, id, input());
+  const hidden = await media.uploadCourseMedia(teacher, id, input());
+  const locked = await media.uploadCourseMedia(teacher, id, input());
+  const first = contents(visible)[0];
+  const sibling = contents(hidden)[0].nodes[0];
+  const second = contents(locked)[0];
+  await editFixture(data => {
+    const lesson = data.courses.find(course => course.id === id)!.sections[0].lessons[0];
+    lesson.contents = [
+      {...first, nodes:[{...first.nodes[0], thumbnail:""}, {...sibling,id:"off",active:false,triggerTime:null}]},
+      {...second,id:"paid",nodes:[{...second.nodes[0],id:"paid-image"}]},
+    ] as unknown as LessonContent[];
+  });
+  assert.equal((await checkMetadata(fetchAsset(visible))).status,200);
+  assert.equal((await checkMetadata(fetchAsset(visible,"",{range:"bytes=0-7"}))).status,206);
+  for (const method of ["GET","HEAD"]) {
+    assert.equal((await checkMetadata(fetchAsset(visible,"",{},id,method))).status,200);
+    for (const denied of [hidden,locked]) assert.equal((await fetchAsset(denied,"",{},id,method)).status,404);
+  }
+});

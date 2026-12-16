@@ -1,3 +1,4 @@
+import { lessonSlots } from "@/lib/courseSyllabus";
 import type { ProductCourse, ProductStudyEvent, ProductStudyRecord } from "@/contracts/product";
 import type { StudyProgressInput } from "@/contracts/knowledge-progress";
 import { isCourseLearningMode } from "@/contracts/course-learning-mode";
@@ -10,15 +11,15 @@ type EventInput = StudyProgressInput & { userId: string };
 
 export function publicFirstLesson(course: ProductCourse) {
   if (course.adminHidden) return null;
-  const firstLesson = course.sections.flatMap((section) => section.lessons)[0];
-  return firstLesson?.isPublic ? firstLesson : null;
+  const firstLesson = lessonSlots(course)[0];
+  return firstLesson?.isPublic === true ? firstLesson : null;
 }
 
 // Course identity and entitlement are checked in the caller's transaction.
 // Resolve the actual language and the final point before deciding whether to persist.
 export function validateStudyTarget(course: ProductCourse, input: EventInput, access: "paid" | "preview") {
   if (access === "preview" && (course.adminHidden || input.event === "complete")) throw new Error("Preview lessons cannot be completed.");
-  const lesson = course.sections.flatMap((section) => section.lessons).find((item) => item.id === input.lessonId);
+  const lesson = lessonSlots(course).find(item => item?.id === input.lessonId);
   if (!lesson) throw new Error("Lesson not found.");
   if (input.learningMode !== undefined && !isCourseLearningMode(input.learningMode)) throw new Error("Invalid learning mode.");
   if (input.completeLesson !== undefined && typeof input.completeLesson !== "boolean") throw new Error("Invalid lesson completion.");

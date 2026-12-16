@@ -172,7 +172,7 @@ export interface VfsMediaSource {
   size: number;
   identity: string | null;
   read(start: number, end: number): Promise<Buffer>;
-  stream(start: number, end: number): Promise<Readable>;
+  stream(start: number, end: number, signal?: AbortSignal): Promise<Readable>;
   close?(): Promise<void>;
 }
 
@@ -219,7 +219,8 @@ export async function openVfsMedia(systemRoot: string, absolutePath: string, sig
   const metadata = await s3MediaMetadata(row.s3_key, signal);
   if (!metadata) throw missing();
   if (metadata.size !== Number(row.byte_size)) throw new Error("Stored media length does not match its index.");
-  const stream = (start: number, end: number) => s3OpenMediaRange(metadata, start, end, signal);
+  const stream = (start: number, end: number, openingSignal?: AbortSignal) =>
+    s3OpenMediaRange(metadata, start, end, signal && openingSignal ? AbortSignal.any([signal, openingSignal]) : openingSignal ?? signal);
   return {
     size: metadata.size,
     identity: metadata.etag ? JSON.stringify([metadata.bucket, metadata.key, metadata.size, metadata.etag]) : null,

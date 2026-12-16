@@ -1,19 +1,19 @@
 import type { ProductCourse } from "@/contracts/product";
 import { publicFirstLesson } from "@/modules/study/progress";
-import type { ReportingEvent } from "./events";
+import { validCourseReference, stableCourseId, type ReportingEvent } from "./events";
 
-type Readers = {
-  publicCourse: (id: string) => Promise<ProductCourse | null>;
-  entitled: (userId: string, id: string) => Promise<boolean>;
-  enrolledCourse: (id: string, userId: string) => Promise<ProductCourse | null>;
-};
+export type ReportingCourseRead =
+  | { status: "available"; course: ProductCourse; entitled: boolean }
+  | { status: "missing" | "unavailable" };
 
-/** Public previews cover only the first public lesson. Hidden courses require
- * the current viewer's entitlement and a fresh enrolled-course read. */
-export async function reportingCourseReference(event: ReportingEvent, userId: string | undefined, readers: Readers) {
-  if (!event.courseId) return null;
-  const course = await readers.publicCourse(event.courseId);
-  if (course && !course.adminHidden && (event.type !== "lesson" || publicFirstLesson(course)?.id === event.lessonId)) return course;
-  if (!userId || !await readers.entitled(userId, event.courseId)) return null;
-  return readers.enrolledCourse(event.courseId, userId);
+/** The same published revision must prove identity, lesson membership and access.
+ * Missing and hidden non-member rows are indistinguishable to the collector. */
+export async function reportingCourseReference(event: ReportingEvent, read: (id: string) => Promise<ReportingCourseRead>) {
+  if (!event.courseId) return { status: 400 } as const;
+  const result = await read(event.courseId);
+  if (result.status !== "available") return { status: result.status === "unavailable" ? 503 : 400 } as const;
+  const { course, entitled } = result;
+  if (!validCourseReference(event, course) || (course.adminHidden && !entitled)) return { status: 400 } as const;
+  if (event.type === "lesson" && !entitled && publicFirstLesson(course)?.id !== event.lessonId) return { status: 403 } as const;
+  return { status: 200, courseId: stableCourseId(course) } as const;
 }

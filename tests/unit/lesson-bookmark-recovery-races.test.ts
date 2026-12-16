@@ -219,11 +219,13 @@ const freshLesson = () => ({ courseId: "course", lessonId: "lesson", initialCont
 test("language navigation before video metadata does not save an initial zero", async () => {
   const { page, requests, mount } = await openCase();
   try {
-    await mount({ ...freshLesson(), key: "unloaded", readyIds: [],
-      snapshot: snapshot({ mode: "video", contentId: "a", positionMs: 45555, contentVersion: "version-1", revision: 1, clientEventId: "server" }) });
-    await page.waitForFunction(() => (window as any).__hookMounted);
-    assert.equal(await page.evaluate(() => (window as any).saveBeforeLanguage()), "video");
-    assert.equal(requests.length, 0);
+    for (const policy of ["position", "start"]) {
+      await mount({ ...freshLesson(), key: "unloaded-" + policy, restorePolicy: policy, initialContentId: null, readyIds: [],
+        snapshot: snapshot({ mode: "video", contentId: "a", positionMs: 45555, contentVersion: "version-1", revision: 1, clientEventId: "server" }) });
+      await page.waitForFunction(() => (window as any).__hookMounted);
+      assert.equal(await page.evaluate(() => (window as any).saveBeforeLanguage()), "video");
+      assert.equal(requests.length, 0, policy);
+    }
   } finally { await page.close(); }
 });
 
@@ -244,6 +246,43 @@ test("a timed-out save releases navigation and retries the same event on reconne
     assert.equal(requests[1].clientEventId, requests[0].clientEventId);
     assert.equal(requests[1].positionMs, 2000);
   } finally { releasePost(); await page.close(); }
+});
+
+test("content_changed keeps a versioned event without applying it to another release", async () => {
+  const { page, requests, responses, mount, setPending } = await openCase();
+  try {
+    responses.push({ status: 409, error: "content_changed" });
+    const event = pending("a", 2300, 0, 0);
+    await setPending("lesson", event);
+    await mount({ ...freshLesson(), key: "published" });
+    await page.getByRole("alert").waitFor();
+    const stored = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key) || "null"), queueKey);
+    assert.deepEqual((await stored())?.request, event);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    assert.equal(requests.length, 1, "a changed edition cannot acknowledge an incompatible write");
+    await mount({ ...freshLesson(), key: "replacement", snapshot: { versions: { lesson: { video: "version-2" } }, bookmarks: {} } });
+    await page.evaluate(async () => { await (window as any).__flushBookmark(); });
+    assert.equal(await page.locator("video").evaluate(v => (v as HTMLVideoElement).currentTime), 0);
+    assert.equal(requests.length, 1);
+    await mount({ ...freshLesson(), key: "compatible-again" });
+    await page.waitForFunction(key => sessionStorage.getItem(key) === null, queueKey, { timeout: 5000 });
+    assert.deepEqual(requests, [event, event]);
+  } finally { await page.close(); }
+});
+
+test("a pending compatible checkpoint survives a catalogue interruption and a renamed publication", async () => {
+  const { page, requests, responses, mount, setPending } = await openCase();
+  try {
+    responses.push({ status: 503, error: "bookmark_unavailable" });
+    const event = pending("a", 3100, 0, 0);
+    await setPending("lesson", event);
+    await mount({ ...freshLesson(), key: "old-title" });
+    await page.getByRole("alert").waitFor();
+    await mount({ ...freshLesson(), key: "new-title" });
+    await page.waitForFunction(key => sessionStorage.getItem(key) === null, queueKey, { timeout: 5000 });
+    assert.deepEqual(requests,[event,event]);
+    assert.equal(await page.locator("video").evaluate(v => (v as HTMLVideoElement).currentTime), 3.1);
+  } finally { await page.close(); }
 });
 
 test("a stale checkpoint waits for a real interaction after refreshing", async () => {

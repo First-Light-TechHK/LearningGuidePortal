@@ -1,17 +1,19 @@
+import { lessonSlots } from "@/lib/courseSyllabus";
 import type { ProductCourse } from "@/services/productStore";
 import type { CourseLearningMode } from "@/contracts/course-learning-mode";
 import type { KnowledgePosition, KnowledgeProgress } from "@/contracts/knowledge-progress";
 import { lessonForLanguage } from "@/lib/adminCourseAdapter";
 
 export function courseKnowledgePoints(course: Pick<ProductCourse, "sections"> & Partial<Pick<ProductCourse, "defaultContentLanguage">>, mode: CourseLearningMode, language?: string) {
-  return course.sections.flatMap(section => section.lessons.flatMap(lesson => {
+  return lessonSlots(course).flatMap(lesson => {
+    if (!lesson) return [];
     const localized = lessonForLanguage(lesson, language || course.defaultContentLanguage || "", course.defaultContentLanguage);
     const active = (localized.contents || []).filter(content => content.active !== false);
     const points: KnowledgePosition[] = active.filter(content => mode === "video" ? content.type === "video" : content.type === "text" || content.type === "pdf")
       .map(content => ({ lessonId: lesson.id, contentId: content.id }));
-    if (mode === "text" && !active.length && lesson.body?.trim()) points.push({ lessonId: lesson.id, contentId: null });
+    if (mode === "text" && !active.length && localized.body?.trim()) points.push({ lessonId: lesson.id, contentId: null });
     return points;
-  }));
+  });
 }
 
 export function pointPercentage(current: number, total: number) {

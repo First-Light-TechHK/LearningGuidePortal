@@ -1487,6 +1487,7 @@
       "group_already_exists": "You already have a Study Group for this course.",
       "course_access_required": "Valid Course access is required.",
       "course_unavailable": "This Course is no longer available, so this Study Group cannot be joined.",
+      "course_verification_unavailable": "Course access could not be verified. Please try again in a moment.",
       "forbidden": "You cannot do that.",
       "session_time_only": "Only the date, start time and AI Tutor switch of an upcoming Live Session can be changed.",
       "not_found": "That Study Group or Live Session was not found.",

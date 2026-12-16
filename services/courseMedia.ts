@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { addAbortSignal, Readable } from "node:stream";
+import { boundedMediaTask } from "./mediaDeadline";
 import { COURSE_MEDIA_MAX_BYTES, type CourseMediaAsset } from "@/contracts/lesson-content";
 import { systemRoot } from "@/services/fileStore";
 import { openVfsMedia, vfsWriteBuffer, type VfsMediaSource } from "@/services/persistence/vfs";
@@ -198,6 +199,11 @@ export async function uploadCourseMedia(user: ProductUser | null, courseId: stri
 type StoredAssetMeta = { asset: CourseMediaAsset; mediaOffset: number };
 const STORED_META_TTL_MS = 5 * 60 * 1000;
 const storedAssetMeta = new Map<string, { identity: string; meta: StoredAssetMeta; expiresAt: number }>();
+const MAX_STORED_MEDIA_META = 512;
+function pruneStoredMediaMeta(now: number) {
+  for (const [key, entry] of storedAssetMeta) if (entry.expiresAt <= now) storedAssetMeta.delete(key);
+  while (storedAssetMeta.size >= MAX_STORED_MEDIA_META) storedAssetMeta.delete(storedAssetMeta.keys().next().value!);
+}
 
 /** Test seam: clear cached container headers. */
 export function resetStoredAssetMetaCache() {
@@ -225,7 +231,10 @@ async function openStoredAsset(courseId: string, assetId: string, root: string, 
 async function storedMeta(source: VfsMediaSource, courseId: string, assetId: string, root: string): Promise<StoredAssetMeta> {
   const cacheKey = assetPath(courseId, assetId, root);
   const cached = storedAssetMeta.get(cacheKey);
-  if (source.identity && cached?.identity === source.identity && cached.expiresAt > Date.now()) return cached.meta;
+  if (source.identity && cached?.identity === source.identity && cached.expiresAt > Date.now()) {
+    storedAssetMeta.delete(cacheKey); storedAssetMeta.set(cacheKey, cached);
+    return cached.meta;
+  }
 
   const totalSize = source.size;
   if (totalSize < 5 || totalSize > COURSE_MEDIA_MAX_BYTES + 8196) invalidStoredMedia();
@@ -240,7 +249,11 @@ async function storedMeta(source: VfsMediaSource, courseId: string, assetId: str
   const mediaOffset = 4 + length;
   if (!asset || asset.id !== assetId || asset.courseId !== courseId || asset.url !== `/api/course-media/${courseId}/${assetId}` || !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > COURSE_MEDIA_MAX_BYTES || mediaOffset + asset.size !== totalSize) invalidStoredMedia();
   const meta = { asset, mediaOffset };
-  if (source.identity) storedAssetMeta.set(cacheKey, { identity: source.identity, meta, expiresAt: Date.now() + STORED_META_TTL_MS });
+  if (source.identity) {
+    pruneStoredMediaMeta(Date.now());
+    storedAssetMeta.delete(cacheKey);
+    storedAssetMeta.set(cacheKey, { identity: source.identity, meta, expiresAt: Date.now() + STORED_META_TTL_MS });
+  }
   return meta;
 }
 
@@ -383,6 +396,47 @@ function mediaHeaders(asset: CourseMediaAsset): Headers {
   });
 }
 
+// Only a pending read is timed. Consumer backpressure and total playback
+// duration do not count as an idle upstream.
+function guardMediaBody(source: Readable, signal?: AbortSignal, idleMs = 30000): Readable {
+  const body = Readable.from((async function* () {
+    const iterator = source[Symbol.asyncIterator]();
+    try {
+      for (;;) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const item = await Promise.race([
+            iterator.next(),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new DOMException("Media stream stalled", "TimeoutError")), idleMs);
+            }),
+          ]);
+          if (item.done) return;
+          yield item.value;
+        } finally { clearTimeout(timer); }
+      }
+    } finally { source.destroy(); }
+  })(), { objectMode: false });
+  // Closing before the generator starts must release the upstream too.
+  const onError = (error: Error) => body.destroy(error);
+  source.on("error", onError);
+  body.once("close", () => { source.destroy(); source.removeListener("error", onError); });
+  if (signal) { addAbortSignal(signal, source); addAbortSignal(signal, body); }
+  return body;
+}
+
+/** Bound headers and stalled reads separately from a healthy body lifetime. */
+export async function openBoundedMediaStream(
+  openStream: (signal: AbortSignal) => Promise<Readable>, signal?: AbortSignal, milliseconds = 3000, idleMs = 30000,
+): Promise<Readable> {
+  const stream = await boundedMediaTask(async opening => {
+    const body = await openStream(opening);
+    if (opening.aborted) { body.destroy(); opening.throwIfAborted(); }
+    return body;
+  }, milliseconds, signal);
+  return guardMediaBody(stream, signal, idleMs);
+}
+
 export async function serveCourseMedia(request: Request, user: ProductUser | null, courseId: string, assetId: string, allowAuthor = false): Promise<Response> {
   assetPath(courseId, assetId);
   const { signal } = request;
@@ -393,15 +447,27 @@ export async function serveCourseMedia(request: Request, user: ProductUser | nul
   const rawKey = persistenceEnabled() ? await findRawCourseMediaKey(courseId, assetId, { signal, fileType: access.fileType }) : null;
   if (rawKey) {
     signal.throwIfAborted();
-    const location = await s3PresignRaw(rawKey, undefined, request.method);
+    const location = await boundedMediaTask(() => s3PresignRaw(rawKey, undefined, request.method), 3000, signal);
+    signal.throwIfAborted();
     return new Response(null, { status: 307, headers: { Location: location, "Cache-Control": "private, no-store", "Vary": "Cookie" } });
   }
 
   const root = systemRoot();
-  const source = await openStoredAsset(courseId, assetId, root, signal);
+  const { source, meta } = await boundedMediaTask(async opening => {
+    const source = await openStoredAsset(courseId, assetId, root, opening);
+    try {
+      opening.throwIfAborted();
+      const meta = await storedMeta(source, courseId, assetId, root);
+      opening.throwIfAborted();
+      return { source, meta };
+    } catch (error) {
+      await source.close?.();
+      throw error;
+    }
+  }, 3000, signal);
   let stream: Readable | undefined;
   try {
-    const { asset, mediaOffset } = await storedMeta(source, courseId, assetId, root);
+    const { asset, mediaOffset } = meta;
     // Uploads validate the complete format before writing this private object.
     // Validate the persisted MIME against the allowed formats before emitting it.
     const format = Object.hasOwn(FORMATS, asset.extension) ? FORMATS[asset.extension] : undefined;
@@ -421,8 +487,11 @@ export async function serveCourseMedia(request: Request, user: ProductUser | nul
     headers.set("Content-Length", String(end - start + 1));
     if (head) return new Response(null, { status: 200, headers });
     if (range) headers.set("Content-Range", `bytes ${start}-${end}/${size}`);
-    stream = await notFoundWhenMissing(source.stream(mediaOffset + start, mediaOffset + end));
-    addAbortSignal(signal, stream);
+    // Bound the wait for response headers only. The request signal continues
+    // to govern the stream after the opening deadline has been cleared.
+    stream = await notFoundWhenMissing(openBoundedMediaStream(
+      opening => source.stream(mediaOffset + start, mediaOffset + end, opening), signal,
+    ));
     const body = Readable.toWeb(stream, {
       strategy: {
         highWaterMark: stream.readableHighWaterMark,

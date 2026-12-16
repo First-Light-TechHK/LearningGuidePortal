@@ -15,6 +15,20 @@ const input = (id: string, contentId = "a") => ({ courseId: "course", lessonId: 
   language: "en-GB" as const, contentVersion: "v1", contentId, positionMs: 1500,
   expectedRevision: 0, expectedLessonRevision: 0, clientEventId: id });
 
+test("two unsent editions of one lesson cannot overwrite or acknowledge each other", () => {
+  const storage = memoryStorage();
+  const queue = (version: string) => createLessonBookmarkSyncStorage("lesson-key", () => storage, version);
+  queue("v1").rememberRequest(input("old"));
+  assert.equal(queue("v2").read(), null);
+  const next = { ...input("new"), contentVersion: "v2" };
+  queue("v2").rememberRequest(next);
+  assert.equal(queue("v1").read()?.request?.clientEventId, "old");
+  assert.equal(queue("v1").clearIfRequest(input("old")), true);
+  assert.equal(queue("v2").read()?.request?.clientEventId, "new");
+  assert.equal(queue("v2").clearIfRequest(next), true);
+  assert.equal(queue("v1").read(), null);
+});
+
 test("a sampled position survives reload before the first network flush", () => {
   const storage = memoryStorage();
   const firstPage = createLessonBookmarkSyncStorage("lesson-key", () => storage);
