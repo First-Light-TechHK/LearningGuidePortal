@@ -164,3 +164,28 @@ test("lookup caches are isolated by media type and confirmed misses allow the co
   assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head, fileType: "video" }), `course-media/${COURSE}/${ASSET}.mp4`);
   assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head }), `course-media/${COURSE}/${ASSET}.mp4`);
 });
+
+test("a slow alternative cannot block a known image, or poison its shared cache later", async () => {
+  for (const slow of ["png","jpeg"]) {
+    resetRawCourseMediaCache();
+    let finish: ((value: boolean) => void) | undefined;
+    let signal: AbortSignal | undefined;
+    const deps = { fileType: "image" as const, head: async (key: string, abort?: AbortSignal) => {
+      if (key.endsWith("." + slow)) {
+        signal = abort;
+        return new Promise<boolean>(resolve => { finish = resolve; });
+      }
+      return key.endsWith(".jpg");
+    } };
+    const read = () => findRawCourseMediaKey(COURSE, ASSET, deps);
+    const expected = "course-media/" + COURSE + "/" + ASSET + ".jpg";
+    let release!: NodeJS.Timeout;
+    try {
+      const expired = new Promise(resolve => { release = setTimeout(() => resolve("blocked"), 1500); });
+      assert.deepEqual(await Promise.race([Promise.all([read(), read()]), expired]), [expected, expected]);
+      if (slow === "png") assert.equal(signal?.aborted, true);
+      else assert.equal(signal, undefined, "lower priority JPEG is unnecessary after a JPG hit");
+    } finally { clearTimeout(release); finish?.(true); }
+    assert.equal(await read(), expected);
+  }
+});

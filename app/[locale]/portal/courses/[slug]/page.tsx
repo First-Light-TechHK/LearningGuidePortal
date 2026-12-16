@@ -1,3 +1,4 @@
+import { LessonAccessProblem, lessonAccessProblem } from "@/components/portal/LessonAccessProblem";
 import { CourseProvides } from "@/components/portal/CourseProvides";
 import { localizedCourseCopy } from "@/lib/courseTitles";
 import { lessonForLanguage } from "@/lib/adminCourseAdapter";
@@ -73,7 +74,8 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const { summary, outcomes } = localizedCourseCopy(course ?? undefined, locale, "detail");
   const localizedDetail = course?.detailByLanguage?.[locale];
   const catalogHref = `/${locale}/portal/courses`;
-  const bookmarkSnapshot = user && course && hasCourseAccess ? await getLessonBookmarks(user.id, course.id, locale) : undefined;
+  const bookmarkSnapshot = user && course && hasCourseAccess ? await getLessonBookmarks(user.id, course.id, locale).catch(lessonAccessProblem) : undefined;
+  if (bookmarkSnapshot instanceof Error) return <LessonAccessProblem locale={locale} error={bookmarkSnapshot} />;
   const plans = page.pageState === "available" && !hasCourseAccess ? await listPlans() : [];
   const plan = courseCategoryPlan(plans, identity?.track || "");
   const pricingHref = `/${locale}/subscription?courseId=${encodeURIComponent(course?.id || slug)}${plan ? `&planId=${encodeURIComponent(plan.id)}` : ""}`;

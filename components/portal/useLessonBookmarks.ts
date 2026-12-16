@@ -12,6 +12,8 @@ import { createLessonBookmarkSyncStorage } from "@/lib/lessonBookmarkSync";
 
 type Position = Pick<LessonBookmarkInput, "contentId" | "positionMs" | "paragraphId">;
 const blocks = "p,h1,h2,h3,h4,h5,h6,li,blockquote";
+// Bound both response headers and body consumption, including conflict refreshes.
+const bookmarkSignal = () => AbortSignal.timeout(1500);
 const validVideoPosition = (value: Position | undefined, contents: LessonContent[]) => Boolean(value && value.contentId
   && value.positionMs !== undefined && Number.isFinite(value.positionMs) && value.positionMs >= 0
   && (!contents.length || contents.some(content => content.id === value.contentId && content.type === "video" && content.active !== false)));
@@ -28,6 +30,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
   const [bookmarks, setBookmarks] = useState(initial?.bookmarks || {});
   const [error, setError] = useState(false), [reloadRequired, setReloadRequired] = useState(false);
   const snapshot = useRef(initial), mounted = useRef(true);
+  const scope = useRef(`${ownerId}:${courseId}:${lessonId}:${language}`);
   const flushRef = useRef<() => Promise<void>>(async () => {});
   const restoreContent = useRef(onRestoreContent);
   const selectedContent = useRef(selectedContentId);
@@ -40,12 +43,23 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   useEffect(() => {
+    const nextScope = `${ownerId}:${courseId}:${lessonId}:${language}`;
+    if (scope.current !== nextScope) {
+      scope.current = nextScope;
+      snapshot.current = initial;
+      initialEntryTarget.current = initialContentId;
+      requestedRestoreTarget.current = null;
+      restoreWasCancelled.current = false;
+      setBookmarks(initial?.bookmarks || {});
+      setError(false);
+      setReloadRequired(false);
+    }
     const version = snapshot.current?.versions[lessonId]?.[mode];
     const surface = root.current;
     if (!enabled || !ownerId || !version || !surface) { flushRef.current = async () => {}; return; }
     const key = `learning-guide:bookmark:${ownerId}:${courseId}:${lessonId}:${mode}:${language}`;
     const persistence = createLessonBookmarkSyncStorage(key);
-    let active = true, blocked = false, dirty = false;
+    let active = true, blocked = false, dirty = false, awaitingInteraction = false, needsRefresh = false;
     let originRejected = false;
     let latest: Position | undefined, inFlight: Promise<void> | undefined, pending: LessonBookmarkInput | undefined, lastRequestSucceeded = false;
     let restore: Position | undefined;
@@ -96,9 +110,9 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       if (delay === 0) remember();
       else cacheTimer = setTimeout(remember, delay);
     };
-    const capture = (position: Position) => { if (!blocked && !same(latest, position)) { latest = position; dirty = true; persistSampleSoon(); } };
+    const capture = (position: Position) => { if (!blocked && !awaitingInteraction && !same(latest, position)) { latest = position; dirty = true; persistSampleSoon(); } };
     const refreshRevision = async () => {
-      const response = await fetch(`/api/study/bookmarks?courseId=${encodeURIComponent(courseId)}&language=${encodeURIComponent(language)}`, { cache: "no-store" });
+      const response = await fetch(`/api/study/bookmarks?courseId=${encodeURIComponent(courseId)}&language=${encodeURIComponent(language)}`, { cache: "no-store", signal: bookmarkSignal() });
       if (!active || !response.ok) return false;
       const result = await response.json() as { ok?: boolean; data?: LessonBookmarkSnapshot };
       if (!active || !result.ok || result.data?.versions[lessonId]?.[mode] !== version) return false;
@@ -111,7 +125,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     };
     const flush = (): Promise<void> => {
       if (inFlight) { remember(); return inFlight.then(() => { if (lastRequestSucceeded && !blocked && !pending && dirty) return flush(); }); }
-      if (blocked || !pending && (!dirty || !latest)) return Promise.resolve();
+      if (blocked || awaitingInteraction || !pending && (!dirty || !latest)) return Promise.resolve();
       // A rejected origin will not change with each media event. Keep sampling
       // locally and resume on a new page or network, using the same event id.
       if (originRejected) { remember(); return Promise.resolve(); }
@@ -127,7 +141,8 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       lastRequestSucceeded = false;
       inFlight = (async () => {
         try {
-          const response = await fetch("/api/study/bookmarks", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) });
+          const response = await fetch("/api/study/bookmarks", { method: "POST", keepalive: true, signal: bookmarkSignal(), headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) });
+          if (!active) return;
           if (!response.ok) {
             if ([400, 401, 403, 409].includes(response.status)) {
               const failure = response.status === 403 || response.status === 409
@@ -146,7 +161,11 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
               else clearRemembered(request);
               if (response.status === 409 && active) {
                 // Discard the rejected position. Only new interaction may write after revalidation.
+                awaitingInteraction = true;
+                needsRefresh = failure?.error === "stale_bookmark";
+                latest = undefined;
                 if (failure?.error === "stale_bookmark" && await refreshRevision().catch(() => false)) {
+                  needsRefresh = false;
                   blocked = false;
                   if (mounted.current) { setError(false); setReloadRequired(false); }
                   return;
@@ -157,6 +176,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
             throw new Error("bookmark-save");
           }
           const result = await response.json() as { ok: boolean; data: LessonBookmark };
+          if (!active) return;
           if (!result.ok || result.data?.clientEventId !== request.clientEventId) throw new Error("bookmark-response");
           lastRequestSucceeded = true;
           if (!active) {
@@ -266,10 +286,15 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
         if (contentId) capture({ contentId, positionMs: Math.round(element.currentTime * 1000) });
       };
       sampleVideo = sample;
-      const interaction = (event: Event) => { if (event.target instanceof Element && event.target.closest(".la-controlled-video, [data-reading-outline] button")) used = true; };
+      const interaction = (event: Event) => {
+        if (event.target instanceof Element && event.target.closest(".la-controlled-video, [data-reading-outline] button")) {
+          used = true;
+          deliberateInput(event);
+        }
+      };
       surface.addEventListener("pointerdown", interaction, true); surface.addEventListener("keydown", interaction, true);
       const stop = () => { clearInterval(timer); timer = undefined; };
-      const play = () => { used = true; stop(); timer = setInterval(() => { if (!element.paused && !element.seeking && element.readyState >= 3) { sample(); void flush(); } }, 30_000); };
+      const play = () => { if (!awaitingInteraction) used = true; stop(); timer = setInterval(() => { if (!element.paused && !element.seeking && element.readyState >= 3) { sample(); void flush(); } }, 30_000); };
       const save = () => { sample(); void flush(); };
       const pause = () => { stop(); save(); };
       const seeked = () => { if (restoring || !used) return; save(); };
@@ -296,7 +321,6 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
         restoring = true;
         element.currentTime = Math.min(restore.positionMs / 1000, element.duration);
         latest = { contentId: target, positionMs: Math.round(element.currentTime * 1000) };
-        used = true;
         requestAnimationFrame(() => { restoring = false; });
       };
       applyVideoRestore = tryRestoreVideo;
@@ -313,7 +337,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
         element.removeEventListener("seeked", seeked); element.removeEventListener("timeupdate", sample); element.removeEventListener("ended", pause);
       };
     };
-    const sampleAndFlush = (force = false) => { if (mode === "text") sampleText(); else sampleVideo?.(force); return flush(); };
+    const sampleAndFlush = () => { if (mode === "text") sampleText(); else sampleVideo?.(); return flush(); };
     flushRef.current = () => sampleAndFlush();
     const scroll = () => {
       if (mode !== "text" || !restored || restoring) return;
@@ -324,22 +348,47 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       // must not replace the last reading position.
       textTimer = setTimeout(() => void sampleAndFlush(), 800);
     };
+    const deliberateInput = (event: Event) => {
+      if (!event.isTrusted || !awaitingInteraction) return;
+      awaitingInteraction = false;
+      if (needsRefresh) {
+        blocked = true;
+        void refreshRevision().then(ok => {
+          if (ok && active) { needsRefresh = false; blocked = false; void flush(); }
+        }).catch(() => {});
+      }
+    };
     const visibility = () => { if (document.visibilityState === "hidden") void sampleAndFlush(); };
     const leave = () => { void sampleAndFlush(); };
-    const online = () => { originRejected = false; void flush(); };
+    const online = () => {
+      originRejected = false;
+      if (needsRefresh) {
+        void refreshRevision().then(ok => {
+          if (ok && active) { needsRefresh = false; blocked = false; void flush(); }
+        }).catch(() => {});
+      } else void flush();
+    };
     const languageEvent = (event: Event) => {
       const detail = (event as CustomEvent<LessonLanguageSave>).detail;
-      detail.setMode(mode); detail.waitUntil(sampleAndFlush(true));
+      detail.setMode(mode); detail.waitUntil(sampleAndFlush());
     };
     const observer = new MutationObserver(scan);
     observer.observe(surface, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bookmark-ready", "data-bookmark-content-id"] });
     scan(); if (pending || dirty) void flush();
     window.addEventListener("scroll", scroll, true); window.addEventListener("pagehide", leave);
+    if (mode === "text") {
+      window.addEventListener("wheel", deliberateInput, true);
+      window.addEventListener("touchstart", deliberateInput, true);
+      window.addEventListener("keydown", deliberateInput, true);
+    }
     window.addEventListener("online", online); document.addEventListener("visibilitychange", visibility);
     window.addEventListener(lessonLanguageSaveEvent, languageEvent);
     return () => {
       void sampleAndFlush(); active = false; observer.disconnect(); detachMedia?.(); clearTimeout(textTimer); clearTimeout(cacheTimer); cancelAnimationFrame(restoreFrame);
       window.removeEventListener("scroll", scroll, true); window.removeEventListener("pagehide", leave);
+      window.removeEventListener("wheel", deliberateInput, true);
+      window.removeEventListener("touchstart", deliberateInput, true);
+      window.removeEventListener("keydown", deliberateInput, true);
       window.removeEventListener("online", online); document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener(lessonLanguageSaveEvent, languageEvent);
     };

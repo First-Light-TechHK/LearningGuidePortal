@@ -5,7 +5,7 @@ import { modelingLifeDemo, modelingLifeDemoEnabled } from "@/services/modelingLi
 import { currentProductUser } from "@/services/productAuth";
 import { checkEntitlement, getCourseLearningMode } from "@/services/productStore";
 import { buildTextLessonPreview } from "@/services/textLessonPreview";
-import { signCourseMediaReferences } from "@/services/courseMediaSigning";
+import { signCourseMediaReferences, signExplorationMedia } from "@/services/courseMediaSigning";
 import { localeFrom } from "@/lib/i18n/config";
 
 import { lessonPreviewLimit } from "@/lib/lessonVideoSegments";
@@ -32,7 +32,7 @@ export default async function DemoPage({ params, searchParams }: {
       lesson={{ id: lesson.id, title: lesson.title, durationMinutes: lesson.durationMinutes, preview: lesson.preview,
         body: preview.body, contents: await signCourseMediaReferences(preview.contents) }}
       outline={previewLessonOutline(course, locale, entitled).map(item => ({ ...item, href }))}
-      explorationData={entitled ? courseExploration(course) : undefined} assessmentAvailability={lessonAssessmentAvailability(lesson)}
+      explorationData={entitled ? await signExplorationMedia(courseExploration(course)) : undefined} assessmentAvailability={lessonAssessmentAvailability(lesson)}
       nextHref={null} entitled={entitled} initialCompleted={false} tutorOnline={false} textPreview={preview.textPreview}
       trialGate={entitled ? undefined : { pricingHref: `/${locale}/subscription?courseId=modeling-life`, recommendations: [], videoLimitSeconds: lessonPreviewLimit(lesson.preview) }}/>
   </main>;

@@ -1,9 +1,10 @@
 import { analyticsConfigured, parseEvent, stableCourseId, validCourseReference } from "@/modules/reporting/events";
 import { currentProductUserFromRequest } from "@/services/productAuth";
 import { isAdminHost, requestOriginMatches } from "@/services/adminHost";
-import { findVisibleCourse, readPersistedProductSnapshot } from "@/services/productStore";
 import { adminCatalogueEnabled } from "@/services/adminCatalogue";
-import { query } from "@/services/persistence/db";
+import { checkEntitlement, findVisibleCourse, getEnrolledCourse, getProductCourse, readPersistedProductSnapshot } from "@/services/productStore";
+import { reportingCourseReference } from "@/modules/reporting/courseReference";
+import { insertReportingEvent } from "@/repositories/reportingEventsRepository";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,12 +28,23 @@ export async function POST(request: Request) {
     if (user && (user.role !== "student" || excluded.has(user.id))) return new Response(null, { status: 204, headers: noStore });
     let courseId = event.courseId;
     if (courseId) {
-      const data = await readData();
-      const course = findVisibleCourse(data.courses, courseId, adminCatalogueEnabled());
+      const course = await reportingCourseReference(event, user?.id, {
+        publicCourse: async id => {
+          // A course impression needs the published identity, not a lesson
+          // refresh. Never initialize or rewrite the product store to log it.
+          const admin = adminCatalogueEnabled();
+          if (event.type === "course" || !admin) {
+            return findVisibleCourse((await readData()).courses, id, admin);
+          }
+          return getProductCourse(id, "public-lesson");
+        },
+        entitled: async (id, courseId) => (await checkEntitlement(id, courseId)).allowed,
+        enrolledCourse: getEnrolledCourse,
+      });
       if (!validCourseReference(event, course)) return new Response(null, { status: 400, headers: noStore });
       courseId = stableCourseId(course!);
     }
-    await query("INSERT INTO reporting_page_events (event_id, visitor_id, event_type, course_id, lesson_id, student_id) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (event_id) DO NOTHING", [event.id, event.visitorId, event.type, courseId, event.lessonId, user?.id ?? null]);
+    await insertReportingEvent({ ...event, courseId }, user?.id ?? null);
     return new Response(null, { status: 204, headers: noStore });
   } catch (error) {
     if (error instanceof SyntaxError || error instanceof Error && /^(invalid |missing )/.test(error.message)) return new Response(null, { status: 400, headers: noStore });

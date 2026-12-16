@@ -19,7 +19,7 @@ export function OverviewDesign({ data, locale }: { data: OverviewDisplay; locale
           <div className={styles.content}><div className={styles.tags}>{course.category&&<span className={styles.category}>{course.category}</span>}{completed&&<span className={styles.completedTag} data-course-completed><Image src="/portal/overview-v1/completed.svg" alt="" width={14} height={14}/>{copy.completed}</span>}</div><h3>{course.title}</h3>
             {course.action === "resume" && <div className={styles.continuation}><p className={styles.continueLesson}>{copy.continueLesson.replace("{number}",String(course.currentLesson || 1)).replace("{title}",course.lessonTitle || "")}</p>
               {course.bookmark&&<p className={styles.bookmark} data-course-bookmark><Image src={`/portal/overview-v1/${course.bookmark.mode}.svg`} alt="" width={16} height={16}/>{copy.bookmark[course.bookmark.mode].replace("{lp}",course.bookmark.lpNumber)}</p>}</div>}
-            {course.action === "preview"&&<p className={styles.metadata}>{copy.lessons.replace("{count}",String(course.lessonCount))} · {messages.overviewDesign.previewing}</p>}
+            {course.action === "preview"&&<p className={styles.metadata}>{course.lessonCount !== null && <>{copy.lessons.replace("{count}",String(course.lessonCount))} · </>}{messages.overviewDesign.previewing}</p>}
           </div>
           <Link className={styles.action} href={course.href} prefetch={false} aria-label={`${action}: ${course.title}`}>{action}</Link>
         </article>;

@@ -3,6 +3,11 @@ import { query } from "@/services/persistence/db";
 type Row = Record<string, unknown>;
 export type Query = (sql: string, params: unknown[]) => Promise<{ rows: Row[] }>;
 
+export function insertReportingEvent(event: { id: string; visitorId: string; type: string; courseId: string | null; lessonId: string | null }, studentId: string | null) {
+  return query("INSERT INTO reporting_page_events (event_id, visitor_id, event_type, course_id, lesson_id, student_id) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (event_id) DO NOTHING",
+    [event.id, event.visitorId, event.type, event.courseId, event.lessonId, studentId]);
+}
+
 const interval = "occurred_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Hong_Kong') AND occurred_at < (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Hong_Kong')";
 // One statement gives both parts of the read model the same MVCC snapshot.
 // A date may contain both old and new events. Never add distinct counts.

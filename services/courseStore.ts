@@ -1,6 +1,7 @@
 import path from "path";
 import { atomicWriteJson, coursesRoot, ensureDir, now, readJson, removeDir, safeSegment, slugify } from "./fileStore";
-import { ensureKnowledgeDirs } from "./knowledgeStore";
+import { courseDir, ensureKnowledgeDirs } from "./courseDirectories";
+export { courseDir } from "./courseDirectories";
 
 export type Course = {
   id: string;
@@ -16,10 +17,6 @@ export const DEFAULT_COURSE_ID = "philosophy";
 export const DEFAULT_KNOWLEDGE_ID = "epicureanism";
 
 let scienceSeedState: "idle" | "running" | "done" = "idle";
-
-export function courseDir(courseId: string) {
-  return path.join(coursesRoot(), safeSegment(courseId));
-}
 
 export async function ensureDefaultData() {
   await ensureDir(coursesRoot());

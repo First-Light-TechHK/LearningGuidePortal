@@ -30,6 +30,8 @@ export type LessonContent = {
   type: "text" | "video" | "pdf";
   mode: "lecture" | "interactive";
   active?: boolean;
+  /** Read-only delivery failure. Never a substitute for an entitlement decision. */
+  mediaUnavailable?: true;
   /** Authored text can place top-level div[data-exhibit-card] markers for its own nodes. */
   html?: string;
   /** Admin-selected preview excerpt; absent from authorised learner responses. */

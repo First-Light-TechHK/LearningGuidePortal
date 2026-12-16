@@ -76,7 +76,7 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
   const previewPolicy = !entitled ? textPreview || textLessonPreviewPolicy(contents, lesson.preview) : undefined;
   const firstReadable = contents.find(content => previewPolicy?.points[content.id] === "full");
   const requestLocked = initialContentId && contents.some(content =>
-    content.id === initialContentId && !entitled && content.type === "video" && !content.url);
+    content.id === initialContentId && !entitled && content.type === "video" && !content.mediaUnavailable && !content.url);
   const initialPoint = requestLocked ? null : initialContentId && previewPolicy?.points[initialContentId] === "locked"
     ? firstReadable?.id || initialContentId : initialContentId;
   const presentation = resolveLessonPresentation(contents, preferredMode, initialPoint);
@@ -93,7 +93,7 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
   useEffect(() => { modeMounted.current = true;return () => { modeMounted.current = false; }; }, []);
   const selected = contents.find(content => content.id === contentId);
   const timeline = useLessonVideoTimeline(contents, selected, next => {
-    if (!entitled && !next.url) {
+    if (!entitled && !next.mediaUnavailable && !next.url) {
       void chooseAccessPlan();
       return false;
     }
@@ -237,7 +237,7 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
               if (bookmarkSnapshot || destination.mode !== mode) { event.preventDefault();void openLesson(destination); }
             }}><span>{item.number}</span>{item.title}</Link> : <span className={styles.lessonLink} aria-disabled="true" title={item.modes?.length === 0 ? copy.lessonUnavailable : undefined}><span>{item.number}</span>{item.title}</span>}
             {item.id === lesson.id && contents.length > 0 && <div className={styles.contentLinks}>{contents.filter(content => mode === "video" ? content.type === "video" : content.type === "text" || content.type === "pdf").map((content, modeIndex) => {
-              const locked = textPolicy?.points[content.id] === "locked" || Boolean(!entitled && content.type === "video" && !content.url);
+              const locked = textPolicy?.points[content.id] === "locked" || Boolean(!entitled && content.type === "video" && !content.mediaUnavailable && !content.url);
               const segmentLabel = content.videoSegment && content.startSeconds === undefined
                 ? copy.videoSegment.replace("{number}", String(content.videoSegment.index + 1))
                 : content.title;

@@ -171,7 +171,9 @@ function mapContent(adminCourseId: string, raw: unknown, index: number, lessonTi
     const rewrite = (html: string) => rewriteInlineImages(html, adminCourseId, images);
     base.html = rewrite(stringValue(payload.html) ?? "");
     base.exhibitMode = "authored";
-    if (typeof payload.previewHtml === "string") base.previewHtml = rewrite(payload.previewHtml);
+    if (Object.prototype.hasOwnProperty.call(payload, "previewHtml")) {
+      base.previewHtml = typeof payload.previewHtml === "string" ? rewrite(payload.previewHtml) : "";
+    }
     return base;
   }
   if (payload.type === "video") {
@@ -239,10 +241,19 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number, selected?
   }));
   const durationSeconds = finiteNumber(payload.durationSeconds);
   const lessonTitle = nonEmptyString(payload.title) ?? `Lesson ${index + 1}`;
-  const mapContents = (value: unknown, language?: string) => list(value)
-    .map((content, contentIndex) => mapContent(adminCourseId, content, contentIndex, lessonTitle, language))
-    .filter((content): content is LessonContent => Boolean(content));
+  const mapContents = (value: unknown, language?: string): LessonContent[] => {
+    const points: LessonContent[] = [];
+    for (const [i, raw] of list(value).entries()) {
+      const point = mapContent(adminCourseId, raw, i, lessonTitle, language);
+      // Dropping a point shifts a positional preview boundary. Keep other
+      // editions usable but never promote the next point into this preview.
+      if (!point) return [];
+      points.push(point);
+    }
+    return points;
+  };
   const mediaByLanguage = Object.fromEntries(Object.entries(payload.mediaByLanguage || {}).map(([language, variant]) => {
+    if (!isObject(variant) || Array.isArray(variant)) return [language, { contents: [], durationSeconds: null }];
     const hasVideoCutoff = Object.prototype.hasOwnProperty.call(variant, "videoCutoffSeconds");
     const hasTextCutoffFields = Object.prototype.hasOwnProperty.call(variant, "textCutoffLearningPointId") || Object.prototype.hasOwnProperty.call(variant, "textCutoffCode");
     const hasTextCutoff = Boolean(nonEmptyString(variant.textCutoffLearningPointId) || nonEmptyString(variant.textCutoffCode));
@@ -289,9 +300,17 @@ export function lessonEditionLanguage(lesson: ProductLesson | undefined, default
 
 /** Selects a language variant while retaining old default-only projections. */
 export function lessonForLanguage<T extends ProductLesson>(lesson: T, language: string, defaultLanguage?: string): T {
-  const variant = lesson.mediaByLanguage?.[language] ?? lesson.mediaByLanguage?.[defaultLanguage || ""];
+  const media = lesson.mediaByLanguage;
+  const variant = media && Object.prototype.hasOwnProperty.call(media, language) ? media[language] : media?.[defaultLanguage || ""];
   const assessments = lesson.assessmentByLanguage?.[language] ?? lesson.assessmentByLanguage?.[defaultLanguage || ""] ?? lesson.assessments;
   const localizedLesson = { ...lesson, title: localizedTitle(lesson.title, lesson.titlesByLanguage, language), ...(assessments ? { assessments } : {}) };
+  // Never shift an authored preview boundary by dropping a malformed
+  // learning point. Quarantine just this edition, including its body fallback.
+  const contents = variant ? variant.contents : lesson.contents;
+  if (variant === null || (variant && !Array.isArray(contents)) ||
+      (contents !== undefined && (!Array.isArray(contents) || contents.some(item => !item || typeof item !== "object")))) {
+    return { ...localizedLesson, contents: [], body: "" };
+  }
   if (!variant) return localizedLesson;
   const hasVideoCutoff = Object.prototype.hasOwnProperty.call(variant, "videoCutoffSeconds");
   const hasTextCutoff = Object.prototype.hasOwnProperty.call(variant, "textCutoffLearningPointId") || Object.prototype.hasOwnProperty.call(variant, "textCutoffCode");

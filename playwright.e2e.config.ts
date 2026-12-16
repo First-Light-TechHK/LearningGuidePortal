@@ -85,7 +85,7 @@ export default defineConfig({
             testMatch: [
               ...(!ci ? ["**/E2E-B1-purchase-learn.spec.ts"] : []),
               "**/E2E-B1-local-learner.spec.ts",
-              ...(localBuild ? ["**/lesson-optional.spec.ts"] : []),
+              ...(localBuild ? ["**/lesson-optional.spec.ts", "**/lesson-failure-boundaries.spec.ts"] : []),
               "**/catalogue-featured-course.spec.ts",
               "**/settings-login-devices.spec.ts",
               "**/password-roundtrip.spec.ts",

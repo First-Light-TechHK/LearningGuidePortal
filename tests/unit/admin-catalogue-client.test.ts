@@ -5,6 +5,7 @@ import {
   adminCatalogueConfig,
   getCourse,
   listCourses,
+  readCatalogueSnapshot,
   resetAdminCatalogueForTests,
 } from "../../services/adminCatalogue";
 
@@ -35,7 +36,7 @@ afterEach(() => {
   }
 });
 
-test("the projection is off by default and when the address or token is missing", () => {
+test("the default is store and missing credentials do not change an explicit Admin source", async () => {
   delete process.env.PORTAL_COURSE_SOURCE;
   delete process.env.ADMIN_PORTAL_BASE_URL;
   delete process.env.ADMIN_PORTAL_API_TOKEN;
@@ -49,7 +50,9 @@ test("the projection is off by default and when the address or token is missing"
   assert.equal(adminCatalogueConfig().mode, "admin");
 
   delete process.env.ADMIN_PORTAL_API_TOKEN;
-  assert.equal(adminCatalogueConfig().mode, "store", "a missing token must not silently stay on admin");
+  assert.equal(adminCatalogueConfig().mode, "admin");
+  assert.equal(adminCatalogueConfig().configured, false);
+  await assert.rejects(listCourses(), error => isKind(error, "disabled"));
 });
 
 test("listCourses authenticates with X-API-Key and returns the projection rows", async () => {
@@ -122,4 +125,17 @@ test("reads all cursor pages and rejects repeated pages and later failures", asy
   let calls = 0;
   globalThis.fetch = (async () => ++calls === 1 ? jsonResponse({ success: true, data: page }) : new Response("", { status: 500 })) as typeof fetch;
   await assert.rejects(listCourses(), error => isKind(error, "http"));
+});
+
+test("snapshot pagination rejects invented or non-advancing cursors", async () => {
+  enableProjection();
+  const page = (courses: Array<{ id: string }>, nextAfterId: string) =>
+    jsonResponse({ success: true, data: { courses, nextAfterId, completeness: "complete", unavailableIds: [] } });
+  globalThis.fetch = async () => page([], "unscanned");
+  await assert.rejects(readCatalogueSnapshot(), error => isKind(error, "invalid"));
+  globalThis.fetch = async () => page([{ id: "a" }], "unscanned");
+  await assert.rejects(readCatalogueSnapshot(), error => isKind(error, "invalid"));
+  globalThis.fetch = async input => new URL(String(input)).searchParams.has("afterId")
+    ? page([{ id: "a" }], "a") : page([{ id: "b" }], "b");
+  await assert.rejects(readCatalogueSnapshot(), error => isKind(error, "invalid"));
 });

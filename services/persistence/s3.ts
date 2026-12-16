@@ -130,7 +130,10 @@ export async function signCourseMediaUrl(value: string, expiresIn?: number) {
   // URL.pathname retains percent escapes. Decode them once so the S3 SDK signs
   // the actual UTF-8 object key instead of double-encoding "%" as "%25".
   let key: string;
-  try { key = decodeURIComponent(parsed.pathname.slice(1)); } catch { return value; }
+  try { key = decodeURIComponent(parsed.pathname.slice(1)); } catch {
+    // Already matched a managed media path. Never return it unsigned.
+    throw new Error("Invalid course media key");
+  }
   const bucket = COURSE_MEDIA_HOST.split(".")[0];
   const lifetime = expiresIn ?? (/\.(mp4|webm|mov)$/i.test(key) ? 30 * 60 : 300);
   return getSignedUrl(getClient(), new GetObjectCommand({ Bucket: bucket, Key: key, VersionId: courseMediaVersion(bucket, key) }), { expiresIn: lifetime });

@@ -40,6 +40,13 @@ export type AdminCourseSummary = {
   learningLanguages?: unknown;
 };
 
+export type AdminCataloguePage = {
+  courses: AdminCourseSummary[];
+  completeness: "complete" | "partial";
+  unavailableIds: string[];
+  nextAfterId: string | null;
+};
+
 export type AdminProjectionTrial = {
   videoCutoffSeconds?: number | null;
   textCutoffLearningPointId?: string | null;

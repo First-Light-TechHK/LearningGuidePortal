@@ -15,12 +15,25 @@ export function courseExploration(course: {defaultContentLanguage?: string; sect
   const display: ExplorationDisplay = {readings: [], exhibits: []};
   lessons.forEach((lesson, index) => {
     const media = lesson.mediaByLanguage;
-    const variant = media?.[locale || ""] ?? media?.[course.defaultContentLanguage || ""];
-    const resources = variant?.exploration ?? lesson.exploration;
+    const authored = (language?: string) => Boolean(language && media && Object.prototype.hasOwnProperty.call(media, language));
+    const selected = authored(locale) ? locale : authored(course.defaultContentLanguage) ? course.defaultContentLanguage : undefined;
+    const resources = selected ? media?.[selected]?.exploration : lesson.exploration;
     if (!resources) return;
     const lessonNumber = String(index + 1).padStart(2, "0");
-    display.readings.push(...resources.readings.map(item => ({...item, lessonNumber})));
-    display.exhibits.push(...resources.exhibits.map(item => ({...item, lessonNumber})));
+    // Older localized releases can contain just one collection. Never borrow
+    // entries from a different translation to fill the missing collection.
+    if (Array.isArray(resources.readings)) for (const item of resources.readings) {
+      if (!item || typeof item.id !== "string" || !item.id || typeof item.title !== "string"
+        || !["article", "book"].includes(item.kind)) continue;
+      display.readings.push({ ...item, lessonNumber,
+        author: typeof item.author === "string" ? item.author : "",
+        description: typeof item.description === "string" ? item.description : "" });
+    }
+    if (Array.isArray(resources.exhibits)) for (const item of resources.exhibits) {
+      if (!item?.node || item.node.active === false || typeof item.node.id !== "string" || !item.node.id
+        || typeof item.node.title !== "string") continue;
+      display.exhibits.push({ ...item, lessonNumber, thumbnail: typeof item.thumbnail === "string" ? item.thumbnail : "" });
+    }
   });
   return display;
 }

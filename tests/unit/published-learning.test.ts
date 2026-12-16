@@ -263,6 +263,10 @@ test("empty published resources stay empty, without demo or stale fallback", () 
     courseExploration({ sections: [{ lessons: [lesson] }] }, "zh-CN"),
     { readings: [], exhibits: [] },
   );
+  const translated = { ...lesson, mediaByLanguage: { "zh-CN": {} } };
+  const course = { sections: [{ lessons: [translated] }] };
+  assert.deepEqual(courseExploration(course, "zh-CN"), { readings: [], exhibits: [] });
+  assert.deepEqual(courseExploration(course, "en-GB")?.readings.map(entry => entry.id), ["old"]);
   assert.deepEqual(courseExploration({ sections: [] }), {
     readings: [],
     exhibits: [],

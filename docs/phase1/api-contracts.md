@@ -356,6 +356,8 @@ type PortalCatalogue = {
 
 仅返回已发布课程；KS 同步本期只消费标题（课程标题 + 课时标题），不读取 Portal 课时正文。
 
+默认响应只有在所有课程及课时目录验证成功时返回旧格式，目录无法完整验证时返回 HTTP 503 `CATALOGUE_UNAVAILABLE`。支持 `?snapshot=1` 的调用方可读取 `completeness` 和 `unavailableIds`。状态为 `partial` 时，`courses` 只包含当次已验证的课时列表，`unavailableIds` 包含能识别的外部课程 ID。调用方只能用完整结果判断某门课程是否已撤回。完整列表中的空课时数组表示该课程确实没有可同步课时。
+
 ## Stripe lookup-key subscriptions
 
 Duplicate purchase protection: purchase eligibility is server-derived from live paid Subscription scope and device, independent of plan ID and 6/12-month term. Same scope, Everything-covered plans and Category-covered individual courses are blocked until expiry (including cancelled renewal with remaining access and active payment grace). Pricing receives per-user `alreadySubscribed` flags via `listPlansForPurchase`; these flags are presentation metadata only. Quote creation and pending demo/Stripe checkout revalidate the rule; paid retries remain idempotent and the explicit Category-to-Everything upgrade flow is retained. Rejection uses HTTP 400 `{ ok: false, code: "already_subscribed", message, error }` with native i18n. Expired subscriptions and different uncovered courses/categories remain purchasable. No request or database migration change.

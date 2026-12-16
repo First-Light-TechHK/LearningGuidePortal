@@ -109,6 +109,10 @@ export type ProductCourse = CourseMetadata & {
   adminHidden?: boolean;
   /** Opaque identity of the Admin publication represented by this row. */
   adminPublishedVersionId?: string;
+  /** Changes when this course's current publication or access identity changes. */
+  adminAccessRevision?: string;
+  /** The last scan could not verify this row. Keep it to reserve its identity. */
+  adminCatalogueUnavailable?: boolean;
   /** A display fallback is never evidence of membership in a paid category. */
   categoryUnmapped?: boolean;
   /** Retired ambiguous key. Never reassign its historical grants or progress. */
@@ -334,7 +338,7 @@ export type ProductData = {
   catalogue?: CatalogueEntry[];
   catalogueMigrations?: string[];
   /** Optimistic guard for Admin catalogue snapshots across Portal workers. */
-  adminCatalogueSnapshot?: { revision: string; digest: string };
+  adminCatalogueSnapshot?: { revision: string; digest: string; completeness?: "complete" | "partial" };
   dataMigrations?: string[];
   authoringActivities?: Array<{ id: string; actorId: string; courseId?: string; action: string; createdAt: string; targetUserId?: string }>;
   portalContent?: PortalContent;

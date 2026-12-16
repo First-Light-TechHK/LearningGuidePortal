@@ -22,6 +22,8 @@ before(async () => {
       import { createRoot } from "react-dom/client";
       import { flushSync } from "react-dom";
       import { useLessonBookmarks } from "./components/portal/useLessonBookmarks";
+      import { saveBeforeLessonLanguageChange } from "./lib/lessonLanguageNavigation";
+      window.saveBeforeLanguage = saveBeforeLessonLanguageChange;
       function Harness(p) {
         const root = useRef(null);
         const [selected, setSelected] = useState(p.initialContentId || p.contents[0]?.id || "");
@@ -62,7 +64,7 @@ before(async () => {
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' },
   });
   bundle = result.outputFiles[0].text;
-  browser = await chromium.launch();
+  browser = await chromium.launch({ args: ["--mute-audio", "--disable-audio-output"] });
 });
 
 after(async () => { await browser.close(); });
@@ -213,6 +215,58 @@ test("a captured video position is cached before a network flush", async () => {
 const queueKey = "learning-guide:bookmark:owner:course:lesson:video:en-GB";
 const freshLesson = () => ({ courseId: "course", lessonId: "lesson", initialContentId: "a", restorePolicy: "position",
   contents, snapshot: snapshot(), readyIds: ["a"] });
+
+test("language navigation before video metadata does not save an initial zero", async () => {
+  const { page, requests, mount } = await openCase();
+  try {
+    await mount({ ...freshLesson(), key: "unloaded", readyIds: [],
+      snapshot: snapshot({ mode: "video", contentId: "a", positionMs: 45555, contentVersion: "version-1", revision: 1, clientEventId: "server" }) });
+    await page.waitForFunction(() => (window as any).__hookMounted);
+    assert.equal(await page.evaluate(() => (window as any).saveBeforeLanguage()), "video");
+    assert.equal(requests.length, 0);
+  } finally { await page.close(); }
+});
+
+test("a timed-out save releases navigation and retries the same event on reconnect", async () => {
+  const { page, requests, mount, blockPost, releasePost, waitForRequests } = await openCase();
+  try {
+    await mount({ ...freshLesson(), key: "timeout" });
+    await page.waitForFunction(() => (window as any).__hookMounted);
+    blockPost();
+    await page.evaluate(() => {
+      (window as any).setVideoTime("a", 2, "pause");
+    });
+    await waitForRequests(1);
+    await page.evaluate(() => (window as any).saveBeforeLanguage());
+    releasePost();
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await waitForRequests(2);
+    assert.equal(requests[1].clientEventId, requests[0].clientEventId);
+    assert.equal(requests[1].positionMs, 2000);
+  } finally { releasePost(); await page.close(); }
+});
+
+test("a stale checkpoint waits for a real interaction after refreshing", async () => {
+  const { page, requests, responses, mount, waitForRequests } = await openCase();
+  try {
+    responses.push({ status: 409, error: "stale_bookmark" });
+    await mount({ ...freshLesson(), key: "conflict" });
+    await page.waitForFunction(() => (window as any).__hookMounted);
+    await page.evaluate(() => (window as any).setVideoTime("a", 2, "pause"));
+    await waitForRequests(1);
+    await page.waitForTimeout(300);
+    await page.evaluate(async () => {
+      (window as any).setVideoTime("a", 2.5, "timeupdate");
+      await (window as any).__flushBookmark();
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    assert.equal(requests.length, 1);
+    await page.locator("video").click();
+    await page.evaluate(() => (window as any).setVideoTime("a", 3, "pause"));
+    await waitForRequests(2);
+    assert.equal(requests[1].positionMs, 3000);
+  } finally { await page.close(); }
+});
 
 test("a 403 origin mismatch keeps the event through remount and sends the latest sample only after acknowledgement", async () => {
   const { page, requests, responses, setPending, mount } = await openCase();

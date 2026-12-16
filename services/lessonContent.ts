@@ -179,7 +179,7 @@ export function validateLessonContents(value: unknown, courseId: string, options
   return validateLessonContentsInternal(value, courseId, options);
 }
 
-function validateLessonContentsInternal(value: unknown, courseId: string, options: { allowExternalMedia?: boolean; mirror?: ReadMirror } = {}): LessonContent[] {
+function validateLessonContentsInternal(value: unknown, courseId: string, options: { allowExternalMedia?: boolean; mirror?: ReadMirror; historicalRead?: boolean } = {}): LessonContent[] {
   if (!isContentId(courseId) || !Array.isArray(value) || value.length > LIMITS.contents) throw new LessonContentError();
   try {
     if (deliverySizeIssue(value)) throw new LessonContentError("Lesson content is too large.");
@@ -217,11 +217,14 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
     const nodes: LessonNode[] = input.nodes.map(item => {
       const node = record(item);
       if (++nodeCount > LIMITS.nodesPerLesson || !["text", "video", "image", "audio", "model3d", "exercise"].includes(node.type as string) || typeof node.triggerTime !== "number" || !Number.isFinite(node.triggerTime) || node.triggerTime < 0 || node.triggerTime > LIMITS.triggerSeconds) throw new LessonContentError();
-      if (node.triggerEndTime != null && (typeof node.triggerEndTime !== "number" || !Number.isFinite(node.triggerEndTime) || node.triggerEndTime <= node.triggerTime || node.triggerEndTime > LIMITS.triggerSeconds)) throw new LessonContentError();
+      // Hidden historical nodes do not participate in playback. Still claim
+      // their identities and check ownership even when their timing is stale.
+      const hidden = options.historicalRead && node.active === false;
+      if (!hidden && node.triggerEndTime != null && (typeof node.triggerEndTime !== "number" || !Number.isFinite(node.triggerEndTime) || node.triggerEndTime <= node.triggerTime || node.triggerEndTime > LIMITS.triggerSeconds)) throw new LessonContentError();
       const result: LessonNode = { id: identities.claimExhibit(node, reference), title: displayText("title", node.title), type: node.type as LessonNode["type"], active: active(node.active), triggerTime: node.triggerTime, ...(typeof node.triggerEndTime === "number" ? { triggerEndTime: node.triggerEndTime } : {}) };
       if (["video", "image", "audio", "model3d"].includes(result.type)) result.url = url(node.url, result.type === "image");
       else if (node.url) throw new LessonContentError();
-      if (node.thumbnail !== undefined) result.thumbnail = url(node.thumbnail, true);
+      if (node.thumbnail !== undefined && !(options.historicalRead && node.thumbnail === null)) result.thumbnail = url(node.thumbnail, true);
       if (node.description !== undefined) result.description = displayText("description", node.description);
       if (node.source !== undefined) result.source = displayText("source", node.source);
       if (result.type === "exercise") {
@@ -284,7 +287,7 @@ export function sanitiseLessonContents(value: unknown, courseId: string, mirror?
         value = (value as {type?:string}[]).filter(row => row?.type !== "text");
       }
     }
-    return validateLessonContentsInternal(restoreLegacyLessonNodes(value, courseId), courseId, { allowExternalMedia: true, mirror }).filter(content => content.active !== false).map(content => {
+    return validateLessonContentsInternal(restoreLegacyLessonNodes(value, courseId), courseId, { allowExternalMedia: true, mirror, historicalRead: true }).filter(content => content.active !== false).map(content => {
       const nodes = content.nodes.filter(node => node.active !== false);
       const ids = nodes.map(node => node.id);
       const images = new Set(nodes.flatMap(node => node.type === "image" && node.url && isAdminMirrorMedia(node.url, mirror) ? [node.url] : []));

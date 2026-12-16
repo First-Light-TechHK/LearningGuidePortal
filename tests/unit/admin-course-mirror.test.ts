@@ -30,7 +30,7 @@ function installProjection(state: FetchState) {
     const url = String(input);
     if (state.fail) throw new Error("admin down");
     if (url.includes("/api/portal/v1/courses?limit=")) {
-      return new Response(JSON.stringify({ success: true, data: state.list }), { status: 200, headers: { "content-type": "application/json" } });
+      return Response.json({ success: true, data: { courses: state.list, completeness: "complete", unavailableIds: [], nextAfterId: null } });
     }
     if (state.detail && url.endsWith(`/api/portal/v1/courses/${ADMIN_ID}`)) {
       detailRequests++;
@@ -73,9 +73,11 @@ test("mirrors Admin's online course, fetches detail on read and degrades without
     // Admin goes away: the previous mirror must survive.
     state.fail = true;
     const degradedCatalogue = await store.listPublishedCourses();
-    assert.ok(degradedCatalogue.some(item => item.adminCourseId === ADMIN_ID), "catalogue keeps the last mirror");
+    assert.ok(!degradedCatalogue.some(item => item.adminCourseId === ADMIN_ID), "catalogue withholds an unverified mirror");
     const degradedCourse = await store.getProductCourse("modeling-life");
-    assert.equal(degradedCourse!.sections.length, 1, "detail keeps the last mirror");
+    assert.equal(degradedCourse, null);
+    assert.equal((await store.readProductData()).courses.find(item => item.adminCourseId === ADMIN_ID)?.sections.length, 1,
+      "the failure does not erase persisted detail");
 
     // The course disappears from the projection: archived, not deleted.
     state.fail = false;

@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { cache } from "react";
-import { AdminCatalogueError, adminCatalogueEnabled, getCourse, listCourses } from "./adminCatalogue";
+import { AdminCatalogueError, adminCatalogueEnabled, getCourse, readCatalogueSnapshot } from "./adminCatalogue";
 import { toProductCourseDetail, toProductCourseSummary } from "@/lib/adminCourseAdapter";
+import { hasCurrentSyllabus, syllabusMatchesSummary } from "@/lib/courseSyllabus";
 import { canAccessHiddenCourse, editProductData, findVisibleCourse, readProductData, type ProductCourse, type ProductData } from "./productStore";
 
 /**
@@ -10,9 +11,9 @@ import { canAccessHiddenCourse, editProductData, findVisibleCourse, readProductD
  * learning overview) already read `data.courses`, so a mirror keeps them unchanged while
  * Admin stays the single writer.
  *
- * Failure policy: on any Admin error the previous mirror is kept; a page is never
- * taken down because Admin is unreachable. Courses that disappear from the projection
- * are archived (not deleted) so saved study records keep a valid course id.
+ * A failed scan preserves storage and must not authorize a stale mirror. A
+ * partial scan verifies only returned rows. A complete scan can archive missing
+ * courses while retaining their identity for historical study records.
  */
 
 const DEFAULT_TTL_SECONDS = 60;
@@ -97,14 +98,17 @@ function mirrorKeys(data: ProductData, incomingSlugs: string[]) {
     if (course.origin !== "admin" || !course.adminCourseId || !duplicate.has(course.id)) continue;
     course.adminConflictedId = course.id;
     course.id = allocate(course.adminCourseId);
+    course.adminAccessRevision = randomUUID();
   }
   return allocate;
 }
 
-function sameCourseIdentity(left: ProductCourse, right: ProductCourse) {
+export function sameAdminCourseAccess(left: ProductCourse, right: ProductCourse) {
   return left.id === right.id && left.adminCourseId === right.adminCourseId && left.slug === right.slug
     && left.adminPublishedVersionId === right.adminPublishedVersionId
+    && left.status === right.status
     && Boolean(left.adminHidden) === Boolean(right.adminHidden)
+    && Boolean(left.adminCatalogueUnavailable) === Boolean(right.adminCatalogueUnavailable)
     && left.category === right.category && Boolean(left.categoryUnmapped) === Boolean(right.categoryUnmapped);
 }
 
@@ -125,7 +129,7 @@ function refreshSummaries(previous: ProductCourse["detailByLanguage"], summaries
 
 /**
  * The detail TTL is never evidence that a course is still on sale or available.
- * Fetch a complete, validated projection outside the product lock on each read.
+ * Fetch the current projection outside the product lock on each read.
  * An unchanged list costs no product write. If another worker committed while we
  * were fetching, re-read Admin instead of overwriting it with an older response.
  */
@@ -139,10 +143,13 @@ async function reconcileCatalogue(force: boolean): Promise<boolean> {
         if (!force && attempt === 0) preparingRead = null;
       });
       const revision = before.adminCatalogueSnapshot?.revision;
-      const summaries = await listCourses(true);
+      const snapshot = await readCatalogueSnapshot(true);
+      const summaries = snapshot.courses.filter(row => row.liveStatus === undefined || row.liveStatus === "ONLINE" || row.liveStatus === "HIDDEN");
+      // Older projections silently dropped rows whose published version could
+      // not be read. Their presence is positive evidence; their absence is not.
+      const complete = snapshot.authoritative && snapshot.completeness === "complete" && summaries.length === snapshot.courses.length;
       if (read < lastSuccessfulRead) return true;
-      // Remap old mirrored rows once to hydrate the learning languages already in the upstream list.
-      const digest = createHash("sha256").update(JSON.stringify({ summaries, mirrorSchemaVersion: 2 })).digest("hex");
+      const digest = createHash("sha256").update(JSON.stringify({ summaries, complete, mirrorSchemaVersion: 3 })).digest("hex");
       if (!force && before.adminCatalogueSnapshot?.digest === digest) {
         const current = await readProductData();
         if (current.adminCatalogueSnapshot?.revision !== revision) continue;
@@ -164,6 +171,9 @@ async function reconcileCatalogue(force: boolean): Promise<boolean> {
           seen.add(adminCourseId);
           const existing = data.courses.find(course => course.origin === "admin" && course.adminCourseId === adminCourseId);
           const mapped = toProductCourseSummary(summary, nowIso, existing);
+          const sameAccess = Boolean(existing && sameAdminCourseAccess(existing, mapped));
+          mapped.adminAccessRevision = sameAccess && existing?.adminAccessRevision || randomUUID();
+          mapped.adminCatalogueUnavailable = undefined;
           if (existing) {
             const index = data.courses.indexOf(existing);
             // A new publication must replace the previous edition's detail.
@@ -172,7 +182,7 @@ async function reconcileCatalogue(force: boolean): Promise<boolean> {
             data.courses[index] = keepSyllabus
               ? { ...existing, ...mapped, archivedAt: null, sections: existing.sections,
                 detailByLanguage: refreshSummaries(existing.detailByLanguage, mapped.detailByLanguage),
-                adminDetailSyncedAt: sameCourseIdentity(existing, mapped) ? existing.adminDetailSyncedAt : undefined }
+                adminDetailSyncedAt: sameAccess ? existing.adminDetailSyncedAt : undefined }
               : { ...mapped, adminConflictedId: existing.adminConflictedId,
                 tutorKnowledgeCourseId: existing.tutorKnowledgeCourseId, archivedAt: null };
           } else {
@@ -181,14 +191,19 @@ async function reconcileCatalogue(force: boolean): Promise<boolean> {
           }
         }
         for (const course of data.courses) {
-          if (course.origin !== "admin" || !course.adminCourseId) continue;
-          if (!seen.has(course.adminCourseId) && course.status !== "archived") {
+          if (course.origin !== "admin" || !course.adminCourseId || seen.has(course.adminCourseId)) continue;
+          if (!complete && course.status === "published" && !course.adminCatalogueUnavailable) {
+            course.adminCatalogueUnavailable = true;
+            course.adminAccessRevision = randomUUID();
+          } else if (complete && course.status !== "archived") {
             course.status = "archived";
+            course.adminCatalogueUnavailable = undefined;
+            course.adminAccessRevision = randomUUID();
             course.archivedAt = nowIso;
             course.updatedAt = nowIso;
           }
         }
-        data.adminCatalogueSnapshot = { revision: randomUUID(), digest };
+        data.adminCatalogueSnapshot = { revision: randomUUID(), digest, completeness: complete ? "complete" : "partial" };
         return true;
       });
       if (committed) {
@@ -242,12 +257,13 @@ export async function readPublicLessonCourse(slugOrId: string): Promise<ProductC
   if (!verified || !course.adminCourseId) return null;
   try {
     const detail = await getCourse(course.adminCourseId);
+    if (!Array.isArray(detail.sections)) return null;
     const projected = toProductCourseDetail(detail, new Date().toISOString(), course);
-    if (!sameCourseIdentity(projected, course)) return null;
+    if (!sameAdminCourseAccess(projected, course) || !syllabusMatchesSummary(course, projected.sections)) return null;
     const after = await readProductData();
     const current = findVisibleCourse(after.courses, slugOrId, true);
-    if (after.adminCatalogueSnapshot?.revision !== before.adminCatalogueSnapshot?.revision
-      || current?.status !== "published" || !sameCourseIdentity(current, course)) return null;
+    if (current?.status !== "published" || current.adminAccessRevision !== course.adminAccessRevision
+      || !sameAdminCourseAccess(current, course) || !syllabusMatchesSummary(current, projected.sections)) return null;
     return { ...current, ...syllabusFields(projected) };
   } catch (error) {
     log("preview-degraded", { kind: errorKind(error) });
@@ -265,12 +281,20 @@ export async function refreshCourseIfStale(slugOrId: string, force = false, user
 
   const data = await readProductData();
   const course = findVisibleCourse(data.courses, slugOrId, true, Boolean(userId));
-  if (course?.origin !== "admin" || course.status !== "published" || !course.adminCourseId) return true;
+  if (!course) return !data.courses.some(row => row.origin === "admin" && row.adminCatalogueUnavailable
+    && (row.id === slugOrId || row.slug === slugOrId));
+  if (course.origin !== "admin" || course.status !== "published" || !course.adminCourseId) return true;
   if (course.adminHidden && (!userId || !canAccessHiddenCourse(data, userId, course))) return false;
+  return refreshVerifiedCourseDetail(course, force);
+}
+
+/** Hydrate a row selected from a verified catalogue without scanning that catalogue again. */
+export async function refreshVerifiedCourseDetail(course: ProductCourse, force = false): Promise<boolean> {
+  if (course.origin !== "admin" || course.status !== "published" || course.adminCatalogueUnavailable || !course.adminCourseId) return false;
   const adminCourseId = course.adminCourseId;
   const detailSyncedAt = course.adminDetailSyncedAt ? Date.parse(course.adminDetailSyncedAt) : 0;
-  if (!force && isFresh(detailSyncedAt)) return true;
-  const revision = data.adminCatalogueSnapshot?.revision;
+  if (!force && isFresh(detailSyncedAt) && hasCurrentSyllabus(course)) return true;
+  const revision = course.adminAccessRevision;
   const detailKey = JSON.stringify([adminCourseId, revision]);
   const inFlight = detailInFlight.get(detailKey);
   if (inFlight) return inFlight;
@@ -278,12 +302,13 @@ export async function refreshCourseIfStale(slugOrId: string, force = false, user
   const task = (async () => {
     try {
       const detail = await getCourse(adminCourseId, Boolean(course.adminHidden));
+      if (!Array.isArray(detail.sections)) return false;
       const projected = toProductCourseDetail(detail, new Date().toISOString(), course);
-      if (!sameCourseIdentity(projected, course)) return false;
+      if (!sameAdminCourseAccess(projected, course)) return false;
       return await editProductData(aggregate => {
         const row = aggregate.courses.find(item => item.origin === "admin" && item.adminCourseId === adminCourseId);
-        if (aggregate.adminCatalogueSnapshot?.revision !== revision
-          || row?.status !== "published" || !sameCourseIdentity(row, course)) return false;
+        if (row?.status !== "published" || row.adminAccessRevision !== revision
+          || !sameAdminCourseAccess(row, course) || !syllabusMatchesSummary(row, projected.sections)) return false;
         // Availability, category and card fields come from the catalogue list.
         Object.assign(row, syllabusFields(projected));
         return true;

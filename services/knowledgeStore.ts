@@ -1,6 +1,8 @@
 import path from "path";
-import { atomicWriteJson, ensureDir, now, readJson, removeDir, safeSegment, slugify } from "./fileStore";
-import { courseDir, getCourse, saveCourse } from "./courseStore";
+import { atomicWriteJson, now, readJson, removeDir, safeSegment, slugify } from "./fileStore";
+import { getCourse, saveCourse } from "./courseStore";
+import { knowledgeDir, ensureKnowledgeDirs } from "./courseDirectories";
+export { knowledgeDir, ensureKnowledgeDirs } from "./courseDirectories";
 
 export type Knowledge = {
   id: string;
@@ -10,21 +12,6 @@ export type Knowledge = {
   createdAt: string;
   updatedAt: string;
 };
-
-export function knowledgeDir(courseId: string, knowledgeId: string) {
-  return path.join(courseDir(courseId), "knowledge", safeSegment(knowledgeId));
-}
-
-export async function ensureKnowledgeDirs(courseId: string, knowledgeId: string) {
-  const root = knowledgeDir(courseId, knowledgeId);
-  await Promise.all([
-    ensureDir(path.join(root, "source_materials", "files")),
-    ensureDir(path.join(root, "source_materials", "qa_notes")),
-    ensureDir(path.join(root, "llm_draft")),
-    ensureDir(path.join(root, "wiki")),
-    ensureDir(path.join(root, "releases"))
-  ]);
-}
 
 export async function listKnowledge(courseId: string) {
   const course = await getCourse(courseId);

@@ -1,4 +1,5 @@
 {
+  "lessonAccessUnavailable": "We couldn’t confirm course access. Reload to try again.",
   "courseNotFound": "This course or lesson could not be found.",
   "readingNavigation": {
     "myLearning": "My Learning",

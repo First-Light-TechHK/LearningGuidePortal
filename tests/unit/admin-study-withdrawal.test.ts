@@ -32,7 +32,7 @@ async function openedPage(t: TestContext) {
   globalThis.fetch = async input => {
     const path = new URL(String(input)).pathname;
     paths.push(path);
-    return path.endsWith("/courses") ? success(upstream.list) : upstream.detail();
+    return path.endsWith("/courses") ? success({ courses: upstream.list, completeness: "complete", unavailableIds: [], nextAfterId: null }) : upstream.detail();
   };
   const { id: userId } = await verifiedUser(store, "older-page@example.test");
   const course = await store.getProductCourse(row.slug);
@@ -77,8 +77,17 @@ for (const [reason, response] of [
     const before = await savedState();
     page.upstream.detail = async () => response();
     const outcomes = await Promise.allSettled([page.read(), page.save(1), page.progress("later"), page.switchMode(), page.mode()]);
+    // Reject an unverifiable response, retaining the pending event. Only a
+    // confirmed withdrawal or loss of category access discards it.
+    const unavailable = reason === "verification failure" || reason === "another Admin identity";
     assert.deepEqual(outcomes.map(outcome => outcome.status === "rejected" ? outcome.reason.message : outcome.value),
-      ["forbidden", "forbidden", "Course is not available.", "notFound", null]);
+      unavailable
+        ? ["bookmark_unavailable", "bookmark_unavailable", "Course is not available.", "notFound", null]
+        : ["forbidden", "forbidden", "Course is not available.", "notFound", null]);
+    for (const outcome of outcomes.slice(0, 2)) {
+      assert.ok(outcome.status === "rejected");
+      assert.equal(outcome.reason.status, unavailable ? 503 : 403);
+    }
     assert.deepEqual(await savedState(), before);
     page.upstream.detail = async () => success(detail);
     assert.equal((await page.read()).bookmarks.lesson.text?.revision, 1);
@@ -116,4 +125,25 @@ test("a slow detail cannot authorize a write after withdrawal and relaunch of th
   }
   await assert.rejects(pending, /Course is not available/);
   assert.deepEqual((await savedState()).events.map(event => event.clientEventId), ["first"]);
+});
+
+test("a temporary verification failure displays a reload path and keeps the same save retryable", async t => {
+  const page = await openedPage(t);
+  const { lessonAccessProblem, LessonAccessProblem } = await import("@/components/portal/LessonAccessProblem");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { createElement } = await import("react");
+  page.upstream.detail = async () => new Response(null, {status:503});
+  const error = await page.read().catch(lessonAccessProblem);
+  assert.ok(error instanceof Error && "status" in error && "code" in error);
+  for (const locale of ["en-GB","zh-CN"] as const) {
+    const html = renderToStaticMarkup(createElement(LessonAccessProblem,{locale,error}));
+    assert.match(html, locale === "en-GB" ? /Reload/ : /重新加载/);
+    assert.doesNotMatch(html, /<p>Read|sign-in|subscription/);
+  }
+  const before = await savedState();
+  await assert.rejects(page.save(1), { status: 503 });
+  assert.deepEqual(await savedState(),before);
+  page.upstream.detail = async () => success(detail);
+  assert.equal((await page.save(1)).revision, 2);
+  assert.equal((await page.save(1)).revision, 2);
 });

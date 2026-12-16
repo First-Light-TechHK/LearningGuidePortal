@@ -1616,11 +1616,13 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       const store = await deps.repository.read({ group: input.groupId });
       const group = store.groups.find((item) => item.id === input.groupId && item.status === "active");
       if (!group) throw new StudyGroupError("not_found", "Study Group was not found.");
+      const courseAvailable = Boolean(await deps.courseSummary(group.courseId));
+      const alreadyMember = store.memberships.some(item => item.groupId === input.groupId && item.userId === input.actorUserId && !item.leftAt);
+      if (!courseAvailable && !alreadyMember) throw new StudyGroupError("course_unavailable", "This Course is no longer available.");
       if (!await deps.hasCourseAccess(input.actorUserId, group.courseId)) {
         throw new StudyGroupError("course_access_required", "Valid Course access is required.");
       }
       const now = deps.now().toISOString();
-      const courseAvailable = Boolean(await deps.courseSummary(group.courseId));
       const memberCount = await deps.repository.update((current) => {
         const existing = current.memberships.find((item) => item.groupId === input.groupId && item.userId === input.actorUserId);
         if (existing && !existing.leftAt) return current.memberships.filter((item) => item.groupId === input.groupId && !item.leftAt).length;

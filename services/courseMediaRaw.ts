@@ -1,3 +1,4 @@
+import { mediaDeadline } from "./mediaDeadline";
 import { awsRegion, dataS3Prefix } from "./persistence/config";
 import { s3HeadRaw } from "./persistence/s3";
 import type { CourseMediaAsset } from "@/contracts/lesson-content";
@@ -54,6 +55,44 @@ async function awaitRawLookup(entry: RawMediaCacheEntry, cacheKey: string, signa
   }
 }
 
+// Give a preferred format a head start. After that window a confirmed hit
+// on a later format can win, but a slow HEAD still has the full lookup budget
+// if every other format is absent. Only definite misses allow a .bin fallback.
+const FORMAT_HEAD_START_MS = 350;
+async function firstAvailable(keys: string[], head: NonNullable<RawMediaDeps["head"]>, parent: AbortSignal) {
+  if (!keys.length) return null;
+  const done = new AbortController();
+  const signal = AbortSignal.any([parent, done.signal]);
+  let firstFailure: { reason: unknown } | undefined;
+  const pending: Promise<string | null>[] = [];
+  try {
+    for (const key of keys) {
+      signal.throwIfAborted();
+      const probe = (async () => {
+        try { return await head(key, signal) ? key : null; }
+        catch (reason) { firstFailure ??= { reason }; return null; }
+      })();
+      pending.push(probe);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const winner = await Promise.race([probe, new Promise<null>(resolve => {
+          timer = setTimeout(() => resolve(null), FORMAT_HEAD_START_MS);
+        })]);
+        if (winner) return winner;
+      } finally { clearTimeout(timer); }
+    }
+    // All probes have started. Don't wait for an unrelated slow failure.
+    const hit = await Promise.any(pending.map(async probe => {
+      const value = await probe;
+      if (value) return value;
+      throw new Error("No match");
+    })).catch(() => null);
+    if (hit) return hit;
+    if (firstFailure) throw firstFailure.reason;
+    return null;
+  } finally { done.abort(); }
+}
+
 /**
  * Both hits and misses expire. The first extension is checked alone (the
  * common hit), then the rest in parallel. Each caller can stop waiting without
@@ -70,33 +109,20 @@ export async function findRawCourseMediaKey(courseId: string, assetId: string, d
   const head = deps.head || s3HeadRaw;
   const keyFor = (extension: string) => `course-media/${courseId}/${assetId}.${extension}`;
   const controller = new AbortController();
-  const promise = (async () => {
+  const promise = mediaDeadline(async signal => {
     if (deps.fileType) {
       const extensions = TYPED_EXTENSIONS[deps.fileType];
-      if (!extensions.length) return null;
-      const probe = async (extension: string) => {
-        const key = keyFor(extension);
-        return await head(key, controller.signal) ? key : null;
-      };
-      const first = await Promise.allSettled([probe(extensions[0])]);
-      controller.signal.throwIfAborted();
-      if (first[0].status === "fulfilled" && first[0].value) return first[0].value;
-      const results = [...first, ...await Promise.allSettled(extensions.slice(1).map(probe))];
-      controller.signal.throwIfAborted();
-      const hit = results.find(result => result.status === "fulfilled" && result.value);
-      if (hit?.status === "fulfilled") return hit.value;
-      const failure = results.find(result => result.status === "rejected");
-      if (failure?.status === "rejected") throw failure.reason;
-      return null;
+      return firstAvailable(extensions.map(keyFor), head, signal);
     }
+    // Older untyped records have no safe way to disambiguate different media.
     const first = keyFor(RAW_MEDIA_EXTENSIONS[0]);
-    if (await head(first, controller.signal)) return first;
+    if (await head(first, signal)) return first;
     const rest = await Promise.all(RAW_MEDIA_EXTENSIONS.slice(1).map(async extension => {
       const key = keyFor(extension);
-      return (await head(key, controller.signal)) ? key : null;
+      return (await head(key, signal)) ? key : null;
     }));
     return rest.find((key): key is string => Boolean(key)) ?? null;
-  })();
+  }, 5000, controller.signal);
   const entry = { promise, expiresAt: now + RAW_MEDIA_HIT_TTL_MS, pending: true, waiters: 0, controller };
   rawMediaKeys.set(cacheKey, entry);
   promise.then(

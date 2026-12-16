@@ -12,7 +12,10 @@ import { GET } from "../../app/api/portal/courses/route";
 import { toProductCourseSummary } from "../../lib/adminCourseAdapter";
 
 const row = { id: "admin-424", slug: "course-424", title: "Withdrawn course", category: "Science" };
-const success = (data: unknown) => Response.json({ success: true, data });
+const success = (data: unknown) => Response.json({
+  success: true,
+  data: Array.isArray(data) ? { courses: data, completeness: "complete", unavailableIds: [], nextAfterId: null } : data,
+});
 const visible = async () => (await listPublishedCourses()).some(course => course.adminCourseId === row.id);
 async function fixture(t: TestContext) {
   const { restore } = await isolate("lg-withdrawal-");
@@ -126,14 +129,17 @@ test("timeouts, duplicate rows and incomplete pagination keep the last good mirr
   const upstream = await fixture(t);
   process.env.ADMIN_PORTAL_CACHE_TTL_SECONDS = "0";
   upstream.list = async () => { throw new Error("network"); };
-  assert.equal(await visible(), true);
+  assert.equal(await visible(), false);
   upstream.list = async () => success([{ id: "other" }, { id: "other" }]);
-  assert.equal(await visible(), true);
+  assert.equal(await visible(), false);
   let pages = 0;
-  upstream.list = async () => ++pages === 1 ? success(Array.from({ length: 200 }, (_, i) => ({ id: "other-" + i }))) : new Response("", { status: 503 });
-  assert.equal(await visible(), true);
+  upstream.list = async () => ++pages === 1
+    ? Response.json({ success: true, data: Array.from({ length: 200 }, (_, i) => ({ id: "other-" + i })) })
+    : new Response("", { status: 503 });
+  assert.equal(await visible(), false);
   assert.equal(pages, 2);
   assert.equal((await readProductData()).courses.some(c => c.adminCourseId?.startsWith("other-")), false);
+  assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, "published");
 });
 
 test("explicitly absent covers do not produce guaranteed 404s, legacy projections still use the proxy", () => {
@@ -163,7 +169,8 @@ test("an independent entitlement lookup cannot use an old grant after withdrawal
   assert.equal((await checkEntitlement("reader", row.slug)).allowed, true);
   upstream.list = async () => new Response("", { status: 503 });
   assert.equal((await checkEntitlement("reader", row.slug)).allowed, false);
-  assert.equal(await visible(), true, "the outage does not delete the last known catalogue");
+  assert.equal(await visible(), false, "an outage cannot verify the last known catalogue");
+  assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, "published");
   assert.equal((await getCoursePage(row.slug, "reader")).pageState, "failed");
   assert.equal(await courseNoticeTarget(row.id), null);
   upstream.list = async () => success([]);
@@ -325,7 +332,8 @@ test("failed or mismatched live detail never authorizes cached text, while the c
   upstream.detail = async () => success(detail);
   upstream.list = async () => new Response("", { status: 503 });
   await assert.rejects(open(), notFound);
-  assert.equal(await visible(), true);
+  assert.equal(await visible(), false);
+  assert.equal((await readProductData()).courses.find(course => course.adminCourseId === row.id)?.status, "published");
 });
 
 test("an earlier in-flight detail cannot authorize a new preview or survive a catalogue revision", async t => {

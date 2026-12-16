@@ -4,7 +4,7 @@ import type { Locale } from "@/lib/i18n/config";
 import { getTutorAvailability, tutorCourseRef } from "@/services/ksTutorClient";
 import { publishedCourseware } from "@/services/courseware";
 import { listPreviewCourseRecommendations } from "@/services/productStore";
-import { signCourseMediaUrl } from "@/services/persistence/s3";
+import { signCourseCover } from "./courseCoverSigning";
 
 // Server-only. Start after the route has validated the lesson and access.
 // Each promise travels separately through the React stream. Never await the
@@ -30,7 +30,7 @@ export async function previewRecommendations(course: ProductCourse, locale: Loca
     return Promise.all(items.map(async item => ({
       title: localizedCourseTitle(item, locale),
       href: `/${locale}/portal/courses/${encodeURIComponent(item.id)}`,
-      image: await signCourseMediaUrl(item.cover || item.thumbnailPath || fallbackImage(item.slug || item.id)).catch(() => null),
+      image: await signCourseCover(item.cover || item.thumbnailPath || fallbackImage(item.slug || item.id), "") || null,
     })));
   });
   return Promise.race([cards, expired]).catch(() => null);

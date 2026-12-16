@@ -42,11 +42,23 @@ function bookmarkVersion(mode: LessonBookmarkInput["mode"], body: string, points
 
 /** Read old single-slot checkpoints in the language they were written for. */
 export function studyBookmarkSlots(course: ProductCourse, record: ProductStudyRecord | undefined): LessonBookmarksByLanguage {
-  if (record?.lessonBookmarksByLanguage) return record.lessonBookmarksByLanguage;
+  const valid = (bookmark: LessonBookmark | undefined): bookmark is LessonBookmark =>
+    Boolean(bookmark && (bookmark.mode === "text" || bookmark.mode === "video")
+      && Number.isSafeInteger(bookmark.revision) && bookmark.revision >= 0);
+  if (record?.lessonBookmarksByLanguage) {
+    // Treat an absent historical slot as empty. Keep valid siblings and do
+    // not mutate the stored object while reading it for another language.
+    return Object.fromEntries(Object.entries(record.lessonBookmarksByLanguage).map(([language, lessons]) => [
+      language, Object.fromEntries(Object.entries(lessons ?? {}).map(([id, modes]) => [
+        id, Object.fromEntries(Object.entries(modes ?? {}).filter(([mode, value]) => valid(value) && value.mode === mode)),
+      ])),
+    ]));
+  }
   const result: LessonBookmarksByLanguage = {};
   const lessons = new Map(course.sections.flatMap(section => section.lessons).map(lesson => [lesson.id, lesson]));
   for (const [lessonId, modes] of Object.entries(record?.lessonBookmarks || {})) {
-    for (const bookmark of Object.values(modes)) {
+    for (const bookmark of Object.values(modes ?? {})) {
+      if (!valid(bookmark)) continue;
       const language = bookmarkLanguage(lessons.get(lessonId), course.defaultContentLanguage, bookmark.language);
       const current = result[language];
       if (!current?.[lessonId]?.[bookmark.mode]) {

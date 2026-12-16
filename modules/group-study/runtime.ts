@@ -2,7 +2,7 @@ import path from "node:path";
 import { systemRoot } from "@/services/fileStore";
 import { isManagedEnvironment, publicAppOrigin } from "@/services/runtimeConfig";
 import { sendStudyGroupReminderEmail } from "@/services/emailService";
-import { checkEntitlement, getProductCourse, getUserById, listStudyGroupCourses, listStudyGroupReminders, recordUserNotification, withdrawStudyGroupReminders } from "@/services/productStore";
+import { checkEntitlement, getLearnerCatalogue, getProductCourse, getUserById, listStudyGroupCourses, listStudyGroupReminders, recordUserNotification, withdrawStudyGroupReminders } from "@/services/productStore";
 import { createPostgresStudyGroupRepository } from "@/repositories/studyGroupRepository";
 import { readUserDisplayNames } from "@/repositories/learnerReads";
 import { STARTING_SOON_MS, type StudyGroupStore } from "./domain";
@@ -355,6 +355,8 @@ export function startStudyGroupRescheduleWorker() {
 
 // Groups persist canonical keys. A route alias can belong to a different course.
 async function groupCourseById(courseId: string) {
+  const { courses } = await getLearnerCatalogue();
+  if (!courses.some(course => course.id === courseId && course.status === "published")) return null;
   const course = await getProductCourse(courseId);
   return course?.id === courseId && course.status === "published" ? course : null;
 }

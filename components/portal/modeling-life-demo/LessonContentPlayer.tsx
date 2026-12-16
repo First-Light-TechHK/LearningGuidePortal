@@ -306,6 +306,7 @@ function ContentPlayer({
   }
   const retryButton = retryVideo && <button type="button" className="la-video-retry" onClick={retryVideo}>{demoMessages[locale].videoRetry}</button>;
 
+  if (content.mediaUnavailable) return <p role="status">{t.mediaFailed}</p>;
   return <section className="la-content-player"><h3>{content.title}</h3>
     {content.type === "text" && <TextExhibitContent html={content.html || ""} locale={locale} exhibitMode={content.exhibitMode} nodes={content.nodes}/>}
     {content.type === "pdf" && <CourseMediaPreview type="pdf" url={content.url} title={content.title} locale={locale}/>}

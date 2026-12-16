@@ -6,7 +6,7 @@ export type OverviewDisplayCourse = {
   lessonTitle: string | null;
   bookmark: { mode: CourseLearningMode; lpNumber: string } | null;
   id: string; courseId: string; title: string; category: string; cover: string;
-  lessonCount: number; currentLesson: number | null; lessonId: string | null; contentId: string | null;
+  lessonCount: number | null; currentLesson: number | null; lessonId: string | null; contentId: string | null;
   progress: number | null; mode: CourseLearningMode;
   action: "start" | "resume" | "review" | "plans" | "preview" | "detail";
   href: string;
