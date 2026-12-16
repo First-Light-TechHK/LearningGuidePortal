@@ -72,6 +72,7 @@ jobs:
       - name: Check scoped learner reads and the AWS SDK against loopback storage
         run: |
           bash scripts/pg-io-postgres.sh \
+            tests/io/postgres/lesson-assessment-history.test.ts \
             tests/io/postgres/learner-reads.test.ts \
             tests/io/postgres/course-media-s3.test.ts
 
