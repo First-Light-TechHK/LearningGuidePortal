@@ -1,7 +1,15 @@
 import { awsRegion, dataS3Prefix } from "./persistence/config";
 import { s3HeadRaw } from "./persistence/s3";
+import type { CourseMediaAsset } from "@/contracts/lesson-content";
 
-export const RAW_MEDIA_EXTENSIONS = ["mp4", "webm", "mov", "png", "jpg", "jpeg", "pdf", "mp3", "m4a"] as const;
+const TYPED_EXTENSIONS = {
+  video: ["mp4", "webm", "mov"],
+  image: ["png", "jpg", "jpeg"],
+  pdf: ["pdf"],
+  audio: ["mp3", "m4a"],
+  model3d: [],
+} as const satisfies Record<CourseMediaAsset["fileType"], readonly string[]>;
+export const RAW_MEDIA_EXTENSIONS = [...TYPED_EXTENSIONS.video, ...TYPED_EXTENSIONS.image, ...TYPED_EXTENSIONS.pdf, ...TYPED_EXTENSIONS.audio] as const;
 export const RAW_MEDIA_MISS_TTL_MS = 30_000;
 export const RAW_MEDIA_HIT_TTL_MS = 10 * 60 * 1000;
 
@@ -15,7 +23,7 @@ type RawMediaCacheEntry = {
   waiters: number;
   controller: AbortController;
 };
-type RawMediaDeps = { head?: (key: string, signal?: AbortSignal) => Promise<boolean>; now?: () => number; signal?: AbortSignal };
+type RawMediaDeps = { head?: (key: string, signal?: AbortSignal) => Promise<boolean>; now?: () => number; signal?: AbortSignal; fileType?: CourseMediaAsset["fileType"] };
 
 const rawMediaKeys = new Map<string, RawMediaCacheEntry>();
 
@@ -54,7 +62,7 @@ async function awaitRawLookup(entry: RawMediaCacheEntry, cacheKey: string, signa
 export async function findRawCourseMediaKey(courseId: string, assetId: string, deps: RawMediaDeps = {}): Promise<string | null> {
   if (!CONTENT_ID.test(courseId) || !ASSET_ID.test(assetId)) return null;
   deps.signal?.throwIfAborted();
-  const cacheKey = JSON.stringify([awsRegion(), process.env.DATA_S3_BUCKET, dataS3Prefix(), courseId, assetId]);
+  const cacheKey = JSON.stringify([awsRegion(), process.env.DATA_S3_BUCKET, dataS3Prefix(), courseId, assetId, deps.fileType]);
   const clock = deps.now || Date.now;
   const now = clock();
   const cached = rawMediaKeys.get(cacheKey);
@@ -63,6 +71,24 @@ export async function findRawCourseMediaKey(courseId: string, assetId: string, d
   const keyFor = (extension: string) => `course-media/${courseId}/${assetId}.${extension}`;
   const controller = new AbortController();
   const promise = (async () => {
+    if (deps.fileType) {
+      const extensions = TYPED_EXTENSIONS[deps.fileType];
+      if (!extensions.length) return null;
+      const probe = async (extension: string) => {
+        const key = keyFor(extension);
+        return await head(key, controller.signal) ? key : null;
+      };
+      const first = await Promise.allSettled([probe(extensions[0])]);
+      controller.signal.throwIfAborted();
+      if (first[0].status === "fulfilled" && first[0].value) return first[0].value;
+      const results = [...first, ...await Promise.allSettled(extensions.slice(1).map(probe))];
+      controller.signal.throwIfAborted();
+      const hit = results.find(result => result.status === "fulfilled" && result.value);
+      if (hit?.status === "fulfilled") return hit.value;
+      const failure = results.find(result => result.status === "rejected");
+      if (failure?.status === "rejected") throw failure.reason;
+      return null;
+    }
     const first = keyFor(RAW_MEDIA_EXTENSIONS[0]);
     if (await head(first, controller.signal)) return first;
     const rest = await Promise.all(RAW_MEDIA_EXTENSIONS.slice(1).map(async extension => {

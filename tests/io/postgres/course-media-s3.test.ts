@@ -16,6 +16,13 @@ const MiB = 1024 * 1024;
 const size = 192 * MiB;
 const id = randomUUID();
 const rawId = randomUUID();
+const thumbnailId = randomUUID();
+const retryThumbnailId = randomUUID();
+const unknownVideoId = randomUUID();
+const thumbnailPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
+const learnerId = "media-learner";
+const unentitledId = "media-unentitled";
+const thumbnailUrl = (asset: string) => `/api/course-media/${course.id}/${asset}`;
 const product = defaultData();
 const course = product.courses[0];
 const author = { id: "media-teacher", role: "teacher", status: "active", email: "teacher@example.test",
@@ -33,9 +40,23 @@ for (let i = 0; i < chunk.length; i++) chunk[i] = i % 256;
 
 function objectStore() {
   let active = 0, peak = 0, cancelled = 0, requests = 0, sent = 0, maxRange = 0;
+  let thumbnailAvailable = false;
+  const heads: string[] = [];
   const faults: string[] = [];
   const server = createServer((request, response) => {
     const key = new URL(request.url!, "http://localhost").pathname;
+    if (request.method === "HEAD") heads.push(key);
+    if (key.includes("/" + thumbnailId + ".") || key.includes("/" + retryThumbnailId + ".")) {
+      const isThumbnail = key.endsWith(".png");
+      if (!isThumbnail) return response.writeHead(403).end();
+      if (key.includes("/" + retryThumbnailId + ".") && !thumbnailAvailable) return response.writeHead(503).end();
+      if (request.method !== "GET" && request.method !== "HEAD") return response.writeHead(405).end();
+      return response.writeHead(200, { ETag: '"thumbnail-v1"', "Content-Type": "image/png", "Content-Length": thumbnailPng.length })
+        .end(request.method === "HEAD" ? undefined : thumbnailPng);
+    }
+    if (key.includes("/" + unknownVideoId + ".")) {
+      return response.writeHead(key.endsWith(".mov") ? 503 : 404).end();
+    }
     const raw = key.endsWith("/" + rawId + ".mp4");
     if (!raw && !key.endsWith("/movie.bin")) return response.writeHead(404).end();
     if (request.method === "HEAD") return response.writeHead(200, { ETag: etag, "Content-Length": length }).end();
@@ -84,7 +105,8 @@ function objectStore() {
     }
     if (!response.destroyed) response.end();
   }
-  return { server, stats: () => ({ active, peak, cancelled, requests, sent, maxRange, faults }) };
+  return { server, heads, enableThumbnail: () => { thumbnailAvailable = true; },
+    stats: () => ({ active, peak, cancelled, requests, sent, maxRange, faults }) };
 }
 
 test("PostgreSQL index → AWS SDK → streaming media under contention and cancellation", { timeout: 60_000 }, async t => {
@@ -94,7 +116,7 @@ test("PostgreSQL index → AWS SDK → streaming media under contention and canc
   const schema = "media_" + randomUUID().replaceAll("-", "");
   const client = new Client({ connectionString: db, ssl: postgresSsl(db) });
   await client.connect();
-  const { server, stats } = objectStore();
+  const { server, stats, heads, enableThumbnail } = objectStore();
   t.after(async () => {
     server.closeAllConnections();
     server.close();
@@ -119,6 +141,22 @@ test("PostgreSQL index → AWS SDK → streaming media under contention and canc
   });
   delete process.env.AWS_PROFILE;
   delete process.env.AWS_SESSION_TOKEN;
+  // The thumbnail belongs to a paid lesson. Neither learner is an author,
+  // and only one has an active course grant.
+  const learner = { id: learnerId, role: "student", status: "active", email: "learner@example.test",
+    passwordHash: null, nickname: "Learner", locale: "en-GB", emailVerifiedAt: "2026-01-01", createdAt: "2026-01-01" } as const;
+  product.users.push(learner, { ...learner, id: unentitledId, email: "unentitled@example.test" });
+  product.entitlements.push({ id: "media-grant", userId: learnerId, courseId: course.id,
+    scope: "course", scopeId: course.id, device: "pc", source: "purchase", state: "active",
+    validTo: new Date(Date.now() + 3600_000).toISOString() });
+  course.sections[0].lessons[1].contents = [{
+    id: "paid-video", title: "Paid video", type: "video", mode: "interactive",
+    url: thumbnailUrl(id), nodes: [
+      { id: "thumbnail", title: "Exhibit", type: "video", triggerTime: 1, url: thumbnailUrl(id), thumbnail: thumbnailUrl(thumbnailId) },
+      { id: "retry", title: "Retry exhibit", type: "video", triggerTime: 2, url: thumbnailUrl(id), thumbnail: thumbnailUrl(retryThumbnailId) },
+      { id: "unknown", title: "Unavailable video", type: "video", triggerTime: 3, url: thumbnailUrl(unknownVideoId) },
+    ],
+  }];
   await ensureSchema();
   await query("INSERT INTO app_files(path,storage,content) VALUES ('learning_guide/product.json','db',$1)", [JSON.stringify(product)]);
   await query("INSERT INTO app_files(path,storage,s3_key,byte_size) VALUES ($1,'s3','qa/movie.bin',$2)",
@@ -207,4 +245,67 @@ test("PostgreSQL index → AWS SDK → streaming media under contention and canc
       await assert.rejects(s3OpenMediaRange(metadata, 0, 3), /does not match/);
     });
   }
+
+  await t.test("paid exhibit thumbnail uses its image object without probing the video representation", async () => {
+    const { createSession } = await import("@/services/productStore");
+    const route = await import("@/app/api/course-media/[courseId]/[assetId]/route");
+    const authorised = await createSession(learnerId);
+    const unentitled = await createSession(unentitledId);
+    const request = (asset: string, method: "GET" | "HEAD", token?: string, range?: string) => route[method](
+      new Request("http://localhost" + thumbnailUrl(asset), {
+        method, headers: { host: "learner.media.test", ...(token ? { cookie: "learning_guide_session=" + token } : {}), ...(range ? { range } : {}) },
+      }),
+      { params: Promise.resolve({ courseId: course.id, assetId: asset }) },
+    );
+    const before = heads.length;
+    const redirects: Array<{ method: "GET" | "HEAD"; target: URL }> = [];
+    for (const method of ["GET", "HEAD"] as const) {
+      const response = await request(thumbnailId, method, authorised.token);
+      assert.equal(response.status, 307);
+      const target = new URL(response.headers.get("location")!);
+      assert.equal(target.origin, origin);
+      assert.ok(target.pathname.endsWith("/" + thumbnailId + ".png"));
+      assert.ok(target.searchParams.has("X-Amz-Signature"));
+      assert.equal(target.searchParams.get("X-Amz-Algorithm"), "AWS4-HMAC-SHA256");
+      redirects.push({ method, target });
+    }
+    assert.ok(heads.slice(before).every(key => !key.endsWith(".mp4") && !key.endsWith(".mov")),
+      "thumbnail lookup must not probe video objects");
+    assert.equal(heads.slice(before).filter(key => key.endsWith("/" + thumbnailId + ".png")).length, 1,
+      "thumbnail must be resolved once across GET and HEAD");
+    for (const { method, target } of redirects) {
+      // The origin has been checked above. Follow the signed URL with its original method.
+      const response = await fetch(target, { method, redirect: "error" });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("content-type"), "image/png");
+      assert.equal(response.headers.get("content-length"), String(thumbnailPng.length));
+      if (method === "GET") assert.deepEqual(Buffer.from(await response.arrayBuffer()), thumbnailPng);
+      else { assert.equal(response.body, null); assert.equal((await response.arrayBuffer()).byteLength, 0); }
+    }
+    const beforeDenied = heads.length;
+    for (const token of [undefined, unentitled.token]) {
+      for (const method of ["GET", "HEAD"] as const) assert.equal((await request(thumbnailId, method, token)).status, 404);
+    }
+    assert.equal(heads.length, beforeDenied, "denied requests must not probe storage");
+
+    // A transient storage failure is not a missing object or a cached miss.
+    assert.equal((await request(retryThumbnailId, "GET", authorised.token)).status, 500);
+    assert.equal((await request(unknownVideoId, "GET", authorised.token)).status, 500);
+    enableThumbnail();
+    const retried = await request(retryThumbnailId, "GET", authorised.token);
+    assert.equal(retried.status, 307);
+    assert.ok(new URL(retried.headers.get("location")!).pathname.endsWith("/" + retryThumbnailId + ".png"));
+
+    // The same authorised learner may stream the referenced typed video container.
+    // Run this after the contention test so its reads do not change its counters.
+    const head = await request(id, "HEAD", authorised.token);
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get("content-type"), "video/mp4");
+    assert.equal(head.headers.get("content-length"), String(size));
+    assert.equal(head.body, null);
+    const range = await request(id, "GET", authorised.token, "bytes=100-255");
+    assert.equal(range.status, 206);
+    assert.equal(range.headers.get("content-range"), `bytes 100-255/${size}`);
+    assert.deepEqual(Buffer.from(await range.arrayBuffer()), chunk.subarray(100, 256));
+  });
 });

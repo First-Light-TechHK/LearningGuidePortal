@@ -10,7 +10,7 @@ import { canManageCourse } from "@/services/backofficeAccess";
 import { requestOriginMatches } from "@/services/adminHost";
 import { checkEntitlement, getProductCourse, publicFirstLesson, type ProductCourse, type ProductUser } from "@/services/productStore";
 import { buildTextLessonPreview } from "./textLessonPreview";
-import { courseMediaAssetId, isContentId, lessonContentAssetIds, lessonContentAssetReferences } from "@/services/lessonContent";
+import { courseMediaAssetId, isContentId, lessonContentAssetReferences } from "@/services/lessonContent";
 import { isS3ObjectMissing, s3PresignRaw } from "@/services/persistence/s3";
 import { findRawCourseMediaKey } from "./courseMediaRaw";
 
@@ -271,22 +271,52 @@ function contentsOf(lesson: { id: string }): unknown {
   return (lesson as { contents?: unknown }).contents || [];
 }
 
-export async function canReadCourseMedia(user: ProductUser | null, course: ProductCourse, assetId: string, allowAuthor = false, signal?: AbortSignal): Promise<boolean> {
-  if (!courseMediaAssetId(`/api/course-media/${course.id}/${assetId}`, course.id) || (user && user.status !== "active")) return false;
-  if (allowAuthor && user && canManageCourse(user, course)) return true;
-  if (course.status !== "published") return false;
+type MediaAccess = { allowed: boolean; fileType?: CourseMediaAsset["fileType"] };
+
+function mediaReference(value: unknown, courseId: string, assetId: string) {
+  const matches = lessonContentAssetReferences(value, courseId).filter(reference => reference.assetId === assetId);
+  return matches.find(reference => reference.fileType !== undefined) ?? matches[0];
+}
+
+function courseMediaReference(course: ProductCourse, assetId: string) {
+  let untyped: ReturnType<typeof mediaReference> | undefined;
+  for (const section of course.sections) {
+    for (const lesson of section.lessons) {
+      const reference = mediaReference(contentsOf(lesson), course.id, assetId);
+      if (reference?.fileType) return reference;
+      if (reference) untyped = reference;
+    }
+  }
+  return untyped;
+}
+
+async function courseMediaAccess(user: ProductUser | null, course: ProductCourse, assetId: string, allowAuthor = false, signal?: AbortSignal): Promise<MediaAccess> {
+  if (!courseMediaAssetId(`/api/course-media/${course.id}/${assetId}`, course.id) || (user && user.status !== "active")) return { allowed: false };
+  if (allowAuthor && user && canManageCourse(user, course)) {
+    const fileType = courseMediaAssetId(course.cover || course.thumbnailPath, course.id) === assetId
+      ? "image" : courseMediaReference(course, assetId)?.fileType;
+    return { allowed: true, fileType };
+  }
+  if (course.status !== "published") return { allowed: false };
   if (courseMediaAssetId(course.cover || course.thumbnailPath, course.id) === assetId) {
-    return (await readStoredAssetMeta(course.id, assetId, systemRoot(), signal)).asset.fileType === "image";
+    const allowed = (await readStoredAssetMeta(course.id, assetId, systemRoot(), signal)).asset.fileType === "image";
+    return { allowed, fileType: allowed ? "image" : undefined };
   }
   const preview = publicFirstLesson(course);
   if (preview) {
     const projection = buildTextLessonPreview(preview, course.id, false, course);
     const readable = projection.contents.filter(content => projection.textPreview?.points[content.id] !== "locked");
-    if (lessonContentAssetIds(readable, course.id).has(assetId)) return true;
+    const reference = mediaReference(readable, course.id, assetId);
+    if (reference) return { allowed: true, fileType: reference.fileType };
   }
-  if (!user) return false;
-  const referenced = course.sections.some(section => section.lessons.some(lesson => lessonContentAssetIds(contentsOf(lesson), course.id).has(assetId)));
-  return referenced && (await checkEntitlement(user.id, course.id)).allowed;
+  if (!user) return { allowed: false };
+  const reference = courseMediaReference(course, assetId);
+  const allowed = Boolean(reference && (await checkEntitlement(user.id, course.id)).allowed);
+  return { allowed, fileType: allowed ? reference?.fileType : undefined };
+}
+
+export async function canReadCourseMedia(user: ProductUser | null, course: ProductCourse, assetId: string, allowAuthor = false, signal?: AbortSignal): Promise<boolean> {
+  return (await courseMediaAccess(user, course, assetId, allowAuthor, signal)).allowed;
 }
 
 /** Optional save-time integrity check, after strict validation and course ownership. */
@@ -357,8 +387,10 @@ export async function serveCourseMedia(request: Request, user: ProductUser | nul
   assetPath(courseId, assetId);
   const { signal } = request;
   const course = await getProductCourse(courseId);
-  if (!course || course.id !== courseId || !await canReadCourseMedia(user, course, assetId, allowAuthor, signal)) throw new CourseMediaError("notFound", 404, "Media not found.");
-  const rawKey = persistenceEnabled() ? await findRawCourseMediaKey(courseId, assetId, { signal }) : null;
+  if (!course || course.id !== courseId) throw new CourseMediaError("notFound", 404, "Media not found.");
+  const access = await courseMediaAccess(user, course, assetId, allowAuthor, signal);
+  if (!access.allowed) throw new CourseMediaError("notFound", 404, "Media not found.");
+  const rawKey = persistenceEnabled() ? await findRawCourseMediaKey(courseId, assetId, { signal, fileType: access.fileType }) : null;
   if (rawKey) {
     signal.throwIfAborted();
     const location = await s3PresignRaw(rawKey, undefined, request.method);

@@ -20,6 +20,10 @@ All Courses subscription display (2026-12-14). `messages/en-GB.json` and `messag
 - The regular player and the Demo both keep playback controls disabled until handlers are attached. If the browser already loaded the metadata, show the duration immediately and accept the first enabled activation. Both implementations run the same delayed-script checks in `tests/unit/video-player-hydration.test.ts`.
 - The full-frame play/pause button must remain transparent in regular and Demo lessons. See [interaction contract](video-controls-integration.md), `components/portal/lesson-authoring.css`, `components/video-player/video-player.css`, `npm run lint:player` and the browser checks in `video-exhibit-page.test.ts`, `modeling-life-demo.test.ts` and `video-seek-page.test.ts`.
 
+## Study and Exploration media lookup (BUG-0457)
+
+`services/courseMedia.ts` passes the type from the authorized lesson reference to `services/courseMediaRaw.ts`. A thumbnail resolves only image objects, even when its parent is a video. A confirmed miss on all supported candidates still permits the stored-container fallback. Storage errors with no successful candidate must be retried on the next request, never cached as missing. See `tests/unit/course-media-raw.test.ts` and `tests/io/postgres/course-media-s3.test.ts` for lookup, access and GET/HEAD regression coverage.
+
 ## Published learning and reporting regression coverage (2026-12-13)
 
 - Portal selects published text, images, exhibits and language-specific summaries through `lib/adminCourseAdapter.ts`. Refreshing the catalogue preserves detail for an unchanged version. See `tests/unit/published-learning.test.ts` and `tests/unit/admin-course-mirror.test.ts`.

@@ -117,3 +117,50 @@ test("a last raw caller abort closes its lookup and allows a fresh read", async 
   assert.equal(upstreamSignal?.aborted, true);
   assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head: async () => true }), `course-media/${COURSE}/${ASSET}.mp4`);
 });
+
+test("an image probes PNG first without consulting unrelated media", async () => {
+  resetRawCourseMediaCache();
+  const probes: string[] = [];
+  const head = async (key: string) => {
+    probes.push(key.split(".").at(-1)!);
+    if (key.endsWith(".png")) return true;
+    throw new Error("unrelated storage failure");
+  };
+  assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head, fileType: "image" }), `course-media/${COURSE}/${ASSET}.png`);
+  assert.deepEqual(probes, ["png"]);
+});
+
+test("a matching image wins in deterministic extension order despite other image failures", async () => {
+  resetRawCourseMediaCache();
+  const head = async (key: string) => {
+    if (key.endsWith(".png")) throw new Error("temporary failure");
+    return key.endsWith(".jpg") || key.endsWith(".jpeg");
+  };
+  assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head, fileType: "image" }), `course-media/${COURSE}/${ASSET}.jpg`);
+  resetRawCourseMediaCache();
+  const nextHead = async (key: string) => {
+    if (key.endsWith(".png") || key.endsWith(".jpg")) throw new Error("temporary failure");
+    return key.endsWith(".jpeg");
+  };
+  assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head: nextHead, fileType: "image" }), `course-media/${COURSE}/${ASSET}.jpeg`);
+});
+
+test("an image lookup never selects a video and does not turn failures into a miss", async () => {
+  resetRawCourseMediaCache();
+  const probes: string[] = [];
+  const head = async (key: string) => {
+    probes.push(key.split(".").at(-1)!);
+    if (key.endsWith(".png")) throw new Error("target unavailable");
+    return key.endsWith(".mp4");
+  };
+  await assert.rejects(() => findRawCourseMediaKey(COURSE, ASSET, { head, fileType: "image" }), /target unavailable/);
+  assert.ok(!probes.includes("mp4"));
+});
+
+test("lookup caches are isolated by media type and confirmed misses allow the container fallback", async () => {
+  resetRawCourseMediaCache();
+  const head = async (key: string) => key.endsWith(".mp4");
+  assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head, fileType: "image" }), null);
+  assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head, fileType: "video" }), `course-media/${COURSE}/${ASSET}.mp4`);
+  assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head }), `course-media/${COURSE}/${ASSET}.mp4`);
+});
