@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer, type ServerResponse } from "node:http";
+import { readFileSync } from "node:fs";
+import { resetRawCourseMediaCache } from "@/services/courseMediaRaw";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { setTimeout as wait } from "node:timers/promises";
@@ -19,7 +21,7 @@ const rawId = randomUUID();
 const thumbnailId = randomUUID();
 const retryThumbnailId = randomUUID();
 const unknownVideoId = randomUUID();
-const thumbnailPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
+const thumbnailPng = readFileSync("public/courses/modeling-life/lesson1-exhibit-2-s.png");
 const learnerId = "media-learner";
 const unentitledId = "media-unentitled";
 const thumbnailUrl = (asset: string) => `/api/course-media/${course.id}/${asset}`;
@@ -298,7 +300,11 @@ test("PostgreSQL index → AWS SDK → streaming media under contention and canc
 
     // The same authorised learner may stream the referenced typed video container.
     // Run this after the contention test so its reads do not change its counters.
+    resetRawCourseMediaCache();
+    const coldVideo = heads.length;
     const head = await request(id, "HEAD", authorised.token);
+    assert.deepEqual(heads.slice(coldVideo).filter(key => key.includes("/" + id + "."))
+      .map(key => key.split(".").at(-1)).sort(), ["mov", "mp4", "webm"]);
     assert.equal(head.status, 200);
     assert.equal(head.headers.get("content-type"), "video/mp4");
     assert.equal(head.headers.get("content-length"), String(size));
