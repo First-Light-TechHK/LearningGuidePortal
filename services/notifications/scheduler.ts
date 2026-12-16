@@ -171,6 +171,8 @@ export async function runRenewalReminderJob(options: {
   // Read-only pre-check: a day with nothing due must not open a write transaction.
   const snapshot = await readProductData();
   const snapshotState = (snapshot as NotificationJobData).notificationJobState || {};
+  // A deployment after today's D-5 run must still be able to send the newly
+  // introduced D-30 window, without replaying the already-claimed D-5 window.
   const snapshotWindows = RENEWAL_REMINDER_WINDOWS.filter((window) => options.force || snapshotState[window.stateKey] !== day);
   if (!snapshot.subscriptions.some((subscription) => renewalReminderEligible(subscription) && snapshotWindows.some((window) => isRenewalReminderDue(subscription.validTo, now, window.daysBefore)))) {
     renewalDayRun = day;
