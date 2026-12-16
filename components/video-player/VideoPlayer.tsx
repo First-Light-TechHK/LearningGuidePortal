@@ -23,7 +23,8 @@ export type VideoPlayerProps = Omit<VideoHTMLAttributes<HTMLVideoElement>, "src"
   /** Keep this key stable when refreshing credentials for the same media. */
   sourceKey?: string;
   mediaRef?: Ref<HTMLVideoElement>;
-  fullscreenOverlay?: ReactNode;
+  surfaceActionOverride?: { label: string; onClick: () => void };
+  surfaceOverlay?: ReactNode;
   dialogOverlay?: ReactNode;
   hideFullscreen?: boolean;
   fullscreenExitRequest?: number;
@@ -36,7 +37,7 @@ export type VideoPlayerProps = Omit<VideoHTMLAttributes<HTMLVideoElement>, "src"
 
 // Fullscreen the stable container so replacing the native media keeps the toolbar and overlays.
 export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(function VideoPlayer({
-  labels, sourceKey, src, autoPlay, mediaRef, fullscreenOverlay, dialogOverlay, hideFullscreen = false,
+  labels, sourceKey, src, autoPlay, mediaRef, surfaceActionOverride, surfaceOverlay, dialogOverlay, hideFullscreen = false,
   fullscreenExitRequest, onFullscreenChange, allowPlayback, onPlaybackError, onPlay, onPause, onEnded, onTimeUpdate,
   onLoadedMetadata, onDurationChange, onVolumeChange, onRateChange, onSeeked, onEmptied, onCanPlay, onError, ...props
 }, ref) {
@@ -496,12 +497,12 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
       }}
       onVolumeChange={event => { if (session.owns(event.currentTarget)) { updateVolume(event.currentTarget); onVolumeChange?.(event); } }}
       onRateChange={event => { if (session.owns(event.currentTarget)) { setRate(event.currentTarget.playbackRate); onRateChange?.(event); } }}/>
-    <button type="button" className="la-video-surface" disabled={!controlsReady} aria-label={playing ? t.videoSurfacePause : t.videoSurfacePlay} onClick={() => void toggle(true)}>
+    <button type="button" className="la-video-surface" disabled={!controlsReady} aria-label={surfaceActionOverride?.label ?? (playing ? t.videoSurfacePause : t.videoSurfacePlay)} onClick={surfaceActionOverride?.onClick ?? (() => void toggle(true))}>
       {buffering ? <span className="la-video-buffering" aria-hidden="true"><LoaderCircle size={30}/></span> : feedback && <span key={feedback.id} className="la-video-action-feedback" data-video-action={feedback.kind} aria-hidden="true">
         {feedback.kind === 'pause' ? <Pause size={36} fill="currentColor"/> : <Play size={36} fill="currentColor"/>}
       </span>}
     </button>
-    {fullscreenOverlay && <div className="la-video-fullscreen-exhibit">{fullscreenOverlay}</div>}
+    {surfaceOverlay}
     {dialogOverlay}
     <div ref={toolbar} className="la-video-controls">
       <button type="button" disabled={!controlsReady} aria-label={playing ? t.videoPause : t.videoPlay} onClick={() => void toggle()}>{playing ? <Pause size={18}/> : <Play size={18}/>}</button>

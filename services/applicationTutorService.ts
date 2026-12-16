@@ -27,7 +27,9 @@ export async function applicationTutor(userId: string, courseId: string, lessonI
     || !Number.isSafeInteger(version) || (action === "send" && (typeof message !== "string" || !message.trim() || message.length > 4000)))
     throw new AssessmentError("ASSESSMENT_INVALID");
   const { course } = await assessmentContext(userId, courseId);
-  const assessment = await readAssessment(userId, course.id, lessonId, "application", locale);
+  const questionId = (value as { questionId?: unknown }).questionId;
+  if (questionId !== undefined && (typeof questionId !== "string" || !questionId)) throw new AssessmentError("ASSESSMENT_INVALID");
+  const assessment = await readAssessment(userId, course.id, lessonId, "application", locale, questionId);
   const evaluation = assessment?.evaluation;
   if (!evaluation?.result || evaluation.status !== "done" || evaluation.id !== evaluationId ||
     !evaluation.questionParagraphs?.length || evaluation.releaseId === undefined ||
@@ -62,12 +64,12 @@ export async function applicationTutor(userId: string, courseId: string, lessonI
     next.pop();
   } else {
     const previous = assessment?.submissions?.findLast(s => s.id !== evaluationId && s.result);
-    const source = await readTutorSession(userId, course.id, lessonId, assessment?.contentLanguage);
+    const source = await readTutorSession(userId, course.id, lessonId, assessment?.contentLanguage, questionId === "legacy" ? undefined : questionId);
     if (source?.evaluation?.id !== evaluationId || source.evaluation.releaseId !== evaluation.releaseId ||
       source.evaluation.result?.bindingId !== bindingId) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
     const reply = await askApplicationTutor({
       teachingVersion: "teaching.v1", teaching: source.teaching,
-      ...(pin && { courseVersionId: pin.courseVersionId, lessonId }),
+      ...(pin && { courseVersionId: pin.courseVersionId, lessonId, applicationQuestionId: pin.applicationQuestionId }),
       contentLanguage: pin?.contentLanguage ?? assessment?.contentLanguage ?? course.defaultContentLanguage ?? "en-GB",
       evaluationId, externalCourseId: course.slug, releaseId: evaluation.releaseId, bindingId,
       question: evaluation.questionParagraphs.join("\n\n"), answer,
@@ -98,7 +100,7 @@ export async function applicationTutor(userId: string, courseId: string, lessonI
     attempt: { kind: "application", answer: "", phase: "submitted" },
     tutorSession: { recoveredAt: recover ? sentAt : existing?.tutorSession.recoveredAt, turns: next, seen: [...exposed], events: [...events, { id: eventId, hash }] },
   };
-  if ((await readAssessment(userId, course.id, lessonId, "application", locale))?.evaluation?.id !== evaluationId)
+  if ((await readAssessment(userId, course.id, lessonId, "application", locale, questionId))?.evaluation?.id !== evaluationId)
     throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
   try {
     const saved = await saveLessonAssessment(userId, course.id, key, "application", expected, randomUUID(), hash, record);

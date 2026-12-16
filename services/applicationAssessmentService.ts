@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { APPLICATION_TEST_LEGACY_EVALUATION_LIMIT } from "@/contracts/application-test";
 import { APPLICATION_EVALUATION_LEASE_MS, AssessmentError, parseAssessmentWrite, type AssessmentFailureReason, type SavedAssessment } from "@/contracts/lesson-assessment";
-import { assessmentContext, assessmentVariant, readAssessment, writeAssessment } from "./lessonAssessmentService";
+import { assessmentContext, assessmentVariant, readAssessment, writeAssessment, validateApplicationQuestion } from "./lessonAssessmentService";
 import { listLessonAssessments, publicAssessment, saveLessonAssessment, type InternalRecord, type JobRecord } from "@/repositories/lessonAssessmentRepository";
 import { evaluateApplication, evaluateStep, KsTutorError, resolveApplicationRelease, tutorCourseRef } from "./ksTutorClient";
 import { getApplicationTestSample } from "./applicationTestSample";
@@ -40,7 +40,13 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   const startedAt = Date.now();
   const { course } = await assessmentContext(userId, courseId);
   const requestHash = createHash("sha256").update(JSON.stringify([input.attempt.answer, locale])).digest("hex");
-  const existing = await readAssessment(userId, course.id, lessonId, "application", locale);
+  const questionId = (value as { questionId?: unknown }).questionId;
+  if (questionId !== undefined && (typeof questionId !== "string" || !questionId)) throw new AssessmentError("ASSESSMENT_INVALID");
+  const sourceLessonForQuestion = course.sections.flatMap(section => section.lessons).find(item => item.id === lessonId);
+  if (!sourceLessonForQuestion) throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
+  const selectedLesson = assessmentVariant(course, sourceLessonForQuestion, locale).lesson;
+  const selectedQuestion = validateApplicationQuestion(selectedLesson, questionId);
+  const existing = await readAssessment(userId, course.id, lessonId, "application", locale, questionId);
   const deferred = (value as {background?:unknown}).background === true;
   const previous = existing?.evaluation?.eventId === input.clientEventId ? existing.evaluation : undefined;
   const evaluationId = previous?.id ?? randomUUID();
@@ -76,7 +82,7 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
     if (revision !== undefined && revision !== (application.revision ?? course.adminPublishedVersionId))
       throw new AssessmentError("ASSESSMENT_SOURCE_CHANGED", 409);
     courseSource = { courseId: course.adminCourseId, courseVersionId: course.adminPublishedVersionId,
-      lessonId, contentLanguage: language, discipline };
+      lessonId, contentLanguage: language, discipline, ...(questionId ? { applicationQuestionId: questionId } : {}) };
   }
   if (courseSource && (courseRef.source !== "commerce" || courseSource.courseId !== courseRef.key || courseSource.lessonId !== lessonId))
     throw new AssessmentError("ASSESSMENT_SOURCE_CHANGED", 409);
@@ -91,11 +97,11 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
       throw new AssessmentError("ASSESSMENT_UNAVAILABLE", 503, reason);
     }
     if (!releaseId) {
-      await writeAssessment(userId, course.id, lessonId, "application", input, locale);
+      await writeAssessment(userId, course.id, lessonId, "application", input, locale, questionId);
       throw new AssessmentError("ASSESSMENT_EVALUATION_LIMIT", 422);
     }
   }
-  const questionParagraphs = previous?.questionParagraphs ?? lesson.assessments?.application?.paragraphs ?? getApplicationTestSample(locale).paragraphs;
+  const questionParagraphs = previous?.questionParagraphs ?? selectedQuestion?.paragraphs ?? lesson.assessments?.application?.paragraphs ?? getApplicationTestSample(locale).paragraphs;
   const displayed = (value as { displayedQuestion?: unknown }).displayedQuestion;
   if (displayed !== undefined && JSON.stringify(displayed) !== JSON.stringify(questionParagraphs))
     throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
@@ -106,7 +112,7 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
     startedAt: timestamp, questionParagraphs, ...(courseSource ? { courseSource } : {}), ...(previous?.releaseId !== undefined ? {releaseId:previous.releaseId} : {}),
   };
   const pending: SavedAssessment = {
-    ...existing, ...(contentLanguage ? { contentLanguage } : {}), lessonId, kind: "application", version: input.expectedVersion + 1,
+    ...existing, ...(questionId && questionId !== "legacy" ? { applicationQuestionId: questionId } : {}), ...(contentLanguage ? { contentLanguage } : {}), lessonId, kind: "application", version: input.expectedVersion + 1,
     submissions: submissions.some(item => item.id === evaluationId) ? submissions : [...submissions, { id: evaluationId, answer: input.attempt.answer, submittedAt: timestamp }],
     attempt: { ...input.attempt, phase: "evaluating" }, updatedAt: timestamp,
     completedAt: existing?.completedAt ?? null, evaluation: claim,
@@ -116,15 +122,15 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
     saveLessonAssessment(userId, course.id, lessonId, "application", version, eventId, hash, record);
   const readCurrent = async () => {
     const records = await listLessonAssessments(userId, course.id);
-    return records.find(item => item.lessonId === lessonId && item.kind === "application" && item.contentLanguage === contentLanguage);
+    return records.find(item => item.lessonId === lessonId && item.kind === "application" && item.contentLanguage === contentLanguage && item.applicationQuestionId === (questionId === "legacy" ? undefined : questionId));
   };
 
   if (deferred) {
     const job: JobRecord = {
       ...pending,
       evaluation:{...claim,progress:{stage:"queued",dimensions:[],rows:[],
-        ...(courseSource && !previous && application?.reference.join("").trim() ? {
-          referenceAnswer: { status: "available", sourceTitle: "Application Test", contentMarkdown: application.reference.join("\n\n") }
+        ...(courseSource && !previous && (selectedQuestion ?? application)?.reference.join("").trim() ? {
+          referenceAnswer: { status: "available", sourceTitle: "Application Test", contentMarkdown: (selectedQuestion ?? application)!.reference.join("\n\n") }
         } : {})}},
       assessmentJob:{userId,courseId:course.id,requestId,dueAt:timestamp,
         contentLanguage:courseSource?.contentLanguage ?? language,
@@ -156,7 +162,7 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   try {
     const request = {
       teachingVersion: "teaching.v1" as const, contentLanguage: courseSource?.contentLanguage ?? language,
-      ...(courseSource && {courseVersionId: courseSource.courseVersionId, lessonId}),
+      ...(courseSource && {courseVersionId: courseSource.courseVersionId, lessonId, applicationQuestionId: courseSource.applicationQuestionId }),
       externalCourseId: course.slug, question: questionParagraphs.join("\n\n"), answer: input.attempt.answer,
       locale, userId, evaluationId, feedbackVersion: "application_feedback.v4" as const,
       discipline: courseSource ? courseSource.discipline : discipline,

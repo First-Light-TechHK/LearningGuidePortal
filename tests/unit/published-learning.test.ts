@@ -1,5 +1,5 @@
 import { courseExploration } from "../../lib/lessonResources";
-import { excerptNodes } from "../../lib/textLessonPreview";
+import { excerptNodes } from "../../services/textExcerptNodes";
 import { localizedCourseCopy } from "../../lib/courseTitles";
 import {
   deliveryIssue,
@@ -84,7 +84,7 @@ test("a preview matches an inline image after quoted attributes and spaces aroun
   assert.deepEqual(excerptNodes({
     ...article, type: "text", mode: "lecture", nodes: [node, {...node, id:"hidden", url:video.url + "-locked"}],
     previewHtml: '<IMG alt="a > b" SRC = "' + url + '">',
-  }), [node]);
+  }, "course"), [node]);
 });
 test("a legacy oversized article cannot blank an independently valid video", () => {
   for (const length of [5 * 1024 * 1024 + 1, 6 * 1024 * 1024]) {
@@ -202,7 +202,7 @@ test("inline image migration and trial respect the exact course asset scope", ()
       type: "text",
       nodes,
       previewHtml: excerpt,
-    }),
+    }, "course"),
     [node],
   );
   const old = [

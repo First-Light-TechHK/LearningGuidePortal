@@ -31,6 +31,12 @@ export function publicAssessment(record:InternalRecord):SavedAssessment {
 
 type Stored = { record: InternalRecord; lastEventId: string; payloadHash: string };
 const identity = (userId: string, courseId: string) => createHash("sha256").update(JSON.stringify([userId, courseId])).digest("hex");
+/** Preserve the original unqualified key for historical records. */
+function assessmentStorageId(lessonId: string, contentLanguage?: string, questionId?: string) {
+  const storedQuestionId = questionId === "legacy" ? undefined : questionId;
+  if (storedQuestionId) return JSON.stringify([lessonId, contentLanguage ?? null, storedQuestionId]);
+  return contentLanguage ? JSON.stringify([lessonId, contentLanguage]) : lessonId;
+}
 function localPath(userId: string, courseId: string) {
   if (isManagedEnvironment() || !["local", "fs", "filesystem"].includes((process.env.STORAGE_BACKEND || "").toLowerCase())) throw new AssessmentError("ASSESSMENT_UNAVAILABLE", 503);
   return path.join(systemRoot(), "lesson_assessments", identity(userId, courseId) + ".json");
@@ -71,11 +77,11 @@ export async function dueAssessments(now: string, limit = 6): Promise<JobRecord[
   return result;
 }
 
-export async function readTutorSession(userId: string, courseId: string, lessonId: string, contentLanguage?: string) {
-  const storageLessonId = contentLanguage ? JSON.stringify([lessonId, contentLanguage]) : lessonId;
+export async function readTutorSession(userId: string, courseId: string, lessonId: string, contentLanguage?: string, questionId?: string) {
+  const storageLessonId = assessmentStorageId(lessonId, contentLanguage, questionId);
   const row = persistenceEnabled()
     ? (await query<Stored>("SELECT record FROM lesson_assessments WHERE user_id=$1 AND course_id=$2 AND lesson_id=$3 AND kind='application'", [userId, courseId, storageLessonId])).rows[0]
-    : (await localRead(localPath(userId, courseId))).find(item => item.record.lessonId === lessonId && item.record.kind === "application" && item.record.contentLanguage === contentLanguage);
+    : (await localRead(localPath(userId, courseId))).find(item => item.record.lessonId === lessonId && item.record.kind === "application" && assessmentStorageId(item.record.lessonId, item.record.contentLanguage, item.record.applicationQuestionId) === storageLessonId);
   return row?.record;
 }
 export async function saveLessonAssessment(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, expectedVersion: number, clientEventId: string, payloadHash: string, record: SavedAssessment): Promise<SavedAssessment> {
@@ -89,7 +95,7 @@ export async function saveLessonAssessment(userId: string, courseId: string, les
   }
   // Authored alternate languages share a lesson UUID, but their attempts and
   // optimistic versions are independent. Existing default/legacy rows retain their key.
-  const storageLessonId = record.contentLanguage ? JSON.stringify([lessonId, record.contentLanguage]) : lessonId;
+  const storageLessonId = assessmentStorageId(lessonId, record.contentLanguage, record.applicationQuestionId);
   if (persistenceEnabled()) {
     await ensureSchema();
     const client = await getPool().connect();
@@ -112,7 +118,7 @@ export async function saveLessonAssessment(userId: string, courseId: string, les
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST" || Date.now() - started > 5000) throw error; await new Promise(resolve => setTimeout(resolve, 20)); }
   }
   try {
-    const all = await localRead(file), index = all.findIndex(row => row.record.lessonId === lessonId && row.record.kind === kind && row.record.contentLanguage === record.contentLanguage);
+    const all = await localRead(file), index = all.findIndex(row => row.record.lessonId === lessonId && row.record.kind === kind && assessmentStorageId(row.record.lessonId, row.record.contentLanguage, row.record.applicationQuestionId) === storageLessonId);
     const duplicate = validate(all[index]); if (duplicate) return duplicate;
     const stored = { record, lastEventId: clientEventId, payloadHash };
     if (index < 0) all.push(stored); else all[index] = stored;

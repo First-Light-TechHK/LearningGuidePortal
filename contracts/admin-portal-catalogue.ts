@@ -99,6 +99,7 @@ export type AdminCourseDetail = AdminCourseSummary & {
   whatYouLearn?: unknown;
   provides?: unknown;
   detailByLanguage?: Record<string, {
+    licensor?: string | null;
     shortDescription?: string | null;
     overview?: string | null;
     whatYouLearn?: unknown;

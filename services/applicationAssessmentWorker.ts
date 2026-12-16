@@ -140,7 +140,7 @@ export async function runAssessmentJob(initial: JobRecord) {
     reply = await evaluateStep(
       {
         externalCourseId: course.slug,
-        ...(source && { courseVersionId: source.courseVersionId, lessonId: source.lessonId }),
+        ...(source && { courseVersionId: source.courseVersionId, lessonId: source.lessonId, applicationQuestionId: source.applicationQuestionId }),
         locale,
         releaseId,
         userId: job.userId,

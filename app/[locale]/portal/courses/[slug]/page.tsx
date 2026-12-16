@@ -1,3 +1,4 @@
+import { CourseProvides } from "@/components/portal/CourseProvides";
 import { localizedCourseCopy } from "@/lib/courseTitles";
 import { lessonForLanguage } from "@/lib/adminCourseAdapter";
 import { getLessonBookmarks } from "@/services/productStore";
@@ -67,15 +68,10 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const detail = messages.courseDetailDesign;
   const identity = page.identity;
   const learningLanguage = course?.learningLanguages?.length === 1 ? course.learningLanguages[0] : undefined;
-  const licensor = course?.professor?.trim() || course?.teacherName?.trim() || "-";
   const trackLabel = catalogueCategories(portal.categories, course ? [course] : [], course?.origin === "admin")
     .find(category => category.id === identity?.track)?.labels[locale] ?? identity?.track;
   const { summary, outcomes } = localizedCourseCopy(course ?? undefined, locale, "detail");
   const localizedDetail = course?.detailByLanguage?.[locale];
-  const defaultDetail = course?.detailByLanguage?.[course.defaultContentLanguage ?? "en-GB"];
-  const features = (localizedDetail?.features ?? defaultDetail?.features ?? (course?.features?.length ? course.features : detail.features))
-    .filter(feature => !/^(?:AI-guided deep comprehension|AI\s*引导的深度理解)$/i.test(feature.trim()));
-  const featureIcons = ["video", "exhibits", "assistant", "readings", "bilingual"];
   const catalogHref = `/${locale}/portal/courses`;
   const bookmarkSnapshot = user && course && hasCourseAccess ? await getLessonBookmarks(user.id, course.id, locale) : undefined;
   const plans = page.pageState === "available" && !hasCourseAccess ? await listPlans() : [];
@@ -110,7 +106,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
           <Link href={`${catalogHref}?category=${encodeURIComponent(identity.track)}`}>{trackLabel}</Link><Image src={asset("chevron-right")} alt="" width={12} height={12} />
           <span aria-current="page">{identity.title}</span>
         </nav>
-        <section className={styles.hero}>
+        <section className={styles.hero} data-preview-available={identity.previewAvailable ? "true" : "false"}>
           <div className={styles.cover}><CourseThumbnail slug={course?.slug || slug} title={identity.title} src={signedCover} /></div>
           <div className={styles.heroCopy}>
             <p className={styles.tag} data-course-track={identity.track}>{trackLabel}</p>
@@ -119,10 +115,6 @@ export default async function CourseDetailPage({ params, searchParams }: {
             {learningLanguage && learningLanguage !== locale && isLocale(learningLanguage) && (
               <p className={styles.learningLanguage} data-course-learning-language={learningLanguage}>{detail.taughtIn[learningLanguage]}</p>
             )}
-            <p className={styles.heroCredit} data-preview-available={identity.previewAvailable ? "true" : "false"}>
-              <Image src={asset("book")} alt="" width={18} height={18} />
-              <span>{detail.inCollaborationWith} <strong>{licensor}</strong></span>
-            </p>
           </div>
         </section>
         {page.pageState === "withdrawn" ? (
@@ -175,13 +167,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
               </section>
             </div>
             <aside className={styles.aside}>
-              <section className={`${styles.card} ${styles.provides}`}>
-                <h2>{detail.provides}</h2>
-                <ul>
-                  <li className={styles.licensor}><Image src={asset("professor")} alt="" width={20} height={20} /><div><span>{detail.licensedFrom}</span>{licensor}</div></li>
-                  {features.map((feature, index) => <li key={feature}><Image src={asset(featureIcons[index % featureIcons.length])} alt="" width={20} height={20} />{feature}</li>)}
-                </ul>
-              </section>
+              <CourseProvides course={course} locale={locale} copy={detail} />
               {!hasCourseAccess && <section className={styles.subscription} data-course-plan-status="purchase">
                 <h2>{detail.included}</h2>
                 <p className={styles.price}>{price && plan ? <><strong>{price} /</strong><span>{plan.termMonths} {detail.months}</span></> : <span>{messages.pricingDesign.unavailable}</span>}</p>

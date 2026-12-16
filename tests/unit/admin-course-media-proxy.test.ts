@@ -63,12 +63,12 @@ function json(body: unknown) {
   return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
 }
 
-async function seedMirror() {
+async function seedMirror(detail: unknown = DETAIL) {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.includes("/api/portal/v1/media/")) throw new Error("media must not be fetched while seeding");
-    if (url.includes("/api/portal/v1/courses?limit=")) return json({ success: true, data: [DETAIL] });
-    if (url.endsWith(`/api/portal/v1/courses/${ADMIN_ID}`)) return json({ success: true, data: DETAIL });
+    if (url.includes("/api/portal/v1/courses?limit=")) return json({ success: true, data: [detail] });
+    if (url.endsWith(`/api/portal/v1/courses/${ADMIN_ID}`)) return json({ success: true, data: detail });
     return new Response("{}", { status: 404 });
   }) as typeof fetch;
   const store = await import("../../services/productStore");
@@ -77,10 +77,10 @@ async function seedMirror() {
   return store;
 }
 
-function mediaFetch(handler: (url: string, init?: RequestInit) => Response) {
+function mediaFetch(handler: (url: string, init?: RequestInit) => Response, detail: unknown = DETAIL) {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    if (url.endsWith(`/api/portal/v1/courses/${ADMIN_ID}`)) return json({ success: true, data: DETAIL });
+    if (url.endsWith(`/api/portal/v1/courses/${ADMIN_ID}`)) return json({ success: true, data: detail });
     if (!url.includes("/api/portal/v1/media/")) throw new Error(`unexpected fetch ${url}`);
     return handler(url, init);
   }) as typeof fetch;
@@ -141,6 +141,45 @@ test("a public-lesson asset is readable without purchase; a private asset is ref
       proxyAdminCourseMedia(privateRequest, null, "asset", ADMIN_ID, "asset-private"),
       error => error instanceof AdminMediaError && error.status === 403,
     );
+  });
+});
+
+test("preview media cannot be unlocked by comments or script references", async () => {
+  await withAdminEnv(async () => {
+    const asset = (id: string) => `/api/portal/v1/media/${ADMIN_ID}/assets/${id}`;
+    const visible = '<span data-exhibit-card="visible">Watch</span>';
+    const hidden = '<span data-exhibit-card="private">Hidden</span>';
+    const detail = {
+      ...DETAIL,
+      sections: [{
+        ...DETAIL.sections[0],
+        lessons: [{
+          ...DETAIL.sections[0].lessons[0],
+          contents: [{
+            id: "text-1", type: "text", mode: "lecture",
+            html: visible + hidden,
+            previewHtml: visible + `<!-- ${hidden} --><script>${hidden}</script>`,
+            nodes: [
+              { id: "visible", type: "video", title: "Public", url: asset("asset-visible"), triggerTime: 0 },
+              { id: "private", type: "image", title: "Private", url: asset("asset-hidden"), triggerTime: 0 },
+            ],
+          }],
+        }],
+      }],
+    };
+    await seedMirror(detail);
+    const fetched: string[] = [];
+    mediaFetch(url => {
+      fetched.push(url);
+      return new Response(new Uint8Array([1]), { status: 200 });
+    }, detail);
+    const request = new Request("https://portal.test/media");
+    assert.equal((await proxyAdminCourseMedia(request, null, "asset", ADMIN_ID, "asset-visible")).status, 200);
+    await assert.rejects(
+      proxyAdminCourseMedia(request, null, "asset", ADMIN_ID, "asset-hidden"),
+      error => error instanceof AdminMediaError && error.status === 403,
+    );
+    assert.equal(fetched.length, 1, "the locked asset never reaches the upstream media endpoint");
   });
 });
 

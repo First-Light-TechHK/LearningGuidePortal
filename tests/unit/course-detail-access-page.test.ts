@@ -28,7 +28,7 @@ async function checkCoverContrast(hero: Locator, file: string) {
         .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
       return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     };
-    return ["[data-course-title]", "[data-course-title] + p", "[data-course-learning-language]", "[data-preview-available] span", "[data-preview-available] strong"].map(selector => {
+    return ["[data-course-title]", "[data-course-title] + p", "[data-course-learning-language]"].map(selector => {
       // Sample the rendered overlay in the empty top margin, then composite the browser's text colour on it.
       ctx.drawImage(image, 4, 4, 1, 1, 0, 0, 1, 1);
       const background = luminance();
@@ -86,8 +86,8 @@ test("course detail hides the plan card for entitled learners and retains purcha
     const snapshot = await readProductData();
     const fixtureCourse=snapshot.courses.find((course:{id:string})=>course.id===COURSE_ID);
     fixtureCourse.detailByLanguage = {
-      "en-GB": { shortDescription: "Short introduction", overview: "The full overview", outcomes: ["English outcome"], features: ["English benefit"] },
-      "zh-CN": { shortDescription: "中文简介", overview: "完整中文概览", outcomes: ["中文学习目标"], features: [] },
+      "en-GB": { licensor: "Example University · " + "A".repeat(140), shortDescription: "Short introduction", overview: "The full overview", outcomes: ["English outcome"], features: ["English benefit"] },
+      "zh-CN": { licensor: "示例大学（教育研究院）", shortDescription: "中文简介", overview: "完整中文概览", outcomes: ["中文学习目标"], features: [] },
     };
     fixtureCourse.sections[0].lessons.push({...structuredClone(fixtureCourse.sections[0].lessons[0]),id:'unstarted-fixture',title:'Unstarted fixture lesson',isPublic:false});
     for (const row of [...snapshot.subscriptions, ...snapshot.entitlements].filter(row => row.userId === expired.id)) row.validTo = "2020-01-01T00:00:00Z";
@@ -125,12 +125,11 @@ test("course detail hides the plan card for entitled learners and retains purcha
         const label = (await store.getPortalContent()).categories.find(item => item.id === category)!.labels[locale];
         assert.equal(await page.locator("[data-course-track]").textContent(), label);
         assert.equal(await page.locator(`nav a[href$="?category=${encodeURIComponent(category)}"]`).textContent(), label);
-        const expectedName = locale === "en-GB" ? "Professor Example" : "Teacher Example";
-        const heroCredit = page.locator('[data-preview-available]');
-        assert.equal(await heroCredit.textContent(), copy.inCollaborationWith + ' ' + expectedName);
-        assert.equal(await heroCredit.locator('img').getAttribute('src'), '/portal/course-detail/book.svg');
-        assert.equal(await page.locator('li').filter({ hasText: copy.licensedFrom }).textContent(),
-          copy.licensedFrom + expectedName);
+        assert.equal(await page.locator('[data-preview-available] img[src$="/book.svg"]').count(), 0);
+        assert.equal(await page.getByText(/In collaboration with|合作教授/).count(), 0);
+        assert.equal(await provides.first().textContent(), copy.licensedFrom + expected.licensor);
+        assert.equal(await provides.first().locator("img").getAttribute("src"), "/portal/course-detail/professor.svg");
+        assert.equal(await provides.first().evaluate(el => el.scrollWidth > el.clientWidth), false);
         assert.equal(await page.locator('[data-course-plan-status="included"]').count(), 0, `${locale}/${fixture.name}: included-plan card is hidden`);
         assert.equal(await page.locator('[data-course-plan-status="purchase"]').count(), fixture.included ? 0 : 1);
         const syllabus = page.locator('[data-syllabus]');
@@ -235,7 +234,7 @@ test("course detail hides the plan card for entitled learners and retains purcha
       await page.getByRole("heading",{name:"Modeling life",exact:true}).waitFor();
       const homeCopy = getMessages(locale).homeDesign;
       const durationLabel = `0${homeCopy.hourShort}51${homeCopy.minuteShort}`;
-      assert.equal(await page.locator('[data-preview-available] strong').textContent(), '-');
+      assert.equal(await page.locator('[data-preview-available] strong').count(), 0);
       for (const variant of ["catalogue", "home"]) {
         const card = renderToStaticMarkup(createElement(Card, { course: modeling, category: modeling.category || "", locale, variant }));
         await page.evaluate(html => document.body.insertAdjacentHTML("beforeend", `<div id="duration-card">${html}</div>`), card);
@@ -248,8 +247,7 @@ test("course detail hides the plan card for entitled learners and retains purcha
       assert.equal(await page.locator('[data-course-title] + p').textContent(), modeling.subtitle);
       for(const outcome of modeling.outcomes!)assert.equal(await page.getByText(outcome,{exact:true}).count(),1);
       const credit = page.locator('li').filter({ hasText: copy.licensedFrom });
-      assert.equal(await credit.locator('img').getAttribute('src'), '/portal/course-detail/professor.svg');
-      assert.equal(await credit.textContent(), copy.licensedFrom + '-');
+      assert.equal(await credit.count(), 0, 'no credit or placeholder for legacy courses');
       for (const feature of modeling.features!) {
         assert.equal(await page.getByText(feature, { exact: true }).count(), feature === 'AI-guided deep comprehension' ? 0 : 1);
       }

@@ -45,6 +45,7 @@ export async function POST(request: Request, context: { params: Promise<{ course
     let value: unknown;
     try { value = await request.json(); } catch { throw new AssessmentError("ASSESSMENT_INVALID"); }
     const { courseId, lessonId } = await context.params;
+    if (value && typeof value === "object") (value as Record<string, unknown>).questionId = new URL(request.url).searchParams.get("questionId") ?? undefined;
     if (request.headers.get("Accept") === tutorStreamType) {
       return await streamTutor(emit => applicationTutor(user.id, courseId, lessonId, value, requestId, emit), headers);
     }

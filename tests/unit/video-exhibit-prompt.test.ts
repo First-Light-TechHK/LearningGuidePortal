@@ -32,3 +32,22 @@ test("timed exhibits include the boundary, exclude inactive/seen/invalid nodes a
   assert.deepEqual(dueVideoNodes(nodes,20,10,new Set(),true),[]);
   assert.deepEqual(dueVideoNodes(nodes,0,Infinity,new Set(),true),[]);
 });
+
+test("video windows use actual clip time, exclusive ends, legacy defaults and duration", async () => {
+  const { videoExhibitAt } = await import("../../lib/videoExhibitPrompt");
+  const first: LessonNode = {id:"first",title:"First",type:"image",triggerTime:10,triggerEndTime:12};
+  const second: LessonNode = {id:"second",title:"Second",type:"video",triggerTime:12};
+  const nodes = [first, second, {...first,id:"off",active:false}];
+  assert.equal(videoExhibitAt(nodes,9.999,false,20),null);
+  assert.equal(videoExhibitAt(nodes,10,false,20)?.id,"first");
+  assert.equal(videoExhibitAt(nodes,11.99,false,20)?.id,"first");
+  assert.equal(videoExhibitAt(nodes,12,false,20)?.id,"second");
+  assert.equal(videoExhibitAt(nodes,19.99,false,20)?.id,"second");
+  assert.equal(videoExhibitAt(nodes,20,false,20),null);
+  assert.equal(videoExhibitAt(nodes,26.99,false,100)?.id,"second");
+  assert.equal(videoExhibitAt(nodes,27,false,100),null);
+  assert.equal(videoExhibitAt(nodes,NaN,false),null);
+  assert.equal(videoExhibitAt(nodes,10,false,100)?.id,"first","backward seek restores the window");
+  assert.equal(videoExhibitAt([{...first,type:"exercise"}],10,false),null);
+  assert.equal(videoExhibitAt([{...first,type:"exercise"}],10,true)?.id,"first");
+});

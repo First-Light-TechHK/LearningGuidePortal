@@ -5,7 +5,7 @@
 }
 .reader button.frame:hover:not(:disabled) { background: transparent; }
 .frame img { display: block; cursor: pointer; }
-.reader .pill, .reader .videoPill {
+.reader .pill {
   position: absolute; display: inline-flex; align-items: center; gap: 6px;
   border: 0; border-radius: 999px; padding: 7px 12px; background: rgba(255,255,255,.94);
   color: #101828; line-height: 1.3; font-family: inherit; font-size: 14px; font-weight: 600;
@@ -13,11 +13,3 @@
 }
 .pill { bottom: 8px; right: 8px; }
 .reader .caption { display: inline; color: #1747d1; background: transparent; padding: 0; border: 0; font: inherit; text-align: inherit; cursor: pointer; text-decoration: underline; }
-.reader .videoPill { z-index: 3; left: 50%; bottom: calc(var(--toolbar-height, 52px) + 7px); transform: translateX(-50%); white-space: nowrap; }
-.reader button.videoPill { background: rgba(255,255,255,.86); backdrop-filter: blur(8px); }
-.reader button.videoPill:hover:not(:disabled), .reader button.videoPill:focus-visible { background: white; box-shadow: 0 3px 12px #10182840; }
-.videoPill::after { content: ''; position: absolute; bottom: -5px; left: calc(var(--pointer-x, 50%) - 5px); width: 10px; height: 10px; background: white; transform: rotate(45deg); }
-.reader :global(.la-demo-video-marker) { pointer-events: none; position: absolute; z-index: 1; top: 50%; width: 8px; height: 8px; transform: translate(-50%,-50%); border: 1px solid white; border-radius: 50%; background: #ffae27; }
-@media (hover:hover) and (pointer:fine) {
-  .reader :global(.la-controlled-video[data-playing="true"]):not(:hover):not(:has(:focus-visible,:active)) .videoPill { bottom: 14px; }
-}

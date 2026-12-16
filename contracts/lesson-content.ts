@@ -6,6 +6,8 @@ export type LessonNode = {
   html?: string;
   url?: string;
   triggerTime: number;
+  /** End of the clip-local exhibit window. Older content defaults to 15 seconds. */
+  triggerEndTime?: number;
   thumbnail?: string;
   description?: string;
   source?: string;

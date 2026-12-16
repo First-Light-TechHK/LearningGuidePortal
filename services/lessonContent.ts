@@ -87,8 +87,8 @@ export function sanitiseRichHtml(value: unknown, courseId: string, nodeIds: Iter
     allowedTags: ["p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "em", "i", "u", "s", "del", "mark", "sub", "sup", "blockquote", "pre", "code", "ul", "ol", "li", "span", "a", "img", "table", "thead", "tbody", "tfoot", "tr", "th", "td", "label", "input", "div"],
     allowedAttributes: {
       a: ["href", "title", "rel", "data-node-id"],
-      span: ["data-node-id", "style", "data-image-align", "data-image-inline", "data-caption", "class", "data-instance-type", "data-instance-answer-type", "data-instance-answer-result"],
-      img: ["src", "alt", "title", "width", "height", "data-align", "data-inline", "data-image-align", "data-image-inline", "data-caption"],
+      span: ["data-exhibit-card", "data-node-id", "style", "data-image-align", "data-image-inline", "data-caption", "class", "data-instance-type", "data-instance-answer-type", "data-instance-answer-result"],
+      img: ["data-exhibit-card", "src", "alt", "title", "width", "height", "data-align", "data-inline", "data-image-align", "data-image-inline", "data-caption"],
       ul: ["data-type"], li: ["data-type", "data-checked"], input: ["type", "checked", "disabled"],
       p: ["style"], h1: ["style"], h2: ["style"], h3: ["style"], h4: ["style"], h5: ["style"], h6: ["style"], mark: ["style"],
       div: ["data-exhibit-card"],
@@ -98,6 +98,9 @@ export function sanitiseRichHtml(value: unknown, courseId: string, nodeIds: Iter
     allowedSchemes: ["https", "http"],
     allowProtocolRelative: false,
     disallowedTagsMode: "discard",
+    // These containers do not contribute readable lesson content. Discard
+    // their contents as well as their tags before resolving exhibit links.
+    nonTextTags: ["script", "style", "textarea", "option", "template", "noscript", "svg", "math", "iframe", "object", "head"],
     enforceHtmlBoundary: true,
     transformTags: {
       "*": (tagName, attributes) => {
@@ -127,7 +130,7 @@ export function sanitiseRichHtml(value: unknown, courseId: string, nodeIds: Iter
         delete attribs["data-instance-content"];
         const nodeId = attribs["data-node-id"];
         if (!nodes.has(nodeId)) delete attribs["data-node-id"];
-        if (tagName !== "div" || !nodes.has(attribs["data-exhibit-card"])) delete attribs["data-exhibit-card"];
+        if (!["div", "span", "img"].includes(tagName) || !nodes.has(attribs["data-exhibit-card"])) delete attribs["data-exhibit-card"];
         if (tagName === "a") {
           if (nodes.has(nodeId)) attribs.href = `#node-${nodeId}`;
           else if (!safeHref(attribs.href || "", courseId)) delete attribs.href;
@@ -214,7 +217,8 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
     const nodes: LessonNode[] = input.nodes.map(item => {
       const node = record(item);
       if (++nodeCount > LIMITS.nodesPerLesson || !["text", "video", "image", "audio", "model3d", "exercise"].includes(node.type as string) || typeof node.triggerTime !== "number" || !Number.isFinite(node.triggerTime) || node.triggerTime < 0 || node.triggerTime > LIMITS.triggerSeconds) throw new LessonContentError();
-      const result: LessonNode = { id: identities.claimExhibit(node, reference), title: displayText("title", node.title), type: node.type as LessonNode["type"], active: active(node.active), triggerTime: node.triggerTime };
+      if (node.triggerEndTime != null && (typeof node.triggerEndTime !== "number" || !Number.isFinite(node.triggerEndTime) || node.triggerEndTime <= node.triggerTime || node.triggerEndTime > LIMITS.triggerSeconds)) throw new LessonContentError();
+      const result: LessonNode = { id: identities.claimExhibit(node, reference), title: displayText("title", node.title), type: node.type as LessonNode["type"], active: active(node.active), triggerTime: node.triggerTime, ...(typeof node.triggerEndTime === "number" ? { triggerEndTime: node.triggerEndTime } : {}) };
       if (["video", "image", "audio", "model3d"].includes(result.type)) result.url = url(node.url, result.type === "image");
       else if (node.url) throw new LessonContentError();
       if (node.thumbnail !== undefined) result.thumbnail = url(node.thumbnail, true);

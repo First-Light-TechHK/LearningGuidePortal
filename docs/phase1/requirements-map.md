@@ -781,3 +781,12 @@ Temporary Modeling life exhibit demonstration (local development, ilovelearningg
 - Contact Support permits editing an authenticated manual ticket, including attachments, before the optional assistant and FAQ panel settles. Suggestions during submission retain their own deadline. A late panel cannot change the draft, move focus or create a second ticket.
 - A Host can move a future session without waiting for notification delivery. The new time is visible to other members after the save commits. Retrying the same time leaves one pending change. Recheck plans, membership and the current time before sending.
 - Regression coverage includes the local learner suite (`lesson-optional`), player-session and preview route tests, Helpdesk bilingual browser tests, Study Group creation and rescheduling browser tests and PostgreSQL worker tests. Keep delayed responses open until the interaction assertion and test both timeout and successful recovery.
+
+## Course authoring and learner interactions (SIT BUG-0461 to BUG-0464)
+
+These rules supersede the old timed exhibit bubble and the removal of inline exhibit links described above. The first two changes apply to the ordinary lesson player and the Modeling life player.
+
+- **0461**. A video exhibit is available from its start time up to, but excluding, its end time. Without an explicit end, the window lasts at most 15 seconds and stops at the end of the current clip. The hint and surface action follow media time, including pauses and seeks. Selecting the surface pauses the lesson and opens the exhibit. Closing it restores the position. Playback controls, trial limits and required interactive questions remain independent.
+- **0462**. Operators may link text or a picture to one exhibit in the same lesson. Readers can open that exhibit and return to their reading position. Unlinked pictures retain their ordinary behaviour. Preview access includes only references in the rendered excerpt. Older block cards remain readable.
+- **0463**. Course details show the licensor as the first provided item only when the matching locale contains a nonblank value. Neither the professor nor an alternate language supplies a missing licensor. The hero omits the old collaboration credit.
+- **0464**. A lesson can have multiple application questions in each content language. Learners can resume questions independently. Disabling the test hides the entry while preserving authored questions. Reordering preserves their IDs. Removing a question removes its contribution to current progress without deleting past records.

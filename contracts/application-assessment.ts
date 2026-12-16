@@ -37,6 +37,7 @@ export interface ApplicationAssessmentRequest {
   evaluationId: string;
   courseVersionId?: string;
   lessonId?: string;
+  applicationQuestionId?: string;
   releaseId?: string | null;
   discipline?: 'Science' | 'Chinese Humanities' | 'European Humanities';
   feedbackVersion?: 'application_feedback.v3' | 'application_feedback.v4';

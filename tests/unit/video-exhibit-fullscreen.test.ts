@@ -19,7 +19,7 @@ test("native/fallback fullscreen retains the lesson while real image/video/model
       builder.onLoad({ filter: /.*/, namespace: "pdf" }, () => ({ contents: "export const CoursePdfPreview=()=>null" }));
     } }],
   });
-  const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+  const browser = await chromium.launch({ args: ["--mute-audio", "--disable-audio-output", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
   await mkdir("test-results/fullscreen-exhibit", { recursive: true });
   try {
     for (const locale of ["en-GB", "zh-CN"] as const) for (const fallback of [false, true]) {
@@ -45,6 +45,7 @@ test("native/fallback fullscreen retains the lesson while real image/video/model
         { id: "text", type: "text", title: "Fixture text", html: "<p>Fullscreen text Exhibit.</p>", triggerTime: 40 },
         { id: "missing", type: "image", title: "Missing image", url: "/missing", triggerTime: 50 },
       ];
+      for (const node of nodes) Object.assign(node, { triggerEndTime: node.triggerTime + 1 });
       await page.evaluate(props => (window as any).mount(props), { locale, contents: [{ id: "lesson", title: "Lesson", type: "video", mode: "lecture", url: "/lesson.webm", exhibitMode: "authored", nodes }] });
       const lesson = page.locator("video.la-lesson-video"), owner = lesson.locator("..");
       await page.waitForFunction(() => document.querySelector<HTMLVideoElement>("video.la-lesson-video")!.readyState >= 2);
@@ -60,6 +61,7 @@ test("native/fallback fullscreen retains the lesson while real image/video/model
         media.dispatchEvent(new Event("loadedmetadata"));
       });
       const fullscreen = owner.locator(":scope > .la-video-controls").getByRole("button", { name: lessonMessages(locale).videoFullscreen, exact: true });
+      await owner.locator(".la-video-surface").hover();
       await fullscreen.click();
       await page.waitForFunction(fallback => {
         const element = document.querySelector('[data-fullscreen-owner="lesson"]');
@@ -70,7 +72,8 @@ test("native/fallback fullscreen retains the lesson while real image/video/model
       await lesson.evaluate(element => (element as HTMLVideoElement).play());
       for (const node of nodes) {
         await lesson.evaluate((element, time) => { const media = element as HTMLVideoElement; media.currentTime = time; media.dispatchEvent(new Event("seeked")); media.dispatchEvent(new Event("timeupdate")); }, node.triggerTime);
-        await owner.locator('[data-video-exhibit="fullscreen"]').getByRole("button", { name: getMessages(locale).videoExhibit.view, exact: true }).click();
+        await owner.locator(".la-video-explore-hint").waitFor();
+        await owner.locator(".la-video-surface").click({ position: { x: 100, y: 30 } });
         const dialog = page.getByRole("dialog"); await dialog.waitFor();
         assert.equal(await retained(), true, `opening ${node.type} retains the fullscreen owner`);
         assert.equal(await dialog.evaluate(element => Boolean(element.closest('[data-fullscreen-owner="lesson"]'))), true);
@@ -100,9 +103,10 @@ test("native/fallback fullscreen retains the lesson while real image/video/model
         else await dialog.getByRole("button", { name: node.id === "text" ? lessonMessages(locale).close : getMessages(locale).exhibitDialog.close, exact: true }).click();
         assert.equal(await dialog.count(), 0);
         assert.equal(await retained(), true, "closing the viewer keeps the lesson fullscreen");
-        assert.equal(await lesson.evaluate((element, time) => { const media = element as HTMLVideoElement; return media.paused && media.currentTime === time; }, node.triggerTime), true);
+        assert.equal(await lesson.evaluate((element, time) => (element as HTMLVideoElement).currentTime === time, node.triggerTime), true);
         if (fallback) await page.setViewportSize({ width: 1440, height: 1024 });
       }
+      await owner.locator(".la-video-surface").hover();
       await fullscreen.click();
       await page.waitForFunction(fallback => {
         const element = document.querySelector('[data-fullscreen-owner="lesson"]');

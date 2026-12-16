@@ -1,3 +1,4 @@
+import { CourseProvides } from "@/components/portal/CourseProvides";
 import { fillCount } from "@/lib/i18n/count";
 import { notFound } from "next/navigation";
 import { modelingLifeDemo, modelingLifeDemoEnabled } from "@/services/modelingLifeDemo";
@@ -59,10 +60,6 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const copy = messages.portal;
   const detail = messages.courseDetailDesign;
   const identity = page.identity;
-  const licensor = course?.professor?.trim() || course?.teacherName?.trim() || "-";
-  const features = (course?.features?.length ? course.features : detail.features)
-    .filter(feature => !/^(?:AI-guided deep comprehension|AI\s*引导的深度理解)$/i.test(feature.trim()));
-  const featureIcons = ["video", "exhibits", "assistant", "readings", "bilingual"];
   const catalogHref = `/${locale}/portal/courses`;
   const bookmarkSnapshot = user && course && hasCourseAccess ? await getLessonBookmarks(user.id, sourceId, locale) : undefined;
   const plans = page.pageState === "available" && !hasCourseAccess ? await listPlans() : [];
@@ -96,16 +93,12 @@ export default async function CourseDetailPage({ params, searchParams }: {
           <Link href={`${catalogHref}?category=${encodeURIComponent(identity.track)}`}>{identity.track}</Link><Image src={asset("chevron-right")} alt="" width={12} height={12} />
           <span aria-current="page">{identity.title}</span>
         </nav>
-        <section className={styles.hero}>
+        <section className={styles.hero} data-preview-available={identity.previewAvailable ? "true" : "false"}>
           <div className={styles.cover}><CourseThumbnail slug={course?.slug || slug} title={identity.title} src={signedCover} /></div>
           <div className={styles.heroCopy}>
             <p className={styles.tag} data-course-track={identity.track}>{identity.track}</p>
             <h1 data-course-title={identity.title}>{identity.title}</h1>
             <p className={styles.summary}>{course?.subtitle || course?.description || ""}</p>
-            <p className={styles.heroCredit} data-preview-available={identity.previewAvailable ? "true" : "false"}>
-              <Image src={asset("book")} alt="" width={18} height={18} />
-              <span>{detail.inCollaborationWith} <strong>{licensor}</strong></span>
-            </p>
           </div>
         </section>
         {page.pageState === "withdrawn" ? (
@@ -156,13 +149,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
               </section>
             </div>
             <aside className={styles.aside}>
-              <section className={`${styles.card} ${styles.provides}`}>
-                <h2>{detail.provides}</h2>
-                <ul>
-                  <li className={styles.licensor}><Image src={asset("professor")} alt="" width={20} height={20} /><div><span>{detail.licensedFrom}</span>{licensor}</div></li>
-                  {features.map((feature, index) => <li key={feature}><Image src={asset(featureIcons[index % featureIcons.length])} alt="" width={20} height={20} />{feature}</li>)}
-                </ul>
-              </section>
+              <CourseProvides course={course} locale={locale} copy={detail} />
               {!hasCourseAccess && <section className={styles.subscription} data-course-plan-status="purchase">
                 <h2>{detail.included}</h2>
                 <p className={styles.price}>{price && plan ? <><strong>{price} /</strong><span>{plan.termMonths} {detail.months}</span></> : <span>{messages.pricingDesign.unavailable}</span>}</p>

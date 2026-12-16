@@ -41,13 +41,17 @@ export function assessmentVariant(course: ProductCourse, lesson: ProductLesson, 
 
 // Legacy default-language records use an unqualified key. New course applications always
 // keep the actual language so a later default-language switch cannot move an attempt.
-export function assessmentStorageLanguage(course: ProductCourse, lessonId: string, kind: AssessmentKind, selected: string | undefined, records: SavedAssessment[]) {
+export function assessmentStorageLanguage(course: ProductCourse, lessonId: string, kind: AssessmentKind, selected: string | undefined, records: SavedAssessment[], questionId?: string) {
   if (kind !== "application" || course.origin !== "admin") return selected;
   const language = selected ?? course.defaultContentLanguage ?? "en-GB";
-  const attempts = records.filter(item => item.lessonId === lessonId && item.kind === kind);
+  // Language migration is independent for each question. A new question must
+  // never hide the unqualified historical record of the legacy question.
+  const storedQuestionId = questionId === "legacy" ? undefined : questionId;
+  const attempts = records.filter(item => item.lessonId === lessonId && item.kind === kind &&
+    item.applicationQuestionId === storedQuestionId);
   if (attempts.some(item => item.contentLanguage === language)) return language;
   const old = attempts.find(item => item.contentLanguage === undefined);
-  if (old && (old.evaluation?.courseSource ? old.evaluation.courseSource.contentLanguage === language : !selected)) return undefined;
+  if (storedQuestionId === undefined && old && (old.evaluation?.courseSource ? old.evaluation.courseSource.contentLanguage === language : !selected)) return undefined;
   return language;
 }
 
@@ -59,16 +63,23 @@ function assessmentLesson(course: ProductCourse, lessonId: string, kind: Assessm
   return variant;
 }
 
-export async function readAssessment(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, locale?: string) {
-  return (await readAssessmentBundle(userId, courseId, lessonId, kind, locale)).data;
+export async function readAssessment(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, locale?: string, questionId?: string) {
+  return (await readAssessmentBundle(userId, courseId, lessonId, kind, locale, questionId)).data;
 }
 
-export async function readAssessmentBundle(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, locale?: string) {
+export function validateApplicationQuestion(lesson: ProductLesson, questionId?: string) {
+  const questions = lesson.assessments?.application?.questions;
+  if (questionId ? !questions?.some(q => q.id === questionId) : (questions?.length ?? 0) > 0)
+    throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
+  return questions?.find(q => q.id === questionId);
+}
+export async function readAssessmentBundle(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, locale?: string, questionId?: string) {
   const { course } = await assessmentContext(userId, courseId);
   const { lesson, contentLanguage: selected } = assessmentLesson(course, lessonId, kind, locale);
+  if (kind === "application" && questionId) validateApplicationQuestion(lesson, questionId);
   const records = await listLessonAssessments(userId, course.id);
-  const contentLanguage = assessmentStorageLanguage(course, lessonId, kind, selected, records);
-  const data = records.find(item => item.lessonId === lessonId && item.kind === kind && item.contentLanguage === contentLanguage) ?? null;
+  const contentLanguage = assessmentStorageLanguage(course, lessonId, kind, selected, records, questionId);
+  const data = records.find(item => item.lessonId === lessonId && item.kind === kind && item.contentLanguage === contentLanguage && item.applicationQuestionId === (questionId === "legacy" ? undefined : questionId)) ?? null;
   const definition = lesson.assessments;
   if (!definition) return { data };
   return {
@@ -76,19 +87,22 @@ export async function readAssessmentBundle(userId: string, courseId: string, les
     definition: {
       ...definition,
       application: definition.application ? { ...definition.application, reference: [],
+        ...(definition.application.questions ? { questions: definition.application.questions.map(q => ({ ...q, reference: [] })) } : {}),
         ...(course.origin === "admin" ? { revision: definition.application.revision ?? course.adminPublishedVersionId } : {}) } : null,
     },
   };
 }
 
-export async function writeAssessment(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, value: unknown, locale?: string) {
+export async function writeAssessment(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, value: unknown, locale?: string, questionId?: string) {
   const input = parseAssessmentWrite(value);
   if (kind !== input.attempt.kind) throw new AssessmentError("ASSESSMENT_INVALID");
   const { course } = await assessmentContext(userId, courseId);
   const { lesson, contentLanguage: selected } = assessmentLesson(course, lessonId, kind, locale);
+  if (kind === "application" && questionId) validateApplicationQuestion(lesson, questionId);
   const records = await listLessonAssessments(userId, course.id);
-  const contentLanguage = assessmentStorageLanguage(course, lessonId, kind, selected, records);
-  const existing = records.find(item => item.lessonId === lessonId && item.kind === kind && item.contentLanguage === contentLanguage);
+  const contentLanguage = assessmentStorageLanguage(course, lessonId, kind, selected, records, questionId);
+  const existing = records.find(item => item.lessonId === lessonId && item.kind === kind && item.contentLanguage === contentLanguage && item.applicationQuestionId === (questionId === "legacy" ? undefined : questionId));
+  if (kind === "application") validateApplicationQuestion(lesson, questionId);
   const attempt = input.attempt;
   if (attempt.kind === "application") {
     if (attempt.phase !== "answer") throw new AssessmentError("ASSESSMENT_INVALID");
@@ -107,6 +121,6 @@ export async function writeAssessment(userId: string, courseId: string, lessonId
   const timestamp = new Date().toISOString();
   const latestResult = finished ? {completedAt:timestamp,score:attempt.kind==="knowledge"?reviewKnowledgeResponses(attempt.responses).percent:null}
     : existing?.latestResult || (existing?.completedAt ? {completedAt:existing.completedAt,score:summariseAssessment(existing,kind).score} : undefined);
-  const record: SavedAssessment = { ...(contentLanguage ? { contentLanguage } : {}), ...((existing?.submissions || existing?.evaluation?.result) ? {submissions:existing?.submissions || [{id:existing!.evaluation!.id,answer:existing!.evaluation!.result!.yourAnswer,submittedAt:existing!.updatedAt,result:existing!.evaluation!.result}]} : {}), lessonId, kind, version: input.expectedVersion + 1, attempt, updatedAt: timestamp, completedAt: finished ? existing?.completedAt || timestamp : null, ...(latestResult ? {latestResult} : {}) };
+  const record: SavedAssessment = { ...(questionId && questionId !== "legacy" ? { applicationQuestionId: questionId } : {}), ...(contentLanguage ? { contentLanguage } : {}), ...((existing?.submissions || existing?.evaluation?.result) ? {submissions:existing?.submissions || [{id:existing!.evaluation!.id,answer:existing!.evaluation!.result!.yourAnswer,submittedAt:existing!.updatedAt,result:existing!.evaluation!.result}]} : {}), lessonId, kind, version: input.expectedVersion + 1, attempt, updatedAt: timestamp, completedAt: finished ? existing?.completedAt || timestamp : null, ...(latestResult ? {latestResult} : {}) };
   return saveLessonAssessment(userId, course.id, lessonId, kind, input.expectedVersion, input.clientEventId, createHash("sha256").update(JSON.stringify(input)).digest("hex"), record);
 }

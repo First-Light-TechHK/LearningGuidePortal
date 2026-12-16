@@ -9,10 +9,8 @@ import '../../video-player/video-player.css';
 type ControlledVideoProps = VideoHTMLAttributes<HTMLVideoElement> & {
   locale: LessonLocale;
   mediaKey?: string;
-  fullscreenOverlay?: ReactNode;
   playerOverlay?: ReactNode;
   surfaceActionOverride?: { label: string; onClick: () => void };
-  exhibitMarkers?: number[];
   dialogOverlay?: ReactNode;
   hideFullscreen?: boolean;
   fullscreenExitRequest?: number;
@@ -23,7 +21,7 @@ type ControlledVideoProps = VideoHTMLAttributes<HTMLVideoElement> & {
 
 // Fullscreen the stable container so replacing the native media keeps the toolbar and overlays.
 export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps>(function ControlledVideo({
-  locale, mediaKey, fullscreenOverlay, playerOverlay, surfaceActionOverride, exhibitMarkers, dialogOverlay, hideFullscreen = false, fullscreenExitRequest,
+  locale, mediaKey, playerOverlay, surfaceActionOverride, dialogOverlay, hideFullscreen = false, fullscreenExitRequest,
   onFullscreenChange, playbackRequested, onPlaybackRequest, onPlay, onPause, onEnded, onTimeUpdate,
   onLoadedMetadata, onDurationChange, onVolumeChange, onRateChange, onSeeked, onEmptied, ...props
 }, ref) {
@@ -358,7 +356,6 @@ export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps
         {feedback.kind === 'pause' ? <Pause size={36} fill="currentColor"/> : <Play size={36} fill="currentColor"/>}
       </span>}
     </button>
-    {fullscreenOverlay && <div className="la-video-fullscreen-exhibit">{fullscreenOverlay}</div>}
     {playerOverlay}
     {dialogOverlay}
     <div ref={toolbar} className="la-video-controls">
@@ -366,7 +363,6 @@ export const ControlledVideo = forwardRef<HTMLVideoElement, ControlledVideoProps
       <div className="la-video-seek-container" data-dragging={dragging} style={{ '--video-progress': `${progress}%` } as CSSProperties}
         onMouseEnter={() => setSeekHovered(true)} onMouseLeave={() => setSeekHovered(false)}>
         {(dragging || seekFocused || seekHovered) && duration > 0 && <output className="la-video-seek-preview" aria-hidden="true" style={{left:`clamp(28px, ${progress}%, calc(100% - 28px))`}}>{preciseClock(time)}</output>}
-        {duration > 0 && exhibitMarkers?.map((time, index) => time <= duration && <i key={index} aria-hidden="true" data-demo-time={time} className="la-demo-video-marker" style={{left: `calc(${time / duration * 100}% + ${8 - 16 * time / duration}px)`}}/>)}
         <input className="la-video-seek" type="range" aria-label={t.videoSeek} aria-valuetext={`${preciseClock(time)} / ${preciseClock(duration)}`} min={0} max={duration || 0} step={0.01} value={Math.min(time, duration)} disabled={!controlsReady || !duration}
           onFocus={() => setSeekFocused(true)}
           onPointerDown={event => {

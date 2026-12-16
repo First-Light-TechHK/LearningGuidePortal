@@ -207,11 +207,12 @@ test("publishing a new version replaces course copy and removes custom items ins
       list: [first], fail: false, detail: null,
     };
     const details = (version: typeof first, provides: string[]) => ({
-      ...DETAIL, ...version, provides, detailByLanguage: { "zh-CN": { ...copy, provides } },
+      ...DETAIL, ...version, provides, detailByLanguage: { "zh-CN": { ...copy, provides, ...(version === first ? { licensor: "学院甲" } : {}) } },
     });
     state.detail = details(first, ["双模式", "自定义"]);
     installProjection(state);
     const { getProductCourse } = await import("../../services/productStore");
+    assert.equal((await getProductCourse(first.slug))?.detailByLanguage?.["zh-CN"]?.licensor, "学院甲");
     assert.deepEqual((await getProductCourse(first.slug))?.features, ["双模式", "自定义"]);
     state.list = [next];
     state.detail = details(next, ["双模式"]);

@@ -136,6 +136,7 @@
     "failed": "The exhibit could not be loaded. Close and reopen it to retry."
   },
   "videoExhibit": {
+    "inlineExplore": "Explore more",
     "available": "Exhibit Available",
     "untitled": "Exhibit",
     "notNow": "Not Now",
@@ -616,8 +617,7 @@
     "completed": "Completed",
     "lastStudied": "Last viewed",
     "provides": "This course provides",
-    "inCollaborationWith": "In collaboration with",
-    "licensedFrom": "Learning material licensed from",
+    "licensedFrom": "Learning materials licensed from",
     "features": [
       "Video & text dual-mode learning",
       "Multiple reference exhibits",

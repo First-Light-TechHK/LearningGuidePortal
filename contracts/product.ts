@@ -74,6 +74,7 @@ export type ProductLesson = LessonResources & {
 
 export type ProductSection = { id: string; title: string; lessons: ProductLesson[]; archivedAt?: string };
 export type ProductCourseDetailCopy = {
+  licensor?: string;
   shortDescription?: string;
   overview?: string;
   outcomes?: string[];

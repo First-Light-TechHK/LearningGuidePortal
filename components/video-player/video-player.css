@@ -54,10 +54,6 @@
 
 .la-video-controls { position:absolute; bottom:0; left:0; right:0; background:rgba(16,24,32,.92); }
 @media (hover:hover) and (pointer:fine) {
-  .la-controlled-video[data-playing="true"]:not(:hover):not(:has(:focus-visible, :active)) .la-video-controls { opacity:0; pointer-events:none; }
+  .la-controlled-video[data-playing="true"]:not(:hover):not(:has(:focus-visible, :active)) .la-video-controls { opacity:0; }
 }
 .la-controlled-video:fullscreen > video, .la-video-expanded > video { height:calc(100dvh - 52px)!important; max-height:calc(100dvh - 52px)!important; }
-.la-video-fullscreen-exhibit { display:none; }
-.la-controlled-video:fullscreen .la-video-fullscreen-exhibit,.la-video-expanded .la-video-fullscreen-exhibit { display:block; position:absolute; z-index:3; right:clamp(12px,3.51vw,50.5px); bottom:98px; width:164px; }
-@media(max-width:600px) { .la-controlled-video:fullscreen .la-video-fullscreen-exhibit,.la-video-expanded .la-video-fullscreen-exhibit { right:12px; bottom:112px; } }
-@media(max-height:500px) { .la-controlled-video:fullscreen .la-video-fullscreen-exhibit,.la-video-expanded .la-video-fullscreen-exhibit { bottom:86px; } }

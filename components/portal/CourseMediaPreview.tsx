@@ -32,7 +32,7 @@ export function sanitiseLessonHtml(html: string): string {
     if (!allowed.has(node.localName)) { node.childNodes.forEach(child => copy(child, parent)); return; }
     const el = target.createElement(node.localName);
     const cardId = node.getAttribute('data-exhibit-card');
-    if (node.localName === 'div' && cardId && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(cardId)) el.setAttribute('data-exhibit-card', cardId);
+    if (['div', 'span', 'img'].includes(node.localName) && cardId && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(cardId)) el.setAttribute('data-exhibit-card', cardId);
     for (const name of ['title', 'alt', 'data-node-id', 'data-caption', 'data-instance-answer-result']) if (node.hasAttribute(name)) el.setAttribute(name, (node.getAttribute(name) || '').slice(0, name === 'data-instance-answer-result' ? 10000 : 2000));
     for (const name of ['class', 'data-instance-type', 'data-instance-answer-type']) if (node.hasAttribute(name)) el.setAttribute(name, (node.getAttribute(name) || '').slice(0, 80));
     for (const name of ['width', 'height', 'colspan', 'rowspan', 'start']) {
@@ -62,7 +62,7 @@ export function sanitiseLessonHtml(html: string): string {
   return target.body.innerHTML;
 }
 
-export function SafeLessonHtml({ html, onNode, nodeTitles }: { html: string; onNode?: (id: string) => void; nodeTitles?: Record<string, string> }) {
+export function SafeLessonHtml({ html, onNode, nodeTitles, onExhibit, exhibitLabel }: { html: string; onNode?: (id: string) => void; nodeTitles?: Record<string, string>; onExhibit?: (id: string) => void; exhibitLabel?: string }) {
   const [safe, setSafe] = useState('');
   const [preparedHtml, setPreparedHtml] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -75,7 +75,28 @@ export function SafeLessonHtml({ html, onNode, nodeTitles }: { html: string; onN
       if (nodeTitles?.[id] && el.textContent !== nodeTitles[id]) el.textContent = nodeTitles[id];
     });
   }, [safe, nodeTitles]);
-  function activate(target: EventTarget | null) { const el = target instanceof Element ? target.closest<HTMLElement>('[data-node-id]') : null; if (el && el.getAttribute('aria-disabled') !== 'true') { el.focus(); onNode?.(el.getAttribute('data-node-id') || ''); } return !!el; }
+  useEffect(() => {
+    root.current?.querySelectorAll<HTMLElement>('span[data-exhibit-card], img[data-exhibit-card]').forEach(el => {
+      if (!onExhibit) return;
+      el.classList.add('lesson-exhibit-link');
+      el.setAttribute('role', 'button');
+      el.tabIndex = 0;
+      if (el.localName === 'img' && !el.parentElement?.hasAttribute('data-exhibit-decoration')) {
+        el.setAttribute('aria-label', [exhibitLabel, el.getAttribute('alt')].filter(Boolean).join(': '));
+        const wrapper = document.createElement('span');
+        wrapper.className = 'lesson-exhibit-image';
+        wrapper.setAttribute('data-exhibit-decoration', '');
+        el.before(wrapper);
+        wrapper.append(el);
+        const badge = document.createElement('span');
+        badge.className = 'lesson-exhibit-badge';
+        badge.textContent = exhibitLabel || 'Explore more';
+        badge.setAttribute('aria-hidden', 'true');
+        wrapper.append(badge);
+      }
+    });
+  }, [safe, onExhibit, exhibitLabel]);
+  function activate(target: EventTarget | null) { const exhibit = target instanceof Element ? target.closest<HTMLElement>('[data-exhibit-card]') || target.closest('[data-exhibit-decoration]')?.querySelector<HTMLElement>('[data-exhibit-card]') : null; if (exhibit && onExhibit) { exhibit.focus({preventScroll:true}); onExhibit(exhibit.dataset.exhibitCard || ''); return true; } const el = target instanceof Element ? target.closest<HTMLElement>('[data-node-id]') : null; if (el && el.getAttribute('aria-disabled') !== 'true') { el.focus(); onNode?.(el.getAttribute('data-node-id') || ''); } return !!el; }
   const markup = useMemo(() => <div ref={root} className="la-prose" data-text-ready={preparedHtml === html ? "true" : undefined} dangerouslySetInnerHTML={{ __html: safe }}/>, [safe, preparedHtml, html]);
   return <div onClick={e => { if (activate(e.target)) e.preventDefault(); }} onKeyDown={e => { if ((e.key === 'Enter' || e.key === ' ') && activate(e.target)) e.preventDefault(); }}>{markup}</div>;
 }

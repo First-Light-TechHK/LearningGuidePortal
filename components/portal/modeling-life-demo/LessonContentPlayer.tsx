@@ -3,9 +3,7 @@ import type { VideoPlaybackProgress } from "@/contracts/video-progress";
 
 import type { LessonPlaybackBoundary } from '../useLessonPlaybackBoundary';
 import { demoMessages } from "./messages";
-import { DemoVideoContext } from "./DemoVideoContext";
-import { DemoVideoPrompt } from "./DemoVideoPrompt";
-import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowRight, CheckCircle2, X } from 'lucide-react';
 import type { LessonContent, LessonNode } from '@/contracts/lesson-content';
@@ -13,13 +11,12 @@ import { lessonMessages, type LessonLocale } from '@/messages/lesson-authoring';
 import { CourseMediaPreview, LessonModal, SafeLessonHtml, safeMediaUrl } from '../CourseMediaPreview';
 import '../lesson-authoring.css';
 import { ControlledVideo } from './ControlledVideo';
-import { VideoExhibitBar } from '../VideoExhibitBar';
 import { ExhibitDialog } from '../ExhibitDialog';
 import { TextExhibitContent } from './TextExhibitContent';
 import { watchLessonVideo } from './lessonVideoRecovery';
 import { LessonVideoSession } from './lessonVideoSession';
 import { segmentTrialLimit } from '@/lib/lessonVideoSegments';
-import { VideoExhibitQueue } from '@/lib/videoExhibitPrompt';
+import { VideoExerciseQueue, videoExhibitAt } from '@/lib/videoExhibitPrompt';
 import { videoExhibitNodes } from '@/lib/videoExhibitSamples';
 import { playbackDuration } from '@/lib/videoLessonCompletion';
 import { sameVideoSource, sourceKey, videoLessonPoint } from '@/lib/videoLessonPoint';
@@ -69,7 +66,7 @@ type VideoSeekTarget = { id: string; startSeconds: number; request?: VideoNaviga
 
 function ContentPlayer({
   content, locale, trialGate, boundary, videoSeekTarget, videoPresentation, nodeRequest, onVideoProgress,
-  onVideoEnded, onVideoStart, exhibitContainer, onPreviewAccess,
+  onVideoEnded, onVideoStart, onPreviewAccess,
 }: {
   content: LessonContent;
   boundary?: LessonPlaybackBoundary;
@@ -85,11 +82,11 @@ function ContentPlayer({
   onPreviewAccess?: () => void;
 }) {
   const t = lessonMessages(locale);
-  const demo = useContext(DemoVideoContext);
   const video = useRef<HTMLVideoElement>(null);
   const activeRef = useRef<LessonNode | null>(null);
-  const [exhibits] = useState(() => new VideoExhibitQueue());
+  const [exhibits] = useState(() => new VideoExerciseQueue());
   const resumeAfterExhibit = useRef(false);
+  const exhibitPosition = useRef<{ media: HTMLVideoElement; time: number } | null>(null);
   const previousTarget = useRef<VideoSeekTarget | undefined>(undefined);
   const previousNodeRequest = useRef<typeof nodeRequest>(undefined);
   const promptRef = useRef<LessonNode | null>(null);
@@ -165,14 +162,6 @@ function ContentPlayer({
     if (node) open(node);
   }, [nodeRequest, trialLimit]);
 
-  useEffect(() => {
-    if (demo || !exhibitPrompt) return;
-    const timeout = window.setTimeout(() => {
-      if (promptRef.current === exhibitPrompt) nextExhibit();
-    }, 15_000);
-    return () => window.clearTimeout(timeout);
-  }, [demo, exhibitPrompt]);
-
   function setPrompt(node: LessonNode | null) {
     promptRef.current = node;
     setExhibitPrompt(node);
@@ -219,7 +208,10 @@ function ContentPlayer({
     setPrompt(null);
     const media = video.current;
     if (media) {
-      if (!activeRef.current) resumeAfterExhibit.current = !media.paused && !media.ended;
+      if (!activeRef.current) {
+        resumeAfterExhibit.current = !media.ended;
+        exhibitPosition.current = { media, time: media.currentTime };
+      }
       session.suspend(media, "exhibit");
     } else if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => undefined);
@@ -228,33 +220,28 @@ function ContentPlayer({
     setActive(node);
   }
 
-  function nextExhibit() {
+  function nextExercise() {
     const next = exhibits.next();
-    if (!next) {
-      setPrompt(null);
-      const media = video.current;
-      if (media) settleVideoEnd(media);
-    } else if (next.type === "exercise") {
-      open(next);
-    } else {
-      setPrompt({ ...next });
-    }
+    if (next) open(next);
   }
 
   function close(resumePlayback: boolean) {
+    const wasExercise = activeRef.current?.type === "exercise";
     const resume = resumePlayback && resumeAfterExhibit.current;
     resumeAfterExhibit.current = false;
     activeRef.current = null;
     setActive(null);
     const media = video.current;
-    if (media) session.release(media, "exhibit");
-    if (demo && media) {
-      tick(media);
-      settleVideoEnd(media);
-    } else {
-      nextExhibit();
-    }
-    if (!resume || !media) return;
+    const position = exhibitPosition.current;
+    exhibitPosition.current = null;
+    if (!media || !session.owns(media) || position?.media !== media) return;
+    if (Math.abs(media.currentTime - position.time) > 0.001) session.seek(media, position.time);
+    session.release(media, "exhibit");
+    if (wasExercise) nextExercise();
+    if (activeRef.current) { resumeAfterExhibit.current = resume; return; }
+    tick(media);
+    if (session.hasDeferredEnd(media)) settleVideoEnd(media);
+    if (!resume) return;
     if (activeRef.current) resumeAfterExhibit.current = true;
     else void requestPlayback(media, true);
   }
@@ -266,14 +253,9 @@ function ContentPlayer({
 
   function tick(media: HTMLVideoElement) {
     if (media.seeking || activeRef.current || session.hasDeferredEnd(media)) return;
-    if (demo) {
-      const now = media.currentTime;
-      const exhibit = nodes.find(node => node.active !== false && node.type === "image"
-        && now >= node.triggerTime && now < node.triggerTime + 15);
-      if (exhibit?.id !== promptRef.current?.id) setPrompt(exhibit ?? null);
-      return;
-    }
-    if (exhibits.advance(media.currentTime)) nextExhibit();
+    if (exhibits.advance(media.currentTime)) { nextExercise(); return; }
+    const exhibit = videoExhibitAt(nodes.filter(node => node.type !== "exercise"), media.currentTime, false, media.duration);
+    if (exhibit?.id !== promptRef.current?.id) setPrompt(exhibit);
   }
 
   function settleVideoEnd(media: HTMLVideoElement) {
@@ -282,11 +264,13 @@ function ContentPlayer({
       session.cancelEnd(media);
       return;
     }
-    if (activeRef.current || promptRef.current || enforceVideoTrial(media)) return;
+    if (activeRef.current || enforceVideoTrial(media)) return;
     session.completeEnd(media);
   }
 
   function finishVideo(media: HTMLVideoElement) {
+    // Ignore a stale end event while an exhibit is open.
+    if (activeRef.current && !media.ended) return;
     const progress = { contentId: content.id, currentTime: media.currentTime, duration: media.duration };
     if (!session.finish(media, () => {
       if (!Number.isFinite(progress.duration) || progress.duration <= 0) return;
@@ -296,16 +280,17 @@ function ContentPlayer({
     resumeAfterExhibit.current = false;
     reportProgress(media, true);
 
-    if (demo) setPrompt(null);
-    const waiting = !demo && (media.ended || media.currentTime >= media.duration)
-      && exhibits.finish(media.duration, content.videoSegment?.durationSeconds, promptRef.current);
-    if (activeRef.current || (waiting && promptRef.current)) return;
-    if (waiting) nextExhibit();
-    else session.completeEnd(media);
+    setPrompt(null);
+    if (activeRef.current) return;
+    if (exhibits.finish(media.duration, content.videoSegment?.durationSeconds)) {
+      nextExercise();
+      return;
+    }
+    session.completeEnd(media);
   }
 
   const activeDialog = active && (["image", "video", "model3d"].includes(active.type)
-    ? <ExhibitDialog key={active.id} node={active} locale={locale} containedFullscreen={videoFullscreen} onClose={() => close(false)}/>
+    ? <ExhibitDialog key={active.id} node={active} locale={locale} containedFullscreen={videoFullscreen} onClose={() => close(true)}/>
     : <LessonModal portal={content.type !== "video"} title={active.title || t.newNode} locale={locale} onClose={() => close(true)}>
       {active.type === "text"
         ? <SafeLessonHtml html={active.html || ""} nodeTitles={titles} onNode={id => { const node = nodes.find(item => item.id === id); if (node) open(node); }}/>
@@ -313,7 +298,12 @@ function ContentPlayer({
         : <CourseMediaPreview key={active.id} type={active.type} url={active.url} title={active.title} locale={locale}/>}
       <div className="la-actions"><button type="button" onClick={() => close(true)}>{t.resume}</button></div>
     </LessonModal>);
-  const prompt = (presentation?: "fullscreen") => exhibitPrompt && <VideoExhibitBar presentation={presentation} node={exhibitPrompt} locale={locale} onDismiss={nextExhibit} onView={() => open(exhibitPrompt)}/>;
+  function openVideoSurface() {
+    const media = video.current;
+    if (!media || !session.owns(media) || media.seeking) return;
+    const node = videoExhibitAt(nodes.filter(node => node.type !== "exercise"), media.currentTime, false, media.duration);
+    if (node) open(node);
+  }
   const retryButton = retryVideo && <button type="button" className="la-video-retry" onClick={retryVideo}>{demoMessages[locale].videoRetry}</button>;
 
   return <section className="la-content-player"><h3>{content.title}</h3>
@@ -322,10 +312,8 @@ function ContentPlayer({
     {mediaKey && <div className="la-video-stage">
       <ControlledVideo locale={locale} ref={video} mediaKey={mediaKey} onFullscreenChange={setVideoFullscreen}
         fullscreenExitRequest={fullscreenExitRequest} dialogOverlay={activeDialog || retryButton}
-        exhibitMarkers={demo ? nodes.filter(node => node.type === "image").map(node => node.triggerTime) : undefined}
-        surfaceActionOverride={demo && exhibitPrompt ? { label: demoMessages[locale].videoExplore, onClick: () => open(exhibitPrompt) } : undefined}
-        playerOverlay={demo && exhibitPrompt && <DemoVideoPrompt time={exhibitPrompt.triggerTime} locale={locale} onOpen={() => open(exhibitPrompt)}/>}
-        fullscreenOverlay={!demo && prompt("fullscreen")} className="la-lesson-video" data-bookmark-content-id={content.id}
+        surfaceActionOverride={exhibitPrompt ? { label: t.videoExplore, onClick: openVideoSurface } : undefined}
+        playerOverlay={exhibitPrompt ? <span className="la-video-explore-hint" aria-hidden="true">{t.videoExplore}</span> : undefined} className="la-lesson-video" data-bookmark-content-id={content.id}
         src={source.current.initialUrl} poster={videoPresentation?.poster ? safeMediaUrl(videoPresentation.poster) : undefined}
         preload={trialLimit === undefined ? "auto" : trialLimit > 0 ? "metadata" : "none"}
         playbackRequested={playbackRequested} onPlaybackRequest={requestPlayback}
@@ -350,7 +338,7 @@ function ContentPlayer({
           const media = event.currentTarget;
           if (session.owns(media) && !enforceVideoTrial(media)) session.resumeWhenReady(media);
         }}
-        onSeeking={event => session.cancelEnd(event.currentTarget)}
+        onSeeking={event => { session.cancelEnd(event.currentTarget); setPrompt(null); }}
         onSeeked={event => {
           const media = event.currentTarget;
           if (!session.owns(media) || enforceVideoTrial(media)) return;
@@ -371,7 +359,7 @@ function ContentPlayer({
       {videoPresentation?.badge && <span className="la-video-badge">{videoPresentation.badge}</span>}
       {videoPresentation && !started && <span className="la-video-play" aria-hidden="true"><span>▶</span></span>}
     </div>}
-    {mediaKey && !demo && !videoFullscreen && exhibitPrompt && (exhibitContainer ? createPortal(prompt(), exhibitContainer) : prompt())}
+    {/* Video exhibits are opened from the video surface in both display modes. */}
     {content.type !== "video" && linkedNodes.length > 0 && <div className="la-node-links" aria-label={t.nodes}>{linkedNodes.map(node => <button type="button" key={node.id} onClick={() => open(node)}>{node.title || t.newNode}</button>)}</div>}
     {!mediaKey && activeDialog}
     {trialGate && trialOpen && <TrialLimitModal gate={trialGate} locale={locale} onClose={() => setTrialOpen(false)}/>}

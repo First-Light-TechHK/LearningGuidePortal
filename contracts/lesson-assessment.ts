@@ -17,13 +17,14 @@ export type AssessmentProgress = {
   bindingId?: string;
 };
 export type AssessmentCourseSource = {
+  applicationQuestionId?: string;
   courseId: string;
   courseVersionId: string;
   lessonId: string;
   contentLanguage: string;
   discipline?: import("./application-assessment").ApplicationAssessmentRequest["discipline"];
 };
-export type SavedAssessment = { contentLanguage?: string; submissions?: { id: string; answer: string; submittedAt: string; result?: ApplicationAssessmentResult }[]; evaluation?: { progress?: AssessmentProgress; id: string; eventId: string; locale?: "en-GB" | "zh-CN"; requestHash: string; status: "pending" | "failed" | "done"; startedAt: string; questionParagraphs?: string[]; courseSource?: AssessmentCourseSource; releaseId?: string | null; result?: ApplicationAssessmentResult; failureReason?: AssessmentFailureReason }; lessonId: string; kind: AssessmentKind; version: number; attempt: AssessmentAttempt; completedAt: string | null; updatedAt: string; evaluationStartedAt?: string | null; latestResult?: { completedAt: string; score: number | null; band?: ApplicationResponseBand | LegacyApplicationResponseBand } };
+export type SavedAssessment = { applicationQuestionId?: string; contentLanguage?: string; submissions?: { id: string; answer: string; submittedAt: string; result?: ApplicationAssessmentResult }[]; evaluation?: { progress?: AssessmentProgress; id: string; eventId: string; locale?: "en-GB" | "zh-CN"; requestHash: string; status: "pending" | "failed" | "done"; startedAt: string; questionParagraphs?: string[]; courseSource?: AssessmentCourseSource; releaseId?: string | null; result?: ApplicationAssessmentResult; failureReason?: AssessmentFailureReason }; lessonId: string; kind: AssessmentKind; version: number; attempt: AssessmentAttempt; completedAt: string | null; updatedAt: string; evaluationStartedAt?: string | null; latestResult?: { completedAt: string; score: number | null; band?: ApplicationResponseBand | LegacyApplicationResponseBand } };
 export type AssessmentWrite = { clientEventId: string; expectedVersion: number; attempt: AssessmentAttempt };
 export type AssessmentSummary = { status: "not_started" | "in_progress" | "completed" | "submitted"; answered: number; total: number; percent: number; score: number | null; latestResult: number | ApplicationResponseBand | null };
 export class AssessmentError extends Error {

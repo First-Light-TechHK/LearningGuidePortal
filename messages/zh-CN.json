@@ -123,6 +123,7 @@
     "failed": "无法加载展示，关闭后重新打开以重试。"
   },
   "videoExhibit": {
+    "inlineExplore": "探索更多",
     "available": "可查看展示内容",
     "untitled": "展示内容",
     "notNow": "暂不查看",
@@ -600,7 +601,6 @@
     "completed": "已完成",
     "lastStudied": "上次学习",
     "provides": "本课程提供",
-    "inCollaborationWith": "合作教授",
     "licensedFrom": "学习资料授权方",
     "features": [
       "视频与文本双模式学习",

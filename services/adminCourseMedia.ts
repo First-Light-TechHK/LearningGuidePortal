@@ -1,7 +1,8 @@
 import { lessonPreviewLimit, previewVideoAllowed } from "@/lib/lessonVideoSegments";
 import { AdminCatalogueError, adminCatalogueConfig, getCourse } from "./adminCatalogue";
 import { hasMirroredMediaGrant, publicFirstLesson, readProductData, type ProductCourse, type ProductLesson, type ProductUser } from "./productStore";
-import { textLessonPreviewPolicy, excerptNodes } from "@/lib/textLessonPreview";
+import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
+import { excerptNodes } from "./textExcerptNodes";
 import { adminAccessCategory, lessonForLanguage, toProductCourseDetail } from "@/lib/adminCourseAdapter";
 
 /**
@@ -62,7 +63,7 @@ function allowsPreview(
     if (content.active === false || policy.points[content.id] === "locked") return false;
     if ((content.videoSegment && !user) || !previewVideoAllowed(content, cutoff)) return false;
     return mediaAssetId(content.url) === assetId ||
-      excerptNodes(content).some(node =>
+      excerptNodes(content, course.id).some(node =>
         (mediaAssetId(node.url) === assetId || mediaAssetId(node.thumbnail) === assetId) &&
         previewVideoAllowed(content, cutoff, node.triggerTime));
   });

@@ -10,9 +10,90 @@ import { APPLICATION_TEST_ANSWER_LIMIT, APPLICATION_TEST_LEGACY_EVALUATION_LIMIT
 import { KnowledgeTestDialog } from "./KnowledgeTestDialog";
 import { ApplicationTestDialog } from "./ApplicationTestDialog";
 import { PortalDialog } from "./PortalDialog";
+import questionStyles from "./application-question-list.module.css";
 import type { LessonAssessments } from "@/contracts/lesson-resources";
 
-export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNumber, lessonTitle, kind, onExit, onApplicationTest, onKnowledgeTest, knowledgeCompleted = false, onNextLesson, entrySource = "overview" }: {
+type SessionProps = React.ComponentProps<typeof AssessmentSessionBase>;
+
+export function PersistedAssessmentDialog(props: SessionProps) {
+  const identity = JSON.stringify([props.courseId, props.lessonId, props.kind, props.locale]);
+  return <AssessmentSession key={identity} {...props} />;
+}
+
+function AssessmentSession(props: SessionProps) {
+  const { courseId, lessonId, kind, locale, onExit } = props;
+  const [definition, setDefinition] = useState<LessonAssessments>();
+  const [initialRecord, setInitialRecord] = useState<SavedAssessment | null>(null);
+  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const [retry, setRetry] = useState(0);
+  const [selected, setSelected] = useState<string>();
+  const endpoint = `/api/courses/${encodeURIComponent(courseId)}/lessons/${encodeURIComponent(lessonId)}/assessments/application`;
+
+  useEffect(() => {
+    if (kind !== "application") return;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 12000);
+    let active = true;
+    setState("loading");
+    void (async () => {
+      try {
+        const response = await fetch(endpoint, {
+          cache: "no-store", signal: controller.signal,
+          headers: { "x-learning-content-language": locale }
+        });
+        const body = await response.json() as { ok?: boolean; definition?: LessonAssessments; data?: SavedAssessment | null };
+        // Older sample lessons have no authored definition. The API still
+        // authorises their application assessment and the dialog supplies its sample.
+        if (!response.ok || !body.ok || (body.definition && !body.definition.application)) throw new Error("Assessment unavailable");
+        if (active) { setDefinition(body.definition); setInitialRecord(body.data ?? null); setState("ready"); }
+      } catch {
+        if (active) setState("error");
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    })();
+    return () => { active = false; controller.abort(); window.clearTimeout(timeout); };
+  }, [endpoint, kind, locale, retry]);
+
+  if (kind !== "application") return <AssessmentSessionBase {...props} />;
+  const copy = getMessages(locale);
+  if (state !== "ready") {
+    return (
+      <PortalDialog labelledBy="application-loading" onClose={onExit}>
+        <p id="application-loading" role={state === "error" ? "alert" : "status"}>
+          {state === "error" ? copy.assessmentRecords.loadError : copy.assessmentRecords.loading}
+        </p>
+        {state === "error" && <button type="button" onClick={() => setRetry(value => value + 1)}>{copy.assessmentRecords.retry}</button>}
+        <button type="button" onClick={onExit}>{copy.knowledgeTest.exit}</button>
+      </PortalDialog>
+    );
+  }
+  const questions = definition?.application?.questions ?? [];
+  if (questions.length > 1 && !selected) {
+    return (
+      <PortalDialog labelledBy="application-questions-title" onClose={onExit}>
+        <h2 id="application-questions-title">{copy.applicationTest.title}</h2>
+        <ol className={questionStyles.list}>
+          {questions.map((question, index) => (
+            <li key={question.id}>
+              <button className={questionStyles.question} type="button" onClick={() => setSelected(question.id)}>
+                {index + 1}. {question.paragraphs.join(" ")}
+              </button>
+            </li>
+          ))}
+        </ol>
+        <button type="button" onClick={onExit}>{copy.knowledgeTest.exit}</button>
+      </PortalDialog>
+    );
+  }
+  const questionId = selected ?? questions[0]?.id;
+  return (
+    <AssessmentSessionBase key={questionId ?? "legacy"} {...props} questionId={questionId}
+      initialDefinition={definition} initialRecord={questionId ? undefined : initialRecord} onExit={selected ? () => setSelected(undefined) : onExit}/>
+  );
+}
+
+function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, locale, courseId, lessonId, lessonNumber, lessonTitle, kind, onExit, onApplicationTest, onKnowledgeTest, knowledgeCompleted = false, onNextLesson, entrySource = "overview" }: { questionId?: string; initialDefinition?: LessonAssessments; initialRecord?: SavedAssessment | null;
   locale: Locale; courseId: string; lessonId: string; lessonNumber: string; lessonTitle?: string; kind: AssessmentKind;
   onExit: () => void; onApplicationTest?: () => void; onKnowledgeTest?: () => void; knowledgeCompleted?: boolean; onNextLesson?: () => void; entrySource?: ApplicationTestEntrySource;
 }) {
@@ -22,7 +103,7 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
   const endpoint = `/api/courses/${encodeURIComponent(courseId)}/lessons/${encodeURIComponent(lessonId)}/assessments/${kind}`;
   const [loaded, setLoaded] = useState(false), [record, setRecord] = useState<SavedAssessment | null>(null);
   const recordRef=useRef(record);recordRef.current=record;
-  const [definition, setDefinition] = useState<LessonAssessments>();
+  const [definition, setDefinition] = useState<LessonAssessments | undefined>(initialDefinition);
   const [message, setMessage] = useState(copy.loading), [failed, setFailed] = useState(false);
   const [hasKnowledgeCompleted, setKnowledgeCompleted] = useState(knowledgeCompleted);
   const version = useRef(0), pending = useRef<AssessmentAttempt | null>(null), last = useRef("");
@@ -34,14 +115,15 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
   const [draftConflict, setDraftConflict] = useState<{ server: SavedAssessment | null }>();
   const [draftReload, setDraftReload] = useState(0);
   const conflictDetected = useRef(false);
+  const initialRecordUsed = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const readRecord = useCallback(async () => {
-    const response = await fetch(endpoint, { cache: "no-store", headers: { "x-learning-content-language": locale } });
+    const response = await fetch(endpoint, { cache: "no-store", headers: { "x-learning-content-language": locale, ...(questionId ? { "x-application-question-id": questionId } : {}), ...(initialDefinition ? { "x-assessment-record-only": "1" } : {}) }, signal: AbortSignal.timeout(12000) });
     const body = await response.json() as { ok?: boolean; data?: SavedAssessment | null; definition?: LessonAssessments };
     if (!response.ok || !body.ok) throw new Error();
     return { data: body.data ?? null, definition: body.definition };
-  }, [endpoint, locale]);
+  }, [endpoint, locale, questionId, initialDefinition]);
   const acceptRecord = useCallback((data: SavedAssessment | null) => {
     if (revising.current && data?.evaluation?.id === revising.current) return false;
     const incomingVersion = data?.version ?? 0;
@@ -56,20 +138,26 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
     setFailed(false);
     setMessage(copy.loading);
     try {
+      if (initialRecord !== undefined && !initialRecordUsed.current) {
+        initialRecordUsed.current = true;
+        acceptRecord(initialRecord);
+        setLoaded(true);
+        return;
+      }
       const { data, definition } = await readRecord();
       if (!mounted.current) return;
       acceptRecord(data);
-      setDefinition(definition);
+      if (definition) setDefinition(definition);
       setLoaded(true);
     } catch {
       if (mounted.current) { setFailed(true); setMessage(copy.loadError); }
     }
-  }, [acceptRecord, copy.loading, copy.loadError, readRecord]);
+  }, [acceptRecord, copy.loading, copy.loadError, readRecord, initialRecord]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
     if (kind !== "application" || knowledgeCompleted) return;
     const controller = new AbortController();
-    void fetch(endpoint.replace(/application$/, "knowledge"), { cache: "no-store", signal: controller.signal, headers: { "x-learning-content-language": locale } })
+    void fetch(endpoint.replace(/application$/, "knowledge"), { cache: "no-store", signal: controller.signal, headers: { "x-learning-content-language": locale, ...(questionId ? { "x-application-question-id": questionId } : {}) } })
       .then(async response => {
         if (!response.ok) return;
         const { data } = await response.json();
@@ -126,7 +214,7 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
         retryBody.current = body;
         if (mounted.current) { setFailed(false); setMessage(copy.saving); }
         try {
-          const response = await fetch(endpoint, { method: "PUT", headers: { "Content-Type": "application/json", "x-learning-content-language": locale }, body: JSON.stringify(body), keepalive: true });
+          const response = await fetch(endpoint, { method: "PUT", headers: { "Content-Type": "application/json", "x-learning-content-language": locale, ...(questionId ? { "x-application-question-id": questionId } : {}) }, body: JSON.stringify(body), keepalive: true });
           const result = await response.json();
           if (response.status === 409 && kind === "application") {
             if(revising.current){
@@ -225,7 +313,7 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
         response = await fetch(`${endpoint}/evaluate`, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ background:true, clientEventId: eventId, expectedVersion: version.current, attempt: { kind: "application", answer, phase: "answer" }, locale: evaluationLocale,
-            displayedRevision: definition?.application?.revision, displayedQuestion: record?.evaluation?.questionParagraphs ?? definition?.application?.paragraphs }),
+            questionId, displayedRevision: definition?.application?.revision, displayedQuestion: record?.evaluation?.questionParagraphs ?? definition?.application?.questions?.find(q => q.id === questionId)?.paragraphs ?? definition?.application?.paragraphs }),
         });
         body = await response.json();
       } catch {
@@ -301,11 +389,12 @@ export function PersistedAssessmentDialog({ locale, courseId, lessonId, lessonNu
   const conflictingEvaluation = draftConflict?.server?.evaluation;
   const conflictPending = conflictingEvaluation?.status === "pending" && (!!conflictingEvaluation.progress || Date.now() - Date.parse(conflictingEvaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS);
   const boundQuestion = record?.evaluation?.questionParagraphs;
-  const question = boundQuestion ? { id: definition?.application?.id ?? lessonId, paragraphs: boundQuestion, reference: [] } : definition?.application ?? undefined;
+  const selectedQuestion = definition?.application?.questions?.find(q => q.id === questionId) ?? definition?.application;
+  const question = boundQuestion ? { id: definition?.application?.id ?? lessonId, paragraphs: boundQuestion, reference: [] } : selectedQuestion ?? undefined;
   const evaluation = record?.evaluation;
   const evaluationStatus = evaluation?.status;
   const evaluationExpired = evaluation?.status === "pending" && !evaluation.progress && !(Date.now() - Date.parse(evaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS);
-  return <ApplicationTestDialog progressReport={evaluation?.progress ? {...evaluation.progress,evaluationId:evaluation.id}:undefined} tutorEndpoint={endpoint + "/tutor"} key={draftReload} question={question} locale={locale} lessonNumber={lessonNumber} lessonTitle={lessonTitle} entrySource={entrySource} knowledgeCompleted={hasKnowledgeCompleted}
+  return <ApplicationTestDialog progressReport={evaluation?.progress ? {...evaluation.progress,evaluationId:evaluation.id}:undefined} tutorEndpoint={endpoint + "/tutor" + (questionId ? "?questionId=" + encodeURIComponent(questionId) : "")} key={draftReload} question={question} locale={locale} lessonNumber={lessonNumber} lessonTitle={lessonTitle} entrySource={entrySource} knowledgeCompleted={hasKnowledgeCompleted}
     initialAttempt={application ? { answer: application.answer, phase: application.phase === "submitted" ? "result" : "answer", startedAt: record?.evaluationStartedAt ? Date.parse(record.evaluationStartedAt) : null } : undefined}
     onAttemptChange={updateApplication}
     onEvaluateAnswer={evaluate} requestReference={requestReference} onCheckStatus={() => { void readStatus(); }}

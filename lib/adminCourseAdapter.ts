@@ -117,6 +117,7 @@ function mapNode(adminCourseId: string, raw: unknown, index: number, language?: 
     title: nonEmptyString(raw.title) ?? `Exhibit ${index + 1}`,
     type: type as LessonNode["type"],
     triggerTime: finiteNumber(raw.triggerTime) ?? 0,
+    ...(finiteNumber(raw.triggerEndTime) != null ? { triggerEndTime: finiteNumber(raw.triggerEndTime)! } : {}),
   };
   const url = adminAssetProxyUrl(adminCourseId, raw.url, language);
   if (url) node.url = url;
@@ -199,7 +200,14 @@ function mapAssessment(value: unknown): LessonAssessments | undefined {
   const paragraphs = application ? list(application.paragraphs).filter((item): item is string => typeof item === "string") : [];
   const reference = application ? list(application.reference).filter((item): item is string => typeof item === "string") : [];
   const revision = nonEmptyString(application?.revision);
-  return { knowledge, application: id && paragraphs.length ? { id, paragraphs, reference, ...(revision ? {revision} : {}) } : null };
+  const questions = application ? list(application.questions).flatMap(q => {
+    if (!isObject(q)) return [];
+    const id = nonEmptyString(q.id);
+    const paragraphs = list(q.paragraphs).filter((x): x is string => typeof x === "string");
+    const reference = list(q.reference).filter((x): x is string => typeof x === "string");
+    return id && paragraphs.length ? [{ id, paragraphs, reference }] : [];
+  }) : [];
+  return { knowledge, application: id && paragraphs.length ? { id, paragraphs, reference, ...(questions.length ? { questions } : {}), ...(revision ? {revision} : {}) } : null };
 }
 
 function mapLesson(adminCourseId: string, raw: unknown, index: number, selected?: ReadonlySet<string>): ProductLesson | null {
@@ -334,7 +342,9 @@ function localizedCourseDetail(raw: unknown): ProductCourse["detailByLanguage"] 
   if (!isObject(raw)) return undefined;
   const entries = Object.entries(raw).flatMap(([language, entry]) => {
     if (!isObject(entry)) return [];
+    const licensor = nonEmptyString(entry.licensor);
     const copy: ProductCourseDetailCopy = {
+      ...(licensor ? { licensor } : {}),
       shortDescription: nonEmptyString(entry.shortDescription),
       overview: nonEmptyString(entry.overview),
       outcomes: Array.isArray(entry.whatYouLearn) ? stringList(entry.whatYouLearn) : undefined,
