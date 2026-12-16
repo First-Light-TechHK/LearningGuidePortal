@@ -20,7 +20,7 @@ test("exhibit dialog supports image drag, real video playback and real 3D orbit/
       return route.fulfill({ status: range ? 206 : 200, contentType:"video/webm", body:videoBytes.subarray(start, end + 1),
         headers: { "Accept-Ranges": "bytes", "Cache-Control": "no-store",
           ...(range ? { "Content-Range": `bytes ${start}-${end}/${videoBytes.length}` } : {}) } });
-    }if(pathname==="/sample.obj")return route.fulfill({body:"v -1 -1 0\nv 1 -1 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\nf 2 3 4\nf 3 1 4\n",contentType:"text/plain"});if(pathname==="/missing")return route.fulfill({status:404,body:"missing"});return route.fulfill({contentType:"text/html",body:'<button id="before">Open exhibit</button><div id="root" class="la"></div>'});});
+    }if(pathname==="/sample.obj")return route.fulfill({body:"v -1 -1 0\nv 1 -1 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\nf 2 3 4\nf 3 1 4\n",contentType:"text/plain"});if(pathname==="/missing")return route.fulfill({status:404,body:"missing"});return route.fulfill({contentType:"text/html",body:'<!doctype html><button id="before">Open exhibit</button><div id="root" class="la"></div>'});});
 await page.goto("http://exhibit.test");
     videoBytes=await readFile("tests/fixtures/media/flower.webm");
     for(const file of ["app/styles.css","app/portal-design.css","components/portal/lesson-authoring.css", "components/video-player/video-player.css"])await page.addStyleTag({content:await readFile(file,"utf8")});await page.addStyleTag({content:bundle.outputFiles.find(file=>file.path.endsWith("css"))!.text});

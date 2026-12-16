@@ -49,11 +49,11 @@
 @media(max-width:480px) { .la-video-controls { flex-wrap:wrap; }.la-video-controls .la-video-seek-container { flex-basis:calc(100% - 52px); }.la-video-controls > span:not(.la-video-speed) { margin-right:auto; } }
 .la-controlled-video:fullscreen, .la-video-expanded { display:flex; flex-direction:column; justify-content:center; width:100%; height:100dvh; background:#101820; }
 .la-video-expanded { position:fixed; inset:0; z-index:2500; }
-.la-controlled-video:fullscreen > video, .la-video-expanded > video { flex:1; min-height:0; max-height:calc(100dvh - 52px); aspect-ratio:auto; object-fit:contain; }
+.la-controlled-video:fullscreen > video, .la-controlled-video.la-video-expanded > video { flex:1 1 0; min-height:0; max-height:none; height:0; aspect-ratio:auto; object-fit:contain; }
 @media(max-width:400px) { .la-video-controls { gap:2px; padding:4px; }.la-video-controls span { font-size:10px; } }
 
 .la-video-controls { position:absolute; bottom:0; left:0; right:0; background:rgba(16,24,32,.92); }
 @media (hover:hover) and (pointer:fine) {
-  .la-controlled-video[data-playing="true"]:not(:hover):not(:has(:focus-visible, :active)) .la-video-controls { opacity:0; }
+  .la-controlled-video[data-playing="true"]:not(:hover):not(:has(:hover, :focus-visible, :active)) .la-video-controls { opacity:0; pointer-events:none; }
 }
-.la-controlled-video:fullscreen > video, .la-video-expanded > video { height:calc(100dvh - 52px)!important; max-height:calc(100dvh - 52px)!important; }
+.la-controlled-video:fullscreen > .la-video-controls, .la-video-expanded > .la-video-controls { position:relative; inset:auto; flex:none; }

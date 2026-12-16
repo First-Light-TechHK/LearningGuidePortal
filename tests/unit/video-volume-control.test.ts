@@ -24,7 +24,7 @@ test('shared video toolbar adjusts 0–100 volume and keeps seek and mute in ste
         ? { volume: '音量', mute: '静音', unmute: '取消静音', seek: '播放进度' }
         : { volume: 'Volume', mute: 'Mute', unmute: 'Unmute', seek: 'Seek' };
       const page = await browser.newPage();
-      await page.setContent('<div id="root"></div>');
+      await page.setContent('<!doctype html><div id="root"></div>');
       await page.addScriptTag({ content: 'window.__name=value=>value' });
       await page.addScriptTag({ content: bundle.outputFiles[0].text });
       await page.evaluate(locale => (window as unknown as { mount: (locale: string) => void }).mount(locale), locale);
@@ -132,7 +132,7 @@ test('volume wheel adjusts native audio without scrolling the page or seeking in
   try {
     for (const locale of ['en-GB', 'zh-CN']) {
       const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-      await page.setContent('<body style="margin:0;min-height:3000px"><div id="root" style="width:900px;padding:80px 20px"></div></body>');
+      await page.setContent('<!doctype html><body style="margin:0;min-height:3000px"><div id="root" style="width:900px;padding:80px 20px"></div></body>');
       await page.addStyleTag({ content: await readFile('components/video-player/video-player.css', 'utf8') });
       await page.addScriptTag({ content: 'window.__name=value=>value; window.wheelEvents=0; window.addEventListener("wheel", event => {window.wheelEvents++; window.wheelPrevented=event.defaultPrevented; window.wheelCancelable=event.cancelable;});' });
       await page.addScriptTag({ content: bundle.outputFiles[0].text });

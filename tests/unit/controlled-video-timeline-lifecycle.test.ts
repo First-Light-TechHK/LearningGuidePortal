@@ -28,7 +28,7 @@ test("the progress clock runs only for visible, advancing video and clears media
       const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
       await page.route("http://player-lifecycle.test/**", route => {
         if (!new URL(route.request().url()).pathname.endsWith(".webm")) {
-          return route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' });
+          return route.fulfill({ contentType: "text/html", body: '<!doctype html><div id="root"></div>' });
         }
         const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
         const start = Number(range?.[1] || 0), end = Math.min(Number(range?.[2] || bytes.length - 1), bytes.length - 1);

@@ -14,14 +14,15 @@ test("a Lesson video session keeps its controls and isolates playback across seg
       const mode = new URLSearchParams(location.search).get("mode");
       const tail = mode.startsWith("tail");
       const lastTime = tail ? 5.059 : 0.3;
-      const finalTail = [{id:"final",type:"image",title:"Final exhibit",triggerTime:5.059,url:"/art.png"}];
+      const interruptTail = mode === "tail-interrupt" || mode === "tail-window";
+      const finalTail = [{id:"final",type:"exercise",title:"Final exercise",triggerTime:5.059,url:"/art.png"}];
       const segments = [
-        {id:"a", type:"video", title:"First", mode:"lecture", exhibitMode:"authored", url:"/a.webm",
+        {id:"a", type:"video", title:"First", mode:tail && !interruptTail ? "interactive" : "lecture", exhibitMode:"authored", url:"/a.webm",
           videoSegment:{id:"A", index:0, offsetSeconds:0, durationSeconds:5.059}, nodes:[
-            {id:"first",type:"image",title:"First exhibit",triggerTime:lastTime,url:"/art.png"},
-            {id:"second",type:"image",title:"Second exhibit",triggerTime:lastTime,url:"/art.png"}
+            {id:"first",type:tail && !interruptTail ? "exercise" : "image",title:"First exhibit",triggerTime:interruptTail ? 4 : lastTime,triggerEndTime:interruptTail ? 5.059 : tail ? undefined : 0.8,url:"/art.png"},
+            {id:"second",type:tail && !interruptTail ? "exercise" : "image",title:"Second exhibit",triggerTime:interruptTail ? 4 : lastTime,triggerEndTime:interruptTail ? 5.059 : tail ? undefined : 1.5,url:"/art.png"}
           ]},
-        {id:"b", type:"video", title:"Second", mode:"lecture", exhibitMode:"authored", url:mode==="retry-switch"?"/stalled.webm":mode==="pending"?"/pending.webm":"/b.webm",
+        {id:"b", type:"video", title:"Second", mode:tail && !interruptTail ? "interactive" : "lecture", exhibitMode:"authored", url:mode==="retry-switch"?"/stalled.webm":mode==="pending"?"/pending.webm":"/b.webm",
           videoSegment:{id:"B", index:1, offsetSeconds:5.059, durationSeconds:5.059}, nodes:tail ? finalTail : []},
       ];
       function Fixture() {
@@ -149,49 +150,68 @@ test("a Lesson video session keeps its controls and isolates playback across seg
     await t.test("same-time exhibits at the exact end delay transition and final completion", async () => {
       const page = await open("tail");
       try {
-        await page.clock.install();
         await page.waitForFunction(() => (document.querySelector("video")?.readyState || 0) >= 2);
-        await playToEnd(page, "/a.webm");
-        await prompt(page).getByText("First exhibit", { exact: true }).waitFor();
+        await approachEnd(page);
+        const dialog = page.getByRole("dialog");
+        await dialog.getByText("First exhibit").first().waitFor();
         assert.deepEqual(await readEnds(page), []);
-        await prompt(page).getByRole("button", { name: "View exhibit", exact: true }).click();
-        await page.getByRole("dialog").getByRole("button", { name: "Close exhibit", exact: true }).click();
-        await prompt(page).getByText("Second exhibit", { exact: true }).waitFor();
+        await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+        await dialog.getByText("Second exhibit").first().waitFor();
         assert.deepEqual(await readEnds(page), []);
-        await prompt(page).getByRole("button", { name: "Not Now", exact: true }).click();
+        await dialog.getByRole("button", { name: "Continue", exact: true }).click();
         await page.locator('video[src="/b.webm"]').waitFor();
         await page.waitForFunction(() => (document.querySelector("video")?.readyState || 0) >= 2);
         assert.deepEqual(await readEnds(page), ["a"]);
-        await playToEnd(page, "/b.webm");
-        await prompt(page).getByText("Final exhibit", { exact: true }).waitFor();
+        await approachEnd(page);
+        await dialog.getByText("Final exercise").first().waitFor();
         assert.deepEqual(await readEnds(page), ["a"]);
-        await page.clock.fastForward(16_000);
+        await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+        await page.waitForFunction(() => (window as unknown as { events: Array<[string, { contentId: string }]> }).events
+          .some(([event, progress]) => event === "ended" && progress.contentId === "b"));
         assert.deepEqual(await readEnds(page), ["a", "b"]);
       } finally { await page.close(); }
     });
 
     for (const interruption of ["replay", "another segment"]) {
-      await t.test(`user chooses ${interruption} before the tail exhibits expire`, async () => {
-        const page = await open("tail");
+      await t.test(`user chooses ${interruption} before the tail window ends`, async () => {
+        const page = await open("tail-interrupt");
         try {
-          await page.clock.install();
           await page.waitForFunction(() => (document.querySelector("video")?.readyState || 0) >= 2);
-          await playToEnd(page, "/a.webm");
-          await prompt(page).getByText("First exhibit", { exact: true }).waitFor();
-          if (interruption === "replay") await control(page).click();
-          else await page.getByRole("button", { name: "2 Second" }).click();
+          await video(page).evaluate(media => { const clip = media as HTMLVideoElement; clip.pause(); clip.currentTime = 4.2; });
+          await page.waitForFunction(() => { const clip = document.querySelector("video"); return !!clip && !clip.seeking && clip.currentTime >= 4.2; });
+          assert.equal(await page.locator(".la-video-surface").getAttribute("aria-label"), "Click to explore more");
+          await video(page).evaluate(media => { void (media as HTMLVideoElement).play(); });
+          if (interruption === "replay") {
+            await video(page).evaluate(media => { (media as HTMLVideoElement).currentTime = 0; });
+          } else {
+            await page.getByRole("button", { name: "2 Second" }).click();
+          }
           await page.waitForFunction(() => {
             const clip = document.querySelector("video");
-            return clip && !clip.paused && clip.currentTime < 4.85;
+            return clip && !clip.paused && clip.currentTime < 4;
           });
           await video(page).evaluate(media => (media as HTMLVideoElement).pause());
-          await page.clock.fastForward(16_000);
           assert.deepEqual(await readEnds(page), []);
+          assert.notEqual(await page.locator(".la-video-surface").getAttribute("aria-label"), "Click to explore more");
           assert.equal(await prompt(page).count(), 0);
           assert.equal(await video(page).getAttribute("src"), interruption === "replay" ? "/a.webm" : "/b.webm");
         } finally { await page.close(); }
       });
     }
+
+    await t.test("ordinary exhibits at the end do not block the next segment", async () => {
+      const page = await open("tail-window");
+      try {
+        await page.waitForFunction(() => (document.querySelector("video")?.readyState || 0) >= 2);
+        await video(page).evaluate(media => { const clip = media as HTMLVideoElement; clip.currentTime = 4.2; });
+        await page.waitForFunction(() => { const clip = document.querySelector("video"); return !!clip && !clip.seeking && clip.currentTime >= 4.2; });
+        assert.equal(await page.locator(".la-video-surface").getAttribute("aria-label"), "Click to explore more");
+        await video(page).evaluate(media => { void (media as HTMLVideoElement).play(); });
+        await page.waitForFunction(() => document.querySelector("video")?.getAttribute("src") === "/b.webm");
+        assert.deepEqual(await readEnds(page), ["a"]);
+        assert.equal(await page.getByRole("dialog").count(), 0);
+      } finally { await page.close(); }
+    });
 
     await t.test("a trial cutoff exactly at the end takes priority over tail exhibits and switching segments", async () => {
       const page = await open("tail-trial");
@@ -345,26 +365,28 @@ test("a Lesson video session keeps its controls and isolates playback across seg
       } finally { releaseStalled(); await page.close(); }
     });
 
-    await t.test("simultaneous exhibits stay visible in author order without repeating until a backward seek", async () => {
+    await t.test("overlapping exhibit windows follow author order and reappear on backward seek", async () => {
       const page = await open("exhibits");
       try {
-        await control(page).click();
-        const prompt = page.locator('[data-video-exhibit="inline"]');
-        await prompt.waitFor();
-        await page.waitForFunction(() => (document.querySelector("video")?.currentTime || 0) > .95);
-        assert.match(await prompt.innerText(), /First exhibit/);
-        await prompt.getByRole("button", { name: "View exhibit", exact: true }).click();
+        await page.waitForFunction(() => (document.querySelector("video")?.readyState || 0) >= 2);
+        const surface = page.locator('.la-video-surface[aria-label="Click to explore more"]');
+        const seek = async (time: number) => {
+          await video(page).evaluate((media, position) => { const clip = media as HTMLVideoElement; clip.pause(); clip.currentTime = position; }, time);
+          await page.waitForFunction(position => { const clip = document.querySelector("video"); return !!clip && !clip.seeking && Math.abs(clip.currentTime - position) < .02; }, time);
+        };
+        await seek(.4);
+        await surface.click({ position: { x: 20, y: 20 } });
         const modal = page.getByRole("dialog");
+        await modal.getByText("First exhibit").first().waitFor();
         await modal.getByRole("button", { name: "Close exhibit", exact: true }).click();
-        await prompt.getByText("Second exhibit", { exact: true }).waitFor();
-        assert.equal(await video(page).evaluate(media => (media as HTMLVideoElement).paused), true);
-        await prompt.getByRole("button", { name: "Not Now", exact: true }).click();
-        await prompt.waitFor({ state: "hidden" });
-        await control(page).click();
-        await page.waitForFunction(() => (document.querySelector("video")?.currentTime || 0) > 1.4);
-        assert.equal(await prompt.count(), 0);
-        await video(page).evaluate(media => { (media as HTMLVideoElement).currentTime = 0.01; });
-        await prompt.getByText("First exhibit", { exact: true }).waitFor();
+        await seek(.9);
+        await surface.click({ position: { x: 20, y: 20 } });
+        await modal.getByText("Second exhibit").first().waitFor();
+        await modal.getByRole("button", { name: "Close exhibit", exact: true }).click();
+        await seek(.4);
+        await surface.click({ position: { x: 20, y: 20 } });
+        await modal.getByText("First exhibit").first().waitFor();
+        await modal.getByRole("button", { name: "Close exhibit", exact: true }).click();
       } finally { await page.close(); }
     });
   } finally { await browser.close(); }

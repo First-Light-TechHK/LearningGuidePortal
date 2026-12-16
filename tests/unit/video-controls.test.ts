@@ -11,7 +11,7 @@ test('shared video toolbar keeps controls usable without playback or picture-in-
   try {
     for (const locale of ['en-GB', 'zh-CN']) {
       const page = await browser.newPage();
-      await page.setContent('<div class="la" id="root"></div>');
+      await page.setContent('<!doctype html><div class="la" id="root"></div>');
       await page.addStyleTag({ content: await readFile('components/video-player/video-player.css', 'utf8') });
       await page.evaluate(() => {
         Object.defineProperty(document, 'pictureInPictureEnabled', { value: true, configurable: true });
@@ -124,7 +124,7 @@ test('volume hover opens a separated vertical slider with zero mute, keyboard/to
       const touch = width < 800;
       const context = await browser.newContext({ viewport: { width, height: width === 667 ? 375 : 800 }, hasTouch: touch });
       const page = await context.newPage();
-      await page.setContent('<div id="root"></div>');
+      await page.setContent('<!doctype html><div id="root"></div>');
       await page.addScriptTag({ content: 'window.__name=value=>value' });
       await page.addStyleTag({ content: await readFile('components/video-player/video-player.css', 'utf8') });
       await page.addScriptTag({ content: bundle.outputFiles[0].text });

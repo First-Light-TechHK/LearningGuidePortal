@@ -91,20 +91,21 @@ test("demo reader opens the two authored images from the text and the video time
         Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: time });
         video.dispatchEvent(new Event(time === 37 ? "timeupdate" : "seeked"));
       }, seconds);
-      const prompt = page.getByRole("button", {name: "Click to explore more", exact: true});
-      await prompt.nth(1).waitFor();
       const surface = page.locator(".la-video-surface");
+      const prompt = page.locator(".la-video-explore-hint");
+      await expect(prompt).toHaveText("Click to explore more");
+      await expect(surface).toHaveAccessibleName("Click to explore more");
       await surface.hover({position: {x: 20, y: 20}});
       assert.equal(await surface.evaluate(button => getComputedStyle(button).backgroundColor), "rgba(0, 0, 0, 0)");
-      await prompt.nth(number === 1 ? 1 : 0).click();
+      await surface.click({position: {x: 120, y: 80}});
       await checkImage(number);
-      await prompt.nth(1).click();
+      await surface.click({position: {x: 120, y: 80}});
       await checkImage(number);
       await page.locator("video").evaluate((video, time) => {
         (video as HTMLVideoElement).currentTime = time;
         video.dispatchEvent(new Event("timeupdate"));
       }, seconds + 15);
-      await prompt.first().waitFor({state: "hidden"});
+      await prompt.waitFor({state: "hidden"});
     }
   });
 });

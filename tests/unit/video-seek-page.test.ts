@@ -15,17 +15,25 @@ test("video toolbar reveals on hover or keyboard focus during playback and prese
     await page.locator("video").evaluate(video=>{Object.defineProperty(video,"duration",{value:120});let position=0;Object.defineProperty(video,"currentTime",{get:()=>position,set:value=>{position=value;video.dataset.seeks=String(Number(video.dataset.seeks||0)+1);},configurable:true});video.dispatchEvent(new Event("loadedmetadata"));});
     const controls=page.locator(".la-video-controls");
     const opacity=()=>controls.evaluate(element=>getComputedStyle(element).opacity);
+    const seekHit=()=>seek.evaluate(element=>{
+      const rect=element.getBoundingClientRect();
+      const hit=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);
+      return hit===element?"seek":hit?.closest(".la-video-surface")?"surface":"other";
+    });
     assert.equal(await opacity(),"1","paused video keeps its controls visible");
     await page.mouse.move(0,790);
     await page.locator("video").evaluate(video=>video.dispatchEvent(new Event("play")));
     await page.waitForFunction(expected=>getComputedStyle(document.querySelector(".la-video-controls")!).opacity===expected,touch?"1":"0");
     if(!touch){
       assert.equal(await controls.evaluate(element=>getComputedStyle(element).pointerEvents),"none","hidden controls do not capture pointer input");
+      assert.equal(await seekHit(),"surface","hidden toolbar does not intercept the video surface");
       await page.locator(".la-video-surface").hover();assert.equal(await opacity(),"1","hovering anywhere on the video reveals the controls");
+      assert.equal(await seekHit(),"seek","revealed seek control receives pointer input");
       // Pointer clicks may retain focus, but leaving the video must still hide the bar.
       await controls.locator(".la-video-volume > button").click();
       await page.mouse.move(0,790);assert.equal(await opacity(),"0","pointer focus does not pin the controls open");
       await page.keyboard.press("Tab");assert.equal(await opacity(),"1","keyboard navigation reveals the focused control");
+      assert.equal(await controls.evaluate(element=>getComputedStyle(element).pointerEvents),"auto","keyboard focus restores the toolbar");
       await page.locator(":focus").evaluate(element=>(element as HTMLElement).blur());
       assert.equal(await opacity(),"0");
       await page.locator("video").evaluate(video=>video.dispatchEvent(new Event("pause")));
@@ -34,6 +42,7 @@ test("video toolbar reveals on hover or keyboard focus during playback and prese
       await page.locator(".la-video-surface").hover();
     }else{
       assert.equal(await opacity(),"1","touch devices retain controls without hover");
+      assert.equal(await seekHit(),"seek","touch seek receives pointer input without hover");
     }
     await seek.waitFor({state:"visible"});const box=(await seek.boundingBox())!;const y=box.y+box.height/2,start=box.x+8,end=box.x+box.width*.75;
     const session=await context.newCDPSession(page);
