@@ -24,7 +24,7 @@ import { PortalFooter } from "@/components/portal/PortalFooter";
 import { PortalHeader } from "@/components/portal/PortalHeader";
 import { StreamedContent } from "@/components/portal/StreamedContent";
 import { currentProductUser } from "@/services/productAuth";
-import { signCourseMediaUrl } from "@/services/persistence/s3";
+import { signCourseCover } from "@/services/courseCoverSigning";
 import styles from "@/components/portal/course-detail.module.css";
 
 const asset = (name: string) => `/portal/course-detail/${name}.svg`;
@@ -78,7 +78,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const plan = courseCategoryPlan(plans, identity?.track || "");
   const pricingHref = `/${locale}/subscription?courseId=${encodeURIComponent(course?.id || slug)}${plan ? `&planId=${encodeURIComponent(plan.id)}` : ""}`;
   const price = plan ? formatPlanPrice(locale, plan) : null;
-  const signedCover = await signCourseMediaUrl(course?.cover || course?.thumbnailPath || "");
+  const signedCover = await signCourseCover(course?.cover || course?.thumbnailPath || "");
   const durationParts = courseDurationParts(identity?.totalMinutes || 0);
   const durationNumber = new Intl.NumberFormat(locale);
   const durationLabel = `${durationNumber.format(durationParts.hours)}${messages.homeDesign.hourShort}${durationNumber.format(durationParts.minutes)}${messages.homeDesign.minuteShort}`;

@@ -12,7 +12,7 @@ test("course details wait for an explicit Lesson entry before showing the choose
     entryPoints: ["app/[locale]/portal/courses/[slug]/page.tsx"], bundle: true, write: false,
     platform: "node", format: "cjs", jsx: "automatic", external: ["react/jsx-runtime"], loader: { ".css": "empty" },
     plugins: [{ name: "page-dependencies", setup(builder) {
-      builder.onResolve({ filter: /^(next\/(image|link|navigation)|@\/components\/portal\/|@\/services\/)/ }, args => ({ path: args.path, namespace: "mock" }));
+      builder.onResolve({ filter: /^(next\/(image|link|navigation)|@\/components\/portal\/|@\/services\/)/ }, args => args.path === "@/services/courseCoverSigning" ? undefined : ({ path: args.path, namespace: "mock" }));
       builder.onLoad({ filter: /.*/, namespace: "mock" }, args => ({ contents:
         args.path.endsWith(".css") ? "export default {}"
         : args.path.endsWith("productStore") ? `

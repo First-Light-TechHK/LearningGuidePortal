@@ -8,7 +8,7 @@ import { PreviewLessonView } from "@/components/portal/PreviewLessonView";
 import { PortalHeader } from "@/components/portal/PortalHeader";
 import { lessonLearningModes, previewLessonOutline } from "@/lib/previewLessonPresentation";
 import { courseImageFor } from "@/components/portal/CourseThumbnail";
-import { signCourseMediaUrl } from "@/services/persistence/s3";
+import { signCourseCover } from "@/services/courseCoverSigning";
 import { sanitiseLessonContents } from "@/services/lessonContent";
 import { signCourseMediaReferences } from "@/services/courseMediaSigning";
 import { isCourseLearningMode } from "@/contracts/course-learning-mode";
@@ -51,7 +51,7 @@ export default async function LearningPage({ params, searchParams }: { params: P
   const overview = await getLearningOverview(user.id, locale);
   const study = overview.courses.find((item) => item.courseId === course.id);
   const entry = bookmarkSnapshot ? resolveLessonEntry({ lessonId: lesson.id, snapshot: bookmarkSnapshot, completed: Boolean(study?.completedLessonIds.includes(lesson.id)), courseMode, preferredCourseMode, availableModes: lessonLearningModes(lesson), languageContinuation: resume === "1", switchingMode: modeSwitch === "1", requestedMode: isCourseLearningMode(viewMode) ? viewMode : null }) : { preferredMode: preferredCourseMode || (isCourseLearningMode(viewMode) ? viewMode : courseMode), initialContentId: contentId || null, bookmarkRestore: "position" as const };
-  const poster = await signCourseMediaUrl(course.cover || course.thumbnailPath || courseImageFor(course.slug));
+  const poster = await signCourseCover(course.cover || course.thumbnailPath || courseImageFor(course.slug), courseImageFor(course.slug));
   return <main className="portal-page portal-public-lesson-page">
     <PortalHeader locale={locale} active="courses" signedIn displayName={user.nickname} avatarUrl={user.avatarPath ? "/api/my-learning/avatar" : undefined} />
     <PreviewLessonView {...entry} preferredCourseMode={preferredCourseMode} autoPlayVideo={resume !== "1" && autoplay === "1" && entry.preferredMode === "video"} bookmarkSnapshot={bookmarkSnapshot} bookmarkOwnerId={user.id} explorationData={courseExploration(course, locale)} assessmentAvailability={lessonAssessmentAvailability(lesson)} completedContentIds={study?.completedContentIds || []} key={`${locale}:${lesson.id}`} locale={locale} courseId={course.id} courseTitle={localizedTitle(course.title, course.titlesByLanguage, locale)} category={course.category || ""} description={lesson.summary?.trim() || ""}

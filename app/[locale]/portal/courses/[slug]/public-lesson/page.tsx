@@ -13,7 +13,7 @@ import { lessonLearningModes, previewLessonOutline } from "@/lib/previewLessonPr
 import { courseImageFor } from "@/components/portal/CourseThumbnail";
 import { buildTextLessonPreview } from "@/services/textLessonPreview";
 import { signCourseMediaReferences } from "@/services/courseMediaSigning";
-import { signCourseMediaUrl } from "@/services/persistence/s3";
+import { signCourseCover } from "@/services/courseCoverSigning";
 import { isCourseLearningMode } from "@/contracts/course-learning-mode";
 import { courseExploration, lessonAssessmentAvailability } from "@/lib/lessonResources";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
@@ -57,7 +57,7 @@ export default async function PublicLessonPage({ params, searchParams }: { param
   };
   const preview = buildTextLessonPreview(lesson, course.id, access.allowed, course);
   const contents = preview.contents.length ? await signCourseMediaReferences(preview.contents) : undefined;
-  const poster = await signCourseMediaUrl(course.cover || course.thumbnailPath || courseImageFor(course.slug));
+  const poster = await signCourseCover(course.cover || course.thumbnailPath || courseImageFor(course.slug), courseImageFor(course.slug));
   return <main className="portal-page portal-public-lesson-page">
     <PortalHeader locale={locale} active="courses" signedIn={Boolean(user)} displayName={user?.nickname} avatarUrl={user?.avatarPath ? "/api/my-learning/avatar" : undefined} />
     <PreviewLessonView {...entry} preferredCourseMode={preferredCourseMode} autoPlayVideo={resume !== "1" && autoplay === "1" && entry.preferredMode === "video"} bookmarkSnapshot={bookmarkSnapshot} bookmarkOwnerId={access.allowed ? user.id : undefined} explorationData={access.allowed ? courseExploration(course, locale) : undefined} assessmentAvailability={lessonAssessmentAvailability(lesson)} textPreview={preview.textPreview} completedContentIds={record?.completedContentIds || []} key={`${locale}:${lesson.id}`} locale={locale} courseId={course.id} courseTitle={localizedTitle(course.title, course.titlesByLanguage, locale)} category={course.category || ""} description={lesson.summary?.trim() || ""} lesson={{ id: lesson.id, title: lesson.title, body: preview.body, durationMinutes: lesson.durationMinutes, contents, preview: lesson.preview }} outline={previewLessonOutline(course, locale, access.allowed)} poster={poster} trialGate={trialGate} initialCompleted={Boolean(record?.completedLessonIds.includes(lesson.id))} entitled={access.allowed} {...lessonSupplements(course, lesson.id, access.allowed)} nextHref={access.allowed ? nextLessonHref(locale, course.id, course.sections.flatMap(section => section.lessons), lesson.id) : null} />

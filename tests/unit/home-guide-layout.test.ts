@@ -15,7 +15,7 @@ test("homepage title and underline stay centred after removing the Why Us label"
     outfile: path.join(output, "page.cjs"), platform: "node", format: "cjs", jsx: "automatic",
     external: ["react", "react/jsx-runtime", "/portal/*"], loader: { ".css": "local-css" },
     plugins: [{ name: "homepage-fixtures", setup(b) {
-      b.onResolve({ filter: /^(next\/|@\/services\/|@\/components\/portal\/(CatalogueCourseCard|PortalFooter|PortalHeader|BannerCarousel)$)/ }, args => ({ path: args.path, namespace: "fixture" }));
+      b.onResolve({ filter: /^(next\/|@\/services\/|@\/components\/portal\/(CatalogueCourseCard|PortalFooter|PortalHeader|BannerCarousel)$)/ }, args => args.path === "@/services/courseCoverSigning" ? undefined : ({ path: args.path, namespace: "fixture" }));
       b.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ loader: "tsx", contents:
         args.path.endsWith("productStore") ? "export const listPublishedCourses=async()=>[];export const getPortalContent=async()=>({categories:[]});"
         : args.path.endsWith("productAuth") ? "export const currentProductUser=async()=>null;"
