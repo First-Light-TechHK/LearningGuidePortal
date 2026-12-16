@@ -26,7 +26,7 @@ test("Modeling life renders authored bilingual text, timed video points, resourc
     b.onLoad({filter:/.*/,namespace:"mock"},args=>({resolveDir:cwd,loader:"tsx",contents:args.path.endsWith("Preview")?"export const CourseModelPreview=()=>null;export const CoursePdfPreview=()=>null":args.path==="next/navigation"?"export const useRouter=()=>({refresh(){},push(href){window.destination=href}})":args.path==="next/dynamic"?"export default ()=>()=>null":args.path==="next/link"?"import React from 'react';export default function Link({prefetch,...p}){return <a {...p}/>}":"import React from 'react';export default function Image({unoptimized,fill,...p}){return <img {...p} style={{...p.style,...(fill?{width:'100%',height:'100%',objectFit:'contain'}:{})}}/>}"}));
   }}]});
   const {restore}=await isolate("lg-modeling-browser-");
-  const browser=await chromium.launch();
+  const browser=await chromium.launch({args:['--mute-audio']});
   try{
     const store=await import("../../services/productStore"),assessments=await import("../../services/lessonAssessmentService");
     const routes=await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/[kind]/route");
@@ -101,13 +101,16 @@ test("Modeling life renders authored bilingual text, timed video points, resourc
       assert.equal(await page.locator('.la-prose').getByText(/状态变量/).count()>0,true);
       assert.equal(await page.locator('[data-text-preview-end]').count(),1);
       assert.equal(await page.getByRole('dialog').count(),0);assert.equal(await page.locator('.la-exhibit-float').count(),0);
-      assert.equal(await page.getByRole('region',{name:messages.videoExhibit.available}).count(),2,"authored text displays exactly the two requested exhibits");
+      const inlineLinks=page.locator('.la-prose [data-exhibit-card][role="button"]');
+      await inlineLinks.nth(1).waitFor();
+      assert.equal(await inlineLinks.count(),2,"both legacy exhibits are inline links");
+      assert.equal(await page.getByRole('region',{name:messages.videoExhibit.available}).count(),0,"legacy links replace standalone cards");
       assert.equal(await page.locator('.la-node-links button').count(),0,"inline cards do not duplicate bottom exhibit links");
       for(const [index,anchor] of ["Our first example is going to be a single number.","T: Yes, that is the case. With electricity, the state variable might be voltage."].entries()){
-        const card=page.locator(`[data-text-exhibit="modeling-life-l1-text-exhibit-${index+1}"]`),source=first.contents!.find(content=>content.type==='video')!.nodes[index];
-        assert.equal(await card.evaluate((element,anchor)=>element.nextElementSibling?.textContent?.trim().startsWith(anchor),anchor),true);
-        assert.equal(await card.locator(`img[src="${source.thumbnail}"]`).count(),1);
-        await card.getByRole('button',{name:messages.videoExhibit.view,exact:true}).click();
+        const card=page.locator(`[data-exhibit-card="modeling-life-l1-text-exhibit-${index+1}"]`),source=first.contents!.find(content=>content.type==='video')!.nodes[index];
+        assert.equal(await card.evaluate((element,anchor)=>element.closest('.la-prose')?.parentElement?.nextElementSibling?.textContent?.trim().startsWith(anchor),anchor),true);
+        assert.equal(await card.textContent(),source.title);
+        await card.click();
         await page.getByRole('dialog').locator(`img[src="${source.url}"]`).waitFor();
         await page.getByText(source.description!,{exact:true}).waitFor();
         await page.screenshot({path:path.join(output,`${locale}-text-exhibit-${index+1}.png`),fullPage:true});
@@ -116,10 +119,10 @@ test("Modeling life renders authored bilingual text, timed video points, resourc
         await page.screenshot({path:path.join(output,`${locale}-text-card-${index+1}-desktop.png`),fullPage:true});
         await page.setViewportSize({width:390,height:844});
         await card.scrollIntoViewIfNeeded();
-        assert.equal(await card.evaluate(element=>element.scrollWidth<=element.clientWidth),true,"mobile card contains its full title and action");
+        assert.equal(await card.evaluate(element=>Array.from(element.getClientRects()).every(rect=>rect.left>=0 && rect.right<=innerWidth)),true,"mobile card contains its full title and action");
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
         await page.screenshot({path:path.join(output,`${locale}-text-card-${index+1}-mobile.png`),fullPage:true});
-        await card.getByRole('button',{name:messages.videoExhibit.view,exact:true}).click();
+        await card.click();
         await page.getByRole('dialog').locator(`img[src="${source.url}"]`).waitFor();
         await page.keyboard.press('Escape');
         await page.setViewportSize({width:1440,height:1024});
@@ -188,17 +191,17 @@ test("Modeling life renders authored bilingual text, timed video points, resourc
       }
       await page.keyboard.press('Escape');await page.setViewportSize({width:1440,height:1024});
       for(const [index,anchor] of ["T: Well let's work on that a little bit. 2m is of course, by definition, N plus P.","S: So stability changes as A moves past K then."].entries()){
-        const card=page.locator(`[data-text-exhibit="modeling-life-l2-text-exhibit-${index+1}"]`),source=first.contents!.find(content=>content.type==='video')!.nodes[index];
+        const card=page.locator(`[data-exhibit-card="modeling-life-l2-text-exhibit-${index+1}"]`),source=first.contents!.find(content=>content.type==='video')!.nodes[index];
         await card.waitFor();await card.scrollIntoViewIfNeeded();
-        assert.equal(await page.locator(`[data-text-point-id="modeling-life-l2-text-${index+1}"] [data-text-exhibit]`).count(),1);
-        assert.equal(await card.evaluate((element,anchor)=>element.nextElementSibling?.textContent?.trim().startsWith(anchor),anchor),true);
+        assert.equal(await page.locator(`[data-text-point-id="modeling-life-l2-text-${index+1}"] [data-exhibit-card]`).count(),1);
+        assert.equal(await card.evaluate((element,anchor)=>element.closest('.la-prose')?.parentElement?.nextElementSibling?.textContent?.trim().startsWith(anchor),anchor),true);
         await page.screenshot({path:path.join(output,`${locale}-lesson-2-text-exhibit-${index+1}-desktop.png`),fullPage:true});
-        await card.getByRole('button',{name:messages.videoExhibit.view,exact:true}).click();
+        await card.click();
         await dialog.locator(`img[src="${source.url}"]`).waitFor();await page.getByText(source.description!,{exact:true}).waitFor();await page.keyboard.press('Escape');
         await page.setViewportSize({width:390,height:844});await card.scrollIntoViewIfNeeded();
-        assert.equal(await card.evaluate(element=>element.scrollWidth<=element.clientWidth),true);
+        assert.equal(await card.evaluate(element=>Array.from(element.getClientRects()).every(rect=>rect.left>=0 && rect.right<=innerWidth)),true);
         await page.screenshot({path:path.join(output,`${locale}-lesson-2-text-exhibit-${index+1}-mobile.png`),fullPage:true});
-        await card.getByRole('button',{name:messages.videoExhibit.view,exact:true}).click();await dialog.locator(`img[src="${source.url}"]`).waitFor();await page.keyboard.press('Escape');
+        await card.click();await dialog.locator(`img[src="${source.url}"]`).waitFor();await page.keyboard.press('Escape');
         await page.setViewportSize({width:1440,height:1024});
       }
       await mount({...base,key:"video",preferredMode:"video"});
@@ -206,21 +209,40 @@ test("Modeling life renders authored bilingual text, timed video points, resourc
       const metadata=async()=>video.evaluate(el=>{Object.defineProperty(el,"duration",{configurable:true,value:1469});Object.defineProperty(el,"currentTime",{configurable:true,writable:true,value:0});el.dispatchEvent(new Event("loadedmetadata"));});
       const time=async(seconds:number)=>video.evaluate((el,seconds)=>{(el as HTMLVideoElement).currentTime=seconds;el.dispatchEvent(new Event("timeupdate"));},seconds);
       await metadata();assert.equal(await video.evaluate(el=>(el as HTMLVideoElement).currentTime),0);
-      const bar=page.getByRole('region',{name:messages.videoExhibit.available});await time(37);await bar.waitFor();assert.equal(await bar.locator('img[src$="1b00006f-08ed-4f77-8285-a4685e3237de"]').count(),1);
-      await bar.getByRole('button',{name:messages.videoExhibit.view,exact:true}).click();await dialog.locator('img[src$="9a88e350-e44f-47b1-9518-ed8b50cc4d36"]').waitFor();await page.getByText(first.contents!.find(c=>c.type==="video")!.nodes[0].description!,{exact:true}).waitFor();await page.screenshot({path:path.join(output,`${locale}-video-exhibit.png`),fullPage:true});await page.keyboard.press('Escape');
-      await time(160);await bar.getByText('Three examples of one-dimensional state spaces',{exact:true}).waitFor();assert.equal(await bar.locator('img[src$="1d1e5a63-48ef-47b9-aeaf-b4a41b065515"]').count(),1);
-      await page.getByRole('button',{name:/^1\.2 Defining Vectors$/}).click();assert.equal(await video.evaluate(el=>(el as HTMLVideoElement).currentTime),412);await bar.waitFor({state:"detached",timeout:5000}).catch(()=>{});assert.equal(await bar.count(),0);
-      await mount({...base,key:"lesson-2-video",preferredMode:"video",description:second.summary,lesson:{id:second.id,title:second.title,body:"",durationMinutes:second.durationMinutes,contents:second.contents},assessmentAvailability:lessonAssessmentAvailability(second),explorationData:courseExploration(course)});
-      await metadata();await time(36.9);assert.equal(await bar.count(),0);
-      for(const [index,seconds] of [37,160].entries()){
-        if(index===1){await time(159.9);assert.equal(await bar.count(),0);}
-        await time(seconds);await bar.waitFor();
+      // Legacy triggers have no end. The surface is active on [start, start + 15).
+      const hint=page.locator('.la-video-explore-hint');
+      const surface=page.locator('.la-video-surface');
+      const checkTrigger=async (index:number, seconds:number, lesson:number)=>{
         const source=first.contents!.find(content=>content.type==='video')!.nodes[index];
-        await bar.getByText(source.title,{exact:true}).waitFor();await bar.locator(`img[src="${source.thumbnail}"]`).waitFor();
-        await page.screenshot({path:path.join(output,`${locale}-lesson-2-video-exhibit-${index+1}.png`),fullPage:true});
-        await bar.getByRole('button',{name:messages.videoExhibit.view,exact:true}).click();await dialog.locator(`img[src="${source.url}"]`).waitFor();await page.getByText(source.description!,{exact:true}).waitFor();await page.keyboard.press('Escape');
-        assert.equal(await bar.count(),0);
-      }
+        await time(seconds-0.1);
+        assert.equal(await hint.count(),0);
+        await time(seconds);
+        await hint.waitFor();
+        assert.equal(await hint.textContent(),locale==='en-GB'?'Click to explore more':'点击探索更多');
+        assert.equal(await surface.getAttribute('aria-label'),await hint.textContent());
+        assert.equal(await page.getByRole('region',{name:messages.videoExhibit.available}).count(),0);
+        assert.equal(await page.locator(`img[src="${source.thumbnail}"]`).count(),0,"the video prompt needs no thumbnail");
+        await surface.click({position:{x:120,y:80}});
+        await dialog.locator(`img[src="${source.url}"]`).waitFor();
+        await dialog.getByText(source.description!,{exact:true}).waitFor();
+        await page.screenshot({path:path.join(output,`${locale}-lesson-${lesson}-video-exhibit-${index+1}.png`),fullPage:true});
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({state:'detached'});
+        assert.equal(await video.evaluate(el=>(el as HTMLVideoElement).currentTime),seconds);
+        await time(seconds+15);
+        await hint.waitFor({state:'detached'});
+      };
+      await checkTrigger(0,37,1);
+      await checkTrigger(1,160,1);
+      await time(160);
+      await hint.waitFor();
+      await page.getByRole('button',{name:/^1\.2 Defining Vectors$/}).click();
+      assert.equal(await video.evaluate(el=>(el as HTMLVideoElement).currentTime),412);
+      await hint.waitFor({state:'detached'});
+      await mount({...base,key:"lesson-2-video",preferredMode:"video",description:second.summary,lesson:{id:second.id,title:second.title,body:"",durationMinutes:second.durationMinutes,contents:second.contents},assessmentAvailability:lessonAssessmentAvailability(second),explorationData:courseExploration(course)});
+      await metadata();
+      await checkTrigger(0,37,2);
+      await checkTrigger(1,160,2);
       await mount({...base,key:"video-preview",entitled:false,preferredMode:"video",lesson:{...base.lesson,...preview},textPreview:preview.textPreview,trialGate:{pricingHref:`/${locale}/subscription`,recommendations:[],videoLimitSeconds:600}});
       await metadata();await time(599);assert.equal(await dialog.count(),0);await time(600);await dialog.waitFor();assert.equal(await video.evaluate(el=>(el as HTMLVideoElement).currentTime),600);await page.keyboard.press('Escape');
       await mount({view:"assessment",kind:"knowledge",key:"knowledge",locale,courseId:course.id,lessonId:first.id,lessonTitle:first.title,lessonNumber:"01"});
