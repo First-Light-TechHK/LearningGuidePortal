@@ -18,44 +18,46 @@ import {getMessages} from "../../lib/i18n/messages";
 import {isolate,jsonRequest,setCookie,SESSION_COOKIE} from "../io/harness";
 import {verifiedUser} from "./helpers/my-learning";
 
-test("Modeling life renders authored bilingual text, timed video points, resources and real eighteen-card saved tests",{timeout:120000},async t=>{
-  const cwd=process.cwd(),output=path.join(cwd,"test-results/modeling-life/browser");await mkdir(output,{recursive:true});
-  const bundle=await build({stdin:{resolveDir:cwd,loader:"tsx",contents:`import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {PreviewLessonView} from './components/portal/PreviewLessonView';import {PersistedAssessmentDialog} from './components/portal/PersistedAssessmentDialog';import {UnderstandingOverview} from './components/portal/UnderstandingOverview';const root=createRoot(document.getElementById('root'));window.mount=p=>flushSync(()=>root.render(<main className="portal-page portal-public-lesson-page">{p.view==='assessment'?<PersistedAssessmentDialog key={p.key} {...p} onExit={()=>root.render(null)}/>:p.view==='overview'?<UnderstandingOverview key={p.key} {...p}/>:<PreviewLessonView key={p.key} {...p}/>}</main>));`},bundle:true,write:false,outfile:"modeling.js",platform:"browser",jsx:"automatic",external:["/portal/*"],loader:{".css":"local-css", ".woff2": "dataurl"},define:{"process.env.NODE_ENV":'"production"'},plugins:[{name:"next",setup(b){
-    b.onResolve({filter:/Course(Model|Pdf)Preview$/},args=>({path:args.path,namespace:"mock"}));
-    b.onResolve({filter:/^next\//},args=>({path:args.path,namespace:"mock"}));
-    b.onLoad({filter:/.*/,namespace:"mock"},args=>({resolveDir:cwd,loader:"tsx",contents:args.path.endsWith("Preview")?"export const CourseModelPreview=()=>null;export const CoursePdfPreview=()=>null":args.path==="next/navigation"?"export const useRouter=()=>({refresh(){},push(href){window.destination=href}})":args.path==="next/dynamic"?"export default ()=>()=>null":args.path==="next/link"?"import React from 'react';export default function Link({prefetch,...p}){return <a {...p}/>}":"import React from 'react';export default function Image({unoptimized,fill,...p}){return <img {...p} style={{...p.style,...(fill?{width:'100%',height:'100%',objectFit:'contain'}:{})}}/>}"}));
-  }}]});
-  const {restore}=await isolate("lg-modeling-browser-");
-  const browser=await chromium.launch({args:['--mute-audio']});
-  try{
-    const store=await import("../../services/productStore"),assessments=await import("../../services/lessonAssessmentService");
-    const routes=await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/[kind]/route");
-    const overview=await import("../../services/understandingOverview");
-    const {dueAssessments}=await import("../../repositories/lessonAssessmentRepository");
-    const {runAssessmentJob}=await import("../../services/applicationAssessmentWorker");
-    const fixture=modelingLifeCourse("2026-10-23T00:00:00Z"),orm=createMemoryOrm({tables:{courses:[fixture]}});
-    textExhibits.apply(orm,{store:"memory",dryRun:true,now:"2026-10-26T12:00:00Z"});
-    videoStarts.apply(orm,{store:"memory",dryRun:true,now:"2026-10-26T12:00:00Z"});
-    lesson2Readings.apply(orm,{store:"memory",dryRun:true,now:"2026-10-29T05:00:00Z"});
-    lesson2Exhibits.apply(orm,{store:"memory",dryRun:true,now:"2026-10-29T08:00:00Z"});
-    const course=orm.table<ProductCourse>("courses").findById(fixture.id)!,[first,second]=course.sections[0].lessons;
-    process.env.KS_TUTOR_BASE_URL="https://ks.example.test";process.env.KS_TUTOR_API_KEY="test";
-    t.mock.method(globalThis,"fetch",async(url:unknown,init:RequestInit)=>{
-      if(init.method==="GET"){
-        assert.equal(new URL(String(url)).pathname,"/api/user/ai/application-assessment/release/modeling-life");
-        return Response.json({data:{releaseId:"fixture-release"}});
-      }
-      const input=JSON.parse(String(init.body));
-      assert.equal(input.releaseId,"fixture-release");
-      const dimensions=[{key:"d1",name:"Equilibrium"}];
-      const referenceAnswer={status:"available",contentMarkdown:first.assessments!.application!.reference.join("\n\n"),sourceTitle:"Fixture release Q&A"};
-      const step={evaluationId:input.evaluationId,attemptId:input.attemptId,releaseId:input.releaseId,dimensions,referenceAnswer,errors:[]};
-      if(!input.attempt)return Response.json({data:{...step,accepted:[]}});
-      const accepted=[{...dimensions[0],result:"correct",process:"partial",reason:"Explain the equilibrium calculation.",evidence:input.answer}];
-      return Response.json({data:{...step,accepted,feedback:{schemaVersion:"application_feedback.v4",diagnosis:"Provider fixture feedback.",dimensions:accepted,overallBand:"developing",whatYouDidWell:["Identified the equilibrium."],areasToImprove:[],needsReview:false,reviewReason:null}}});
-    });
-    const evaluationRoute=await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/application/evaluate/route");
-    for(const locale of ["en-GB","zh-CN"] as const){
+// Each language owns its browser, saved answers and screenshot budget. A slow
+// full-page capture in one language must not consume the other one's deadline.
+for (const locale of ["en-GB", "zh-CN"] as const) {
+  test(`Modeling life renders authored text, timed video points, resources and real eighteen-card saved tests (${locale})`, { timeout: 90_000 }, async t => {
+    const cwd=process.cwd(),output=path.join(cwd,"test-results/modeling-life/browser");await mkdir(output,{recursive:true});
+    const bundle=await build({stdin:{resolveDir:cwd,loader:"tsx",contents:`import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {PreviewLessonView} from './components/portal/PreviewLessonView';import {PersistedAssessmentDialog} from './components/portal/PersistedAssessmentDialog';import {UnderstandingOverview} from './components/portal/UnderstandingOverview';const root=createRoot(document.getElementById('root'));window.mount=p=>flushSync(()=>root.render(<main className="portal-page portal-public-lesson-page">{p.view==='assessment'?<PersistedAssessmentDialog key={p.key} {...p} onExit={()=>root.render(null)}/>:p.view==='overview'?<UnderstandingOverview key={p.key} {...p}/>:<PreviewLessonView key={p.key} {...p}/>}</main>));`},bundle:true,write:false,outfile:"modeling.js",platform:"browser",jsx:"automatic",external:["/portal/*"],loader:{".css":"local-css", ".woff2": "dataurl"},define:{"process.env.NODE_ENV":'"production"'},plugins:[{name:"next",setup(b){
+      b.onResolve({filter:/Course(Model|Pdf)Preview$/},args=>({path:args.path,namespace:"mock"}));
+      b.onResolve({filter:/^next\//},args=>({path:args.path,namespace:"mock"}));
+      b.onLoad({filter:/.*/,namespace:"mock"},args=>({resolveDir:cwd,loader:"tsx",contents:args.path.endsWith("Preview")?"export const CourseModelPreview=()=>null;export const CoursePdfPreview=()=>null":args.path==="next/navigation"?"export const useRouter=()=>({refresh(){},push(href){window.destination=href}})":args.path==="next/dynamic"?"export default ()=>()=>null":args.path==="next/link"?"import React from 'react';export default function Link({prefetch,...p}){return <a {...p}/>}":"import React from 'react';export default function Image({unoptimized,fill,...p}){return <img {...p} style={{...p.style,...(fill?{width:'100%',height:'100%',objectFit:'contain'}:{})}}/>}"}));
+    }}]});
+    const {restore}=await isolate("lg-modeling-browser-");
+    const browser=await chromium.launch({args:['--mute-audio']});
+    try{
+      const store=await import("../../services/productStore"),assessments=await import("../../services/lessonAssessmentService");
+      const routes=await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/[kind]/route");
+      const overview=await import("../../services/understandingOverview");
+      const {dueAssessments}=await import("../../repositories/lessonAssessmentRepository");
+      const {runAssessmentJob}=await import("../../services/applicationAssessmentWorker");
+      const fixture=modelingLifeCourse("2026-10-23T00:00:00Z"),orm=createMemoryOrm({tables:{courses:[fixture]}});
+      textExhibits.apply(orm,{store:"memory",dryRun:true,now:"2026-10-26T12:00:00Z"});
+      videoStarts.apply(orm,{store:"memory",dryRun:true,now:"2026-10-26T12:00:00Z"});
+      lesson2Readings.apply(orm,{store:"memory",dryRun:true,now:"2026-10-29T05:00:00Z"});
+      lesson2Exhibits.apply(orm,{store:"memory",dryRun:true,now:"2026-10-29T08:00:00Z"});
+      const course=orm.table<ProductCourse>("courses").findById(fixture.id)!,[first,second]=course.sections[0].lessons;
+      process.env.KS_TUTOR_BASE_URL="https://ks.example.test";process.env.KS_TUTOR_API_KEY="test";
+      t.mock.method(globalThis,"fetch",async(url:unknown,init:RequestInit)=>{
+        if(init.method==="GET"){
+          assert.equal(new URL(String(url)).pathname,"/api/user/ai/application-assessment/release/modeling-life");
+          return Response.json({data:{releaseId:"fixture-release"}});
+        }
+        const input=JSON.parse(String(init.body));
+        assert.equal(input.releaseId,"fixture-release");
+        const dimensions=[{key:"d1",name:"Equilibrium"}];
+        const referenceAnswer={status:"available",contentMarkdown:first.assessments!.application!.reference.join("\n\n"),sourceTitle:"Fixture release Q&A"};
+        const step={evaluationId:input.evaluationId,attemptId:input.attemptId,releaseId:input.releaseId,dimensions,referenceAnswer,errors:[]};
+        if(!input.attempt)return Response.json({data:{...step,accepted:[]}});
+        const accepted=[{...dimensions[0],result:"correct",process:"partial",reason:"Explain the equilibrium calculation.",evidence:input.answer}];
+        return Response.json({data:{...step,accepted,feedback:{schemaVersion:"application_feedback.v4",diagnosis:"Provider fixture feedback.",dimensions:accepted,overallBand:"developing",whatYouDidWell:["Identified the equilibrium."],areasToImprove:[],needsReview:false,reviewReason:null}}});
+      });
+      const evaluationRoute=await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/application/evaluate/route");
       const user=await verifiedUser(store,`modeling-browser-${locale}@example.test`),session=await store.createSession(user.id);setCookie(SESSION_COOKIE,session.token);
       const {quote}=await store.createQuote(user.id,"science-pc-6");await store.completeDemoCheckout(user.id,quote.id);
       await store.recordStudyEvent({userId:user.id,courseId:course.id,lessonId:first.id,event:"complete",seconds:0,learningMode:"text",completeLesson:true,clientEventId:"browser-completed-study"});
@@ -282,6 +284,9 @@ test("Modeling life renders authored bilingual text, timed video points, resourc
       assert.equal(await page.locator(`[data-lesson-id="${second.id}"] [data-assessment-kind] button`).count(),2,"both authored Lesson 2 tests unlock after Lesson 1 tests complete");
       await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.screenshot({path:path.join(output,`${locale}-understanding-mobile.png`),fullPage:true});
       assert.deepEqual(errors,[]);await page.close();
+    } finally {
+      await browser.close();
+      await restore();
     }
-  }finally{await browser.close();await restore();}
-});
+  });
+}
