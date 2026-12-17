@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { build } from "esbuild";
 import { chromium } from "playwright";
@@ -21,8 +21,13 @@ test("maps every AI Tutor failure to a fixed line, by code first and then by sta
     [404, JSON.stringify({ ok: false, error: "Course not found." }), "notFound"],
     [400, JSON.stringify({ ok: false, error: "Enter a message of up to 4,000 characters." }), "tooLong"],
     [409, JSON.stringify({ ok: false, code: "KS_TUTOR_IN_PROGRESS", error: "busy" }), "busy"],
+    [409, JSON.stringify({ code: "AI_TUTOR_CONVERSATION_CHANGED" }), "changed"],
+    [409, "", "generic"],
+    [409, JSON.stringify({ code: "TUTOR_COURSE_MAPPING_CONFLICT" }), "unavailable"],
     [429, JSON.stringify({ ok: false, code: "KS_TUTOR_RATE_LIMITED", error: "slow down" }), "rateLimited"],
     [503, JSON.stringify({ ok: false, code: "KS_TUTOR_NOT_CONFIGURED", error: "AI Tutor service is not configured." }), "unavailable"],
+    [502, JSON.stringify({ code: "AI_TUTOR_UPSTREAM_UNAVAILABLE" }), "unavailable"],
+    [504, JSON.stringify({ code: "AI_TUTOR_UPSTREAM_TIMEOUT" }), "unavailable"],
     [502, "upstream exploded at node 7", "generic"],
     [500, "", "generic"],
     [null, "", "generic"],
@@ -33,7 +38,7 @@ test("maps every AI Tutor failure to a fixed line, by code first and then by sta
 test("every line exists in both languages and carries no raw API text", () => {
   for (const locale of ["en-GB", "zh-CN"] as const) {
     const lines = getMessages(locale).learning.tutorErrors;
-    assert.deepEqual(Object.keys(lines).sort(), ["busy", "generic", "noAccess", "notFound", "offline", "rateLimited", "signIn", "tooLong", "unavailable"]);
+    assert.deepEqual(Object.keys(lines).sort(), ["busy", "changed", "generic", "noAccess", "notFound", "offline", "rateLimited", "signIn", "tooLong", "unavailable"]);
     for (const line of Object.values(lines)) {
       assert.ok(line.trim().length > 0);
       assert.doesNotMatch(line, /[{}"]|AI_TUTOR_|KS_TUTOR_/);
@@ -48,27 +53,85 @@ const PROJECT_ROOT = join(__dirname, "..", "..");
 const STYLES_CSS = readFileSync(join(PROJECT_ROOT, "app", "styles.css"), "utf-8");
 const copy = { tutor: "AI Tutor", lecture: "Lecture", socratic: "Socratic", send: "Send", askTutor: "Ask the tutor", you: "You", newChat: "New chat", closeTutor: "Close AI Tutor", askTutorPlaceholder: "Ask about this lesson..." } as const;
 
-test("the chat shows localised 503 and 409 errors in a dismissible dialog", async () => {
-  const body = JSON.stringify({ ok: false, code: "AI_TUTOR_UNAVAILABLE", error: "AI Tutor is currently unavailable." });
+test("the chat shows localised Tutor errors and feedback notices in the same dismissible dialog style", async () => {
   let responseStatus = 503;
-  let messages: { role: string; content: string; createdAt: string }[] = [];
+  const errorCodes: Record<number, string> = { 409: "CONVERSATION_BUSY", 502: "AI_TUTOR_UPSTREAM_UNAVAILABLE", 503: "AI_TUTOR_UNAVAILABLE", 504: "AI_TUTOR_UPSTREAM_TIMEOUT" };
+  let messages: { role: string; content: string; id?: string; createdAt?: string }[] = [
+    { role: "user", content: "Earlier question" }, { role: "assistant", id: "answer-1", content: "Earlier answer" },
+  ];
+  let feedbackEnabled = false;
+  let feedbackAvailable = false;
+  let omitDone = false;
+  let historyStatus = 200;
+  let conversationId = "c1";
+  let holdReset: ((response: ServerResponse) => void) | undefined;
+  let holdHistory: ((send: () => void) => void) | undefined;
+  const submissions: { message: string; action?: string; lastUserAt?: string; conversationId?: string }[] = [];
   const server = createServer((request, response) => {
     const url = new URL(request.url || "/", "http://127.0.0.1");
-    if (url.pathname === "/api/ai-tutor" && request.method === "GET") {
+    if (url.pathname === "/api/ai-tutor/feedback" && request.method === "GET") {
       response.writeHead(200, { "Content-Type": "application/json" });
-      response.end(JSON.stringify({ conversation: { id: "c1", messages }, welcome: "Ask away." }));
+      response.end(JSON.stringify({ enabled: feedbackEnabled }));
+      return;
+    }
+    if (url.pathname === "/api/ai-tutor/feedback" && request.method === "PATCH") {
+      let data = "";
+      request.setEncoding("utf8").on("data", (chunk: string) => { data += chunk; });
+      request.on("end", () => {
+        const { enabled } = JSON.parse(data) as { enabled: boolean };
+        const accepted = !enabled || feedbackAvailable;
+        if (accepted) feedbackEnabled = enabled;
+        response.writeHead(accepted ? 200 : 403, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ ok: accepted, enabled: feedbackEnabled }));
+      });
+      return;
+    }
+    if (url.pathname === "/api/ai-tutor" && request.method === "GET") {
+      const body = JSON.stringify({ conversation: { id: conversationId, messages }, welcome: "Ask away." });
+      const sendHistory = () => { response.writeHead(historyStatus, { "Content-Type": "application/json" }); response.end(body); };
+      if (holdHistory) holdHistory(sendHistory);
+      else sendHistory();
+      return;
+    }
+    if (url.pathname === "/api/ai-tutor" && request.method === "DELETE" && holdReset) {
+      holdReset(response);
       return;
     }
     if (url.pathname === "/api/ai-tutor" && request.method === "POST") {
-      request.resume();
-      request.on("end", () => { response.writeHead(responseStatus, { "Content-Type": "application/json" }); response.end(responseStatus === 409 ? JSON.stringify({ ok: false, code: "CONVERSATION_BUSY" }) : body); });
+      let data = "";
+      request.setEncoding("utf8").on("data", (chunk: string) => { data += chunk; });
+      request.on("end", () => {
+        const submission = JSON.parse(data) as typeof submissions[number];
+        submissions.push(submission);
+        if (responseStatus !== 200) {
+          response.writeHead(responseStatus, { "Content-Type": "application/json" });
+          response.end(JSON.stringify({ ok: false, code: errorCodes[responseStatus], error: "Internal error details" }));
+          return;
+        }
+        const retryIndex = submission.action === "retry" ? messages.findLastIndex((item) => item.role === "user") : -1;
+        const retryTurn = messages[retryIndex];
+        if (submission.action === "retry" && (!retryTurn || retryTurn.createdAt !== submission.lastUserAt)) {
+          response.writeHead(409, { "Content-Type": "application/json" });
+          response.end(JSON.stringify({ code: "AI_TUTOR_CONVERSATION_CHANGED" }));
+          return;
+        }
+        const id = `saved-${submissions.length}`;
+        const answer = `${retryTurn ? "Refreshed answer" : "Answer"} to ${submission.message}`;
+        const userCreatedAt = retryTurn?.createdAt ?? new Date(Date.UTC(2026, 0, 1, 0, 0, submissions.length)).toISOString();
+        messages.splice(retryTurn ? retryIndex : messages.length, retryTurn ? messages.length - retryIndex : 0, { role: "user", content: submission.message, createdAt: userCreatedAt }, { role: "assistant", id, content: answer });
+        response.writeHead(200, { "Content-Type": "application/x-ndjson", "X-Tutor-Answer-Id": id, "X-Conversation-Id": conversationId });
+        response.end(JSON.stringify({ delta: answer }) + "\n" + (omitDone ? "" : JSON.stringify({ done: true, userCreatedAt }) + "\n"));
+      });
+      return;
+    }
+    if (url.pathname === "/tutor-fixture.js") {
+      response.writeHead(200, { "Content-Type": "text/javascript" });
+      response.end(fixtureScript);
       return;
     }
     response.writeHead(200, { "Content-Type": "text/html" });
-    response.end(`<!doctype html><html><head><meta charset="utf-8"><style>${STYLES_CSS}</style></head><body><div id="root"></div></body></html>`);
+    response.end(`<!doctype html><html><head><meta charset="utf-8"><style>${STYLES_CSS}</style></head><body><div id="root"></div><script src="/tutor-fixture.js"></script></body></html>`);
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const bundle = await build({
     stdin: {
       contents: `
@@ -85,15 +148,20 @@ test("the chat shows localised 503 and 409 errors in a dismissible dialog", asyn
     bundle: true, write: false, outdir: "test-output", platform: "browser", jsx: "automatic", loader: { ".module.css": "text", ".css": "text" },
     define: { "process.env.NODE_ENV": '"production"' },
   });
+  const fixtureScript = bundle.outputFiles.find((file) => file.path.endsWith(".js"))!.text;
   const browser = await chromium.launch({ headless: true });
   try {
-    for (const locale of ["en-GB", "zh-CN"] as const) for (const status of [503, 409]) {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    for (const locale of ["en-GB", "zh-CN"] as const) for (const status of [502, 503, 504, 409]) {
       responseStatus = status;
       const page = await browser.newPage();
       await page.goto(origin);
-      await page.addScriptTag({ content: bundle.outputFiles.find((file) => file.path.endsWith(".js"))!.text });
-      await page.evaluate((props) => { (window as unknown as { mount: (value: unknown) => void }).mount(props); }, { locale, courseId: "course", lessonId: "lesson", copy });
-      await page.waitForFunction(() => document.querySelector(".tutor-messages")?.textContent?.includes("Ask away."));
+      const mount = async () => {
+        await page.evaluate((props) => { (window as unknown as { mount: (value: unknown) => void }).mount(props); }, { locale, courseId: "course", lessonId: "lesson", copy });
+        await page.waitForFunction(() => document.querySelector(".tutor-messages")?.textContent?.includes("Ask away."));
+      };
+      await mount();
       await page.locator(".tutor-composer textarea").fill("What is a cell?");
       await page.locator(".tutor-composer textarea").press("Enter");
       const alert = page.getByRole("alert");
@@ -103,8 +171,50 @@ test("the chat shows localised 503 and 409 errors in a dismissible dialog", asyn
       assert.doesNotMatch(text, /[{}]|AI_TUTOR_|"ok"/);
       const dialog = page.getByRole("dialog");
       assert.equal(await dialog.count(), 1);
+      const dialogClass = await dialog.getAttribute("class");
       await dialog.getByRole("button", { name: getMessages(locale).learning.tutorErrorClose }).click();
       assert.equal(await page.getByRole("dialog").count(), 0);
+      if (status === 409) {
+        const expected = locale === "zh-CN"
+          ? ["反馈功能暂不可用。", "当前账号已开启反馈。", "当前账号已关闭反馈。"]
+          : ["Feedback is currently unavailable.", "Feedback is on for your account.", "Feedback is off for your account."];
+        const composer = page.locator(".tutor-composer textarea");
+        const feedbackAction = page.getByRole("button", { name: locale === "zh-CN" ? "反馈此回答" : "Give feedback" });
+        assert.equal(await feedbackAction.count(), 0);
+        for (const [index, command] of ["[feedback:on]", "[feedback:on]", "[feedback:off]"].entries()) {
+          feedbackAvailable = index === 1;
+          await composer.fill(command);
+          await composer.press("Enter");
+          const feedbackDialog = page.getByRole("dialog", { name: locale === "zh-CN" ? "AI Tutor 反馈" : "AI Tutor feedback" });
+          await feedbackDialog.waitFor();
+          assert.equal(await feedbackDialog.getAttribute("class"), dialogClass);
+          assert.equal(await feedbackDialog.getByRole("status").textContent(), expected[index]);
+          assert.equal(await page.locator(".tutor-composer + p[role=status]").count(), 0);
+          assert.doesNotMatch(await page.locator(".tutor-messages").innerText(), /\[feedback:/);
+          if (index === 2) await page.keyboard.press("Escape");
+          else await feedbackDialog.getByRole("button", { name: getMessages(locale).learning.tutorErrorClose }).click();
+          await feedbackDialog.waitFor({ state: "hidden" });
+          if (index === 1) {
+            await feedbackAction.waitFor();
+            assert.equal(await feedbackAction.innerText(), "");
+            assert.ok(await feedbackAction.evaluate(button => {
+              const copyControl = button.previousElementSibling?.querySelector("summary");
+              return Boolean(button.querySelector("svg") && copyControl && copyControl.getBoundingClientRect().right <= button.getBoundingClientRect().left);
+            }));
+            await feedbackAction.click();
+            const form = page.getByRole("dialog", { name: locale === "zh-CN" ? "反馈这段对话" : "Give feedback on this conversation" });
+            await form.getByRole("button", { name: getMessages(locale).learning.tutorErrorClose }).click();
+            await page.reload();
+            await mount();
+            await feedbackAction.waitFor();
+          }
+          if (index === 2) {
+            await page.reload();
+            await mount();
+            await feedbackAction.waitFor({ state: "hidden" });
+          }
+        }
+      }
       await page.close();
     }
 
@@ -114,15 +224,98 @@ test("the chat shows localised 503 and 409 errors in a dismissible dialog", asyn
       { role: "assistant", content: "Original answer", createdAt: "2026-11-06T10:00:01.000Z" },
     ];
     const page = await browser.newPage();
+    page.setDefaultTimeout(10_000);
     await page.goto(origin);
-    await page.addScriptTag({ content: bundle.outputFiles.find((file) => file.path.endsWith(".js"))!.text });
     await page.evaluate((props) => { (window as unknown as { mount: (value: unknown) => void }).mount(props); }, { locale: "en-GB", courseId: "course", lessonId: "lesson", copy });
     await page.getByText("Original answer").waitFor();
     await page.getByRole("button", { name: getMessages("en-GB").learning.tutorRetry }).click();
     await page.getByRole("alert").waitFor();
     assert.equal(await page.getByText("Original answer").count(), 1);
     assert.equal(await page.getByText("Original question").count(), 1);
+    assert.equal(submissions.at(-1)?.action, "retry");
+    const dismiss = async () => page.getByRole("dialog").getByRole("button", { name: getMessages("en-GB").learning.tutorErrorClose }).click();
+    const ask = async (question: string) => {
+      const composer = page.locator(".tutor-composer textarea");
+      await composer.fill(question);
+      await page.getByRole("button", { name: copy.send, exact: true }).click();
+    };
+    const refreshLast = async () => page.getByRole("button", { name: getMessages("en-GB").learning.tutorRetry }).last().click();
+
+    await dismiss();
+    responseStatus = 502;
+    await ask("Retry this question");
+    await page.getByRole("alert").waitFor();
+    await dismiss();
+    responseStatus = 200;
+    await refreshLast();
+    await page.getByText("Answer to Retry this question", { exact: true }).waitFor();
+    assert.equal(submissions.at(-1)?.message, "Retry this question");
+    assert.equal(submissions.at(-1)?.action, undefined);
+    assert.equal(submissions.at(-1)?.lastUserAt, undefined);
+    assert.equal(await page.getByText("Retry this question", { exact: true }).count(), 1);
+    assert.equal(await page.getByText("Original answer", { exact: true }).count(), 1);
+
+    omitDone = true;
+    await ask("The completion arrived late");
+    await page.getByRole("alert").waitFor();
+    const count = submissions.length;
+    await dismiss();
+    await refreshLast();
+    await page.getByText("Answer to The completion arrived late", { exact: true }).waitFor();
+    assert.equal(submissions.length, count);
+    assert.equal(await page.getByText("The completion arrived late", { exact: true }).count(), 1);
+
+    omitDone = false;
+    historyStatus = 503;
+    await ask("History refresh fails");
+    await page.getByText("Answer to History refresh fails", { exact: true }).waitFor();
+    const storedTime = messages.at(-2)?.createdAt;
+    assert.ok(storedTime);
+    await refreshLast();
+    await page.getByText("Refreshed answer to History refresh fails", { exact: true }).waitFor();
+    assert.equal(submissions.at(-1)?.lastUserAt, storedTime);
+    assert.equal(await page.getByText("History refresh fails", { exact: true }).count(), 1);
+
+    const composer = page.locator(".tutor-composer textarea");
+    await composer.fill("Keep this draft");
+    const failedReset = new Promise<ServerResponse>((resolve) => { holdReset = resolve; });
+    await page.getByRole("button", { name: copy.newChat }).click();
+    const failedDelete = await failedReset;
+    const beforeReset = submissions.length;
+    assert.equal(await composer.isDisabled(), true);
+    assert.equal(await page.getByRole("button", { name: copy.send, exact: true }).isDisabled(), true);
+    await composer.press("Enter");
+    await composer.evaluate((node: HTMLTextAreaElement) => node.form?.requestSubmit());
+    failedDelete.writeHead(503).end();
+    await page.getByRole("alert").waitFor();
+    assert.equal(await page.getByText("Refreshed answer to History refresh fails", { exact: true }).count(), 1);
+    assert.equal(await composer.inputValue(), "Keep this draft");
+    assert.equal(await page.getByRole("button", { name: copy.send, exact: true }).isEnabled(), true);
+    assert.equal(submissions.length, beforeReset);
     await page.close();
+
+    historyStatus = 200;
+    const delayedHistory = new Promise<() => void>((resolve) => { holdHistory = resolve; });
+    const successfulReset = new Promise<ServerResponse>((resolve) => { holdReset = resolve; });
+    const fresh = await browser.newPage();
+    fresh.setDefaultTimeout(10_000);
+    await fresh.goto(origin);
+    await fresh.evaluate((props) => { (window as unknown as { mount: (value: unknown) => void }).mount(props); }, { locale: "en-GB", courseId: "course", lessonId: "lesson", copy });
+    const sendOldHistory = await delayedHistory;
+    await fresh.getByRole("button", { name: copy.newChat }).click();
+    const successfulDelete = await successfulReset;
+    conversationId = "reset-conversation";
+    messages = [];
+    successfulDelete.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: true, conversationId }));
+    holdHistory = undefined;
+    sendOldHistory();
+    await fresh.locator("button.tutor-new-chat:not(:disabled)").waitFor();
+    await fresh.locator(".tutor-composer textarea").fill("Only the new question");
+    await fresh.getByRole("button", { name: copy.send, exact: true }).click();
+    await fresh.getByText("Answer to Only the new question", { exact: true }).waitFor();
+    assert.equal(await fresh.getByText("Original answer", { exact: true }).count(), 0);
+    assert.equal(submissions.at(-1)?.conversationId, conversationId);
+    await fresh.close();
   } finally {
     await browser.close();
     server.closeAllConnections();

@@ -2,13 +2,29 @@ import { readJsonObject, signedInUser, studyGroupData, studyGroupFailure, unauth
 import { parseEditGroupBody } from "@/modules/group-study/parsers";
 import { studyGroupService } from "@/modules/group-study/runtime";
 
+function privateGroupData(data: unknown) {
+  const response = studyGroupData(data);
+  response.headers.set("Cache-Control", "private, no-store");
+  return response;
+}
+
 export async function GET(request: Request, context: { params: Promise<{ groupId: string }> }) {
   const user = await signedInUser(request);
   const { groupId } = await context.params;
+  const view = new URL(request.url).searchParams.get("view");
   try {
     const service = studyGroupService();
+    if (view === "content") {
+      return privateGroupData(await service.getGroupContent({ actorUserId: user?.id || null, groupId }));
+    }
+    if (view === "lessons" || view === "tutor-status") {
+      if (!user) return unauthenticated();
+      const input = { actorUserId: user.id, groupId };
+      const data = view === "lessons" ? await service.getGroupLessons(input) : await service.getGroupTutorStatus(input);
+      return privateGroupData(data);
+    }
     if (user) await service.dispatchDueRemindersOnRequest();
-    return studyGroupData(await service.getGroup({ actorUserId: user?.id || null, groupId }));
+    return privateGroupData(await service.getGroup({ actorUserId: user?.id || null, groupId }));
   } catch (error) {
     return studyGroupFailure(error);
   }

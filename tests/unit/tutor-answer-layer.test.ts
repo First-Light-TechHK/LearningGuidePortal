@@ -12,7 +12,7 @@ import { tutorAnswerParts } from "../../lib/tutorAnswer";
 (globalThis as { React?: typeof React }).React = React;
 async function render(text: string, courseId?: string) {
   const { TutorAnswer } = await import("../../components/portal/TutorAnswer");
-  return renderToStaticMarkup(createElement(TutorAnswer, { text, courseId, sourcesLabel: "Sources" }));
+  return renderToStaticMarkup(createElement(TutorAnswer, { text, courseId, sourcesLabel: "Sources", locale: "en-GB" }));
 }
 
 test("D1: fenced code keeps its own lines, blank lines and backslashes; prose around it still gets one paragraph per line", async () => {
@@ -78,11 +78,15 @@ test("D2: the answer and its sources use the shared class names, nothing page-sp
 test("D2: the lesson drawer and the Study Group room both render through TutorAnswer, and the old lesson renderer is gone", () => {
   const read = (file: string) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
   const chat = read("components/portal/TutorChat.tsx");
+  const conversation = read("components/portal/TutorConversation.tsx");
   const room = read("components/portal/StudySessionRoom.tsx");
-  assert.match(chat, /import \{ TutorAnswer \} from "\.\/TutorAnswer";/);
-  assert.equal((chat.match(/<TutorAnswer text=/g) || []).length, 2, "welcome and messages");
+  assert.match(chat, /import \{ TutorMessage, TutorComposer \} from "\.\/TutorConversation";/);
+  assert.match(chat, /<TutorMessage\b[^>]*content=\{welcome\}/);
+  assert.match(chat, /<TutorMessage\b[^>]*content=\{message\.content\}/);
+  assert.match(conversation, /import \{ TutorAnswer \} from "\.\/TutorAnswer";/);
+  assert.match(conversation, /<TutorAnswer text=\{content\}/);
   assert.match(room, /import \{ TutorAnswer, TutorCopyButton \} from "\.\/TutorAnswer";/);
-  assert.equal(chat.includes("TutorMarkdown"), false);
+  assert.equal((chat + conversation).includes("TutorMarkdown"), false);
   assert.throws(() => read("components/portal/TutorMarkdown.tsx"));
 });
 

@@ -102,18 +102,18 @@ function minutesFromNow(minutes: number) {
 
 const profiles = new Map<string, { id: string; displayName: string; email: string | null; locale: "en-GB" | "zh-CN" }>();
 
-function serviceFor(): StudyGroupService {
+function serviceFor(directory = path.join(isolatedCwd, "sg-" + randomUUID()), notify = runtime.studyGroupNotify): StudyGroupService {
   return createStudyGroupService({
-    repository: createStudyGroupRepository(path.join(isolatedCwd, "sg-" + randomUUID())),
+    repository: createStudyGroupRepository(directory),
     now: () => new Date(),
     hasCourseAccess: async () => true,
     courseSummary: async (courseId) => ({ id: courseId, title: "Course", slug: "course" }),
     accessibleCourses: async () => [],
     userProfile: async (userId) => profiles.get(userId) ?? null,
-    notify: runtime.studyGroupNotify,
+    notify,
     accountActive: async () => true,
     listReminders: async () => [],
-    withdrawReminders: async () => undefined,
+    withdrawReminders: async (input) => { await store.withdrawStudyGroupReminders(input); },
     sendMail: async () => undefined,
     sessionLink: (sessionId, locale) => `${APP_URL}/${locale}/portal/study-groups/sessions/${sessionId}`,
     liveKit: { apiKey: "", apiSecret: "", url: "" },
@@ -125,10 +125,9 @@ function remember(user: TestUser) {
   profiles.set(user.id, { id: user.id, displayName: user.nickname, email: user.email, locale: user.locale });
 }
 
-async function groupWithMember(owner: TestUser, member: TestUser, title: string) {
+async function groupWithMember(owner: TestUser, member: TestUser, title: string, service = serviceFor()) {
   remember(owner);
   remember(member);
-  const service = serviceFor();
   const group = await service.createGroup({ actorUserId: owner.id, title, courseId: "course-1", about: "Routing test." });
   await service.joinGroup({ actorUserId: member.id, groupId: group.id });
   return { service, group };
@@ -260,18 +259,33 @@ test("the T-10 reminder follows its switch, renders operator copy, and only emai
     assert.equal(rows[0].title, "Soon: Reminder routed session");
     assert.match(rows[0].body, /starts at/);
     assert.equal(rows[0].sessionId, session.id);
+    assert.equal(rows[0].buttonLink, `/en-GB/portal/study-groups/sessions/${session.id}`);
+    assert.equal(rows[0].copies?.["zh-CN"]?.buttonLink, `/zh-CN/portal/study-groups/sessions/${session.id}`);
   }
+  // Reproduce a previously delivered link with an absolute Portal host.
+  await store.editProductData((data) => {
+    const row = data.notifications.find((item) => item.userId === verified.id
+      && item.templateId === "LIVE_SESSION_REMINDER");
+    assert.ok(row);
+    assert.ok(row.copies?.["zh-CN"]);
+    row.copies["zh-CN"].buttonLink = `${APP_URL}/en-GB/portal/study-groups/sessions/${session.id}?from=reminder#entry`;
+  });
+  const inbox = await notifications.listLearnerNotifications(verified.id, { language: "zh" });
+  const reminder = inbox.items.find((item) => item.templateId === "LIVE_SESSION_REMINDER");
+  assert.equal(reminder?.buttonLink, `/zh-CN/portal/study-groups/sessions/${session.id}?from=reminder#entry`);
+
   const sent = mails.slice(beforeMails);
   assert.equal(sent.some((mail) => mail.to === unverified.email), false, "the unverified address is never mailed");
   const verifiedMail = sent.find((mail) => mail.to === verified.email);
   assert.ok(verifiedMail, "the verified member is mailed");
   assert.equal(verifiedMail.subject, "Reminder: Reminder routed session");
+  assert.ok(verifiedMail.text.includes(`${APP_URL}/en-GB/portal/study-groups/sessions/${session.id}`));
 
   const data = await store.ensureProductData();
   const unverifiedMailLog = (data.notificationLog || []).find(
     (item) => item.userId === unverified.id && item.channel === "email" && item.status === "failed",
   );
-  assert.equal(unverifiedMailLog?.failureReason, "email not verified");
+  assert.equal(unverifiedMailLog, undefined);
 });
 
 test("a switched-off reminder produces no in-app or email row on dispatch", async () => {
@@ -309,6 +323,7 @@ test("LIVE_SESSION_CANCELLED and LIVE_SESSION_RESCHEDULED obey their switches", 
   // Rescheduled is off by default: the move sends nothing.
   await setTemplate("LIVE_SESSION_RESCHEDULED", { enabled: false });
   await service.editSession({ actorUserId: owner.id, groupId: group.id, sessionId: session.id, startsAt: minutesFromNow(180) });
+  await service.dispatchReschedules();
   assert.equal((await rowsFor(user.id, "LIVE_SESSION_RESCHEDULED")).length, 0, "rescheduled off: no row");
 
   await setTemplate("LIVE_SESSION_RESCHEDULED", {
@@ -316,6 +331,7 @@ test("LIVE_SESSION_CANCELLED and LIVE_SESSION_RESCHEDULED obey their switches", 
     en: { title: "Moved: {{session_title}}", message: "{{session_title}} moved to {{session_time}} on {{session_date}}.", buttonText: "View session" },
   });
   await service.editSession({ actorUserId: owner.id, groupId: group.id, sessionId: session.id, startsAt: minutesFromNow(240) });
+  await service.dispatchReschedules();
   let moved = await rowsFor(user.id, "LIVE_SESSION_RESCHEDULED");
   assert.equal(moved.length, 1);
   assert.equal(moved[0].title, "Moved: Switch session");
@@ -341,6 +357,139 @@ test("LIVE_SESSION_CANCELLED and LIVE_SESSION_RESCHEDULED obey their switches", 
   await setTemplate("LIVE_SESSION_CANCELLED", { enabled: false });
   await service.cancelSession({ actorUserId: owner.id, sessionId: session2.id });
   assert.equal((await rowsFor(user.id, "LIVE_SESSION_CANCELLED")).length, 1, "cancelled off: no new row");
+});
+
+test("a move into T-10 queues the mail once and leaves one in-app reminder per recipient", async () => {
+  const owner = await makeUser();
+  const member = await makeUser();
+  const directory = path.join(isolatedCwd, "data", "knowledge_system", "learning_guide", "study-group");
+  const { service, group } = await groupWithMember(owner, member, "Queued mail", serviceFor(directory));
+  await setTemplate("LIVE_SESSION_REMINDER", { enabled: true });
+  const session = await service.scheduleSession({
+    actorUserId: owner.id, groupId: group.id, title: "Moved reminder",
+    startsAt: minutesFromNow(120), durationSeconds: 1800, maxParticipants: 4,
+  });
+  await service.planToAttend({ actorUserId: member.id, sessionId: session.id });
+  const before = mails.length;
+  const edit = { actorUserId: owner.id, groupId: group.id, sessionId: session.id, startsAt: minutesFromNow(5) };
+  await service.editSession(edit);
+  await service.editSession(edit);
+  await service.dispatchReschedules();
+  await service.dispatchDueReminders();
+  assert.equal(mails.length, before);
+  for (const recipient of [owner, member]) {
+    assert.equal((await rowsFor(recipient.id, "LIVE_SESSION_REMINDER")).length, 1);
+  }
+  const { dispatchPendingNotificationEmails } = await import("../../services/notifications/email");
+  const { runNotificationJobsOnce } = await import("../../services/notifications/scheduler");
+  const general = await runNotificationJobsOnce();
+  assert.equal(general.emails.attempted, 0, "ordinary mail cannot hold a short-lived reminder lease");
+  const dispatch = () => dispatchPendingNotificationEmails({ scope: "live-reminders", limit: 2 });
+  // A failure to re-read the current session must neither send a stale
+  // email nor stop this batch or discard the claim's frozen payload.
+  const savedBackend = process.env.STUDY_GROUP_STORE;
+  try {
+    process.env.STUDY_GROUP_STORE = "postgres";
+    const failed = await dispatch();
+    assert.equal(failed.failed, 2);
+    assert.equal(mails.length, before);
+  } finally {
+    if (savedBackend) process.env.STUDY_GROUP_STORE = savedBackend;
+    else delete process.env.STUDY_GROUP_STORE;
+  }
+  const retry = () => dispatchPendingNotificationEmails({ now: new Date(Date.now() + 120_000) });
+  await Promise.all([retry(), retry()]);
+  await dispatch();
+  assert.deepEqual(mails.slice(before).map((mail) => mail.to).sort(), [owner.email, member.email].sort());
+  // The second move is still queued, so the frozen email can only be
+  // suppressed by rechecking the session itself.
+  await service.editSession({ ...edit, startsAt: minutesFromNow(7) });
+  await service.dispatchReschedules();
+  await service.editSession({ ...edit, startsAt: minutesFromNow(8) });
+  await dispatch();
+  assert.equal(mails.length, before + 2, "no mail for the old time while a second move awaits dispatch");
+});
+
+test("an old worker released after a second move finishes cannot write stale inbox rows", async () => {
+  const owner = await makeUser();
+  const member = await makeUser();
+  let release!: () => void;
+  let entered!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  const waiting = new Promise<void>((resolve) => { entered = resolve; });
+  const oldTime = minutesFromNow(5);
+  let blocked = 0;
+  const slow = serviceFor(undefined, async (input) => {
+    if (input.catalogue?.params.session_time === oldTime) {
+      if (++blocked === 3) entered();
+      await hold;
+    }
+    await runtime.studyGroupNotify(input);
+  });
+  const { service, group } = await groupWithMember(owner, member, "Late move", slow);
+  await setTemplate("LIVE_SESSION_RESCHEDULED", { enabled: true });
+  await setTemplate("LIVE_SESSION_REMINDER", { enabled: true });
+  const session = await service.scheduleSession({
+    actorUserId: owner.id, groupId: group.id, title: "Late reminder",
+    startsAt: minutesFromNow(120), durationSeconds: 1800, maxParticipants: 4,
+  });
+  await service.planToAttend({ actorUserId: member.id, sessionId: session.id });
+  const edit = { actorUserId: owner.id, groupId: group.id, sessionId: session.id };
+  await service.editSession({ ...edit, startsAt: oldTime });
+  const delayed = service.dispatchReschedules();
+  await waiting;
+  await service.editSession({ ...edit, startsAt: minutesFromNow(40) });
+  await service.dispatchReschedules();
+  release();
+  await delayed;
+  assert.equal((await rowsFor(owner.id, "LIVE_SESSION_REMINDER")).length, 0);
+  assert.equal((await rowsFor(member.id, "LIVE_SESSION_REMINDER")).length, 0);
+  assert.equal((await rowsFor(member.id, "LIVE_SESSION_RESCHEDULED")).length, 1);
+});
+
+test("only a proven SMTP setup timeout retries a moved T-10 email after the lease", async () => {
+  const owner = await makeUser();
+  const member = await makeUser();
+  const directory = path.join(isolatedCwd, "data", "knowledge_system", "learning_guide", "study-group");
+  const { service, group } = await groupWithMember(owner, member, "Retry mail", serviceFor(directory));
+  await setTemplate("LIVE_SESSION_REMINDER", { enabled: true });
+  const session = await service.scheduleSession({
+    actorUserId: owner.id, groupId: group.id, title: "Retry reminder",
+    startsAt: minutesFromNow(120), durationSeconds: 1800, maxParticipants: 4,
+  });
+  await service.planToAttend({ actorUserId: member.id, sessionId: session.id });
+  const edit = { actorUserId: owner.id, groupId: group.id, sessionId: session.id, startsAt: minutesFromNow(8) };
+  await service.editSession(edit);
+  await service.dispatchReschedules();
+  const { dispatchPendingNotificationEmails } = await import("../../services/notifications/email");
+  const before = mails.length;
+  const working = nodemailer.createTransport;
+  try {
+    nodemailer.createTransport = (() => ({
+      sendMail: async ({ to }: Mail) => {
+        throw Object.assign(new Error("test timeout"), {
+          code: "ETIMEDOUT", command: "CONN",
+          timeoutType: to === owner.email ? "GREETING_TIMEOUT" : "SOCKET_TIMEOUT",
+        });
+      },
+    })) as unknown as typeof nodemailer.createTransport;
+    await dispatchPendingNotificationEmails();
+  } finally {
+    nodemailer.createTransport = working;
+  }
+  await dispatchPendingNotificationEmails();
+  assert.equal(mails.length, before, "no immediate retry");
+  const retry = () => dispatchPendingNotificationEmails({ now: new Date(Date.now() + 120_000) });
+  await Promise.all([retry(), retry()]);
+  await retry();
+  assert.deepEqual(mails.slice(before).map((mail) => mail.to), [owner.email]);
+  // Returning to an earlier time is a distinct move, with its own inbox row.
+  await service.editSession({ ...edit, startsAt: minutesFromNow(50) });
+  await service.dispatchReschedules();
+  await service.editSession(edit);
+  await service.dispatchReschedules();
+  assert.equal((await rowsFor(owner.id, "LIVE_SESSION_REMINDER")).length, 1);
+  await service.cancelSession({ actorUserId: owner.id, sessionId: session.id });
 });
 
 test("the reminders strip recognises template-routed rows, not only legacy titles", async () => {

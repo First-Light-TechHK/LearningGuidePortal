@@ -1,4 +1,6 @@
 import { checkOAuthPreflight } from './oauth-preflight.mjs';
+import { releaseEnvironments } from './environments.mjs';
+import { verifyDevBuild } from './dev-identity.mjs';
 import { isTransientReadFailure } from './health-read.mjs';
 
 function redact(url) {
@@ -107,6 +109,10 @@ export async function runLiveSmoke(input, request) {
   const expectedEnvs = appEnv === "PPE/PROD" || appEnv === "PPE" ? ["PPE/PROD", "PROD", "PPE"] : [appEnv];
   if (health.body && !expectedEnvs.includes(health.body.environment)) fail(failures, "health.environment", String(health.body.environment));
   if (requireVersionMatch && sha && health.body?.version !== sha) fail(failures, "health.version", String(health.body?.version));
+  if (appEnv === "DEV" && requireVersionMatch) {
+    try { verifyDevBuild(health.body, { sha, digest: input.expectedSourceDigest, buildId: input.expectedBuildId || "" }); }
+    catch (error) { fail(failures, "health.identity", error.message); }
+  }
   if (requireDependencyChecks) {
     const checks = health.body?.checks || {};
     for (const name of ["database", "paymentMigration", "storage"]) {
@@ -241,7 +247,9 @@ export async function runLiveSmoke(input, request) {
     if (awsErrorLeak(probeRegister.body)) fail(failures, "registration.iam", "SES IAM still denies the recipient identity");
   }
 
-  const oauth = await checkOAuthPreflight(origin, http);
+  const dev = releaseEnvironments.DEV;
+  const canonicalOrigin = appEnv === dev.appEnv && new URL(origin).origin === dev.origin ? dev.oauthCanonicalOrigin : undefined;
+  const oauth = await checkOAuthPreflight(origin, http, { canonicalOrigin });
   failures.push(...oauth.failures);
 
   const learnerBackoffice = await http("/en-GB/backoffice");

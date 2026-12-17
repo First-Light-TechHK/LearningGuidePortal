@@ -4,10 +4,12 @@ import { readFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { build } from "esbuild";
 import { chromium } from "playwright";
+import { assertFlowerPicture } from "./helpers/video-picture";
+import { locales } from "../../lib/i18n/config";
 import { getMessages } from "../../lib/i18n/messages";
 import { lessonMessages } from "../../messages/lesson-authoring";
 
-test("video exhibit prompts expire after 15 seconds, reopen and respect seek/trial boundaries", async () => {
+test("video exhibit surfaces follow clip windows and preserve playback across dialogs", async () => {
   const bundle = await build({
     stdin:{contents:`import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {PreviewLessonView} from './components/portal/PreviewLessonView';import {LearningRoom} from './components/portal/LearningRoom';import {getMessages} from './lib/i18n/messages';const root=createRoot(document.getElementById('root'));window.mount=props=>flushSync(()=>root.render(props.room ? <LearningRoom key={props.key} {...props} copy={getMessages(props.locale).learning}/> : <PreviewLessonView key={props.key} {...props}/>));`,resolveDir:process.cwd(),loader:"tsx"},
     bundle:true,write:false,outfile:"completion.js",platform:"browser",jsx:"automatic",external:["/portal/*"],loader:{".css":"local-css", ".woff2": "dataurl"},define:{"process.env.NODE_ENV":'"production"'},
@@ -18,14 +20,16 @@ test("video exhibit prompts expire after 15 seconds, reopen and respect seek/tri
       builder.onLoad({filter:/.*/,namespace:"next"},args=>({resolveDir:process.cwd(),loader:"tsx",contents:args.path === "next/navigation" ? "export function useRouter(){return {refresh(){window.refreshed=true},push(href){window.modeDestination=href}}}" : args.path === "next/dynamic" ? "export default function dynamic(){return ()=>null}" : args.path === "next/link" ? "import React from 'react';export default function Link({prefetch,...props}){return <a {...props}/>;}" : "import React from 'react';export default function Image({unoptimized,...props}){return <img {...props}/>;}"}));
     }}],
   });
-  const browser = await chromium.launch();
+  const videoFixture = await readFile("tests/fixtures/media/flower.webm");
+  const browser = await chromium.launch({ args: ["--mute-audio", "--disable-audio-output"] });
   await mkdir("test-results/video-exhibit",{recursive:true});
   try {
-    for(const locale of ["en-GB","zh-CN"] as const) {
+    for(const locale of locales) {
       const page = await browser.newPage({viewport:{width:1440,height:1024}});
       const studyEvents: {path:string; body:{event:string;clientEventId?:string;contentId?:string;learningMode?:string}}[]=[];
       let openFailure: "http" | "network" | null = null;
       let modeFailure = false;
+      let playableVideo = false;
       await page.route("http://exhibit.test/**",async route=>{
         const url=new URL(route.request().url());
         if(url.pathname.startsWith("/portal/")) return route.fulfill({body:await readFile(path.join("public",url.pathname)),contentType:url.pathname.endsWith(".svg")?"image/svg+xml":url.pathname.endsWith(".webm")?"video/webm":url.pathname.endsWith(".obj")?"text/plain":"image/png"});
@@ -38,15 +42,30 @@ test("video exhibit prompts expire after 15 seconds, reopen and respect seek/tri
           }
           return route.fulfill({contentType:"application/json",body:'{"record":{}}'});
         }
-        if(url.pathname.endsWith("mp4"))return route.fulfill({status:404,body:""});
-        return route.fulfill({contentType:"text/html",body:'<div id="root"></div>'});
+        if (url.pathname === "/fixture.webm") {
+          if (!playableVideo) return route.fulfill({ status: 404, body: "" });
+          const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
+          if (!range) return route.fulfill({
+            body: videoFixture, contentType: "video/webm", headers: { "accept-ranges": "bytes" },
+          });
+          const start = Number(range[1]);
+          const end = Math.min(range[2] ? Number(range[2]) : videoFixture.length - 1, videoFixture.length - 1);
+          if (start > end) return route.fulfill({
+            status: 416, headers: { "content-range": `bytes */${videoFixture.length}` },
+          });
+          return route.fulfill({
+            status: 206, body: videoFixture.subarray(start, end + 1), contentType: "video/webm",
+            headers: { "accept-ranges": "bytes", "content-range": `bytes ${start}-${end}/${videoFixture.length}` },
+          });
+        }
+        return route.fulfill({contentType:"text/html",body:'<!doctype html><div id="root"></div>'});
       });
       await page.goto("http://exhibit.test");
-      for(const file of ["app/styles.css","app/portal-design.css","components/portal/lesson-authoring.css"])await page.addStyleTag({content:await readFile(file,"utf8")});
+      for(const file of ["app/styles.css","app/portal-design.css","components/portal/lesson-authoring.css", "components/video-player/video-player.css"])await page.addStyleTag({content:await readFile(file,"utf8")});
       await page.addStyleTag({content:bundle.outputFiles.find(file=>file.path.endsWith("css"))!.text});
       for(const weight of [400,500,600,700]){const font=(await readFile(`node_modules/@fontsource/inter/files/inter-latin-${weight}-normal.woff2`)).toString("base64");await page.addStyleTag({content:`@font-face{font-family:Inter;src:url(data:font/woff2;base64,${font});font-weight:${weight}}`});}
       await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith("js"))!.text});
-      const lesson={id:"lesson",title:"Looking closely",body:"",durationMinutes:2,contents:[{id:"video",title:"Observe composition",type:"video",mode:"lecture",url:"/fixture.mp4",nodes:[{id:"first",title:"Garden composition study",type:"model3d",url:"/garden.glb",triggerTime:10},{id:"second",title:"Second exhibit",type:"text",html:"<p>Configured exhibit content.</p>",triggerTime:20},{id:"picture",title:"Image exhibit",type:"image",url:"/portal/exh.jpg",triggerTime:25},{id:"inactive",title:"Hidden exhibit",type:"image",url:"/portal/exhibit-prompt/thumbnail.png",triggerTime:5,active:false}]}]};
+      const lesson={id:"lesson",title:"Looking closely",body:"",durationMinutes:2,contents:[{id:"video",title:"Observe composition",type:"video",mode:"lecture",url:"/fixture.webm",nodes:[{id:"first",title:"Garden composition study",type:"model3d",url:"/garden.glb",triggerTime:10,triggerEndTime:undefined},{id:"second",title:"Second exhibit",type:"text",html:"<p>Configured exhibit content.</p>",triggerTime:20,triggerEndTime:undefined},{id:"picture",title:"Image exhibit",type:"image",url:"/portal/exh.jpg",triggerTime:25,triggerEndTime:undefined},{id:"inactive",title:"Hidden exhibit",type:"image",url:"/portal/exhibit-prompt/thumbnail.png",triggerTime:5,active:false}]}]};
       const mount=(key:string,entitled=true)=>page.evaluate(props=>(window as unknown as {mount:(p:unknown)=>void}).mount(props),{locale,key,lesson,courseId:"course",courseTitle:"The Art of Seeing",category:"Art",description:"Observe with attention.",poster:"/portal/course-study.jpg",outline:[{id:"lesson",number:"01",title:lesson.title,href:"/lesson"}],nextHref:null,initialCompleted:false,entitled,trialGate:entitled?undefined:{pricingHref:"/subscription",recommendations:[],videoLimitSeconds:15}});
       lesson.contents.push({id:"text",title:"Read visual cues",type:"text",mode:"lecture",html:"<p>Mode switch reading content.</p>",nodes:[]} as unknown as typeof lesson.contents[number]);
       const entryProps={locale,key:"entry-mismatch",lesson:{...lesson,contents:lesson.contents.slice(0,1)},courseId:"course",courseTitle:"The Art of Seeing",category:"Art",description:"Observe with attention.",poster:"/portal/course-study.jpg",outline:[{id:"lesson",number:"01",title:lesson.title,href:"/lesson",modes:["video"]}],nextHref:null,initialCompleted:false,entitled:true,preferredMode:"text"};
@@ -122,9 +141,8 @@ test("video exhibit prompts expire after 15 seconds, reopen and respect seek/tri
       await page.screenshot({path:`test-results/video-exhibit/${locale}-study-layout.png`,fullPage:true});
       for(const width of [1280,1200,768,390,320]) {
         await page.setViewportSize({width,height:900});
-        // The video Lesson keeps a 1500px stage, so desktop windows narrower than that
-        // scroll sideways instead of shrinking the player (see preview-access-page).
-        const canvasScrolls = width > 700 && width < 1500;
+
+        const canvasScrolls = false;
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),canvasScrolls,`video layout stage at ${width}px`);
         const canvas = await page.evaluate(()=>document.documentElement.scrollWidth);
         const videoBox=(await page.locator("video.la-lesson-video").boundingBox())!;
@@ -182,18 +200,59 @@ test("video exhibit prompts expire after 15 seconds, reopen and respect seek/tri
           assert.equal(studyEvents.length>beforeEvents,entitled,"only entitled playback saves progress in the background");
         }
       }
+      playableVideo = true;
+      openFailure = null;
+      lesson.contents[0].url = "/fixture.webm?playable=1";
+      const firstTrigger = lesson.contents[0].nodes[0].triggerTime;
+      lesson.contents[0].nodes[0].triggerTime = 0.1;
+      await mount("playing-controls");
+      lesson.contents[0].nodes[0].triggerTime = firstTrigger;
       const controls=page.locator(".la-video-controls");
+      await page.waitForFunction(() => {
+        const media = document.querySelector<HTMLVideoElement>("video.la-lesson-video");
+        return media && media.readyState >= 2 && !media.seeking;
+      });
+      await page.locator("video.la-lesson-video").evaluate(media => {
+        (media as HTMLVideoElement).muted = true;
+        (media as HTMLVideoElement).loop = true;
+      });
+      await page.locator(".la-video-surface").click();
+      try {
+        await page.waitForFunction(() => {
+          const media = document.querySelector<HTMLVideoElement>("video.la-lesson-video");
+          return media && !media.paused && media.currentTime > 0.1 && media.getVideoPlaybackQuality().totalVideoFrames > 0;
+        }, undefined, {timeout: 7000});
+      } catch (error) {
+        const state = await page.locator("video.la-lesson-video").evaluate(element => {
+          const media=element as HTMLVideoElement;
+          return {paused:media.paused,time:media.currentTime,ready:media.readyState,seeking:media.seeking,error:media.error?.code,frames:media.getVideoPlaybackQuality().totalVideoFrames,source:media.currentSrc};
+        });
+        throw new Error(`Playback did not start: ${JSON.stringify(state)}`, {cause:error});
+      }
       await page.mouse.move(0,0);
       assert.equal(await controls.evaluate(element=>getComputedStyle(element).opacity),"0","playing video hides controls when the pointer leaves");
+      const playingHint = page.locator(".la-video-explore-hint");
+      await playingHint.waitFor();
+      assert.equal(await playingHint.evaluate(el => getComputedStyle(el).bottom), "16px");
+      const picture = page.locator("video.la-lesson-video");
+      const surface = page.locator(".la-video-surface");
+      await page.locator(".la-video-action-feedback").waitFor({state:"hidden"});
+      await assertFlowerPicture(picture, locale + " before hover", false);
       await page.screenshot({path:`test-results/video-exhibit/${locale}-playing-controls-hidden.png`,fullPage:true});
-      await page.locator(".la-video-surface").hover();
+      await surface.hover();
       assert.equal(await controls.evaluate(element=>getComputedStyle(element).opacity),"1","hovering over the player shows its controls");
+      assert.equal(await playingHint.evaluate(el => getComputedStyle(el).bottom), "64px");
       await page.screenshot({path:`test-results/video-exhibit/${locale}-playing-controls-hover.png`,fullPage:true});
+      await assertFlowerPicture(picture, locale + " on hover", true);
+      await controls.hover();
+      await assertFlowerPicture(picture, locale + " over controls", false);
+      await surface.hover();
+      await assertFlowerPicture(picture, locale + " returning to the picture", true);
       await page.screenshot({path:`test-results/video-exhibit/${locale}-silent-video-desktop.png`,fullPage:true});
       await page.setViewportSize({width:390,height:844});
       await page.screenshot({path:`test-results/video-exhibit/${locale}-silent-video-mobile.png`,fullPage:true});
       await page.setViewportSize({width:1440,height:1024});
-      openFailure=null;
+      playableVideo=false;
       const validVideoUrl=lesson.contents[0].url;
       lesson.contents[0].url="javascript:invalid";
       await mount("invalid-video-url");
@@ -210,126 +269,111 @@ test("video exhibit prompts expire after 15 seconds, reopen and respect seek/tri
       })(document.querySelector('video.la-lesson-video'));`});
       await page.locator(".la-video-surface").click();
       assert.equal(await page.getByText(lessonMessages(locale).playbackBlocked,{exact:true}).count(),0,"cover play interruption has no operation notice");
-      await time(20);await bar.waitFor();
-      await bar.getByRole("button",{name:getMessages(locale).videoExhibit.view,exact:true}).click();
-      await page.getByRole("dialog").waitFor();await page.keyboard.press("Escape");
-      assert.equal(await page.getByText(lessonMessages(locale).playbackBlocked,{exact:true}).count(),0,"interrupted resume has no operation notice");
-      await page.locator("video.la-lesson-video").evaluate(video=>video.dispatchEvent(new Event("error")));
-      assert.equal(await page.getByText(lessonMessages(locale).mediaFailed,{exact:true}).count(),0,"media errors have no playback notice");
-      await mount("normal");await time(9.99);assert.equal(await bar.count(),0);
-      assert.equal(await modeSwitch.count(),0,"a single-mode course has no select");
-      await time(10);await bar.waitFor();assert.equal(await page.getByRole("dialog").count(),0,"time point offers an exhibit without opening a modal");
-      assert.equal((await bar.boundingBox())!.height,335);assert.equal((await bar.boundingBox())!.width,164);const thumbnail=bar.locator('img[width="140"]');await thumbnail.evaluate(image=>(image as HTMLImageElement).decode());assert.deepEqual(await thumbnail.evaluate(image=>({width:image.getBoundingClientRect().width,height:image.getBoundingClientRect().height})),{width:140,height:140});
-      const pointer=bar.locator('[data-exhibit-pointer]');await pointer.evaluate(image=>(image as HTMLImageElement).decode());
-      const arrowBox=(await pointer.boundingBox())!, exploreIcon=(await page.locator('img[src="/portal/study/explore.svg"]').boundingBox())!;
-      assert.ok(Math.abs(arrowBox.x+arrowBox.width/2-exploreIcon.x-exploreIcon.width/2)<1,`pointer aligns to Explore further icon centre: ${JSON.stringify({arrowBox,exploreIcon})}`);
-      assert.ok((await bar.boundingBox())!.x>(await page.locator('video.la-lesson-video').boundingBox())!.x+(await page.locator('video.la-lesson-video').boundingBox())!.width,"normal bubble is to the right of the video");
-      assert.equal(await pointer.evaluate(e=>e.getBoundingClientRect().width),20);
-      assert.equal(await bar.locator('img[src="/portal/exhibit-prompt/close.svg"]').evaluate(e=>e.getBoundingClientRect().width),16);
-      await page.screenshot({path:`test-results/video-exhibit/${locale}-desktop.png`,fullPage:true});
-      await bar.getByRole("button").first().click();assert.equal(await bar.count(),0);await time(11);assert.equal(await bar.count(),0,"dismissed node does not immediately reappear");
-      await time(20);await bar.waitFor();
-      assert.equal(studyEvents.some(event=>event.body.event==="video_progress"),false,"playback time does not emit course progress writes");
-      await bar.getByRole("button",{name:getMessages(locale as "en-GB" | "zh-CN").videoExhibit.view,exact:true}).click();await page.getByRole("dialog").waitFor();await page.getByRole("dialog").getByText("Configured exhibit content.").waitFor();await page.keyboard.press("Escape");
-      await time(25); await bar.waitFor();
-      await page.locator("video").evaluate(`video=>{let paused=false;Object.defineProperty(video,"paused",{configurable:true,get:()=>paused});video.pause=()=>{paused=true;};video.play=()=>{paused=false;return Promise.resolve();};}`);
-      await bar.getByRole("button",{name:getMessages(locale as "en-GB" | "zh-CN").videoExhibit.view,exact:true}).click(); await page.getByRole("dialog").waitFor(); await page.getByRole("dialog").locator('img[alt="Image exhibit"]').waitFor();
-      assert.equal(await page.locator("video").evaluate(video=>(video as HTMLVideoElement).paused),true); await page.keyboard.press("Escape");
-      assert.equal(await page.locator("video").evaluate(video=>{ const media = video as HTMLVideoElement; return media.paused && media.currentTime===25; }),true,"closing the exhibit leaves lesson paused at the same point");
-
-      await time(9,"seeked");await time(10);await bar.waitFor();await page.setViewportSize({width:390,height:844});await page.screenshot({path:`test-results/video-exhibit/${locale}-mobile.png`,fullPage:true});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
-      const mobileBubble=(await bar.boundingBox())!;for(const element of await bar.locator('h2,button').all()){const bounds=(await element.boundingBox())!;assert.ok(bounds.y>=mobileBubble.y&&bounds.y+bounds.height<=mobileBubble.y+mobileBubble.height,"mobile bubble contains its title and actions");}
-      const originalTitle=lesson.contents[0].nodes[0].title;
-      lesson.contents[0].nodes[0].title=locale==="en-GB" ? "Three examples of one-dimensional state spaces: voltage, population size and the fraction of a wolf population that has a particular gene" : "一维状态空间的三个实例：电压、种群数量，以及狼群中携带特定基因的个体比例。这些实例说明如何选择描述系统状态的变量。";
-      await mount("multiline-exhibit-title");await time(10);await bar.waitFor();
-      const assertNaturalTitle=async(bubble:typeof bar)=>{
-        const heading=bubble.locator("h2");
-        const metrics=await heading.evaluate(element=>({height:element.clientHeight,scrollHeight:element.scrollHeight,overflow:getComputedStyle(element).overflowY}));
-        assert.equal(metrics.scrollHeight,metrics.height,"the complete title fits without its own scrollbar");
-        assert.equal(metrics.overflow,"visible");
-        const bubbleBox=(await bubble.boundingBox())!,titleBox=(await heading.boundingBox())!;
-        for(const action of await bubble.getByRole("button").all()){
-          const box=(await action.boundingBox())!;
-          assert.ok(box.y>=bubbleBox.y&&box.y+box.height<=bubbleBox.y+bubbleBox.height,"actions stay within the naturally sized card");
-          if(await action.textContent())assert.ok(box.y>=titleBox.y+titleBox.height,"actions follow the complete title");
-        }
-        assert.equal(await bubble.evaluate(element=>element.scrollHeight<=element.clientHeight),true,"the card itself does not scroll");
-      };
-      for(const width of [1440,390]){
-        await page.setViewportSize({width,height:900});await assertNaturalTitle(bar);
-        assert.ok((await bar.boundingBox())!.height>335,"long titles expand the card");
-        await page.screenshot({path:`test-results/video-exhibit/${locale}-multiline-title-${width}.png`,fullPage:true});
-      }
-      await page.setViewportSize({width:1440,height:900});
-      await page.locator('.la-controlled-video').evaluate(container=>{Object.defineProperty(container,"requestFullscreen",{value:undefined,configurable:true});});
-      await page.locator('.la-controlled-video .la-video-controls').getByRole('button').last().click();
-      const multilineFullscreen=page.locator('.la-video-expanded [data-video-exhibit="fullscreen"]');await multilineFullscreen.waitFor();await assertNaturalTitle(multilineFullscreen);
-      lesson.contents[0].nodes[0].title=locale==="en-GB" ? "Three examples of one-dimensional state spaces" : "一维状态空间的三个实例：电压、种群数量以及比例";
-      await mount("multiline-landscape");await time(10);
-      await page.locator('.la-controlled-video').evaluate(container=>{Object.defineProperty(container,"requestFullscreen",{value:undefined,configurable:true});});
-      await page.locator('.la-controlled-video .la-video-controls').getByRole('button').last().click();await page.setViewportSize({width:844,height:390});await multilineFullscreen.waitFor();await assertNaturalTitle(multilineFullscreen);
-      await page.screenshot({path:`test-results/video-exhibit/${locale}-multiline-title-landscape.png`,fullPage:true});
-      lesson.contents[0].nodes[0].title=originalTitle;await mount("after-multiline-title");await time(10);
-      await time(30,"seeked");assert.equal(await bar.count(),0,"forward seek clears prompt and skips prior nodes");
-      await mount("trial",false);await time(20);assert.equal(await bar.count(),0,"trial gate runs before timed nodes");
-      const configuredNodes=lesson.contents[0].nodes;lesson.contents[0].nodes=[];
-      lesson.contents[0].url="/portal/text-exhibits/flowers.webm";
-      await page.setViewportSize({width:1440,height:900});
-      await mount("timed-samples");
-      const fullscreenBar=page.locator('[data-video-exhibit="fullscreen"]');
-      for(const [seconds,kind] of [[20,"image"],[40,"video"],[60,"model3d"]] as const) {
-        if(!await page.evaluate(()=>Boolean(document.fullscreenElement)))await page.locator('.la-controlled-video .la-video-controls').getByRole('button').last().click();
-        await page.waitForFunction(()=>document.fullscreenElement?.classList.contains('la-controlled-video'));
-        await time(seconds-.01);assert.equal(await fullscreenBar.count(),0);
-        await time(seconds);await fullscreenBar.waitFor();
-        assert.equal(await fullscreenBar.evaluate(e=>document.fullscreenElement?.contains(e)),true,"prompt is inside the native fullscreen container");
-        assert.equal(await fullscreenBar.locator("[data-exhibit-pointer]").count(),0,"fullscreen bubble has no upward pointer");
-        const promptBox=(await fullscreenBar.boundingBox())!;assert.equal(promptBox.width,164);assert.equal(promptBox.height,335);assert.ok(promptBox.x>await page.evaluate(()=>innerWidth/2));assert.ok(promptBox.y>=0&&promptBox.y+promptBox.height<=await page.evaluate(()=>innerHeight));
-        assert.equal(await fullscreenBar.getByText(locale==="en-GB"?(kind==="model3d"?"3D Model":kind==="image"?"Image":"Video"):(kind==="model3d"?"3D 模型":kind==="image"?"图片":"视频"),{exact:true}).count(),1);
-        await page.screenshot({path:`test-results/video-exhibit/${locale}-${seconds}s-${kind}.png`,fullPage:true});
-        await fullscreenBar.getByRole("button",{name:getMessages(locale as "en-GB" | "zh-CN").videoExhibit.view,exact:true}).click();await page.getByRole("dialog").waitFor();
-        assert.equal(await page.getByRole("dialog").evaluate(dialog=>document.fullscreenElement?.contains(dialog)),true,"viewer stays inside the native fullscreen lesson player");
-        if(kind==="image")await page.getByRole("dialog").locator('img[alt]:not([alt=""])').waitFor();
-        if(kind==="video")await page.getByRole("dialog").locator("video").waitFor();
-        await page.keyboard.press("Escape");assert.equal(await fullscreenBar.count(),0);
-        assert.equal(await page.evaluate(()=>document.fullscreenElement?.classList.contains('la-controlled-video')),true,"closing an Exhibit retains native fullscreen");
-        assert.equal(await page.locator('video.la-lesson-video').evaluate((v,seconds)=>(v as HTMLVideoElement).paused && (v as HTMLVideoElement).currentTime===seconds,seconds),true);
-        await time(seconds+1);assert.equal(await fullscreenBar.count(),0,"viewed samples do not immediately repeat");
-      }
-      await page.locator('.la-controlled-video .la-video-controls').getByRole('button').last().click();
-      await time(19,"seeked");await time(20);await bar.waitFor();await bar.getByRole("button").first().click();
-      await time(39,"seeked");
-      await page.locator('.la-controlled-video').evaluate(container=>{Object.defineProperty(container,"requestFullscreen",{value:undefined,configurable:true});});
-      await page.locator('.la-controlled-video .la-video-controls').getByRole('button').last().click();await page.locator('.la-video-expanded').waitFor();
-      const expandedBar=page.locator('.la-video-expanded [data-video-exhibit="fullscreen"]');
-      await time(40);await expandedBar.waitFor();assert.equal(await expandedBar.evaluate(e=>!!e.closest('.la-video-expanded')),true);
-      await page.setViewportSize({width:844,height:390});assert.equal(await expandedBar.locator('[data-exhibit-pointer]').count(),0);const shortBox=(await expandedBar.boundingBox())!;assert.ok(shortBox.y>=0&&shortBox.y+shortBox.height<390);await page.screenshot({path:`test-results/video-exhibit/${locale}-fullscreen-landscape.png`,fullPage:true});
-      await expandedBar.getByRole("button",{name:getMessages(locale as "en-GB" | "zh-CN").videoExhibit.view,exact:true}).click();await page.getByRole('dialog').waitFor();assert.equal(await page.locator('.la-video-expanded').count(),1);assert.equal(await page.getByRole('dialog').evaluate(dialog=>Boolean(dialog.closest('.la-video-expanded'))),true);await page.keyboard.press('Escape');assert.equal(await page.locator('.la-video-expanded').count(),1);
-      await mount("sample-trial",false);await time(60);assert.equal(await bar.count(),0,"sample model cannot bypass the trial limit");
-      lesson.contents[0].nodes=configuredNodes;
-
-      const clockStart = new Date("2026-01-01T00:00:00Z");
-      await page.clock.install({ time: clockStart });
-      await page.clock.pauseAt(new Date(clockStart.getTime() + 1000));
-      await mount("prompt-timeout");
-      await time(10);
-      await bar.waitFor();
-      await page.clock.runFor(5000);
-      await time(20);
-      await bar.getByRole("heading", { name: "Second exhibit" }).waitFor();
-      await page.clock.runFor(10_000);
-      assert.equal(await bar.count(), 1, "the previous prompt's deadline does not dismiss the replacement");
-      await page.locator('.la-controlled-video').evaluate(container => {
-        Object.defineProperty(container, "requestFullscreen", { value: undefined, configurable: true });
-        container.querySelector<HTMLButtonElement>('.la-video-controls > button:last-child')!.click();
+      playableVideo=true;
+      Object.assign(lesson.contents[0].nodes[0],{triggerEndTime:12});
+      Object.assign(lesson.contents[0].nodes[1],{triggerEndTime:23});
+      Object.assign(lesson.contents[0].nodes[2],{triggerEndTime:29});
+      await mount("windowed");
+      const hint=page.locator(".la-video-explore-hint");
+      const surfaceButton=page.locator(".la-video-surface");
+      const media=page.locator("video.la-lesson-video");
+      await media.evaluate(`video=>{
+        let paused=false, plays=0;
+        Object.defineProperty(video,"paused",{configurable:true,get:()=>paused});
+        Object.defineProperty(video,"seeking",{configurable:true,get:()=>false});
+        Object.defineProperty(video,"ended",{configurable:true,get:()=>false});
+        video.pause=()=>{paused=true;};
+        video.play=()=>{paused=false;plays++;return Promise.resolve();};
+        video.playCount=()=>plays;
+      }`);
+      await time(9.99); assert.equal(await hint.count(),0);
+      await time(10); await hint.waitFor();
+      assert.equal(await hint.textContent(),locale==="en-GB"?"Click to explore more":"点击探索更多");
+      assert.equal(await surfaceButton.getAttribute("aria-label"),await hint.textContent());
+      assert.equal(await bar.count(),0,"no floating exhibit bubble");
+      await surfaceButton.click({position:{x:200,y:80}});
+      await page.getByRole("dialog").waitFor();
+      assert.equal(await media.evaluate(v=>(v as HTMLVideoElement).paused),true);
+      await media.evaluate(v=>v.dispatchEvent(new Event("ended")));
+      await page.getByRole("dialog").waitFor();
+      assert.equal(await media.getAttribute("data-bookmark-content-id"),"video","a late end does not navigate while the exhibit is open");
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({state:"detached"});
+      assert.deepEqual(await media.evaluate(v=>({paused:(v as HTMLVideoElement).paused,time:(v as HTMLVideoElement).currentTime})),{paused:false,time:10});
+      await time(12); await hint.waitFor({state:"hidden"});
+      await time(20,"seeked"); await hint.waitFor();
+      await surfaceButton.focus(); await page.keyboard.press("Enter");
+      await page.getByRole("dialog").getByText("Configured exhibit content.").waitFor();
+      await page.keyboard.press("Escape");
+      await time(23); await hint.waitFor({state:"hidden"});
+      await time(25,"seeked"); await hint.waitFor();
+      await surfaceButton.click({position:{x:300,y:100}});
+      await page.getByRole("dialog").locator('img[alt="Image exhibit"]').waitFor();
+      await page.keyboard.press("Escape");
+      await time(29); await hint.waitFor({state:"hidden"});
+      await time(10,"seeked"); await hint.waitFor();
+      await page.setViewportSize({width:390,height:844});
+      if (!process.env.CI) await page.screenshot({path:`test-results/video-exhibit/${locale}-window-mobile.png`,fullPage:true});
+      const windowControls=page.locator(".la-video-controls");
+      await windowControls.getByLabel(lessonMessages(locale).videoSpeed).selectOption("2");
+      assert.equal(await media.evaluate(v=>(v as HTMLVideoElement).playbackRate),2);
+      await windowControls.getByLabel(lessonMessages(locale).videoSeek).focus();
+      await page.keyboard.press("Home");
+      assert.equal(await media.evaluate(v=>(v as HTMLVideoElement).currentTime),0);
+      await page.keyboard.press("ArrowRight");
+      assert.ok(await media.evaluate(v=>(v as HTMLVideoElement).currentTime)>0,"keyboard seeking remains available");
+      await time(10,"seeked"); await hint.waitFor();
+      await surfaceButton.hover();
+      await windowControls.getByRole("button",{name:lessonMessages(locale).videoPause}).click();
+      assert.equal(await media.evaluate(v=>(v as HTMLVideoElement).paused),true,"toolbar pause remains independent");
+      assert.equal(await page.getByRole("dialog").count(),0);
+      await windowControls.getByRole("button",{name:lessonMessages(locale).videoPlay}).click();
+      assert.equal(await media.evaluate(v=>(v as HTMLVideoElement).paused),false,"toolbar play remains independent");
+      await time(30,"seeked"); await hint.waitFor({state:"hidden"});
+      await surfaceButton.click({position:{x:100,y:30}});
+      assert.equal(await page.getByRole("dialog").count(),0,"surface returns to play/pause outside the window");
+      lesson.contents[0].nodes[0].triggerEndTime=undefined;
+      const originalTimes=lesson.contents[0].nodes.map(node=>node.triggerTime);
+      lesson.contents[0].nodes[1].triggerTime=40;
+      lesson.contents[0].nodes[2].triggerTime=60;
+      await mount("legacy-window");
+      await media.evaluate(`video=>{
+        Object.defineProperty(video,"seeking",{configurable:true,get:()=>false});
+        Object.defineProperty(video,"ended",{configurable:true,get:()=>false});
+      }`);
+      await time(24.99); await hint.waitFor();
+      await time(25); await hint.waitFor({state:"hidden"});
+      lesson.contents[0].nodes.forEach((node,index)=>{node.triggerTime=originalTimes[index];});
+      await mount("trial",false); await time(20); assert.equal(await hint.count(),0,"trial gate runs before exhibits");
+      lesson.contents[0].nodes[0].triggerEndTime=undefined;
+      lesson.contents[0].nodes[1].triggerEndTime=undefined;
+      lesson.contents[0].nodes[2].triggerEndTime=undefined;
+      // Exercise the same interaction with the native decoder and a real local video.
+      const originalNodes=[...lesson.contents[0].nodes];
+      const realNode=Object.assign({},originalNodes[2],{triggerTime:1,triggerEndTime:3});
+      lesson.contents[0].nodes.splice(0,originalNodes.length,realNode);
+      await mount("native-playback");
+      await media.evaluate(v=>(v as HTMLVideoElement).muted=true);
+      await surfaceButton.click();
+      await page.waitForFunction(()=> {
+        const video=document.querySelector<HTMLVideoElement>("video.la-lesson-video");
+        return !!video && !video.paused && video.currentTime>=1 && video.currentTime<3;
       });
-      await expandedBar.waitFor();
-      await page.clock.runFor(4999);
-      assert.equal(await expandedBar.count(), 1, "the prompt is still visible just before its deadline");
-      await page.clock.runFor(1);
-      await expandedBar.waitFor({ state: "detached" });
-      await time(21);
-      assert.equal(await expandedBar.count(), 0, "an expired prompt does not immediately reappear");
+      await hint.waitFor();
+      if (!process.env.CI) await page.screenshot({path:`test-results/video-exhibit/${locale}-native-window.png`,fullPage:true});
+      await surfaceButton.click({position:{x:100,y:30}});
+      await page.getByRole("dialog").waitFor();
+      const held=await media.evaluate(v=>(v as HTMLVideoElement).currentTime);
+      assert.equal(await media.evaluate(v=>(v as HTMLVideoElement).paused),true);
+      await page.waitForTimeout(250);
+      assert.ok(Math.abs(await media.evaluate(v=>(v as HTMLVideoElement).currentTime)-held)<0.05);
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({state:"detached"});
+      await page.waitForFunction(()=>!document.querySelector<HTMLVideoElement>("video.la-lesson-video")?.paused);
+      await windowControls.getByLabel(lessonMessages(locale).videoSpeed).selectOption("2");
+      await hint.waitFor({state:"hidden"});
+      assert.equal(await media.evaluate(v=>(v as HTMLVideoElement).playbackRate),2);
+      lesson.contents[0].nodes.splice(0,lesson.contents[0].nodes.length,...originalNodes);
       await page.close();
     }
   } finally {await browser.close();}

@@ -32,7 +32,7 @@ const root=createRoot(document.getElementById('root'));
 const show=element=>flushSync(()=>root.render(element));
 let mounts=0;
 window.__nav=[];
-window.mountContact=p=>show(<ContactSupport key={++mounts} locale={p.locale} copy={getMessages(p.locale).helpdesk} config={p.config} account={p.account} chips={p.chips} order={p.order} orderUnavailable={p.orderUnavailable} session={p.session}/>);
+window.mountContact=p=>show(<ContactSupport key={p.inPlace?mounts:++mounts} locale={p.locale} copy={getMessages(p.locale).helpdesk} config={p.config} account={p.account} order={p.order} orderUnavailable={p.orderUnavailable} assistant={Promise.resolve({ chips:p.chips,session:p.session })}/>);
 window.mountDetail=p=>show(<EnquiryDetail key={++mounts} locale={p.locale} copy={getMessages(p.locale).helpdesk} config={p.config} initial={p.ticket}/>);
 window.mountNav=p=>show(<AccountNav key={++mounts} locale={p.locale} copy={getMessages(p.locale).account}/>);
 window.mountHelp=async p=>{window.__help={faqs:[],search:{},extra:[],...p,requests:[]};try{const page=await HelpPage({params:Promise.resolve({locale:p.locale}),searchParams:Promise.resolve(p.searchParams||{})});show(<React.Fragment key={p.inPlace?mounts:++mounts}>{page}</React.Fragment>);await new Promise(r=>requestAnimationFrame(()=>setTimeout(r,0)));return 'rendered'}catch(error){return String(error&&error.message||error)}};
@@ -142,10 +142,11 @@ export const config = helpdeskUiConfig();
 
 export type ChatChip = { id: string; question: string };
 export type ChatSessionProp = { sessionId: string; chips: Array<ChatChip & { reason: "signal" | "popular" }>; situational: boolean; waitingTicket: { id: string; number: string } | null; releaseVersion: number | null };
-export type ContactProps = { locale: Locale; account?: { id: string; name: string; email: string }; chips?: ChatChip[]; /** v4 Part A: the learner's order the page was opened for. */ order?: { id: string } | null; /** v4: opened with an orderId that could not be attached. */ orderUnavailable?: boolean; /** v5 Part A: the chat session the page started. */ session?: ChatSessionProp | null };
+export type ContactProps = { locale: Locale; inPlace?: boolean; account?: { id: string; name: string; email: string }; chips?: ChatChip[]; /** v4 Part A: the learner's order the page was opened for. */ order?: { id: string } | null; /** v4: opened with an orderId that could not be attached. */ orderUnavailable?: boolean; /** v5 Part A: the chat session the page started. */ session?: ChatSessionProp | null };
 export const ACCOUNT = { id: "user_emily", name: "Emily Chen", email: "emily@example.com" };
 export async function mountContact(page: Page, props: ContactProps) {
   await page.evaluate((p) => (window as unknown as { mountContact(p: unknown): void }).mountContact(p), { config, account: ACCOUNT, chips: [], ...props });
+  await page.locator(".helpdesk-chat").waitFor();
 }
 export async function mountDetail(page: Page, locale: Locale, ticket: TicketDetail) {
   await page.evaluate((p) => (window as unknown as { mountDetail(p: unknown): void }).mountDetail(p), { config, locale, ticket });

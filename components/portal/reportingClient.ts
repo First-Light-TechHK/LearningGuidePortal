@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef } from "react";
+import { isReportingUuid } from "@/modules/reporting/events";
 
 const preference = "learning-guide-cookie-preference";
 const visitor = "learning-guide-analytics-id";
@@ -7,21 +8,61 @@ const change = "learning-guide-consent-changed";
 export function saveAnalyticsPreference(value: "optional" | "essential") {
   localStorage.setItem(preference, value);
   document.cookie = `lg_analytics_consent=${value}; Path=/; SameSite=Lax; Max-Age=31536000${location.protocol === "https:" ? "; Secure" : ""}`;
-  if (value !== "optional") localStorage.removeItem(visitor);
+  if (value !== "optional") {
+    localStorage.removeItem(visitor);
+    for (const request of pending.values()) request.abort();
+    pending.clear();
+  }
   window.dispatchEvent(new Event(change));
 }
+const pending = new Map<string, AbortController>();
+const endpoint = "/api/reporting/events";
+const transient = (status: number) => status === 408 || status === 429 || status >= 500;
+const localDay = () => Math.floor((Date.now() + 8 * 3600_000) / 86400_000);
+
+/** Only a short in-memory replay window. Never persist browsing history for later delivery. */
 export async function sendReportingEvent(id: string, kind: "visit" | "course" | "lesson", courseId?: string, lessonId?: string) {
-  if (localStorage.getItem(preference) !== "optional" || location.hostname.startsWith("admin.") || location.pathname.includes("/backoffice")) return;
-  let configured = false;
-  try {
-    const response = await fetch("/api/reporting/events", { cache: "no-store" });
-    configured = response.ok && (await response.json()).enabled === true;
-  } catch { return; }
-  if (!configured || localStorage.getItem(preference) !== "optional") return;
+  if (pending.has(id) || pending.size >= 16 || location.hostname.startsWith("admin.") || location.pathname.includes("/backoffice")) return;
+  const day = localDay();
+  const controller = new AbortController();
+  const optedIn = () => !controller.signal.aborted && day === localDay() && localStorage.getItem(preference) === "optional";
+  if (!optedIn()) return;
+  pending.set(id, controller);
   let visitorId = localStorage.getItem(visitor);
-  if (!visitorId) { visitorId = crypto.randomUUID(); localStorage.setItem(visitor, visitorId); }
-  document.cookie = `lg_analytics_consent=optional; Path=/; SameSite=Lax; Max-Age=31536000${location.protocol === "https:" ? "; Secure" : ""}`;
-  void fetch("/api/reporting/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, visitorId, type: kind, ...(courseId ? { courseId } : {}), ...(lessonId ? { lessonId } : {}) }), keepalive: true }).catch(() => {});
+  let body: string | undefined;
+  let context: string | null = null;
+  try {
+    document.cookie = `lg_analytics_consent=optional; Path=/; SameSite=Lax; Max-Age=31536000${location.protocol === "https:" ? "; Secure" : ""}`;
+    for (const delay of [0, 300, 1200]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      if (!optedIn() || (isReportingUuid(visitorId) && visitorId !== localStorage.getItem(visitor))) return;
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+      try {
+        if (!body) {
+          const approval = await fetch(endpoint, { cache: "no-store", headers: { "x-reporting-event": id }, signal });
+          if (transient(approval.status)) continue;
+          if (!approval.ok || (await approval.json()).enabled !== true || !optedIn()) return;
+          context = approval.headers.get("x-reporting-context");
+          const current = localStorage.getItem(visitor);
+          if (isReportingUuid(visitorId) && current !== visitorId) return;
+          visitorId = isReportingUuid(current) ? current : crypto.randomUUID();
+          if (current !== visitorId) localStorage.setItem(visitor, visitorId);
+          body = JSON.stringify({ id, visitorId, type: kind, ...(courseId ? { courseId } : {}), ...(lessonId ? { lessonId } : {}) });
+        }
+        const response = await fetch(endpoint, {
+          method: "POST", headers: { "Content-Type": "application/json", ...(context ? { "x-reporting-context": context } : {}) },
+          body, keepalive: true, signal,
+        });
+        if (!transient(response.status)) return;
+      } catch {
+        if (controller.signal.aborted) return;
+      }
+      // Older servers support a single delivery but cannot bind a retry to an account and day.
+      if (body && !context) return;
+    }
+  } finally {
+    if (pending.get(id) === controller) pending.delete(id);
+  }
 }
 export function useReportingPageView(courseId?: string, lessonId?: string) {
   const opening = useRef<{ key: string; id: string } | null>(null);

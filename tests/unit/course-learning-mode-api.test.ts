@@ -118,13 +118,13 @@ test("both locale Course Start entries prompt after preview purchase while detai
   const bundle = await build({ absWorkingDir: cwd, entryPoints: ["app/[locale]/portal/courses/[slug]/page.tsx"], bundle: true, write: false,
     platform: "node", format: "cjs", jsx: "automatic", external: ["react/jsx-runtime"], loader: { ".css": "empty" },
     plugins: [{ name: "entry-services", setup(b) {
-      b.onResolve({ filter: /^(next\/|@\/services\/|@\/components\/portal\/)/ }, args => ({ path: args.path, namespace: "entry" }));
+      b.onResolve({ filter: /^(next\/|@\/services\/|@\/components\/portal\/)/ }, args => ["@/services/courseCoverSigning", "@/components/portal/LessonAccessProblem"].includes(args.path) ? undefined : ({ path: args.path, namespace: "entry" }));
       b.onLoad({ filter: /.*/, namespace: "entry" }, args => ({ contents:
         args.path.endsWith(".css") ? "export default {}"
-        : args.path.endsWith("productStore") ? "export const getLessonBookmarks=(...a)=>globalThis.splitModeEntry.store.getLessonBookmarks(...a);export const getCoursePage=(...a)=>globalThis.splitModeEntry.store.getCoursePage(...a);export const getProductCourse=(...a)=>globalThis.splitModeEntry.store.getProductCourse(...a);export const getCourseLearningMode=(...a)=>globalThis.splitModeEntry.store.getCourseLearningMode(...a);export const listPlans=(...a)=>globalThis.splitModeEntry.store.listPlans(...a);"
+        : args.path.endsWith("productStore") ? "export const getPortalContent=()=>globalThis.splitModeEntry.store.getPortalContent();export const getLessonBookmarks=(...a)=>globalThis.splitModeEntry.store.getLessonBookmarks(...a);export const getCoursePage=(...a)=>globalThis.splitModeEntry.store.getCoursePage(...a);export const isHiddenAdminCourse=async()=>false;export const getProductCourse=(...a)=>globalThis.splitModeEntry.store.getProductCourse(...a);export const getCourseLearningMode=(...a)=>globalThis.splitModeEntry.store.getCourseLearningMode(...a);export const listPlans=(...a)=>globalThis.splitModeEntry.store.listPlans(...a);"
         : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.splitModeEntry.user}"
         : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(){return ''}"
-        : args.path === "next/navigation" ? "export function redirect(url){throw new Error('redirect:'+url)}"
+        : args.path === "next/navigation" ? "export function notFound(){throw new Error('not-found')};export function redirect(url){throw new Error('redirect:'+url)}"
         : args.path.startsWith("next/") ? "export default 'mock-ui'"
         : `export const ${args.path.split("/").pop()}='${args.path.endsWith("CourseLearningModeDialog") ? "mode-dialog" : "mock-ui"}';`
       }));

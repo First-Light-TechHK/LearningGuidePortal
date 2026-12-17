@@ -19,8 +19,9 @@
 /* 599:10/599:11 sidebar cards: 120px tall on a 132px pitch (16/16/15 padding keeps the design card height). */
 .card { position: relative; width: 100%; text-align: left; background: #fbfbfb; border: 1px solid #e4e7ec; border-radius: 8px; padding: 16px 16px 15px; margin: 0 0 12px; cursor: pointer; font: inherit; color: inherit; }
 .card[aria-current="true"] { background: #f1f7ff; border: 2px solid #1d6bff; border-radius: 12px; outline: none; }
-.card h3 { margin: 0 48px 4px 0; font-size: 16px; font-weight: 600; line-height: 19px; overflow-wrap: anywhere; }
-.course { margin: 0; color: #000; opacity: .4; font-size: 12px; font-weight: 500; overflow-wrap: anywhere; }
+.card h3 { margin: 0 48px 4px 0; font-size: 16px; font-weight: 700; line-height: 19px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cardAbout { margin: 0; color: #000; opacity: .4; font-size: 12px; font-weight: 500; overflow-wrap: anywhere; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.courseUnavailable { margin: 0; color: #6b7280; font-size: 12px; overflow-wrap: anywhere; }
 .role { display: inline-flex; margin-top: 8px; border-radius: 8px; padding: 2px 8px; font-size: 12px; }
 .hosted { background: #e8f1ff; color: #1d6bff; }
 .joined { background: #d1f1dd; color: #16a34a; }
@@ -152,6 +153,30 @@
 /* BUG-0096: the Create dialog shares this module's centred overlay; the form keeps the
    design's wider 760px card, without the old inline page-panel margins. */
 .modal .createForm { width: min(760px, 100%); margin: 0; }
+.modal .duplicateGroup {
+  width: min(400px, 100%);
+  padding: 28px clamp(20px, 5vw, 32px);
+  border-radius: 16px;
+  box-shadow: 0 16px 48px rgba(16, 24, 40, .16);
+  text-align: center;
+}
+.duplicateGroup::before {
+  content: "";
+  display: block;
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 16px;
+  border-radius: 50%;
+  background: #edf4ff url("/portal/subscription-selection/info.svg") center / 28px no-repeat;
+}
+.duplicateGroup h2 {
+  color: #101828;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.45;
+  text-wrap: balance;
+}
+.duplicateGroup .primary { min-width: min(144px, 100%); height: 42px; margin-top: 24px; }
 .modal .waitingBanner { display: grid; justify-items: center; gap: 10px; margin: 0 0 25px; padding: 16px; border: 1px solid #1d6bff; border-radius: 12px; background: #f1f7ff; color: #1d6bff; font-size: 14px; font-weight: 500; }
 .waitingTitle { margin: 0 0 12px; font-size: 20px; font-weight: 700; color: #111827; overflow-wrap: anywhere; }
 .waitingFacts { list-style: none; margin: 0 0 16px; padding: 12px; display: grid; gap: 12px; background: #fbfbfb; border: 1px solid #e4e7ec; border-radius: 8px; font-size: 14px; font-weight: 500; color: rgba(0,0,0,.4); }
@@ -195,18 +220,6 @@
 .notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: min(760px, 100%); margin: 0 auto 16px; box-sizing: border-box; padding: 12px 16px; border-radius: 10px; background: #fff7ed; color: #9a3412; font-size: 14px; }
 .notice button { border: 0; background: transparent; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
 .dialogActions .danger:disabled { opacity: .45; cursor: not-allowed; }
-.locked { position: relative; height: 175px; background: #fff; border: 1px solid #e4e7ec; border-radius: 8px; margin: 0 0 12px; }
-.lockedTitle, .lockedSub, .lockedFact1, .lockedFact2, .lockedFact3, .lockedFactBox { position: absolute; height: 17px; border-radius: 4px; background: #ebedf2; }
-.lockedTitle { left: 16px; top: 16px; width: 47px; }
-.lockedSub { left: 16px; top: 40px; width: 304px; }
-.lockedFact1, .lockedFact2, .lockedFact3 { left: 38px; width: 97px; }
-.lockedFact1 { top: 63px; }
-.lockedFact2 { top: 86px; }
-.lockedFact3 { top: 109px; }
-.lockedFact1::before, .lockedFact2::before, .lockedFact3::before { content: ""; position: absolute; left: -22px; top: 0; width: 16px; height: 17px; border-radius: 4px; background: #ebedf2; }
-.lockedFactBox { left: 143px; top: 63px; width: 77px; }
-.lockedAvatars { position: absolute; left: 16px; top: 133px; display: flex; gap: 4px; }
-.lockedAvatars i { width: 26px; height: 26px; border-radius: 13px; background: #ebedf2; }
 .joinAction { display: flex; justify-content: center; margin-top: 8px; }
 .joinAction .primary { min-width: 230px; height: 36px; font-size: 12px; }
 /* 599:1154/599:1315/599:1431 breadcrumb sits at y70 (2px below the 68px header). */
@@ -363,6 +376,7 @@
 /* The conversation scrolls inside its own box: the list is capped and the
    page around it stays still (2026-10-23). */
 .chatLog { display: flex; flex-direction: column; gap: 14px; overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; min-height: 0; max-height: min(460px, 60vh); padding-right: 4px; }
+.chatNotice { margin: 4px 0; color: #475467; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
 .chatLine { margin: 0; }
 .chatHead { display: flex; align-items: center; gap: 8px; }
 .chatHead time { margin-left: auto; color: #98a2b3; font-size: 12px; }

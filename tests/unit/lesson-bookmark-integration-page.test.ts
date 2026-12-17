@@ -22,7 +22,7 @@ test("entitled Lesson restores video and paragraph positions without video or te
           : "import React from 'react';export default function Component({prefetch,unoptimized,...props}){return props.src?<img {...props}/>:<a {...props}/>}" }));
     } }],
   });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ["--mute-audio"] });
   try { for (const locale of ["en-GB", "zh-CN"] as const) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     const writes: any[] = [];
@@ -51,6 +51,7 @@ test("entitled Lesson restores video and paragraph positions without video or te
       {id:"v2",type:"video",title:"Second video LP",mode:"lecture",url:"/video.mp4",startSeconds:30,nodes:[]},
       {id:"t1",type:"text",title:"Reading",mode:"lecture",html:Array.from({length:60},(_,i)=>`<p>Paragraph ${i}. Reading resumes at the same paragraph across devices and display widths.</p>`).join(""),exhibitMode:"authored",nodes:[]},
     ];
+    contents.push({ ...contents[2], id: "t2", title: "Next chapter" });
     const bookmarkSnapshot: LessonBookmarkSnapshot = {versions:{lesson:{video:"v",text:"t"}},bookmarks:{lesson:{
       video:{mode:"video",contentId:"v2",positionMs:45555,contentVersion:"v",revision:1,clientEventId:"previous-video",updatedAt:"2026-01-02T00:00:00Z",lpNumber:"1.2"},
       text:{mode:"text",contentId:"t1",paragraphId:"t1:paragraph:15",contentVersion:"t",revision:1,clientEventId:"previous-text",updatedAt:"2026-01-01T00:00:00Z",lpNumber:"1.1"},
@@ -95,14 +96,30 @@ test("entitled Lesson restores video and paragraph positions without video or te
     assert.equal(await page.getByRole('button', { name: getMessages(locale).lessonBookmark.reload, exact: true }).count(), 0);
     const rejectedWrite = writes.at(-1);
     bookmarkFailure = undefined;
-    const afterConflict = page.waitForResponse(response => response.url().endsWith('/api/study/bookmarks') && response.ok());
-    await paragraph.locator(".la-prose p").nth(27).evaluate(element => window.scrollTo(0, element.getBoundingClientRect().top + scrollY - (document.querySelector("[data-reading-toolbar]")?.getBoundingClientRect().height || 0) + 2));
+    // Neither a modifier nor a late image changing the height above the
+    // reader expresses intent to replace the checkpoint on the other device.
+    const beforeShift = writes.length;
+    await page.keyboard.press("Shift");
+    await paragraph.locator(".la-prose p").nth(2).evaluate(element => {
+      const placeholder = document.createElement("div");
+      placeholder.style.height = "375px";
+      element.before(placeholder);
+    });
+    await page.waitForTimeout(1100); // beyond the reader's 800 ms settle interval
+    assert.equal(writes.length, beforeShift, "reflow after Shift must leave the newer device intact");
+    const nextSave = () => page.waitForResponse(response => response.url().endsWith('/api/study/bookmarks') && response.ok(), { timeout: 6000 });
+    const afterConflict = nextSave();
+    await page.getByRole("button", { name: /Next chapter/ }).click();
     await afterConflict;
-    assert.equal(writes.at(-1).paragraphId, "t1:paragraph:27");
+    assert.equal(writes.at(-1).contentId, "t2");
     assert.equal(writes.at(-1).expectedRevision, savedText.revision + 1);
     assert.equal(writes.at(-1).expectedLessonRevision, savedText.revision + 2);
     assert.notEqual(writes.at(-1).clientEventId, rejectedWrite.clientEventId);
     assert.equal(writes.filter(write => write.clientEventId === rejectedWrite.clientEventId).length, 1, "a rejected older position is never replayed");
+    const backToReading = nextSave();
+    await paragraph.locator(".la-prose p").nth(27).evaluate(element => window.scrollTo(0, element.getBoundingClientRect().top + scrollY - (document.querySelector("[data-reading-toolbar]")?.getBoundingClientRect().height || 0) + 2));
+    await backToReading;
+    assert.equal(writes.at(-1).paragraphId, "t1:paragraph:27");
     await mkdir('test-results/lesson-bookmarks',{recursive:true});
     await page.screenshot({path:`test-results/lesson-bookmarks/${locale}-text-desktop.png`});
     await page.setViewportSize({width:390,height:844});

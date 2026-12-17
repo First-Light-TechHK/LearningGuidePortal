@@ -24,7 +24,8 @@ for (const [engineName, engine] of Object.entries({ chromium, firefox, webkit })
     matchesBox(profile,{x:344,y:214,width:946,height:300});
     matchesBox(details,{x:344,y:534,width:946,height:337});
     assert.ok(await page.getByLabel("Email", {exact:true}).isDisabled());
-    assert.equal(await page.locator('#settings-device-heading,#settings-email-heading').count(), 0);
+    assert.equal(await page.locator('#settings-device-heading').count(), 1);
+    assert.equal(await page.locator('#settings-email-heading').count(), 0);
     assert.equal(await page.locator(".avatar-upload").isVisible(), false);
     await page.locator('input[type="file"]').setInputFiles({name:"invalid.txt",mimeType:"text/plain",buffer:Buffer.from("invalid image")});
     assert.equal(await page.locator(".settings-profile-section").getByRole("alert").textContent(),"Use a JPG or PNG image.");

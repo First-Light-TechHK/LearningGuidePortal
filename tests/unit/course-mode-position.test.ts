@@ -67,3 +67,19 @@ test("mode navigation uses the returned Course-wide position while excluding loc
   assert.equal(modeLessonDestination([...outline, { id: "locked", href: null, modes: ["text"] }], "a", "text", true, "a-text-1", { lessonId: "locked", contentId: "secret" })?.lessonId, "a");
   assert.equal(modeLessonDestination(outline, "a", "text", true, "a-text-1", null), null, "an explicitly unavailable server target cannot fall back to stale client metadata");
 });
+
+test("event recovery follows the authored edition, including legacy rows without a language", () => {
+  const events = [event("a", "a-text-3", "text")];
+  assert.equal(resolve(events, { language: "zh-CN" })?.contentId, "a-text-3");
+  const localized = structuredClone(course);
+  localized.defaultContentLanguage = "en-GB";
+  const lesson = localized.sections[0].lessons[0];
+  const edition = { contents: lesson.contents!, durationSeconds: null };
+  lesson.mediaByLanguage = { "en-GB": edition, "zh-CN": structuredClone(edition) };
+  const from = (language: string) => resolve(events, { course: localized, language })?.contentId;
+  assert.equal(from("en-GB"), "a-text-3");
+  assert.equal(from("zh-CN"), "a-text-1");
+  events.push(event("a", "a-text-2", "text", { contentLanguage: "zh-CN" }));
+  assert.equal(from("zh-CN"), "a-text-2");
+  assert.equal(from("en-GB"), "a-text-3");
+});

@@ -1,4 +1,5 @@
 import type { SubscriptionRecordOrder as Order, SubscriptionRecordSubscription as Subscription } from "@/contracts/subscription-records";
+import { isLocalRenewalSubscription } from "@/contracts/subscription-records";
 
 export type SubscriptionProductRecord = { id: string; subscription: Subscription | null; orders: Order[] };
 
@@ -7,7 +8,11 @@ export function groupSubscriptionRecords(subscriptions: Subscription[], orders: 
   const records = subscriptions.map(subscription => ({ id: subscription.id, subscription, orders: [] as Order[] }));
   const orphanProducts = new Map<string, SubscriptionProductRecord>();
   for (const order of [...orders].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
-    const localCandidates = records.filter(item => item.subscription?.source === (order.kind === "trial_activation" ? "trial" : "purchase") && item.subscription.plan?.id && item.subscription.plan.id === order.plan?.id);
+    if (isLocalRenewalSubscription(order.sourceSubscriptionId)) {
+      records.find(item => item.id === order.sourceSubscriptionId)?.orders.push(order);
+      continue;
+    }
+    const localCandidates = records.filter(item => !isLocalRenewalSubscription(item.id) && item.subscription?.source === (order.kind === "trial_activation" ? "trial" : "purchase") && item.subscription.plan?.id && item.subscription.plan.id === order.plan?.id);
     const record = order.stripeSubscriptionId
       ? records.find(item => item.subscription?.stripeSubscriptionId === order.stripeSubscriptionId && item.subscription.plan?.id === order.plan?.id) || records.find(item => item.subscription?.stripeSubscriptionId === order.stripeSubscriptionId)
       : localCandidates.find(item => order.servicePeriodStart && item.subscription?.validFrom === order.servicePeriodStart)
@@ -48,7 +53,7 @@ export function subscriptionListRecords(subscriptions: Subscription[], orders: O
   for (const row of records.filter(row => !merged.has(row.id))) {
     const s = row.subscription, scope = s?.scope || s?.plan?.scope;
     const scopeId = s?.scopeId || s?.plan?.scopeId || s?.plan?.category;
-    const key = s && scope && (scope === "everything" || scopeId) ? `${s.source}:${s.device || "pc"}:${scope}:${scope === "everything" ? "*" : scopeId}` : row.id;
+    const key = s && !isLocalRenewalSubscription(s.id) && scope && (scope === "everything" || scopeId) ? `${s.source}:${s.device || "pc"}:${scope}:${scope === "everything" ? "*" : scopeId}` : row.id;
     const existing = products.get(key);
     if (!existing) { products.set(key, { ...row, orders: [...row.orders] }); continue; }
     const isLive = (item: SubscriptionProductRecord) => ["active", "cancel_at_period_end", "grace"].includes(stateOf(item.subscription));

@@ -1,3 +1,4 @@
+import { loginDeviceFromRequest } from "@/services/loginDevice";
 import { secureAuthCookie } from "@/services/runtimeConfig";
 import { redirectToOAuthOrigin } from "@/services/oauthOrigin";
 import { NextResponse } from "next/server";
@@ -18,7 +19,7 @@ export async function GET(request: Request) {
     try {
       const profile = localSocialProfile("wechat");
       const user = await getOrCreateSocialUser({ provider: "wechat", providerSubject: profile.subject, email: null, nickname: profile.nickname, locale });
-      const session = await createSession(user.id);
+      const session = await createSession(user.id, { device: loginDeviceFromRequest(request) });
       const destination = !user.email || !user.emailVerifiedAt ? `/${locale}/portal/bind-email?returnTo=${encodeURIComponent(returnTo)}` : returnTo;
       const response = NextResponse.redirect(new URL(destination, publicAppOrigin(request)));
       response.cookies.set(SESSION_COOKIE, session.token, { httpOnly: true, sameSite: "lax", secure: secureAuthCookie(request), path: "/", maxAge: SESSION_MAX_AGE });

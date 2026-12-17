@@ -25,12 +25,16 @@
 // until {"online": true} (the offline-at-start E2E flips it and always flips
 // it back).
 import { createServer } from "node:http";
+import { pathToFileURL } from "node:url";
 
 const PORT = Number(process.env.STUDYGROUP_TUTOR_MOCK_PORT || 8788);
 const HOST = "127.0.0.1";
 const REPLY = "COURSE\nMock tutor reply: the course text explains this topic.";
 const MARKDOWN_REPLY = "COURSE\nUse x_1 and snake_case_name; 2*3*4 = 24 is the **key** point.";
-const KS_COURSES = (process.env.STUDYGROUP_TUTOR_MOCK_KS_COURSES || "epicureanism").split(",");
+// The local store seeds legacy courses. Never create an identity from the incoming query.
+const KS_COURSES = (process.env.STUDYGROUP_TUTOR_MOCK_KS_COURSES || "epicureanism")
+  .split(",").map(slug => slug.trim()).filter(Boolean)
+  .map(key => ({ source: "legacy", key }));
 let ksOnline = true;
 const KS_REPLY = "Mock tutor reply: the course text explains this topic.";
 const LATEX_REPLY = "The basic derivatives are \\(\\frac{d}{dx}x^n = nx^{n-1}\\) and $(e^x)' = e^x$.\n$$\n\\lim_{\\Delta t \\to 0} \\frac{X(t+\\Delta t)-X(t)}{\\Delta t}\n$$\n- Chain rule: $f(g(t))' = f'(g(t))\\,g'(t)$\n- Product rule [Source: Modeling Life - 2.2]";
@@ -44,7 +48,7 @@ function section(content, tag) {
   return match ? match[1] : null;
 }
 
-const server = createServer((request, response) => {
+export const server = createServer((request, response) => {
   const url = new URL(request.url || "/", `http://${request.headers.host || HOST}`);
   if (request.method === "GET" && url.pathname === "/health") {
     response.writeHead(200, { "content-type": "text/plain" });
@@ -52,8 +56,16 @@ const server = createServer((request, response) => {
     return;
   }
   if (request.method === "GET" && url.pathname === "/api/user/ai-tutors") {
+    const params = url.searchParams;
+    // Preserve the old unscoped list. A scoped lookup must match the fixture exactly.
+    const matches = params.size === 0 ? KS_COURSES : KS_COURSES.filter(course =>
+      params.getAll("source").length === 1 && params.get("source") === course.source &&
+      params.getAll("courseKey").length === 1 && params.get("courseKey") === course.key &&
+      !params.has("knowledgeCourseId"));
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ data: KS_COURSES.map((externalId) => ({ externalId, available: ksOnline, online: ksOnline })) }));
+    response.end(JSON.stringify({ data: matches.map(courseRef => ({
+      externalId: courseRef.key, courseRef, available: ksOnline, online: ksOnline,
+    })) }));
     return;
   }
   if (request.method === "POST" && url.pathname === "/__control/ks-online") {
@@ -164,6 +176,8 @@ function answer(response, content, toolCalls) {
   }));
 }
 
-server.listen(PORT, HOST, () => {
-  console.log(`studygroup-tutor-mock: listening on http://${HOST}:${PORT}`);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  server.listen(PORT, HOST, () => {
+    console.log(`studygroup-tutor-mock: listening on http://${HOST}:${PORT}`);
+  });
+}

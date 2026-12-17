@@ -2,6 +2,7 @@ import { OrderManagementError } from "@/contracts/order-management";
 import { createFullRefund } from "./stripeClient";
 import { isOperator, listOperatorOrders, recordOrderActivity, refundDemoOrder, refundOrder, type ProductUser } from "./productStore";
 import { manageOrderPayment } from "./orderPaymentService";
+import { backofficeOrderIntegrationEnabled } from "./runtimeConfig";
 
 export async function actOnOperatorOrder(actor: ProductUser, input: { orderId: string; action: "refund" | "resynchronise" | "cancel"; reason?: string }) {
   if (!isOperator(actor)) throw new OrderManagementError("forbidden", 403);
@@ -13,6 +14,7 @@ export async function actOnOperatorOrder(actor: ProductUser, input: { orderId: s
     return { order: (await listOperatorOrders({ search: order.id })).find(item => item.id === order.id) };
   }
   if (order.paymentMode === "demo") return { order: await refundDemoOrder(order.id, actor.id, input.reason || null) };
+  if (backofficeOrderIntegrationEnabled()) throw new OrderManagementError("invalid_request", 409);
   if (order.status !== "paid" || !order.stripePaymentIntentId) throw new OrderManagementError("invalid_request", 400);
   try {
     const refund = await createFullRefund(order.stripePaymentIntentId);

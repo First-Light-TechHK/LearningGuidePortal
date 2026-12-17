@@ -7,6 +7,7 @@ import {
   getTutorWelcome,
   KsTutorError,
   streamTutorText,
+  tutorCourseRef,
 } from "../../services/ksTutorClient";
 
 const originalFetch = globalThis.fetch;
@@ -60,6 +61,56 @@ async function collect(gen: AsyncGenerator<string>) {
   for await (const delta of gen) text += delta;
   return text;
 }
+
+test("Tutor requests keep same-slug Commerce and legacy courses separate", async (t) => {
+  const slug = "modeling-life";
+  const commerceId = "a6fd0ad8-3a52-4b58-a31f-65dd9dc169fc";
+  const knowledgeCourseId = "cd41c40b-b3cd-4aac-8549-ed690b562d87";
+  const legacy = tutorCourseRef({ slug });
+  const pinnedLegacy = tutorCourseRef({ slug, tutorKnowledgeCourseId: knowledgeCourseId });
+  const managed = tutorCourseRef({ slug, origin: "admin", adminCourseId: commerceId });
+  assert.deepEqual(legacy, { source: "legacy", key: slug });
+  assert.deepEqual(managed, { source: "commerce", key: commerceId });
+  const requests: Array<{ url: URL; body?: string }> = [];
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    requests.push({ url, body: typeof init?.body === "string" ? init.body : undefined });
+    if (url.pathname.endsWith("/chat-stream")) return sseResponse(['data: {"delta":"Answer"}\n\n', 'data: {"done":true}\n\n']);
+    if (url.pathname.endsWith("/welcome")) return jsonResponse({ data: { welcome: url.searchParams.get("source") } });
+    if (url.pathname.includes("/images/")) return new Response("fixture");
+    const key = url.searchParams.get("courseKey");
+    const scope = url.searchParams.get("source");
+    const pin = url.searchParams.get("knowledgeCourseId");
+    return jsonResponse({ data: [{
+      externalId: key,
+      available: true,
+      courseRef: { source: scope, key, ...(pin ? { knowledgeCourseId: pin } : {}) },
+    }] });
+  });
+
+  for (const ref of [legacy, managed, pinnedLegacy]) {
+    assert.equal((await getTutorAvailability(ref)).online, true);
+    assert.deepEqual(await getTutorWelcome(ref, "en-GB"), { welcome: ref.source });
+    assert.equal(await collect(streamTutorText({
+      externalCourseId: slug, courseRef: ref, message: "State spaces?", mode: "lecture", locale: "en-GB", history: [],
+    })), "Answer");
+    assert.equal((await getTutorImage(ref, "image.png")).status, 200);
+    const [availability, welcome, chat, image] = requests.slice(-4);
+    assert.equal(availability.url.searchParams.get("source"), ref.source);
+    assert.equal(availability.url.searchParams.get("courseKey"), ref.key);
+    assert.equal(availability.url.searchParams.get("knowledgeCourseId"), ref.knowledgeCourseId ?? null);
+    assert.equal(welcome.url.pathname, `/api/user/ai-tutors/${ref.key}/welcome`);
+    assert.equal(welcome.url.searchParams.get("source"), ref.source);
+    assert.equal(welcome.url.searchParams.get("knowledgeCourseId"), ref.knowledgeCourseId ?? null);
+    assert.deepEqual(JSON.parse(chat.body ?? "{}").courseRef, ref);
+    assert.equal(image.url.pathname, `/api/user/courses/${ref.key}/images/image.png`);
+    assert.equal(image.url.searchParams.get("source"), ref.source);
+    assert.equal(image.url.searchParams.get("knowledgeCourseId"), ref.knowledgeCourseId ?? null);
+  }
+  t.mock.restoreAll();
+  t.mock.method(globalThis, "fetch", async () => jsonResponse({ data: [{ externalId: slug, available: true }] }));
+  assert.equal((await getTutorAvailability(legacy)).online, false);
+});
 
 test("getTutorAvailability 只认 KS 的 available 字段", async () => {
   globalThis.fetch = (async () =>
@@ -193,10 +244,12 @@ test("getTutorWelcome 在 KS 不可达或返回非字符串时回退为空字符
 
 test("streamTutorText 解析被任意切分的 SSE 帧并拼接纯文本", async () => {
   let requestBody: Record<string, unknown> = {};
+  const runtime = { requestId: "run-1", releaseId: "release-1", model: "tutor-model", promptHash: "prompt-1" };
+  const completed: unknown[] = [];
   const frames = [
     'data: {"delta":"Hel"}\n\n',
     'data: {"delta":"lo"}\n\n',
-    'data: {"done":true}\n\n',
+    `data: ${JSON.stringify({ done: true, runtime })}\n\n`,
   ];
   globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
     requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -210,14 +263,29 @@ test("streamTutorText 解析被任意切分的 SSE 帧并拼接纯文本", async
       mode: "socratic",
       locale: "en-GB",
       history: [{ role: "user", content: "Earlier" }],
+      onComplete: (metadata) => completed.push(metadata),
     }),
   );
 
   assert.equal(text, "Hello");
+  assert.deepEqual(completed, [runtime]);
   assert.equal(requestBody.externalCourseId, "epicureanism");
   assert.equal(requestBody.mode, "SOCRATIC");
   assert.equal(requestBody.locale, "en-GB");
   assert.deepEqual(requestBody.history, [{ role: "user", content: "Earlier" }]);
+});
+
+test("streamTutorText forwards the same twenty history entries as Backoffice, including the source trace", async () => {
+  let forwarded: unknown;
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    forwarded = (JSON.parse(String(init?.body)) as { history: unknown }).history;
+    return sseResponse(['data: {"done":true}\n\n']);
+  }) as typeof fetch;
+  const history = Array.from({ length: 24 }, (_, index) => index % 2 === 0
+    ? { role: "user" as const, content: String(index) }
+    : { role: "assistant" as const, content: String(index), lectureTrace: "signed-source" });
+  await collect(streamTutorText({ externalCourseId: "c", message: "q", mode: "lecture", locale: "en-GB", history }));
+  assert.deepEqual(forwarded, history.slice(-20));
 });
 
 test("streamTutorText 按渠道选 KS 限流桶：学习页默认 portal，直播间传 study-group", async () => {

@@ -57,8 +57,15 @@ test("old subscription cancellation and refund cannot revoke a repurchase, inclu
     const iso = (days: number) => new Date(Date.now() + days * 86400000).toISOString();
     const old = await store.createPendingStripeTrialOrder(user.id, "epicureanism-pc-6");
     await store.applyVerifiedStripeEvent({ id: "old-paid", type: "checkout.session.completed", action: "checkout", orderId: old.order.id, sessionId: "cs_old", subscriptionId: "sub_old", trial: false, periodStart: iso(-200), periodEnd: iso(-20), subscriptionStatus: "active" });
-    await store.getLearningOverview(user.id);
-    await store.editProductData(data => { data.orders.find(order => order.id === old.order.id)!.kind = "purchase"; });
+    // Seed a historical, already-expired purchase explicitly. Reading My Learning is side-effect free.
+    await store.editProductData(data => {
+      data.orders.find(order => order.id === old.order.id)!.kind = "purchase";
+      const previous = data.subscriptions.find(row => row.userId === user.id && row.stripeSubscriptionId === "sub_old");
+      const grant = data.entitlements.find(row => row.userId === user.id && row.subscriptionId === previous?.id);
+      assert.ok(previous && grant && Date.parse(previous.validTo) <= Date.now() && Date.parse(grant.validTo) <= Date.now());
+      previous.state = "expired";
+      grant.state = "expired";
+    });
     const fresh = await store.createPendingStripeTrialOrder(user.id, "epicureanism-pc-6");
     await store.applyVerifiedStripeEvent({ id: "new-paid", type: "checkout.session.completed", action: "checkout", orderId: fresh.order.id, sessionId: "cs_new", subscriptionId: "sub_new", trial: false, periodStart: iso(-1), periodEnd: iso(180), subscriptionStatus: "active" });
     // Simulate existing deployments before the optional JSON association was added.

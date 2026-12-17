@@ -2,9 +2,11 @@ import path from "node:path";
 import { systemRoot } from "@/services/fileStore";
 import { isManagedEnvironment, publicAppOrigin } from "@/services/runtimeConfig";
 import { sendStudyGroupReminderEmail } from "@/services/emailService";
-import { checkEntitlement, getProductCourse, getUserById, listPublishedCourses, listStudyGroupReminders, recordUserNotification, withdrawStudyGroupReminders } from "@/services/productStore";
+import { readLearnerCourse, getUserById, listStudyGroupCourses, listStudyGroupReminders, recordUserNotification, withdrawStudyGroupReminders } from "@/services/productStore";
 import { createPostgresStudyGroupRepository } from "@/repositories/studyGroupRepository";
-import { STARTING_SOON_MS, type StudyGroupStore } from "./domain";
+import { readUserDisplayNames } from "@/repositories/learnerReads";
+import { STARTING_SOON_MS, StudyGroupError, type StudyGroupStore } from "./domain";
+import { coalescedWake } from "./rescheduleWorker";
 import { createStudyGroupRepository } from "./repository";
 import { createStudyGroupService, tutorAvailabilityFromKs, webhookRejectionLogLine, type StudyGroupNotifyInput, type StudyGroupService, type UserProfile } from "./service";
 import { emitCatalogueNotification } from "@/services/notifications/service";
@@ -13,7 +15,7 @@ import { createLiveKitHealthService, type LiveKitHealthProject, type LiveKitHeal
 import { createHotLiveKitProjectRegistry, parseLiveKitProjects } from "./liveKitProjectRegistry";
 import { awsRegion } from "@/services/persistence/config";
 import { createAwsLiveKitCredentialResolver, createAwsSecretValueReader, createLiveKitCredentialResolver } from "@/services/liveKitCredentials";
-import { getTutorAvailability, streamTutorText } from "@/services/ksTutorClient";
+import { getTutorAvailability, streamTutorText, tutorCourseRef } from "@/services/ksTutorClient";
 
 /**
  * The Study Group write point for learner notices. Catalogue notices (booked,
@@ -23,16 +25,19 @@ import { getTutorAvailability, streamTutorText } from "@/services/ksTutorClient"
  */
 export async function studyGroupNotify(input: StudyGroupNotifyInput) {
   if (input.catalogue) {
-    await emitCatalogueNotification({
+    const result = await emitCatalogueNotification({
       templateId: input.catalogue.templateId,
       userId: input.userId,
       eventKey: input.catalogue.eventKey,
       params: input.catalogue.params,
       channels: input.catalogue.channels,
+      deferReminderEmail: input.catalogue.deferReminderEmail,
+      moveId: input.catalogue.moveId,
       sessionId: input.sessionId,
       related: input.sessionId || null,
       now: input.catalogue.now,
     });
+    if (result.created && input.catalogue.deferReminderEmail && result.channels.includes("email")) moveWorker()?.mail();
     return;
   }
   await recordUserNotification(input.userId, input.title, input.body, input.sessionId, input.copies);
@@ -104,6 +109,10 @@ export function studyGroupReminderNotificationStillValid(
   item: { body: string; sessionId?: string; createdAt?: string; kind?: "reminder" | "rescheduled" },
   nowMs: number = Date.now()
 ) {
+  if (item.sessionId && item.createdAt) {
+    const pending = store.sessions.find((session) => session.id === item.sessionId)?.pendingReschedule;
+    if (pending && Date.parse(item.createdAt) < Date.parse(pending.movedAt)) return false;
+  }
   if (item.kind === "rescheduled") return Boolean(item.sessionId && studyGroupRescheduleNoticeStillValid(store, userId, item.sessionId, nowMs));
   if (item.sessionId) {
     if (!studyGroupReminderStillValid(store, userId, item.sessionId, nowMs)) return false;
@@ -293,6 +302,75 @@ function studyGroupPersistenceBackend(): "postgres" | "file" {
   return "file";
 }
 
+function runtimeRepository(backend = studyGroupPersistenceBackend()) {
+  return backend === "postgres" ? createPostgresStudyGroupRepository()
+    : createStudyGroupRepository(path.join(systemRoot(), "learning_guide", "study-group"));
+}
+
+// The scheduler may reach a frozen reminder after a second move or a lost
+// withdrawal. Check the authoritative session, membership and plan again.
+export async function currentStudyGroupReminder(userId: string, sessionId: string, startsAt: unknown) {
+  const store = await runtimeRepository().read({ session: sessionId });
+  return store.sessions.some((session) => session.id === sessionId && session.startsAt === startsAt)
+    && studyGroupReminderStillValid(store, userId, sessionId);
+}
+
+// Unlike the on-demand room timers, this wake-up must survive a restart
+// without a visitor opening Study Groups. Idle ticks only scan the due index
+// and never initialise the LiveKit runtime or load the whole PostgreSQL store.
+type WorkerGlobal = typeof globalThis & {
+  __lgMoveWorker?: { moves(): void; mail(): void };
+};
+
+function moveWorker() {
+  return (globalThis as WorkerGlobal).__lgMoveWorker;
+}
+
+export function startStudyGroupRescheduleWorker() {
+  if (moveWorker()) return;
+  const moves = coalescedWake(async () => {
+    const due = await runtimeRepository().listPendingReschedules({ now: new Date().toISOString(), limit: 8 });
+    if (due.length) await studyGroupService().dispatchReschedules(due);
+    // A single session can have more recipients than a single batch.
+    // Every failed item already has a future retry time.
+    return due.length > 0;
+  }, () => console.info(JSON.stringify({ type: "study_group.reschedule_failed" })));
+
+  // A session moved into the last minute cannot wait for the normal email
+  // tick. Keep SMTP separate from move delivery and limit the leases held
+  // while a provider is slow. Other email templates keep their own cadence.
+  const mail = coalescedWake(async () => {
+    const { dispatchPendingNotificationEmails } = await import("@/services/notifications/email");
+    const result = await dispatchPendingNotificationEmails({ scope: "live-reminders", limit: 2 });
+    if (result.failed) console.info(JSON.stringify({ type: "study_group.reminder_email_failed", count: result.failed }));
+    return result.attempted === 2;
+  }, () => console.info(JSON.stringify({ type: "study_group.reminder_dispatch_failed" })));
+
+  (globalThis as WorkerGlobal).__lgMoveWorker = { moves, mail };
+  setInterval(moves, 15_000).unref();
+  setInterval(mail, 30_000).unref();
+  moves();
+  mail();
+}
+
+// Groups persist canonical keys. A route alias can belong to a different course.
+async function groupCourseById(courseId: string) {
+  const result = await readLearnerCourse(courseId);
+  return result.status === "available" ? result.course : null;
+}
+
+// Admission and token refresh need the same live verdict as joining. Hidden
+// courses may support enrolled members but cannot be offered to new members.
+async function groupCourseAccess(userId: string, courseId: string) {
+  const result = await readLearnerCourse(courseId, userId);
+  if (result.status === "unavailable") {
+    throw new StudyGroupError("course_verification_unavailable", "Course access could not be verified. Please try again in a moment.");
+  }
+  if (result.status === "missing") return { course: null, allowed: false };
+  const { id, title, slug, adminHidden } = result.course;
+  return { course: adminHidden ? null : { id, title, slug }, allowed: result.entitled };
+}
+
 export function studyGroupService() {
   const directory = path.join(systemRoot(), "learning_guide", "study-group");
   // The cache key is the backend, not the directory: one process serves one
@@ -306,35 +384,32 @@ export function studyGroupService() {
   // never an address or a message) and drained into one redacted line on the
   // metrics cadence below, mirroring the webhook-rejection counter.
   let reminderMailFailures = 0;
-  const repository = backend === "postgres" ? createPostgresStudyGroupRepository() : createStudyGroupRepository(directory);
+  const repository = runtimeRepository(backend);
   const service = createStudyGroupService({
     repository,
     now: () => new Date(),
-    hasCourseAccess: async (userId, courseId) => (await checkEntitlement(userId, courseId)).allowed,
+    hasCourseAccess: async (userId, courseId) => (await groupCourseAccess(userId, courseId)).allowed,
+    courseAccess: groupCourseAccess,
     courseSummary: async (courseId) => {
-      const course = await getProductCourse(courseId);
-      return course && course.status === "published" ? { id: course.id, title: course.title, slug: course.slug } : null;
+      const course = await groupCourseById(courseId);
+      return course ? { id: course.id, title: course.title, slug: course.slug } : null;
     },
     courseLessons: async (courseId) => {
-      const course = await getProductCourse(courseId);
+      const course = await groupCourseById(courseId);
       return (course?.sections ?? []).flatMap((section) => section.lessons).flatMap((lesson) => {
         const title = lesson.title.trim();
         return title ? [{ id: lesson.id, title }] : [];
       });
     },
-    accessibleCourses: async (userId) => {
-      const courses = await listPublishedCourses();
-      const allowed = [];
-      for (const course of courses) {
-        if ((await checkEntitlement(userId, course.id)).allowed) allowed.push({ id: course.id, title: course.title, slug: course.slug });
-      }
-      return allowed;
-    },
+    listCourseSummaries: () => listStudyGroupCourses(),
+    accessibleCourses: userId => listStudyGroupCourses(userId),
     userProfile: async (userId) => {
       const user = await getUserById(userId);
       return user ? studyGroupProfile(user) : null;
     },
+    readDisplayNames: readUserDisplayNames,
     notify: studyGroupNotify,
+    wakeReschedules: () => moveWorker()?.moves(),
     // Student Management (owner 2026-11-03): a deactivated account keeps its
     // memberships and plans but is not notified.
     accountActive: async (userId) => {
@@ -373,7 +448,7 @@ export function studyGroupService() {
     // KS Lecture proxy (2026-10-23): the room Tutor uses KnowledgeSystem's
     // course AI Tutor (Lecture prompt/model/key); the welcome is not used.
     tutorKs: async ({ courseId, message, locale, history, deadline, onProgress }) => {
-      const course = await getProductCourse(courseId);
+      const course = await groupCourseById(courseId);
       if (!course || course.status !== "published") throw new Error("Course is not available.");
       let text = "";
       let progressPublishing = false;
@@ -381,11 +456,13 @@ export function studyGroupService() {
       const signal = AbortSignal.timeout(Math.max(1_000, deadline - Date.now()));
       for await (const delta of streamTutorText({
         externalCourseId: course.slug,
+        courseRef: tutorCourseRef(course),
         message,
         mode: "lecture",
         locale,
         history,
         signal,
+        requireCompletion: true,
         // The room is its own KS quota bucket, apart from the 1:1 Tutor's.
         channel: "study-group"
       })) {
@@ -403,9 +480,9 @@ export function studyGroupService() {
     // caches this read for 10 seconds). A course Portal no longer offers is
     // simply offline.
     tutorStatus: async (courseId) => {
-      const course = await getProductCourse(courseId);
+      const course = await groupCourseById(courseId);
       if (!course || course.status !== "published") return { available: false, reason: "offline" };
-      return tutorAvailabilityFromKs(await getTutorAvailability(course.slug));
+      return tutorAvailabilityFromKs(await getTutorAvailability(tutorCourseRef(course)));
     },
     publishRoomChat: async ({ room, text, projectId, messageId, mode, replyTo, reason, sequence }) => {
       if (!projectId) throw new Error("LiveKit room is not assigned to a project.");

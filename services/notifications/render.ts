@@ -1,4 +1,4 @@
-import { AMOUNT_VARIABLES, DATE_VARIABLES, SYSTEM_LINK_VARIABLES, TEMPLATE_CATEGORY_ORDER, templateVariables, TIME_VARIABLES } from "./templates";
+import { AMOUNT_VARIABLES, COURSE_CATALOGUE_PATH, DATE_VARIABLES, MANAGE_SUBSCRIPTION_PATH, SYSTEM_LINK_VARIABLES, TEMPLATE_CATEGORY_ORDER, notificationTemplate, templateVariables, TIME_VARIABLES } from "./templates";
 import { formatAmount, formatHktDate, formatHktDateTimeHkt, formatPoints } from "./format";
 import type { NotificationChannel, NotificationCopy, NotificationLanguage, NotificationTemplate } from "./types";
 
@@ -92,7 +92,10 @@ function copyComplete(copy: TemplateCopy, channel: NotificationChannel) {
 
 export function copyForLanguage(template: NotificationTemplate, language: NotificationLanguage, channel: NotificationChannel): TemplateCopy {
   if (language === "zh" && copyComplete(template.zh, channel)) return template.zh;
-  return template.en;
+  if (copyComplete(template.en, channel)) return template.en;
+  // Rows written before English validation can contain a blank channel. Use
+  // the catalogue default for future deliveries without rewriting that row.
+  return notificationTemplate(template.id).en;
 }
 
 /**
@@ -127,6 +130,26 @@ export function localiseLink(link: string | null, locale: string, appUrl?: strin
   return `${origin}/${target}${tail ? `/${tail}` : ""}${rest}`;
 }
 
+/** Resolve the fixed purchase CTA for both stored templates and already-delivered inbox rows. */
+export function subscriptionSuccessLink(
+  templateId: string | null | undefined,
+  buttonText: string | null | undefined,
+  link: string | null,
+  locale: string,
+): string | null {
+  if (templateId !== "SUB_SUCCESS" || !link) return link;
+  switch (buttonText?.trim().toLowerCase()) {
+    case "start learning":
+    case "开始学习":
+      return localiseLink(COURSE_CATALOGUE_PATH, locale);
+    case "manage subscription":
+    case "管理订阅":
+      return localiseLink(MANAGE_SUBSCRIPTION_PATH, locale);
+    default:
+      return link;
+  }
+}
+
 export function renderTemplate(template: NotificationTemplate, input: RenderInput): RenderedNotification {
   const language: NotificationLanguage = input.locale.toLowerCase().startsWith("zh") ? "zh" : "en";
   const copy = copyForLanguage(template, language, input.channel);
@@ -154,6 +177,7 @@ export function renderTemplate(template: NotificationTemplate, input: RenderInpu
   if (unknown.size) throw new UnknownTemplateVariableError([...unknown].sort());
   if (missing.size) throw new MissingNotificationDataError([...missing].sort());
 
+  const localisedLink = localiseLink(link, input.locale, isBlank(params.app_url) ? undefined : String(params.app_url));
   return {
     language: usedLanguage,
     title: title ?? "",
@@ -162,7 +186,7 @@ export function renderTemplate(template: NotificationTemplate, input: RenderInpu
     subject: isEmail ? title ?? "" : copy.subject ?? null,
     emailBody: isEmail ? body ?? "" : copy.emailBody ?? null,
     emailButtonText: isEmail ? buttonText : copy.emailButtonText ?? null,
-    link: localiseLink(link, input.locale, isBlank(params.app_url) ? undefined : String(params.app_url)),
+    link: subscriptionSuccessLink(template.id, buttonText, localisedLink, input.locale),
   };
 }
 
@@ -218,13 +242,13 @@ const REQUIRED: Record<NotificationChannel, Array<keyof TemplateCopy>> = {
 
 /**
  * Operator-save validation for one channel/language copy: unknown variables,
- * lengths and (for Chinese) all-or-nothing required fields.
+ * lengths, a required English default and optional all-or-nothing Chinese.
  */
 export function validateTemplateCopy(
   templateId: string,
   channel: NotificationChannel,
   copy: TemplateCopy,
-  options: { language?: NotificationLanguage; requireChinese?: boolean } = {},
+  options: { language?: NotificationLanguage; requireEnglish?: boolean; requireChinese?: boolean } = {},
 ): TemplateValidationIssue[] {
   const language = options.language || "en";
   const allowed = allowedVariables(templateId);
@@ -242,14 +266,13 @@ export function validateTemplateCopy(
     if (typeof value === "string" && value.length > max) issues.push({ code: "too_long", field });
   }
   const hasAny = Object.values(copy).some((value) => typeof value === "string" && value.trim());
-  if (hasAny && (language === "en" || options.requireChinese)) {
+  if (language === "en" ? options.requireEnglish !== false : hasAny && options.requireChinese) {
     for (const field of REQUIRED[channel]) {
       if (!String(copy[field] || "").trim()) issues.push({ code: "missing_required", field });
     }
   }
-  if (language === "zh" && options.requireChinese) {
-    const filled = Object.values(copy).some((value) => typeof value === "string" && value.trim());
-    if (filled && !copyComplete(copy, channel)) issues.push({ code: "zh_incomplete", field: REQUIRED[channel][0] });
+  if (language === "zh" && options.requireChinese && hasAny && !copyComplete(copy, channel)) {
+    issues.push({ code: "zh_incomplete", field: REQUIRED[channel][0] });
   }
   return issues;
 }

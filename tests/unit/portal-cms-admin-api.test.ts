@@ -131,3 +131,78 @@ test("CMS bounds JSON and multipart bytes before parsing, including undeclared s
   privateResponse(await cms.PUT(request("PUT", "[]")), 400);
   privateResponse(await translate.POST(request("POST", "{bad")), 400);
 });
+
+test("home banner defaults upgrade legacy fields and keep explicitly saved bilingual edits", async () => {
+  const legacy = structuredClone(defaultPortalContent);
+  Reflect.deleteProperty(legacy, "bannerDefaultsVersion");
+  legacy.banners["en-GB"][0].image = "/portal/auth-library.jpg";
+  legacy.banners["zh-CN"][0].image = "/portal/auth-library.jpg";
+  legacy.banners["en-GB"][0].title = "Courses that give thinking room";
+  legacy.banners["en-GB"][1].href = "/en-GB/portal/courses";
+  legacy.banners["zh-CN"][1].title = "运营原有标题";
+  legacy.banners["zh-CN"][2].href = "/zh-CN/account/my-learning";
+  legacy.banners["zh-CN"][2].image = "/portal/banner2.png";
+  await store.editProductData(data => { data.portalContent = legacy; });
+
+  const { getMessages } = await import("../../lib/i18n/messages");
+  const { content: baseline } = await (await cms.GET(request("GET"))).json() as { content: typeof defaultPortalContent };
+  assert.equal(baseline.banners["en-GB"][0].title, getMessages("en-GB").homeDesign.heroTitle);
+  assert.equal(baseline.banners["en-GB"][0].image, "/portal/banner1.png");
+  assert.equal(baseline.banners["en-GB"][1].href, "/en-GB/portal#why-us");
+  assert.equal(baseline.banners["zh-CN"][1].title, "运营原有标题");
+  assert.equal(baseline.banners["zh-CN"][2].href, "/zh-CN/portal/study-groups");
+  assert.equal(baseline.banners["en-GB"][2].image, "/portal/banner2.png");
+
+  const save = async (draft: typeof defaultPortalContent, baseBanners = baseline.banners) => {
+    const response = await cms.PUT(request("PUT", JSON.stringify({ ...draft, baseBanners })));
+    privateResponse(response, 200);
+    return (await response.json()).content as typeof defaultPortalContent;
+  };
+  const chineseEdit = structuredClone(baseline);
+  chineseEdit.banners["zh-CN"][1].title = "运营明确保存的中文标题";
+  chineseEdit.banners["zh-CN"][1].href = "/zh-CN/portal/courses?from=homepage";
+  await save(chineseEdit);
+
+  const unrelated = structuredClone(baseline);
+  unrelated.supportUrl = "/en-GB/help";
+  const afterUnrelated = await save(unrelated);
+  assert.deepEqual(afterUnrelated.banners, chineseEdit.banners);
+  assert.equal(afterUnrelated.supportUrl, "/en-GB/help");
+
+  const englishEdit = structuredClone(afterUnrelated);
+  englishEdit.banners["en-GB"][0].title = "Courses that give thinking room";
+  const afterEnglish = await save(englishEdit, afterUnrelated.banners);
+  assert.equal(afterEnglish.banners["en-GB"][0].title, "Courses that give thinking room");
+  assert.equal(afterEnglish.banners["en-GB"][0].text, baseline.banners["en-GB"][0].text);
+  assert.deepEqual(afterEnglish.banners["zh-CN"], chineseEdit.banners["zh-CN"]);
+
+  const reloaded = await store.getPortalContent();
+  assert.deepEqual(reloaded.banners, afterEnglish.banners);
+  const invalid = structuredClone(reloaded);
+  invalid.banners["en-GB"][1].href = "javascript:alert(1)";
+  privateResponse(await cms.PUT(request("PUT", JSON.stringify({ ...invalid, baseBanners: reloaded.banners }))), 400);
+  assert.deepEqual((await store.getPortalContent()).banners, reloaded.banners);
+});
+
+
+test("invalid banner and support URLs return stable validation codes without saving either language", async () => {
+  const baseline = await store.getPortalContent();
+  const hrefs = { "en-GB": "/en-GB/portal/courses", "zh-CN": "https://example.test/zh-CN/catalogue" };
+  for (const locale of ["en-GB", "zh-CN"] as const) {
+    const draft = structuredClone(baseline);
+    draft.banners[locale][0].href = "http://example.test/invalid";
+    const invalid = await cms.PUT(request("PUT", JSON.stringify(draft)));
+    privateResponse(invalid, 400);
+    assert.equal((await invalid.json()).code, "invalidBannerUrl");
+    assert.deepEqual(await store.getPortalContent(), baseline);
+    draft.banners[locale][0].href = hrefs[locale];
+    const valid = await cms.PUT(request("PUT", JSON.stringify(draft)));
+    privateResponse(valid, 200);
+    assert.equal((await valid.json()).content.banners[locale][0].href, hrefs[locale]);
+    privateResponse(await cms.PUT(request("PUT", JSON.stringify(baseline))), 200);
+  }
+  const support = await cms.PUT(request("PUT", JSON.stringify({ ...baseline, supportUrl: "//example.test" })));
+  privateResponse(support, 400);
+  assert.equal((await support.json()).code, "invalidSupportUrl");
+  assert.deepEqual(await store.getPortalContent(), baseline);
+});

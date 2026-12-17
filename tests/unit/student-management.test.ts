@@ -60,6 +60,15 @@ function feature(details: Awaited<ReturnType<typeof sm.getStudent>>, key: "impro
   return details.features.find((row) => row.feature === key)!;
 }
 
+test("Student Management displays standard profile codes as readable country names", async () => {
+  const user = await learner();
+  for (const [country, label] of [["JP", "Japan"], ["Legacy region", "Legacy region"]]) {
+    const updated = await store.updateUserProfile({ userId: user.id, nickname: user.nickname, locale: "en-GB", country });
+    assert.equal(updated.country, country);
+    assert.equal((await sm.getStudent(user.id)).profile.country, label);
+  }
+});
+
 async function setOverride(userId: string, key: "improve_tutor" | "ai_support_assistant", value: "default" | "allow" | "deny") {
   const current = await sm.getStudent(userId);
   return sm.saveOverrides(userId, { actor, reason: "pilot", expectedVersion: current.overridesVersion, overrides: { [key]: value } });

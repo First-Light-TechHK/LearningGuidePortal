@@ -269,6 +269,62 @@ test("BUG-0130: a signed-out visitor sees no My Study Groups, Create or tabs, in
   }
 });
 
+test("study group sidebar titles stay on one line and keep the full name", async ({ browser, baseURL }) => {
+  const origin = appOrigin(baseURL);
+  const host = await newMember(browser, origin, "card-title", "Study Host");
+  const visitor = await browser.newContext({ baseURL: origin });
+  const titles = [
+    { locale: "en-GB", long: "Weekly World Writing Workshop for Wandering Writer", short: "Writing Club" },
+    { locale: "zh-CN", long: "国际文学写作阅读小组每周分享会欢迎不同背景的学员交流作品和读书心得", short: "阅读小组" },
+  ] as const;
+  try {
+    for (const [index, title] of titles.flatMap(({ long, short }) => [long, short]).entries()) {
+      const owner = index === 0 ? host : await newMember(browser, origin, `card-title-${index}`, "Study Group Owner");
+      try {
+        const group = await createGroup(owner, title);
+        if (owner !== host) await joinGroup(host, group);
+      } finally {
+        if (owner !== host) await owner.context.close();
+      }
+    }
+    const mine = await host.context.newPage();
+    const discover = await visitor.newPage();
+    for (const { locale, long, short } of titles) {
+      const path = `/${locale}/portal/study-groups`;
+      for (const width of [1440, 375]) {
+        for (const page of [mine, discover]) {
+          await page.setViewportSize({ width, height: 900 });
+          await page.goto(path);
+          await page.evaluate(() => document.fonts.ready);
+          const cardFor = (title: string) => page.locator("aside").getByRole("button", { name: title })
+            .filter({ has: page.getByRole("heading", { name: title, exact: true, level: 3 }) }).first();
+          for (const [title, overflows] of [[long, true], [short, false]] as const) {
+            const card = cardFor(title);
+            await expect(card).toBeVisible();
+            expect(await card.getByRole("heading", { name: title, exact: true, level: 3 }).evaluate((element) => {
+              const style = getComputedStyle(element);
+              return {
+                wraps: element.clientHeight > Math.ceil(parseFloat(style.lineHeight)),
+                overflows: element.scrollWidth > element.clientWidth,
+                ellipsis: style.textOverflow,
+              };
+            }), `${locale} ${width}px ${page === mine ? "mine" : "discover"}: ${title}`)
+              .toEqual({ wraps: false, overflows, ellipsis: "ellipsis" });
+          }
+          await cardFor(long).click();
+          const detail = page.getByRole("heading", { name: long, exact: true, level: 2 });
+          await expect(detail).toBeVisible();
+          await expect(detail).toHaveText(long);
+          expect(await detail.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+        }
+      }
+    }
+  } finally {
+    await visitor.close();
+    await host.context.close();
+  }
+});
+
 test("BUG-0102 / BUG-0128: long titles wrap in the schedule and edit dialogs; Session Title stops at 50", async ({ browser, baseURL }) => {
   const host = await newMember(browser, appOrigin(baseURL), "0102", "Study Host");
   try {

@@ -1,3 +1,4 @@
+import { loginDeviceFromRequest } from "@/services/loginDevice";
 import { secureAuthCookie } from "@/services/runtimeConfig";
 import { randomUUID } from "crypto";
 import { cookies } from "next/headers";
@@ -13,7 +14,7 @@ function clearOAuthCookie(response: NextResponse, request: Request) {
 }
 
 async function finishWithSession(request: Request, origin: string, returnTo: string, userId: string) {
-  const session = await createSession(userId);
+  const session = await createSession(userId, { device: loginDeviceFromRequest(request) });
   const response = NextResponse.redirect(new URL(returnTo, origin), 303);
   response.cookies.set(SESSION_COOKIE, session.token, { httpOnly: true, sameSite: "lax", secure: secureAuthCookie(request), path: "/", maxAge: SESSION_MAX_AGE });
   return clearOAuthCookie(response, request);

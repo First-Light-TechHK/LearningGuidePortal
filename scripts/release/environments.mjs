@@ -6,13 +6,14 @@ export const releaseEnvironments = {
   DEV: {
     appEnv: "DEV",
     origin: "https://www.ilovelearningguide.com",
+    oauthCanonicalOrigin: "https://ilovelearningguide.com",
     adminOrigin: "https://admin.ilovelearningguide.com",
     branch: "dev",
     serviceName: "learning-guide-portal",
     serviceArn: "arn:aws:apprunner:ap-southeast-1:851987565851:service/learning-guide-portal/73f7ec76f1884c5f936544916a2607ad",
-    rollbackMode: "force-branch",
+    rollbackMode: "revert-commit",
     requireDependencyChecks: false,
-    requireVersionMatch: false,
+    requireVersionMatch: true,
     provisioned: true
   },
   SIT: {

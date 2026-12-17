@@ -1,0 +1,28 @@
+name: Reporting production HTTP
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  reporting-production:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install PostgreSQL 16
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16 postgresql-client-16
+      - run: npm ci
+      - name: Build the triggering commit
+        env:
+          BUILD_COMMIT: ${{ github.sha }}
+        run: npm run build
+      - name: Verify Next reports and ingestion on private PostgreSQL
+        run: node tests/production-reporting/run.cjs /usr/lib/postgresql/16/bin "$GITHUB_SHA"

@@ -1,5 +1,7 @@
+import type { Locale } from "@/lib/i18n/config";
+
 export type LessonBookmarkInput = {
-  courseId: string; lessonId: string; mode: "video" | "text"; contentId: string | null; language?: "en-GB" | "zh-CN";
+  courseId: string; lessonId: string; mode: "video" | "text"; contentId: string | null; language?: Locale;
   contentVersion: string; expectedRevision: number; expectedLessonRevision: number; clientEventId: string;
   positionMs?: number; paragraphId?: string;
 };
@@ -31,6 +33,7 @@ export type LessonBookmark = Omit<LessonBookmarkInput, "courseId" | "lessonId" |
   lpNumber: string;
 };
 export type LessonBookmarks = Record<string, Partial<Record<"video" | "text", LessonBookmark>>>;
+export type LessonBookmarksByLanguage = Partial<Record<Locale, LessonBookmarks>>;
 export class LessonBookmarkError extends Error {
   constructor(public code: string, public status: number) { super(code); }
 }

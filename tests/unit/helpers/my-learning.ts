@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export const PLAN_ID = "epicureanism-pc-6";
@@ -55,5 +55,6 @@ export async function readProductData() {
 }
 
 export async function writeProductData(data: unknown) {
+  await mkdir(path.dirname(productFile()), { recursive: true });
   await writeFile(productFile(), `${JSON.stringify(data, null, 2)}\n`);
 }

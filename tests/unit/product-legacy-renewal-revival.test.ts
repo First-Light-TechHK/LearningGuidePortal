@@ -56,8 +56,16 @@ test("a paid legacy renewal keeps the entitlement alive alongside the revived su
   // Control: the legacy marker selects applyStripePaidInvoice for real events.
   assert.equal(await store.isLegacyStripeSubscription(STRIPE_SUBSCRIPTION_ID), true, "control: an order without a price snapshot marks the subscription legacy");
 
-  // Time passes beyond the period; any portal visit sweeps and persists expiry.
-  await store.getLearningOverview(USER_ID);
+  // My Learning projects expired access without rewriting the historical records.
+  const effective = await store.getLearningOverview(USER_ID);
+  assert.equal(effective.subscriptions.find(item => item.id === SUBSCRIPTION_ID)?.state, "expired");
+  assert.equal((await store.checkEntitlement(USER_ID, COURSE_ID)).allowed, false);
+  const unswept = await store.readProductAggregate();
+  assert.equal(unswept.subscriptions.find(item => item.id === SUBSCRIPTION_ID)?.state, "active");
+  assert.equal(unswept.entitlements.find(item => item.id === "e-legacy")?.state, "active");
+
+  // Exercise the existing signed-in course lifecycle sweep before the late invoice.
+  await store.getCoursePage(COURSE_ID, USER_ID);
   const swept = await store.readProductAggregate();
   assert.equal(swept.subscriptions.find((item) => item.id === SUBSCRIPTION_ID)?.state, "expired", "precondition: the sweep expires the subscription");
   assert.equal(swept.entitlements.find((item) => item.id === "e-legacy")?.state, "expired", "precondition: the sweep expires the entitlement");
@@ -84,9 +92,7 @@ test("a paid legacy renewal keeps the entitlement alive alongside the revived su
   assert.equal(renewedData.orders.filter((item) => item.stripeSubscriptionId === STRIPE_SUBSCRIPTION_ID && item.stripeInvoiceId === "in_legacy_1").length, 1);
   assert.equal(renewedData.notifications.filter((item) => item.userId === USER_ID && item.templateId === "SUB_RENEWAL_SUCCESS").length, 1);
 
-  // D3 — desired: the entitlement is revived with the same paid period, so course
-  // access matches the Subscription surface; currently it stays expired and the
-  // course is refused everywhere downstream (My Learning, Study Group dropdown).
+  // The persisted entitlement must now agree with the subscription and the access API.
   const check = await store.checkEntitlement(USER_ID, COURSE_ID);
   assert.equal(check.allowed, true, "D3: a paid legacy renewal must leave the entitlement alive, matching the Subscription surface");
   assert.equal(check.validTo, periodEnd);

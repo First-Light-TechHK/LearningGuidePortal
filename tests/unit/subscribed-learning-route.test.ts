@@ -18,13 +18,14 @@ test("subscribed learning renders the shared preview player after session and En
   const state = { user:{id:"user",nickname:"Learner",avatarPath:null} as unknown, allowed:true, courseMode:"text" as string|null, preferredMode:null as string|null, course:course as unknown, calls:[] as string[], bookmarks:{bookmarks:{},versions:{}} as LessonBookmarkSnapshot };
   (globalThis as unknown as {learningRouteState:unknown}).learningRouteState = state;
   const bundle = await build({entryPoints:["app/[locale]/account/learn/[courseId]/page.tsx"],bundle:true,write:false,platform:"node",format:"cjs",jsx:"automatic",external:["react/jsx-runtime"],plugins:[{name:"route-dependencies",setup(b){
-    b.onResolve({filter:/next\/navigation|services\/(productStore|productAuth|lessonContent|courseMediaSigning|persistence\/s3)$|components\/portal\/(PreviewLessonView|PortalHeader|CourseThumbnail)$/},args=>({path:args.path,namespace:"mock"}));
+    b.onResolve({filter:/next\/navigation|services\/(productStore|productAuth|lessonContent|courseMediaSigning|courseware|persistence\/s3)$|components\/portal\/(PreviewLessonView|PortalHeader|CourseThumbnail)$/},args=>({path:args.path,namespace:"mock"}));
     b.onLoad({filter:/.*/,namespace:"mock"},args=>({contents:
       args.path==="next/navigation" ? "export function redirect(url){throw new Error('redirect:'+url)};export function notFound(){throw new Error('not-found')}"
-      : args.path.endsWith("productStore") ? "export async function getProductCourse(){return globalThis.learningRouteState.course};export async function checkEntitlement(user,course){globalThis.learningRouteState.calls.push(user+':'+course);return {allowed:globalThis.learningRouteState.allowed}};export async function getLessonBookmarks(){return globalThis.learningRouteState.bookmarks};export async function getCourseLearningModeSelection(){return {mode:globalThis.learningRouteState.courseMode,preferredMode:globalThis.learningRouteState.preferredMode}};export async function getLearningOverview(){return {courses:[{courseId:'course',completedLessonIds:['private']}]}}"
+      : args.path.endsWith("productStore") ? "export async function listPreviewCourseRecommendations(){throw new Error('no upsell on subscribed lessons')};export async function readLessonSession(course,user){const state=globalThis.learningRouteState;state.calls.push(user+':'+course);return {status:'available',course:state.course,entitled:state.allowed,bookmarkSnapshot:state.bookmarks,mode:state.courseMode,preferredMode:state.preferredMode,completion:{completedLessonIds:['private'],completedContentIds:[]}}}"
       : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.learningRouteState.user}"
       : args.path.endsWith("lessonContent") ? "export function sanitiseLessonContents(contents){return contents}"
-      : args.path.endsWith("courseMediaSigning") ? "export async function signCourseMediaReferences(contents){globalThis.learningRouteState.calls.push('sign');return contents}"
+      : args.path.endsWith("courseMediaSigning") ? "export async function signExplorationMedia(display){return display} export async function prepareCourseMediaReferences(contents){globalThis.learningRouteState.calls.push('sign');return {initial:contents,enriched:Promise.resolve(contents)}}"
+      : args.path.endsWith("courseware") ? "export async function publishedCourseware(course,lesson){globalThis.learningRouteState.calls.push('courseware:'+course+':'+lesson);return [null, {id: 'broken'}]}"
       : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(url){return url}"
       : args.path.endsWith("CourseThumbnail") ? "export function courseImageFor(){return '/fallback.jpg'}"
       : "export const PreviewLessonView=()=>null;export const PortalHeader=()=>null;"}));
@@ -34,14 +35,16 @@ test("subscribed learning renders the shared preview player after session and En
   const route=createRequire(import.meta.url)(filename).default;
   const invoke=(locale="en-GB",lessonId="private",viewMode?:string,contentId?:string)=>route({params:Promise.resolve({locale,courseId:"course"}),searchParams:Promise.resolve({lessonId,viewMode,contentId})});
   for(const locale of ["en-GB","zh-CN"]) {
+    state.calls=[];
     const element=await invoke(locale);
     const props=element.props.children[1].props;
     assert.equal(props.lesson.id,"private");assert.equal(props.courseTitle,"Actual Course");assert.equal(props.entitled,true);
     assert.equal(props.description,"Current lesson summary");
+    assert.deepEqual(await props.courseware,[]);assert.ok(state.calls.includes("courseware:course:private"));
     assert.doesNotMatch(JSON.stringify(props),/ASSESSMENT-REFERENCE-SECRET/);assert.equal(props.assessmentAvailability.knowledge,1,"pages carry availability only, never test reference answers");
     assert.equal(props.studyEndpoint,"/api/study/events");assert.equal(props.preferredMode,"text");assert.equal(props.initialCompleted,true);assert.deepEqual(props.completedContentIds,[]);
-    assert.equal(props.trialGate,undefined);assert.equal(props.poster,"/cover.jpg");
-    assert.deepEqual(props.lesson.contents.map((content:{id:string})=>content.id),["point-one","point-two","text"],"lesson access includes every knowledge point without completion gates");
+    assert.equal(props.trialGate,undefined);assert.equal(await props.posterResource,"/cover.jpg");
+    assert.deepEqual((await props.mediaContents).map((content:{id:string})=>content.id),["point-one","point-two","text"],"lesson access includes every knowledge point without completion gates");
     assert.ok(props.outline.every((item:{href:string})=>item.href.startsWith(`/${locale}/account/learn/course?lessonId=`)));
     const first=(await invoke(locale,"public")).props.children[1].props;
     assert.equal(first.description,"");
@@ -77,7 +80,7 @@ test("subscribed learning renders the shared preview player after session and En
   for(const locale of ['en-GB','zh-CN']) await assert.rejects(()=>invoke(locale),new RegExp('redirect:/'+locale+'/portal/courses/course\\?lessonEntry=private'));
   state.courseMode='text';
   state.user=null;state.calls=[];await assert.rejects(invoke(),/redirect:.*sign-in\?returnTo=/);assert.equal(state.calls.length,0);
-  state.user={id:"user"};state.allowed=false;state.calls=[];await assert.rejects(invoke(),/redirect:\/en-GB\/portal\/courses\/course$/);assert.ok(!state.calls.includes("sign"));
+  state.user={id:"user"};state.allowed=false;state.calls=[];await assert.rejects(invoke(),/redirect:\/en-GB\/portal\/courses\/course$/);assert.deepEqual(state.calls,["user:course"]);
   state.allowed=true;await assert.rejects(()=>invoke("en-GB","foreign-lesson"),/not-found/);
   state.course={...course,status:"draft"};await assert.rejects(invoke(),/not-found/);state.course=null;await assert.rejects(invoke(),/not-found/);
 });

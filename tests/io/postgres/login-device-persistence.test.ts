@@ -1,0 +1,265 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { readFileSync } from "node:fs";
+import { after, before, test } from "node:test";
+import { Client } from "pg";
+import { ensureSchema, getPool, postgresSsl } from "../../../services/persistence/db";
+import { clearCookies, installNextHeadersMock, jsonRequest, PASSWORD, SESSION_COOKIE, setCookie } from "../harness";
+import { closePool, requireDatabaseUrl } from "./harness";
+
+const origin = "https://login-device.example.test";
+const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
+const iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1";
+const macDevice = { type: "pc", system: "Mac", browser: "Chrome", countryCode: null };
+const iphoneDevice = { type: "mobile", system: "iPhone", browser: "Safari", countryCode: null };
+const unknown = { type: null, system: null, browser: null, countryCode: null };
+const geoProof = "test-only-login-persistence-edge-key-2026";
+
+before(async () => {
+  requireDatabaseUrl();
+  process.env.STORAGE_BACKEND = "postgresql";
+  process.env.DATA_S3_BUCKET = "lg-io-unused";
+  process.env.APP_ENV = "DEV";
+  process.env.EMAIL_VERIFICATION_REQUIRED = "0";
+  process.env.PORTAL_LOGIN_GEO_EDGE_TOKEN = geoProof;
+  installNextHeadersMock();
+  await ensureSchema();
+  await getPool().query(readFileSync("db/migrations/009_product_payment_keys.sql", "utf8"));
+});
+
+after(closePool);
+
+async function registerDevice(headers: Record<string, string>, browserDevice?: object) {
+  const { POST: register } = await import("../../../app/api/auth/register/route");
+  const email = `device-${randomUUID()}@example.test`;
+  const body = { email, password: PASSWORD };
+  const response = await register(jsonRequest("POST", origin + "/api/auth/register",
+    { ...body, nickname: "Device Learner", termsAccepted: true, browserDevice }, headers));
+  assert.equal(response.status, 200);
+  const token = response.cookies.get(SESSION_COOKIE)?.value;
+  assert.ok(token);
+  const user = (await response.json()).data.user as { id: string };
+  return { body, token, userId: user.id };
+}
+
+async function settings(token: string, requestHeaders: Record<string, string> = {}) {
+  const { currentSettingsAccount } = await import("../../../services/productAuth");
+  clearCookies();
+  setCookie(SESSION_COOKIE, token);
+  jsonRequest("GET", origin + "/en-GB/account/my-learning/settings", undefined, requestHeaders);
+  return currentSettingsAccount();
+}
+
+async function storedDevices(userId: string) {
+  const { rows } = await getPool().query<{ device: unknown }>(
+    "SELECT payload->'device' AS device FROM orm_rows WHERE table_name = 'sessions' AND payload->>'userId' = $1",
+    [userId],
+  );
+  return rows.map(row => row.device);
+}
+
+// A separate reader observes only committed state, independently of the application pool.
+async function readDesktopCopies(userId: string) {
+  const connectionString = requireDatabaseUrl();
+  const reader = new Client({ connectionString, ssl: postgresSsl(connectionString) });
+  await reader.connect();
+  try {
+    const { rows } = await reader.query(`
+      SELECT s.payload->'device' AS orm, snapshot->'device' AS file,
+             s.xmin::text AS row_version, f.xmin::text AS file_version
+      FROM orm_rows s
+      JOIN app_files f ON f.path = 'learning_guide/product.json'
+      CROSS JOIN LATERAL jsonb_array_elements(f.content::jsonb->'sessions') snapshot
+      WHERE s.table_name = 'sessions' AND s.payload->>'userId' = $1
+        AND s.payload->'device'->>'type' = 'pc' AND snapshot->>'id' = s.id
+    `, [userId]);
+    assert.equal(rows.length, 1);
+    return rows[0];
+  } finally {
+    await reader.end();
+  }
+}
+
+test("a legacy row missing only the country retains its own login region through a profile save", async () => {
+  const { POST: login } = await import("../../../app/api/auth/login/route");
+  const { PATCH: save } = await import("../../../app/api/my-learning/settings/route");
+  const phone = await registerDevice({ "user-agent": iphone });
+  const signedIn = await login(jsonRequest("POST", origin + "/api/auth/login", phone.body, {
+    "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36",
+    "cloudfront-viewer-country": "CN", "x-lg-login-geo-edge-token": geoProof,
+  }));
+  assert.equal(signedIn.status, 200);
+  const token = signedIn.cookies.get(SESSION_COOKIE)?.value;
+  assert.ok(token);
+  const labels = { type: "pc", system: "Windows", browser: "Chrome" };
+  const desktop = { ...labels, countryCode: "CN" };
+  const original = await readDesktopCopies(phone.userId);
+  assert.deepEqual(original.file, desktop);
+  assert.deepEqual(original.orm, desktop);
+
+  const update = await getPool().query(`
+    UPDATE orm_rows SET payload = payload #- '{device,countryCode}'
+    WHERE table_name = 'sessions' AND payload->>'userId' = $1 AND payload->'device'->>'type' = 'pc'
+  `, [phone.userId]);
+  assert.equal(update.rowCount, 1);
+  const legacy = await readDesktopCopies(phone.userId);
+  assert.deepEqual(legacy.orm, labels);
+  assert.deepEqual(legacy.file, desktop);
+  const projected = await settings(token, { "cloudfront-viewer-country": "HK", "x-lg-login-geo-edge-token": geoProof });
+  assert.deepEqual(await readDesktopCopies(phone.userId), legacy, "reading settings must not write either copy");
+
+  const saved = await save(jsonRequest("PATCH", origin + "/api/my-learning/settings",
+    { nickname: "Updated Learner", country: "Canada", locale: "zh-CN" }));
+  assert.equal(saved.status, 200);
+  const after = await readDesktopCopies(phone.userId);
+  assert.deepEqual([projected?.devices, projected?.displayDevices, after.file, after.orm],
+    [[iphoneDevice, desktop], [iphoneDevice, desktop], desktop, desktop]);
+  assert.deepEqual((await settings(phone.token))?.devices, [iphoneDevice, desktop]);
+});
+
+test("registration and password login use their own request metadata and persist only device labels", async () => {
+  const { POST: login } = await import("../../../app/api/auth/login/route");
+  const { POST: logout } = await import("../../../app/api/auth/logout/route");
+  const registered = await registerDevice({ "user-agent": mac });
+  assert.deepEqual(await storedDevices(registered.userId), [macDevice]);
+  assert.deepEqual((await settings(registered.token, { "user-agent": iphone }))?.devices, [macDevice]);
+
+  const loginResponse = await login(jsonRequest("POST", origin + "/api/auth/login", registered.body, {
+    "user-agent": iphone, "cloudfront-viewer-country": "HK", "x-lg-login-geo-edge-token": geoProof,
+  }));
+  assert.equal(loginResponse.status, 200);
+  const loginToken = loginResponse.cookies.get(SESSION_COOKIE)?.value;
+  assert.ok(loginToken);
+  const mobile = { ...iphoneDevice, countryCode: "HK" };
+  assert.ok((await storedDevices(registered.userId)).some(device => isDeepStrictEqual(device, mobile)));
+  assert.deepEqual((await settings(loginToken))?.devices, [macDevice, mobile]);
+
+  const logoutResponse = await logout(jsonRequest("POST", origin + "/api/auth/logout"));
+  assert.equal(logoutResponse.status, 200);
+  assert.equal(await settings(loginToken), null);
+  assert.deepEqual(await storedDevices(registered.userId), [macDevice]);
+});
+
+test("only the current active legacy session can use the settings request browser, with no inferred login country", async () => {
+  const { createSession, editProductData } = await import("../../../services/productStore");
+  const registered = await registerDevice({ "user-agent": mac });
+  const current = await createSession(registered.userId);
+  const other = await createSession(registered.userId);
+  const expired = await createSession(registered.userId);
+  await editProductData(data => {
+    const userSessions = data.sessions.filter(session => session.userId === registered.userId);
+    userSessions.at(-1)!.expiresAt = "2000-01-01T00:00:00.000Z";
+  });
+  const evidence = { "user-agent": iphone, "cloudfront-viewer-country": "HK", "x-lg-login-geo-edge-token": geoProof };
+  assert.equal(await settings(expired.token, evidence), null);
+  assert.equal(await settings("invalid-session", evidence), null);
+  assert.deepEqual((await settings(current.token))?.devices, [macDevice, unknown, unknown]);
+  assert.deepEqual((await settings(current.token, evidence))?.devices, [macDevice, iphoneDevice, unknown]);
+  const projected = await settings(current.token, evidence);
+  assert.deepEqual(projected?.displayDevices, [macDevice, { ...iphoneDevice, countryCode: "HK" }, unknown]);
+  assert.deepEqual((await settings(current.token))?.displayDevices, [macDevice, unknown, unknown]);
+  assert.deepEqual((await settings(other.token, { "user-agent": "Amazon CloudFront" }))?.devices, [macDevice, unknown, unknown]);
+  assert.equal((await storedDevices(registered.userId)).filter(device => device === null).length, 3,
+    "reading settings does not rewrite historical session metadata");
+});
+
+test("settings display is request-scoped and does not change a stored login or an unknown one", async () => {
+  const trusted = { "cloudfront-viewer-country": "HK", "x-lg-login-geo-edge-token": geoProof };
+  const desktop = await registerDevice({ "user-agent": mac });
+  const { POST: login } = await import("../../../app/api/auth/login/route");
+  const mobile = await login(jsonRequest("POST", origin + "/api/auth/login", desktop.body,
+    { ...trusted, "user-agent": iphone, "cloudfront-viewer-country": "CN" }));
+  const phone = mobile.cookies.get(SESSION_COOKIE)?.value;
+  assert.ok(phone);
+  const saved = [macDevice, { ...iphoneDevice, countryCode: "CN" }];
+  const readStored = async () => (await getPool().query(
+    "SELECT payload->'device' AS device, updated_at FROM orm_rows WHERE table_name = 'sessions' AND payload->>'userId' = $1 ORDER BY payload->>'createdAt'",
+    [desktop.userId],
+  )).rows;
+  const before = await readStored();
+  assert.deepEqual(before.map(row => row.device), saved);
+  assert.deepEqual((await settings(desktop.token, trusted))?.displayDevices, [{ ...macDevice, countryCode: "HK" }, saved[1]]);
+  assert.deepEqual((await settings(phone, trusted))?.displayDevices, saved);
+  assert.deepEqual((await settings(desktop.token, { "cloudfront-viewer-country": "JP" }))?.displayDevices, saved);
+  assert.deepEqual(await readStored(), before);
+});
+
+test("device-less origin request reproduces the unknown row without inventing a country", async () => {
+  const registered = await registerDevice({
+    "user-agent": "Amazon CloudFront", "cloudfront-viewer-country": "CN", "x-forwarded-for": "203.0.113.123",
+  });
+  assert.deepEqual(await storedDevices(registered.userId), [unknown]);
+  assert.deepEqual((await settings(registered.token, { "user-agent": "Amazon CloudFront" }))?.devices, [unknown]);
+  assert.deepEqual((await settings(registered.token, { "user-agent": iphone }))?.devices, [iphoneDevice]);
+});
+
+test("the proxy fallback stores allowlisted display labels at sign-in without accepting a browser country", async () => {
+  const { POST: login } = await import("../../../app/api/auth/login/route");
+  const proxy = { "user-agent": "Amazon CloudFront", "cloudfront-viewer-country": "CN" };
+  const browserDevice = { type: "pc", system: "Mac", browser: "Chrome" };
+  const register = await registerDevice(proxy, { ...browserDevice, countryCode: "CN" });
+  assert.deepEqual((await settings(register.token, proxy))?.devices, [macDevice]);
+  assert.deepEqual(await storedDevices(register.userId), [unknown], "display metadata cannot replace the server-classified device");
+
+  const signIn = async (browserMetadata: object, headers = proxy) => {
+    const response = await login(jsonRequest("POST", origin + "/api/auth/login", {
+      ...register.body, browserDevice: browserMetadata,
+    }, headers));
+    assert.equal(response.status, 200);
+    const token = response.cookies.get(SESSION_COOKIE)?.value;
+    assert.ok(token);
+    return settings(token, proxy);
+  };
+  const mobile = { type: "mobile", system: "iPhone", browser: "Safari" };
+  assert.deepEqual((await signIn(mobile))?.devices, [iphoneDevice]);
+  assert.deepEqual((await signIn(mobile, { ...proxy, "user-agent": mac }))?.devices, [macDevice]);
+  assert.deepEqual((await signIn({ type: "pc", system: "x".repeat(1025), browser: "arbitrary" }))?.devices, [unknown]);
+});
+
+test("the authenticated portal refresh completes only its own session and only missing device fields", async () => {
+  const { GET: me, PATCH: recordDevice } = await import("../../../app/api/auth/me/route");
+  const { createSession, editProductData, getSettingsAccountBySessionToken } = await import("../../../services/productStore");
+  const registered = await registerDevice({
+    "user-agent": "Chrome/131.0", "cloudfront-viewer-country": "HK", "x-lg-login-geo-edge-token": geoProof,
+  });
+  const other = await createSession(registered.userId);
+  const endpoint = origin + "/api/auth/me";
+  const meFor = async (token: string) => {
+    clearCookies();
+    setCookie(SESSION_COOKIE, token);
+    return (await me()).json();
+  };
+  const { deviceCompletion } = await meFor(registered.token);
+  assert.deepEqual(deviceCompletion?.labels, { type: null, system: null, browser: "Chrome" });
+  const macLabels = { type: "pc", system: "Mac", browser: "Chrome" };
+  const iphoneLabels = { type: "mobile", system: "iPhone", browser: "Safari" };
+  const save = async (token: string, browserDevice: object, requestOrigin = origin) => {
+    clearCookies();
+    setCookie(SESSION_COOKIE, token);
+    return recordDevice(jsonRequest("PATCH", endpoint, { proof: deviceCompletion.proof, browserDevice }, { origin: requestOrigin }));
+  };
+  assert.equal((await save(other.token, macLabels)).status, 409);
+  assert.equal((await save(registered.token, macLabels, "https://different.example.test")).status, 403);
+  assert.equal((await save(registered.token, iphoneLabels)).status, 204);
+  assert.equal((await meFor(registered.token)).deviceCompletion.labels.browser, "Chrome", "an inconsistent browser cannot override saved labels");
+  assert.equal((await save(registered.token, { ...macLabels, countryCode: "CN" })).status, 204);
+  const savedAt = async () => (await getPool().query<{ updated_at: Date }>(
+    "SELECT updated_at FROM orm_rows WHERE table_name = 'sessions' AND payload->>'userId' = $1 AND payload->'device'->>'countryCode' = 'HK'",
+    [registered.userId],
+  )).rows[0].updated_at;
+  const firstWrite = await savedAt();
+  assert.equal((await save(registered.token, macLabels)).status, 204);
+  assert.deepEqual(await savedAt(), firstWrite, "a retried completion does not rewrite persistence");
+  assert.equal((await meFor(registered.token)).deviceCompletion, undefined);
+  assert.deepEqual((await getSettingsAccountBySessionToken(other.token))?.devices,
+    [{ ...macDevice, countryCode: "HK" }, unknown]);
+
+  await editProductData(data => {
+    const own = data.sessions.find(session => session.userId === registered.userId && session.device?.countryCode === "HK");
+    assert.ok(own);
+    own.expiresAt = "2000-01-01T00:00:00.000Z";
+  });
+  assert.equal((await save(registered.token, macLabels)).status, 409);
+  assert.equal((await meFor(registered.token)).user, null);
+});

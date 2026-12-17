@@ -23,9 +23,25 @@ export type MembershipRow = {
   leftAt: string | null;
 };
 
+// A new move supersedes any unfinished announcement for this session. The
+// availability timestamp is ISO UTC, both for the send lease and retry delay.
+export type PendingReschedule = {
+  id: string;
+  movedAt: string;
+  startsAt: string;
+  planned: string[];
+  remind: string[];
+  attempts: number;
+  availableAt: string;
+  leaseOwner?: string;
+};
+
 export type LiveSessionRow = {
   id: string;
   groupId: string;
+  /** Derived UUIDs for schedule attempts merged into this session. */
+  scheduleAliases?: string[];
+  pendingReschedule?: PendingReschedule;
   title: string;
   relatedLessonId: string | null;
   startsAt: string;

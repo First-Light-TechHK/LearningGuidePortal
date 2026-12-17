@@ -1,0 +1,32 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { buildWithIdentity } from "../../scripts/write-build-identity.mjs";
+import { matchesSource } from "../e2e/matches-source.mjs";
+
+test("browser suites reuse only a matching production build, including across copied source trees", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "lg-e2e-build-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const copy = join(root, "copy");
+  mkdirSync(copy);
+  assert.equal(matchesSource(root), false);
+  mkdirSync(join(root, ".next"));
+  const id = join(root, ".next", "BUILD_ID");
+  writeFileSync(id, "one\n");
+  assert.equal(matchesSource(root), false);
+  writeFileSync(join(root, ".next", "build-identity.json"), "{");
+  assert.equal(matchesSource(root), false);
+  buildWithIdentity(root, {});
+  assert.equal(matchesSource(root), true);
+  assert.equal(matchesSource(root, copy), true);
+  writeFileSync(join(copy, "package.json"), "{}");
+  assert.equal(matchesSource(root, copy), false);
+  writeFileSync(id, "two");
+  assert.equal(matchesSource(root), false);
+  writeFileSync(id, "one");
+  mkdirSync(join(root, "components"));
+  writeFileSync(join(root, "components", "group.tsx"), "new source");
+  assert.equal(matchesSource(root), false);
+});

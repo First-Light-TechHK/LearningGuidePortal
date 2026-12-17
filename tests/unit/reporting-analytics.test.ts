@@ -11,7 +11,11 @@ test("bounded analytics reconcile daily and course totals while preserving disti
   const q = async (sql: string) => {
     calls++;
     assert.match(sql, /GROUPING SETS/);
-    return { rows: sql.includes("event_type = 'visit'")
+    assert.match(sql, /FROM reporting_daily_visitors/);
+    assert.match(sql, /FROM reporting_page_events WHERE NOT in_daily/);
+    const visits = /COUNT\(DISTINCT visitor_id\) AS n\b/i.test(sql);
+    assert.match(sql, visits ? /WHERE course_id IS NULL/ : /WHERE course_id IS NOT NULL/);
+    return { rows: visits
       ? [{ grouping: 1, n: "2" }, { grouping: 0, date: "2026-12-02", n: "2" }]
       : [{ grouping: 3, views: "3", viewers: "2", courses: "2" }, { grouping: 1, date: "2026-12-02", views: "3" }, { grouping: 2, course_id: "c1", views: "2", viewers: "2" }, { grouping: 2, course_id: "c2", views: "1", viewers: "1" }] };
   };

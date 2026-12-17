@@ -100,18 +100,63 @@ test("quote API derives user from Session and localises the multi-category rejec
   } finally { delete (globalThis as any).selectionApi; }
 });
 
-test("subscription route uses Session ownership and normalises catalogue categories before rendering", async () => {
+test("subscription route uses Session ownership and localises the published catalogue titles before rendering", async () => {
   const state = { user: { id: "owner", nickname: "Current User" } as { id: string; nickname: string } | null, calls: [] as (string | undefined)[], fail: false };
-  (globalThis as any).selectionRoute = { state, categories: defaultPortalContent.categories, selection: buildSubscriptionSelection([], [], "owner") };
+  const courses = [
+    { categoryId: "catalogue-uuid", category: "中国人文", title: "Default course title", titlesByLanguage: { "en-GB": "Published English title", "zh-CN": "已发布中文课名" } },
+    { category: "Science", title: "Legacy default title" },
+    { category: "Science", title: "Single-language fallback", titlesByLanguage: { "zh-CN": "仅有中文课名" } },
+  ];
+  const directCourse = { id: "dual", status: "published", ...courses[0] };
+  const fallbackCourse = { id: "legacy", status: "published", ...courses[1] };
+  const byId = { dual: directCourse, legacy: fallbackCourse };
+  const plans = [
+    { id: "dual-pc", device: "pc", scope: "course", scopeId: "dual" },
+    { id: "legacy-pc", device: "pc", scope: "course", scopeId: "legacy" },
+    { id: "all-mobile", device: "mobile", scope: "everything" },
+  ];
+  (globalThis as any).selectionRoute = { state, courses, byId, plans, categories: defaultPortalContent.categories, selection: buildSubscriptionSelection([], [], "owner") };
   try {
     const bundle = await build({ entryPoints: [path.join(original, "app/[locale]/subscription/page.tsx")], bundle: true, write: false, platform: "node", format: "cjs", jsx: "automatic", external: ["react/jsx-runtime"], plugins: [{ name: "session", setup(b) {
       b.onResolve({ filter: /services\/(productAuth|productStore)$|components\/portal\/(SubscriptionSelection|PurchasePanel|PortalHeader|PortalFooter)$/ }, args => ({ path: args.path, namespace: "mock" }));
-      b.onLoad({ filter: /.*/, namespace: "mock" }, args => ({ contents: args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.selectionRoute.state.user}" : args.path.endsWith("productStore") ? `export async function getPortalContent(){return {categories:globalThis.selectionRoute.categories}};export async function listPlansForPurchase(){return []};export async function getProductCourse(){return null};export async function listPublishedCourses(){return [{categoryId:'catalogue-uuid',category:'中国人文',title:'Actual course'}]};export async function getSubscriptionSelection(user){globalThis.selectionRoute.state.calls.push(user);if(globalThis.selectionRoute.state.fail)throw new Error('selection-store-unavailable');return globalThis.selectionRoute.selection}` : "export const SubscriptionSelection=()=>null,PurchasePanel=()=>null,PortalHeader=()=>null,PortalFooter=()=>null" }));
+      b.onLoad({ filter: /.*/, namespace: "mock" }, args => ({ contents: args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.selectionRoute.state.user}" : args.path.endsWith("productStore") ? `export async function getPortalContent(){return {categories:globalThis.selectionRoute.categories}};export async function listPlansForPurchase(){return globalThis.selectionRoute.plans};export async function getProductCourse(id){return globalThis.selectionRoute.byId[id]||null};export async function listPublishedCourses(){return globalThis.selectionRoute.courses};export async function getSubscriptionSelection(user){globalThis.selectionRoute.state.calls.push(user);if(globalThis.selectionRoute.state.fail)throw new Error('selection-store-unavailable');return globalThis.selectionRoute.selection}` : "export const SubscriptionSelection=()=>null,PurchasePanel=()=>null,PortalHeader=()=>null,PortalFooter=()=>null" }));
     } }] });
     const routeModule = { exports: {} as { default: (props: any) => Promise<any> } }; new Function("require", "module", "exports", bundle.outputFiles[0].text)(createRequire(import.meta.url), routeModule, routeModule.exports);
-    const invoke = (locale = "en-GB") => routeModule.exports.default({ params: Promise.resolve({ locale }), searchParams: Promise.resolve({ upgradeFrom: "forged-subscription" }) });
-    for (const locale of ["en-GB", "zh-CN"]) { const page = await invoke(locale); const props = page.props.children[1].props.children[0].props; assert.equal(props.selection.kind, "none"); assert.deepEqual(props.courseTitles, [{ category: "Chinese Humanities", title: "Actual course" }]); }
+    const invoke = (locale = "en-GB", query: { courseId?: string; device?: string } = {}) =>
+      routeModule.exports.default({ params: Promise.resolve({ locale }), searchParams: Promise.resolve({ upgradeFrom: "forged-subscription", ...query }) });
+    for (const [locale, expectedTitles] of [
+      ["en-GB", ["Published English title", "Legacy default title", "Single-language fallback"]],
+      ["zh-CN", ["已发布中文课名", "Legacy default title", "仅有中文课名"]],
+    ] as const) {
+      const page = await invoke(locale);
+      const props = page.props.children[1].props.children[0].props;
+      assert.equal(props.selection.kind, "none");
+      assert.deepEqual(props.courseTitles, [
+        { category: "Chinese Humanities", title: expectedTitles[0] },
+        { category: "Science", title: expectedTitles[1] },
+        { category: "Science", title: expectedTitles[2] },
+      ]);
+    }
     assert.deepEqual(state.calls, ["owner", "owner"]);
+    for (const [locale, title, general] of [
+      ["en-GB", "Published English title", "Choose a learning plan"],
+      ["zh-CN", "已发布中文课名", "选择学习计划"],
+    ] as const) {
+      for (const [query, expected, planId, trial] of [
+        [{ courseId: "dual" }, title, "dual-pc", true],
+        [{ courseId: "legacy" }, "Legacy default title", "legacy-pc", true],
+        [{ courseId: "dual", device: "mobile" }, title, "all-mobile", false],
+        [{ courseId: "legacy", device: "mobile" }, "Legacy default title", "all-mobile", false],
+        [{ device: "mobile" }, general, "all-mobile", false],
+      ] as const) {
+        const page = await invoke(locale, query);
+        const direct = page.props.children[1].props.children[1];
+        const [heading, purchase] = direct.props.children;
+        assert.equal(heading.props.children, expected);
+        assert.equal(purchase.props.allowTrial, trial);
+        assert.deepEqual(purchase.props.plans.map((plan: { id: string }) => plan.id), [planId]);
+      }
+    }
     state.user = null; await invoke(); assert.equal(state.calls.at(-1), undefined);
     state.fail = true; await assert.rejects(invoke(), /selection-store-unavailable/);
   } finally { delete (globalThis as any).selectionRoute; }

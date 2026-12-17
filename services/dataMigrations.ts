@@ -5,7 +5,7 @@ import { DATA_MIGRATION_ID, type DataMigration, type DataMigrationContext, type 
 import { PROTECTED_TABLES, createMemoryOrm, ormFromProductData, type MigrationOrm } from "./migrationOrm";
 import { compileOrmOps, recordOrm, type OrmPlan } from "./ormRuntime";
 import { ensureNotificationTemplatesInOrm } from "./notifications/core";
-import type { ProductData } from "./productStore";
+import type { ProductData } from "@/contracts/product";
 
 export type DataMigrationReport = {
   applied: string[];

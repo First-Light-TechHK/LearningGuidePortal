@@ -38,9 +38,9 @@ export async function registerAndEntitle(context: BrowserContext, side: string, 
 }
 
 // Gives a signed-in learner Course access through the demo trial checkout.
-export async function entitle(context: BrowserContext, appOrigin: string) {
+export async function entitle(context: BrowserContext, appOrigin: string, planId = PLAN_ID) {
   const quote = await context.request.post("/api/subscription/quote", {
-    data: { planId: PLAN_ID, kind: "trial" },
+    data: { planId, kind: "trial" },
   });
   expect(quote.status(), "trial quote").toBe(200);
   // startPayment (services/paymentService.ts) requires the Origin header to

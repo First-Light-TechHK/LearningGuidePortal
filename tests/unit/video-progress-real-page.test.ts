@@ -9,11 +9,11 @@ type VideoTestWindow = Window & { mountVideo(src: string): void; removeVideo(): 
 test("real short video seeks accurately at endpoints and fractions, cancels drafts and follows playback without timeupdate", { timeout: 120_000 }, async () => {
   const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
     import React from 'react';import {createRoot} from 'react-dom/client';
-    import {ControlledVideo} from './components/portal/ControlledVideo';
+    import {VideoPlayer} from './components/video-player/VideoPlayer'; import {videoPlayerLabels} from './components/portal/videoPlayerLabels';
     const root=createRoot(document.getElementById('root'));
-    window.mountVideo=src=>root.render(<div className="la"><ControlledVideo className="la-lesson-video" src={src} locale={document.documentElement.lang} muted/></div>);
+    window.mountVideo=src=>root.render(<div className="la"><VideoPlayer className="la-lesson-video" src={src} labels={videoPlayerLabels(document.documentElement.lang)} muted/></div>);
     window.removeVideo=()=>root.render(null);
-  ` }, bundle: true, write: false, platform: "browser", jsx: "automatic" });
+  ` }, bundle: true, write: false, outfile: "video-test.js", platform: "browser", jsx: "automatic" });
   const videoBytes = await readFile("public/portal/text-exhibits/flowers.webm");
   const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || undefined });
   const output = "test-results/video-progress"; await mkdir(output, { recursive: true });
@@ -24,13 +24,13 @@ test("real short video seeks accurately at endpoints and fractions, cancels draf
       const page = await context.newPage(); page.setDefaultTimeout(8000);
       page.on("pageerror", error => errors.push(error.message));
       await page.route("http://seek.test/**", route => {
-        if (!new URL(route.request().url()).pathname.endsWith(".webm")) return route.fulfill({ contentType:"text/html",body:`<html lang="${locale}"><div id="root"></div></html>` });
+        if (!new URL(route.request().url()).pathname.endsWith(".webm")) return route.fulfill({ contentType:"text/html",body:`<!doctype html><html lang="${locale}"><div id="root"></div></html>` });
         const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
         const start = Number(range?.[1] || 0), end = range?.[2] ? Math.min(Number(range[2]),videoBytes.length-1) : videoBytes.length-1;
         return route.fulfill({status:range?206:200,contentType:"video/webm",body:videoBytes.subarray(start,end+1),headers:{"Accept-Ranges":"bytes",...(range?{"Content-Range":`bytes ${start}-${end}/${videoBytes.length}`}:{})}});
       });
       await page.goto("http://seek.test/");
-      for (const file of ["app/styles.css", "app/portal-design.css", "components/portal/lesson-authoring.css"]) await page.addStyleTag({ content: await readFile(file, "utf8") });
+      for (const file of ["app/styles.css", "app/portal-design.css", "components/portal/lesson-authoring.css", "components/video-player/video-player.css"]) await page.addStyleTag({ content: await readFile(file, "utf8") });
       await page.addScriptTag({ content: "window.__name=value=>value" });
       await page.addScriptTag({ content: bundle.outputFiles[0].text });
       await page.evaluate(() => (window as unknown as VideoTestWindow).mountVideo("/flowers.webm"));

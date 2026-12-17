@@ -33,6 +33,76 @@ test('preflight reaches Google without claiming completed sign-in or verified We
   assert.doesNotMatch(JSON.stringify(result), /SECRET/);
 });
 
+const canonicalOrigin = 'https://login.example.test';
+function canonicalStub({ mutateAlias, mutateProvider, status = 303 } = {}) {
+  const { request: providerRequest } = stub({ callbackOrigin: canonicalOrigin, mutateStart: mutateProvider });
+  const seen = [];
+  return {
+    seen,
+    request: async (path, options) => {
+      seen.push({ path, options });
+      if (path.startsWith('/api/auth/')) {
+        const alias = new URL(path, canonicalOrigin);
+        mutateAlias?.(alias);
+        return { status, headers: new Headers({ location: alias.href }) };
+      }
+      if (path.startsWith(canonicalOrigin)) return providerRequest(path.slice(canonicalOrigin.length), options);
+      return providerRequest(path, options);
+    }
+  };
+}
+
+test('preflight follows one configured canonical hop and checks the canonical callback', async () => {
+  const { request, seen } = canonicalStub();
+  const result = await checkOAuthPreflight(origin, request, { canonicalOrigin });
+  assert.equal(result.ok, true, result.failures.join('; '));
+  for (const provider of ['google', 'wechat']) {
+    const path = `/api/auth/${provider}?locale=en-GB`;
+    assert.deepEqual(seen.filter(item => item.path.endsWith(path)), [
+      { path, options: { redirect: 'manual' } },
+      { path: canonicalOrigin + path, options: { redirect: 'manual' } }
+    ]);
+    assert.equal(result.checks[provider].callback, `${canonicalOrigin}/api/auth/${provider}/callback`);
+  }
+  assert.equal(result.checks.google.status, 'authorisation-page-reached');
+  assert.equal(result.checks.wechat.status, 'redirect-only-not-verified');
+});
+
+test('preflight never follows an unconfigured or changed canonical redirect', async () => {
+  const cases = [
+    { options: {} },
+    { mutateAlias: alias => { alias.hostname = 'sit.example.test'; } },
+    { mutateAlias: alias => { alias.protocol = 'http:'; } },
+    { mutateAlias: alias => { alias.port = '8443'; } },
+    { mutateAlias: alias => { alias.pathname += '/callback'; } },
+    { mutateAlias: alias => { alias.searchParams.set('returnTo', 'SECRET'); } },
+    { mutateAlias: alias => { alias.username = 'SECRET'; } },
+    { mutateAlias: alias => { alias.hash = '#SECRET'; } },
+    { status: 200 }
+  ];
+  for (const { options = { canonicalOrigin }, ...fixture } of cases) {
+    const { request, seen } = canonicalStub(fixture);
+    const result = await checkOAuthPreflight(origin, request, options);
+    assert.equal(result.ok, false);
+    assert.equal(result.failures.length, 2);
+    assert.equal(seen.length, 2);
+    assert.doesNotMatch(JSON.stringify(result), /SECRET/);
+  }
+});
+
+test('preflight rejects another application hop or a callback on the entry origin', async () => {
+  for (const mutateProvider of [
+    url => { url.hostname = new URL(origin).hostname; },
+    url => { url.searchParams.set('redirect_uri', url.searchParams.get('redirect_uri').replace(canonicalOrigin, origin)); }
+  ]) {
+    const { request, seen } = canonicalStub({ mutateProvider });
+    const result = await checkOAuthPreflight(origin, request, { canonicalOrigin });
+    assert.equal(result.ok, false);
+    assert.equal(result.failures.length, 2);
+    assert.equal(seen.length, 4);
+  }
+});
+
 test('Google HTTP 200 error page is rejected even when it also contains Sign in', async () => {
   const result = await checkOAuthPreflight(origin, stub({ providerPage: {
     status: 200, url: 'https://accounts.google.com/signin/oauth/error?authError=SECRET', text: 'Sign in Access blocked: Error 400: redirect_uri_mismatch'

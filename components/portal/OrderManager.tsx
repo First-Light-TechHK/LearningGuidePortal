@@ -5,13 +5,14 @@ import type { TableProps } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { formatPlanPrice } from "@/lib/planPricing";
 import { getMessages } from "@/lib/i18n/messages";
+import { subscriptionPlanLabel } from "@/lib/subscriptionPlanLabel";
 import { getCourseManagementMessages } from "@/lib/i18n/courseManagementMessages";
 import type { BackofficeOrder as Order } from "@/contracts/backoffice-ui";
 import { useBackofficePopupContainer } from "@/components/backoffice/BackofficeProvider";
 
 type Copy = ReturnType<typeof getMessages>["backoffice"]["orders"];
 
-export function OrderManager({ copy, locale = "en-GB" }: { copy: Copy; locale?: "en-GB" | "zh-CN" }) {
+export function OrderManager({ copy, locale = "en-GB", manualStripeRefunds = false }: { copy: Copy; locale?: "en-GB" | "zh-CN"; manualStripeRefunds?: boolean }) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState("");
@@ -68,7 +69,7 @@ export function OrderManager({ copy, locale = "en-GB" }: { copy: Copy; locale?: 
   const activityLabel = (value: string, labels: Record<string, string>) => Object.hasOwn(labels, value) ? labels[value] : value;
   const state = (order: Order) => <Tag color={order.status === "paid" ? "success" : order.status === "failed" ? "error" : order.status === "pending" ? "processing" : "default"}>{copy.paymentStatus[order.status]}</Tag>;
   const actions = (order: Order) => <Space wrap>
-    {order.status === "paid" && (order.paymentMode === "demo" || Boolean(order.stripePaymentIntentId)) && <Button danger disabled={Boolean(busyId)} loading={busyId === order.id} onClick={() => confirmRefund(order)}>{copy.refund}</Button>}
+    {order.status === "paid" && (order.paymentMode === "demo" || !manualStripeRefunds && Boolean(order.stripePaymentIntentId)) && <Button danger disabled={Boolean(busyId)} loading={busyId === order.id} onClick={() => confirmRefund(order)}>{copy.refund}</Button>}
     {order.paymentMode === "stripe" && order.status !== "refunded" && <Button disabled={Boolean(busyId)} loading={busyId === order.id} onClick={() => void action(order.id, "resynchronise")}>{copy.resynchronise}</Button>}
     {order.status === "pending" && <Button disabled={Boolean(busyId)} onClick={() => modal.confirm({ title: getMessages(locale).orderManagement.cancelTitle, content: getMessages(locale).orderManagement.cancelDescription, getContainer, okText: getMessages(locale).orderManagement.confirmCancel, cancelText: common.cancel, onOk: () => action(order.id, "cancel") })}>{getMessages(locale).orderManagement.cancel}</Button>}
   </Space>;
@@ -90,7 +91,7 @@ export function OrderManager({ copy, locale = "en-GB" }: { copy: Copy; locale?: 
     <div><h3>{copy.activity}</h3>{order.activities?.length ? <ul>{order.activities.map((item, index) => <li key={`${item.createdAt}-${index}`}><strong>{activityLabel(item.action, orderText.activityActions)}</strong> · {activityLabel(item.result, orderText.activityResults)}{item.actorRole ? ` · ${orderText.actors[item.actorRole]}` : ""} · {new Date(item.createdAt).toLocaleString(locale)}{item.reason ? ` · ${activityLabel(item.reason, orderText.reasons)}` : ""}</li>)}</ul> : <p>{copy.noActivity}</p>}</div>
   </div>;
   const columns: TableProps<Order>["columns"] = [
-    { title: getMessages(locale).learning.plan, key: "plan", render: (_, order) => order.plan?.name || order.id },
+    { title: getMessages(locale).learning.plan, key: "plan", render: (_, order) => subscriptionPlanLabel(order.plan?.name || order.id, locale) },
     { title: copy.student, dataIndex: "userEmail" },
     { title: copy.amount, key: "amount", render: (_, order) => formatPlanPrice(locale, order) },
     { title: copy.status, key: "status", render: (_, order) => state(order) },
@@ -115,7 +116,7 @@ export function OrderManager({ copy, locale = "en-GB" }: { copy: Copy; locale?: 
     <div className="bo-desktop"><Table<Order> rowKey="id" dataSource={orders} columns={columns} loading={loading} locale={{emptyText:copy.empty}} scroll={{x:900}} pagination={{current:page,pageSize:10,onChange:setPage,showSizeChanger:false}} expandable={{expandedRowRender:detail,columnTitle:copy.details,columnWidth:100}}/></div>
     <div className="bo-mobile"><Spin spinning={loading}><div className="bo-mobile-cards">
       {!loading && !orders.length && !error && <Empty description={copy.empty}/>}
-      {orders.slice((page-1)*10,page*10).map(order => <Card key={order.id} size="small"><div className="bo-card-heading"><h2>{order.plan?.name || order.id}</h2>{state(order)}</div><p>{order.userEmail} · {formatPlanPrice(locale,order)}</p><details><summary>{copy.details}</summary>{detail(order)}</details></Card>)}
+      {orders.slice((page-1)*10,page*10).map(order => <Card key={order.id} size="small"><div className="bo-card-heading"><h2>{subscriptionPlanLabel(order.plan?.name || order.id, locale)}</h2>{state(order)}</div><p>{order.userEmail} · {formatPlanPrice(locale,order)}</p><details><summary>{copy.details}</summary>{detail(order)}</details></Card>)}
       {orders.length > 10 && <Pagination simple current={page} pageSize={10} total={orders.length} onChange={setPage}/>}
     </div></Spin></div>
   </section>;

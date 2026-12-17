@@ -19,7 +19,7 @@ test("My Subscription hides pending payments while owned order links keep recove
         const contents: Record<string, string> = {
           navigation: "export function redirect(url) { throw new Error(url) }",
           productAuth: `export async function currentProductUser() { return ${state}.user }`,
-          productStore: `export async function getLearningOverview(id) { return { subscriptions: [], orders: ${state}.orders.filter(order => order.userId === id) } }`,
+          productStore: `export async function getSubscriptionOverview(id) { return { subscriptions: [], orders: ${state}.orders.filter(order => order.userId === id) } }`,
           orderPaymentService: `export async function listManagedOrders(id) { ${state}.listRequests.push(id); return ${state}.orders.filter(order => order.userId === id) }`,
           subscriptionPresentationService: "export async function presentSubscriptionOrders(orders) { return orders }",
           PendingOrders: "export const PendingOrders = ({ initialOrders, returnOrderId }) => <section data-orders={initialOrders.map(order => order.id).join(',')} data-selected={returnOrderId} />",

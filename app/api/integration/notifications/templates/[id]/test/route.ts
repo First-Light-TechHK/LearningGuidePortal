@@ -61,5 +61,5 @@ export async function POST(request: Request, context: { params: Promise<Record<s
     : result.code === "email_not_configured" ? 503
       : result.code === "email_failed" ? 502
         : 400;
-  return notificationJson({ ok: false, code: result.code, error: result.message, ...(result.logId ? { logId: result.logId } : {}) }, status);
+  return notificationJson({ ok: false, code: result.code, error: result.message }, status);
 }

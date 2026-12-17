@@ -12,7 +12,7 @@ import { tutorAnswerParts, tutorAnswerPlainText, tutorAnswerSegments } from "../
 (globalThis as { React?: typeof React }).React = React;
 async function render(text: string, courseId = "course-1") {
   const { TutorAnswer } = await import("../../components/portal/TutorAnswer");
-  return renderToStaticMarkup(createElement(TutorAnswer, { text, courseId, sourcesLabel: "Sources" }));
+  return renderToStaticMarkup(createElement(TutorAnswer, { text, courseId, sourcesLabel: "Sources", locale: "en-GB" }));
 }
 const katexCount = (html: string) => (html.match(/class="katex"/g) || []).length;
 const IMAGE = "![图](/api/user/courses/modeling-life/images/22222222-2222-4222-8222-222222222222.png)";
@@ -137,6 +137,8 @@ test("plain text copy reads the answer the same way: formulas as TeX, code as wr
 
 test("the lesson drawer's plain-text copy uses the shared reading, not its own regexes", () => {
   const chat = readFileSync("components/portal/TutorChat.tsx", "utf8");
-  assert.match(chat, /tutorAnswerPlainText\(message\.content, actions\.tutorSources\)/);
-  assert.doesNotMatch(chat, /replace\(\/\[\*_`\]\/g, ""\)/);
+  const conversation = readFileSync("components/portal/TutorConversation.tsx", "utf8");
+  assert.match(chat, /<TutorMessage\b[^>]*copyText=\{copyText\}/);
+  assert.match(conversation, /copyText\(tutorAnswerPlainText\(content, actions\.tutorSources\)\)/);
+  assert.doesNotMatch(chat + conversation, /replace\(\/\[\*_`\]\/g, ""\)/);
 });

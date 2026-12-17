@@ -6,7 +6,7 @@
 // Coarse numbers and enums only (contracts/helpdesk.ts LearnerState): never a name, email, order number, amount
 // or date; every age or time left is whole days / hours relative to `now`, clipped to LEARNER_STATE_LIMITS.
 import { LEARNER_STATE_LIMITS, type LearnerCourseState, type LearnerPlanState, type LearnerState, type TicketStatus } from "@/contracts/helpdesk";
-import type { ProductCourse, ProductEntitlement, ProductOrder, ProductStudyRecord, ProductSubscription, ProductUser } from "@/services/productStore";
+import { learningGrantCoversCourse, type ProductCourse, type ProductEntitlement, type ProductOrder, type ProductStudyRecord, type ProductSubscription, type ProductUser } from "@/services/productStore";
 import type { LiveSessionRow, MembershipRow, StudyGroupRow } from "@/modules/group-study/domain";
 
 export type LearnerStateSources = {
@@ -39,14 +39,6 @@ const clip = (value: number, max: number) => Math.max(-max, Math.min(max, value)
 const daysAgo = (now: number, iso: string | null | undefined) => (Number.isFinite(time(iso)) ? clip(Math.max(0, Math.floor((now - time(iso)) / DAY)), LEARNER_STATE_LIMITS.daysMax) : null);
 const count = (value: number) => Math.min(value, LEARNER_STATE_LIMITS.countMax);
 
-/** The same coverage rule as the product store (scope everything / a category / one course). */
-function covers(entitlement: LearnerStateSources["entitlements"][number], course: LearnerStateSources["courses"][number]) {
-  const scope = entitlement.scope || (entitlement.courseId === "*" ? "everything" : "course");
-  if (scope === "everything") return true;
-  if (scope === "category") return (entitlement.scopeId || null) === (course.category ?? null);
-  return (entitlement.scopeId || entitlement.courseId) === course.id;
-}
-
 /** The learner's state, or null without an account record. Records of other users are ignored. */
 export function learnerState(userId: string, sources: LearnerStateSources): LearnerState | null {
   if (!sources.user) return null;
@@ -70,7 +62,9 @@ export function learnerState(userId: string, sources: LearnerStateSources): Lear
     .map((item) => item.plan);
 
   const liveAccess = sources.entitlements.filter((item) => item.userId === userId && item.state === "active" && time(item.validTo) > now);
-  const hasAccess = (course: LearnerStateSources["courses"][number]) => liveAccess.some((item) => covers(item, course));
+  // A withdrawn course keeps its history, but an unexpired grant alone cannot open it.
+  const hasAccess = (course: LearnerStateSources["courses"][number]) =>
+    course.status === "published" && liveAccess.some((item) => learningGrantCoversCourse(item, course));
   const courseById = new Map(sources.courses.map((course) => [course.id, course]));
   const title = (course: LearnerStateSources["courses"][number]) => [...course.title.trim()].slice(0, LEARNER_STATE_LIMITS.courseTitleMax).join("");
   const records = sources.studyRecords.filter((item) => item.userId === userId && courseById.has(item.courseId));
@@ -92,9 +86,9 @@ export function learnerState(userId: string, sources: LearnerStateSources): Lear
   const recorded = new Set(records.map((item) => item.courseId));
   const neverOpened: LearnerCourseState[] = [...new Set(liveAccess.filter((item) => (item.scope || "course") === "course").map((item) => item.scopeId || item.courseId))]
     .map((id) => courseById.get(id))
-    .filter((course): course is LearnerStateSources["courses"][number] => course !== undefined && course.status === "published" && !recorded.has(course.id))
+    .filter((course): course is LearnerStateSources["courses"][number] => course !== undefined && !recorded.has(course.id) && hasAccess(course))
     .map((course) => ({ courseId: course.id, title: title(course), status: "not_started", progress: 0, minutes: 0, lastStudiedDaysAgo: null, hasAccess: true }));
-  const notStartedWithAccess = sources.courses.filter((course) => course.status === "published" && !started.has(course.id) && hasAccess(course)).length;
+  const notStartedWithAccess = sources.courses.filter((course) => !started.has(course.id) && hasAccess(course)).length;
 
   const groupIds = new Set(sources.studyGroups.groups.filter((group) => group.status === "active").map((group) => group.id));
   const memberships = sources.studyGroups.memberships.filter((item) => item.userId === userId && !item.leftAt && groupIds.has(item.groupId));

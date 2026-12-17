@@ -326,7 +326,7 @@ test("N4: an AI Tutor or poll failure stays on its own line and never drops the 
     await expectNoRoomBanner(pageB);
 
     // The session poll fails for a while: nothing shows, nothing reconnects.
-    const pollRoute = `**/api/study-groups/sessions/${sessionId}`;
+    const pollRoute = (url: URL) => url.pathname === `/api/study-groups/sessions/${sessionId}` && url.searchParams.get("view") === "content";
     await pageB.route(pollRoute, (route) => route.request().method() === "GET" ? route.fulfill({ status: 500, contentType: "application/json", body: "{}" }) : route.continue());
     await pageB.waitForTimeout(8_000);
     await expect(appAlerts(pageB)).toHaveCount(0);

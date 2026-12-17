@@ -291,6 +291,113 @@ test("B6 / X-2: the file store's one-row renewal applies the same rule as the se
 
 const reminders = (f: Fixture, userId: string) => f.notes.filter((item) => item.userId === userId && item.title === "Live Session reminder").map((item) => item.body);
 
+test("a reschedule commits without waiting for withdrawal and keeps only the latest pending move", async () => {
+  const f = await fixture();
+  const created = await group(f, ["m1", "m2"]);
+  const session = await f.service.scheduleSession({ actorUserId: "host", groupId: created.id, title: "Move", startsAt: inMinutes(f, 40), durationSeconds: 1800, maxParticipants: 4 });
+  for (const actorUserId of ["m1", "m2"]) await f.service.planToAttend({ actorUserId, sessionId: session.id });
+  const move = (minutes: number) => f.service.editSession({ actorUserId: "host", groupId: created.id, sessionId: session.id, startsAt: inMinutes(f, minutes) });
+  let release!: () => void;
+  let entered!: () => void;
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  const withdrawing = new Promise<"withdrawing">((resolve) => { entered = () => resolve("withdrawing"); });
+  f.hooks.beforeWithdraw = async () => { entered(); await blocked; };
+  const first = move(6);
+  try {
+    assert.equal(await Promise.race([first.then(() => "saved"), withdrawing]), "saved");
+    assert.equal("pendingReschedule" in await first, false);
+    const drain = f.service.dispatchReschedules();
+    await withdrawing;
+    await move(8);
+    await move(8);
+    release();
+    await drain;
+    assert.equal(reminders(f, "host").length, 0, "the old claimant cannot announce the newer time");
+    await f.service.cancelAttendance({ actorUserId: "m2", sessionId: session.id });
+    await f.service.dispatchReschedules();
+    await f.service.dispatchDueReminders();
+    assert.deepEqual(reminders(f, "m1"), ['Move in the Study Group "Round two" starts in 8 minutes.']);
+    assert.deepEqual(reminders(f, "m2"), []);
+    assert.deepEqual(f.notes.filter((note) => note.catalogue?.templateId === "LIVE_SESSION_RESCHEDULED").map((note) => note.userId), ["m1"]);
+  } finally {
+    release();
+    await first;
+  }
+});
+
+test("a failed withdrawal is retried after backoff, and a cancelled move never notifies", async () => {
+  const f = await fixture();
+  const created = await group(f, ["m1"]);
+  const session = await f.service.scheduleSession({ actorUserId: "host", groupId: created.id, title: "Retry", startsAt: inMinutes(f, 40), durationSeconds: 1800, maxParticipants: 4 });
+  await f.service.planToAttend({ actorUserId: "m1", sessionId: session.id });
+  const move = (minutes: number) => f.service.editSession({ actorUserId: "host", groupId: created.id, sessionId: session.id, startsAt: inMinutes(f, minutes) });
+  await move(30);
+  let withdrawals = 0;
+  f.hooks.beforeWithdraw = async () => { if (++withdrawals === 1) throw new Error("store down"); };
+  await f.service.dispatchReschedules();
+  await f.service.dispatchReschedules();
+  assert.equal(withdrawals, 1);
+  f.advanceSeconds(60);
+  await f.service.dispatchReschedules();
+  assert.equal(withdrawals, 2);
+  assert.equal(f.notes.filter((note) => note.catalogue?.templateId === "LIVE_SESSION_RESCHEDULED").length, 1);
+  await move(6);
+  await f.service.cancelSession({ actorUserId: "host", sessionId: session.id });
+  f.notes.length = 0;
+  await f.service.dispatchReschedules();
+  assert.deepEqual(f.notes, []);
+  assert.equal((await f.repository.read()).sessions[0].pendingReschedule, undefined);
+});
+
+test("a retry does not repeat successful move notices or send to a planner who left", async () => {
+  let fail = true;
+  const f = await fixture((base) => ({
+    notify: async (input) => {
+      if (input.catalogue?.templateId === "LIVE_SESSION_RESCHEDULED" && input.userId === "m1" && fail) {
+        fail = false;
+        throw new Error("temporary failure");
+      }
+      base.notes.push(input);
+    },
+  }));
+  const created = await group(f, ["m1", "m2", "m3"]);
+  const session = await f.service.scheduleSession({ actorUserId: "host", groupId: created.id, title: "Partial", startsAt: inMinutes(f, 40), durationSeconds: 1800, maxParticipants: 4 });
+  for (const actorUserId of ["m1", "m2", "m3"]) await f.service.planToAttend({ actorUserId, sessionId: session.id });
+  await f.service.editSession({ actorUserId: "host", groupId: created.id, sessionId: session.id, startsAt: inMinutes(f, 5) });
+  await f.service.leaveGroup({ actorUserId: "m3", groupId: created.id });
+  const recipients = (id: string) => f.notes.filter((note) => note.catalogue?.templateId === id).map((note) => note.userId).sort();
+  await f.service.dispatchReschedules();
+  assert.deepEqual(recipients("LIVE_SESSION_RESCHEDULED"), ["m2"]);
+  f.advanceSeconds(30);
+  await f.service.dispatchReschedules();
+  await f.service.dispatchDueReminders();
+  assert.deepEqual(recipients("LIVE_SESSION_RESCHEDULED"), ["m1", "m2"]);
+  assert.deepEqual(recipients("LIVE_SESSION_REMINDER"), ["host", "m1", "m2"]);
+});
+
+test("eight unreachable recipients cannot starve later planners or the other notice kind", async () => {
+  const users = Array.from({ length: 10 }, (_, i) => `planner-${i}`);
+  const blocked = new Set(["host", ...users.slice(0, 7)]);
+  const f = await fixture((base) => ({
+    notify: async (input) => {
+      if (blocked.has(input.userId)) throw new Error("unavailable");
+      base.notes.push(input);
+    },
+  }));
+  for (const user of users) f.access.add(`${user}:course-1`);
+  const created = await group(f, users);
+  const session = await f.service.scheduleSession({ actorUserId: "host", groupId: created.id, title: "Fair", startsAt: inMinutes(f, 40), durationSeconds: 1800, maxParticipants: 4 });
+  for (const actorUserId of users) await f.service.planToAttend({ actorUserId, sessionId: session.id });
+  await f.service.editSession({ actorUserId: "host", groupId: created.id, sessionId: session.id, startsAt: inMinutes(f, 9) });
+  for (let pass = 0; pass < 4; pass++) {
+    await f.service.dispatchReschedules();
+    f.advanceSeconds(30);
+  }
+  for (const template of ["LIVE_SESSION_REMINDER", "LIVE_SESSION_RESCHEDULED"]) {
+    assert.deepEqual(f.notes.filter((note) => note.catalogue?.templateId === template).map((note) => note.userId).sort(), users.slice(7));
+  }
+});
+
 test("N9-a: moving a reminded session later inside the window still reminds for the new time", async () => {
   const f = await fixture();
   const created = await group(f, ["m1"]);
@@ -304,6 +411,7 @@ test("N9-a: moving a reminded session later inside the window still reminds for 
   // is already inside its window, so its reminder goes out at once.
   f.advanceSeconds(120);
   await f.service.editSession({ actorUserId: "host", groupId: created.id, sessionId: session.id, startsAt: inMinutes(f, 8) });
+  await f.service.dispatchReschedules();
   assert.deepEqual(reminders(f, "m1"), ['Moved later in the Study Group "Round two" starts in 8 minutes.']);
   assert.equal(reminders(f, "host").length, 1, "the Host is reminded for the new time too");
   await f.service.dispatchDueReminders();
@@ -319,6 +427,7 @@ test("N9-b: a reminder for the new time sent just before the withdrawal is sent 
   // reminds for it, then the withdrawal deletes that reminder too.
   f.hooks.beforeWithdraw = async () => { await f.service.dispatchDueReminders(); };
   await f.service.editSession({ actorUserId: "host", groupId: created.id, sessionId: session.id, startsAt: inMinutes(f, 6) });
+  await f.service.dispatchReschedules();
   f.hooks.beforeWithdraw = undefined;
   assert.deepEqual(reminders(f, "m1"), ['Raced move in the Study Group "Round two" starts in 6 minutes.']);
 });
@@ -352,14 +461,15 @@ test("M11-a: a failing reminder withdrawal never fails cancel, leave or cancel-a
   await f.service.cancelSession({ actorUserId: "host", sessionId: other.id });
   await f.service.leaveGroup({ actorUserId: "m1", groupId: created.id });
   await f.service.editSession({ actorUserId: "host", groupId: created.id, sessionId: session.id, startsAt: inMinutes(f, 120) });
+  await f.service.dispatchReschedules();
   await f.service.cancelGroup({ actorUserId: "host", groupId: created.id });
   // The cancel went through and the remaining member was still told.
   assert.equal((await f.repository.read()).groups.find((row) => row.id === created.id)?.status, "cancelled");
   assert.deepEqual(f.notes.filter((item) => item.title === "Study Group cancelled").map((item) => item.userId), ["m2"]);
 });
 
-async function liveSession(f: Fixture, title: string, seated: string[] = []) {
-  const created = await group(f, ["m1", "m2"]);
+async function liveSession(f: Fixture, title: string, seated: string[] = [], existingGroup?: Awaited<ReturnType<typeof group>>) {
+  const created = existingGroup ?? await group(f, ["m1", "m2"]);
   const session = await f.service.scheduleSession({ actorUserId: "host", groupId: created.id, title, startsAt: inMinutes(f, 5), durationSeconds: 1800, maxParticipants: 4 });
   await f.service.startSession({ actorUserId: "host", sessionId: session.id });
   for (const userId of seated) await f.service.enterSession({ actorUserId: userId, sessionId: session.id, requestedAt: f.clock() });
@@ -414,7 +524,8 @@ test("X-3: a provider that fails or does not answer in time falls back to the le
 test("X-3 / r3 server 2: one sweep asks about at most ten rooms, keeps the rest, and asks those first next time", async () => {
   const f = await fixture();
   const ids: string[] = [];
-  for (let index = 0; index < 12; index += 1) ids.push((await liveSession(f, `Room ${index}`)).session.id);
+  const sharedGroup = await group(f);
+  for (let index = 0; index < 12; index += 1) ids.push((await liveSession(f, `Room ${index}`, [], sharedGroup)).session.id);
   f.participants.list = ["host"];
   f.advanceSeconds(30 + 60 + 1);
   const states = async () => Promise.all(ids.map((id) => stateOf(f, id)));
@@ -954,6 +1065,7 @@ test("r3 server 7a: a dispatch that lands between the move and the withdrawal re
   // the reschedule's own withdrawal and dispatch.
   f.hooks.beforeWithdraw = async () => { await f.service.dispatchDueReminders(); };
   await f.service.editSession({ actorUserId: "host", groupId: created.id, sessionId: session.id, startsAt: inMinutes(f, 6) });
+  await f.service.dispatchReschedules();
   f.hooks.beforeWithdraw = undefined;
   const firstMail = mailsTo("m1");
   assert.equal(firstMail.length, 1, "one mail for the new time, not two");
@@ -964,6 +1076,7 @@ test("r3 server 7a: a dispatch that lands between the move and the withdrawal re
   f.advanceSeconds(60);
   f.hooks.beforeWithdraw = async () => { await f.service.dispatchDueReminders(); };
   await f.service.editSession({ actorUserId: "host", groupId: created.id, sessionId: session.id, startsAt: inMinutes(f, 8) });
+  await f.service.dispatchReschedules();
   f.hooks.beforeWithdraw = undefined;
   // The withdrawn reminder row is gone with its old time; the new time has its own event key, so it mails once.
   assert.equal(mailsTo("m1").length, 1);
@@ -1004,6 +1117,7 @@ test("r3 server 7b: a reschedule sends only that session's reminders", async () 
   const other = await f.service.scheduleSession({ actorUserId: "host", groupId: created.id, title: "Left to the timer", startsAt: inMinutes(f, 8), durationSeconds: 1800, maxParticipants: 4 });
   const moved = await f.service.scheduleSession({ actorUserId: "host", groupId: created.id, title: "Moved in", startsAt: inMinutes(f, 60), durationSeconds: 1800, maxParticipants: 4 });
   await f.service.editSession({ actorUserId: "host", groupId: created.id, sessionId: moved.id, startsAt: inMinutes(f, 7) });
+  await f.service.dispatchReschedules();
   assert.deepEqual(f.notes.filter((item) => item.title === "Live Session reminder").map((item) => item.sessionId), [moved.id]);
   await f.service.dispatchDueReminders();
   assert.deepEqual(f.notes.filter((item) => item.title === "Live Session reminder").map((item) => item.sessionId), [moved.id, other.id]);

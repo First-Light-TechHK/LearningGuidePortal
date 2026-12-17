@@ -128,12 +128,11 @@ test("lesson tools show access hints only for unentitled previews and retain ena
       for (const width of [1200, 768, 390, 320]) {
         await page.setViewportSize({ width, height: 1024 });
         await page.locator("h1").click();
-        // Desktop Lesson layouts keep their 1500px stage (see preview-access-page), so a
-        // narrower desktop window scrolls sideways; phone widths still fit the viewport.
-        const canvasScrolls = width > 700 && width < 1500;
+
+        const canvasScrolls = false;
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), canvasScrolls, `${locale}/${width}: desktop stage keeps its width`);
         const toolsBox = (await tools.boundingBox())!, videoBox = (await page.locator("video").boundingBox())!;
-        if (width > 700) assert.ok(toolsBox.x >= videoBox.x + videoBox.width - 1, `${locale}/${width}: desktop tools stay in the right column`);
+        if (width > 900) assert.ok(toolsBox.x >= videoBox.x + videoBox.width - 1, `${locale}/${width}: desktop tools stay in the right column`);
         else assert.ok(toolsBox.y >= videoBox.y + videoBox.height, `${locale}/${width}: phone widths stack the tools under the player`);
         const first = controls.first().locator(".."); await first.hover();
         if (entitled) assert.equal(await tools.getByRole("tooltip", { includeHidden: true }).count(), 0);
@@ -163,9 +162,9 @@ test("lesson tools show access hints only for unentitled previews and retain ena
       await page.waitForFunction(() => {
         const button = document.querySelector('[data-text-completion] button')?.getBoundingClientRect();
         const tools = document.querySelector('[data-reading-tools]')?.getBoundingClientRect();
-        // The desktop stage keeps three columns down to 701px, so the completion action
+        // The desktop stage keeps three columns above 900px, so the completion action
         // stays aligned with the right column there and hugs the viewport on phones.
-        return button && tools && Math.abs(innerHeight - button.bottom - 30) < 1 && (innerWidth > 700 ? Math.abs(button.left - tools.left) < 1 : Math.abs(innerWidth - button.right - 24) < 1);
+        return button && tools && Math.abs(innerHeight - button.bottom - 30) < 1 && (innerWidth > 900 ? Math.abs(button.left - tools.left) < 1 : Math.abs(innerWidth - button.right - 24) < 1);
       });
       const button = page.locator('[data-text-completion] button');
       const box = (await button.boundingBox())!;
@@ -251,11 +250,11 @@ test("lesson tools show access hints only for unentitled previews and retain ena
     for (const width of [1200, 768, 390, 320]) {
       await page.setViewportSize({ width, height: 900 });
       await mount(`reading-narrow-${width}`, true, 'text', 'Looking closely', longReading);
-      // A text Lesson keeps a 1400px stage, so narrower desktop windows scroll sideways.
-      const canvasScrolls = width > 700 && width < 1400;
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), canvasScrolls, `${locale}/${width}: text stage keeps its width`);
+
+      const canvasScrolls = false;
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), canvasScrolls, `${locale}/${width}: text fits the viewport`);
       const toolsBox = (await tools.boundingBox())!, articleBox = (await page.locator('article').boundingBox())!;
-      if (width > 700) assert.ok(toolsBox.x >= articleBox.x + articleBox.width - 1, 'desktop tools stay beside the reading article');
+      if (width > 900) assert.ok(toolsBox.x >= articleBox.x + articleBox.width - 1, 'desktop tools stay beside the reading article');
       else assert.ok(toolsBox.y >= articleBox.y + articleBox.height - 1, 'narrow screens keep tools after the reading article');
       await assertCompletionPosition(width);
     }

@@ -129,6 +129,84 @@ function refuseScreenCapture() {
   MediaDevices.prototype.getDisplayMedia = () => Promise.reject(new DOMException("Permission denied by system", "NotAllowedError"));
 }
 
+test("entering a live room and ending it do not wait for group details or AI Tutor status", async ({ browser, baseURL }) => {
+  const host = await newMember(browser, appOrigin(baseURL), "slow-room-host", "Slow Room Host");
+  const member = await newMember(browser, appOrigin(baseURL), "slow-room-member", "Slow Room Member");
+  const releaseHostGroup = Promise.withResolvers<void>();
+  const releaseMemberGroup = Promise.withResolvers<void>();
+  const releaseTutor = Promise.withResolvers<void>();
+
+  try {
+    const groupId = await createGroup(host, unique("E2E slow room details"));
+    await joinGroup(member, groupId);
+    const sessionId = await scheduleSession(host, groupId, { title: "Live room without supplementary data", startsInMs: 90_000 });
+    const path = `/api/study-groups/sessions/${sessionId}`;
+    expect((await host.context.request.post(`${path}/start?view=content`, { data: {} })).status()).toBe(200);
+    const page = await host.context.newPage();
+    const observer = await member.context.newPage();
+    const hostGroupRead = Promise.withResolvers<void>();
+    const memberGroupRead = Promise.withResolvers<void>();
+    const tutorRead = Promise.withResolvers<number>();
+
+    await page.route(url => url.pathname === `/api/study-groups/${groupId}`, async route => {
+      hostGroupRead.resolve();
+      await releaseHostGroup.promise;
+      await route.continue();
+    });
+    await observer.route(url => url.pathname === `/api/study-groups/${groupId}`, async route => {
+      memberGroupRead.resolve();
+      await releaseMemberGroup.promise;
+      await route.continue();
+    });
+    await page.route(url => url.pathname === path && url.searchParams.get("view") === "tutor-status", async route => {
+      const response = await route.fetch();
+      tutorRead.resolve(response.status());
+      await releaseTutor.promise;
+      await route.fulfill({ response });
+    });
+    const entered = page.waitForResponse(response => new URL(response.url()).pathname === `${path}/enter`
+      && response.request().method() === "POST");
+    await Promise.all([page.goto(roomPath(sessionId)), observer.goto(roomPath(sessionId))]);
+    await Promise.all([hostGroupRead.promise, memberGroupRead.promise]);
+    expect((await entered).status()).toBe(200);
+    await Promise.all([expectConnected(page, 2), expectConnected(observer, 2)]);
+    expect(await tutorRead.promise).toBe(200);
+    await page.getByRole("tab", { name: "Chat", exact: true }).click();
+    await expect(page.getByRole("button", { name: "@AI Tutor", exact: true })).toBeDisabled();
+    await page.getByRole("textbox", { name: "Chat" }).fill("@AI Tutor a question");
+    await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+
+    await observer.getByRole("tab", { name: "Chat", exact: true }).click();
+    const message = "An ordinary message while details are loading";
+    await page.getByRole("textbox", { name: "Chat" }).fill(message);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByText(message, { exact: true })).toBeVisible();
+    const received = observer.locator("article").filter({ hasText: message });
+    await expect(received).toBeVisible();
+    await expect(received.getByText("Host", { exact: true })).toHaveCount(0);
+    releaseMemberGroup.resolve();
+    await expect(received.getByText("Host", { exact: true })).toBeVisible();
+    await expect(received).toHaveCount(1);
+
+    // Leave the observer, then end the call while the Host's details are held.
+    await leaveSession(observer);
+    await expect(observer.getByRole("button", { name: "Rejoin" })).toBeVisible();
+    await expectConnected(page, 1);
+    expect((await host.context.request.post(`${path}/leave`, { data: {} })).status()).toBe(200);
+    await expect(page.getByRole("heading", { name: "Thanks for studying together" })).toBeVisible();
+    releaseTutor.resolve();
+    releaseHostGroup.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+    await expect(page.getByRole("heading", { name: "Thanks for studying together" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "@AI Tutor", exact: true })).toHaveCount(0);
+  } finally {
+    releaseTutor.resolve();
+    releaseHostGroup.resolve();
+    releaseMemberGroup.resolve();
+    await Promise.all([host.context.close(), member.context.close()]);
+  }
+});
+
 test("r2-B4 / r1-F-4: the room renews its seat at once when the tab is visible again or back online", async ({ browser, baseURL }) => {
   const room = await openLiveRoom(browser, appOrigin(baseURL), "r2b4");
   try {
@@ -324,7 +402,7 @@ test("M13: the Host's Start shows progress, shows its failure, and the failure i
     await page.goto(roomPath(sessionId));
     await page.waitForURL(new RegExp(`/en-GB/portal/study-groups\\?group=${groupId}$`));
     let failStart = true;
-    await page.route(`**/api/study-groups/sessions/${sessionId}/start`, async (route) => {
+    await page.route(url => url.pathname === `/api/study-groups/sessions/${sessionId}/start` && url.searchParams.get("view") === "content", async (route) => {
       if (!failStart) return route.continue();
       failStart = false;
       await new Promise((resolve) => setTimeout(resolve, 1_500));

@@ -15,18 +15,35 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
   await mkdir(path.join(originalCwd,'test-results/understanding-real'),{recursive:true});
   const {restore}=await isolate('lg-understanding-browser-');
   const store=await import('../../services/productStore');
-  let evaluations=0, failNextEvaluation=false, pendingEvaluation:Promise<void>|undefined;
-  let finishEvaluation=()=>{};
+  const { runAssessmentJob } = await import('../../services/applicationAssessmentWorker');
+  const { dueAssessments } = await import('../../repositories/lessonAssessmentRepository');
+  // The isolated HTTP harness does not start Next instrumentation. Drive each worker step explicitly.
+  async function runStep() {
+    const jobs = await dueAssessments(new Date().toISOString());
+    assert.equal(jobs.length, 1);
+    await runAssessmentJob(jobs[0]);
+  }
+  let evaluations=0, failNextEvaluation=false;
   process.env.KS_TUTOR_BASE_URL='https://ks.example.test';process.env.KS_TUTOR_API_KEY='test';
   t.mock.method(globalThis,'fetch',async(_url:unknown,init:RequestInit)=>{
     if(init.method==='GET')return Response.json({data:{releaseId:'existing-live'}});
+    const input=JSON.parse(String(init.body));
+    const meta={evaluationId:input.evaluationId,attemptId:input.attemptId,releaseId:input.releaseId};
+    if(failNextEvaluation){
+      failNextEvaluation=false;
+      return Response.json({data:{...meta,stop:true,errors:['provider_unavailable']}});
+    }
+    const dimensions=[{key:'d1',name:'Reasoning'}];
+    const referenceAnswer={status:'unavailable',contentMarkdown:null,sourceTitle:null};
+    const step={...meta,dimensions,referenceAnswer,errors:[]};
+    if(!input.attempt) return Response.json({data:{...step,accepted:[]}});
     evaluations++;
-    const input=JSON.parse(String(init.body));await pendingEvaluation;
-    if(failNextEvaluation){failNextEvaluation=false;return Response.json({message:'fixture provider failure'},{status:503});}
-    return Response.json({data:{evaluationId:input.evaluationId,status:'evaluated',yourAnswer:input.answer,releaseId:'existing-live',referenceAnswer:{status:'unavailable',contentMarkdown:null,sourceTitle:null},feedback:{schemaVersion:'application_feedback.v2',overallBand:'strong',whatYouDidWell:['Fixture feedback.'],areasToImprove:[],needsReview:false,reviewReason:null}}});
+    const accepted=[{...dimensions[0],result:'correct',process:'correct',reason:'Supported reasoning',evidence:input.answer}];
+    return Response.json({data:{...step,accepted,feedback:{schemaVersion:'application_feedback.v4',diagnosis:'Fixture feedback.',dimensions:accepted,overallBand:'strong',whatYouDidWell:['Fixture feedback.'],areasToImprove:[],needsReview:false,reviewReason:null}}});
   });
   const evaluationRoute=await import('../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/application/evaluate/route');
-  await store.ensureProductData();const catalogue=await readProductData();catalogue.courses.find((course: import("../../services/productStore").ProductCourse)=>course.id===COURSE_ID).sections.push({id:'extra-section',title:'Further lessons',lessons:[3,4,5].map(number=>({id:`lesson-${number}`,title:`Actual Lesson ${number}`,body:'Reading',durationMinutes:1,isPublic:false}))});await writeProductData(catalogue);
+  await writeProductData(await store.ensureProductData());
+  const catalogue=await readProductData();catalogue.courses.find((course: import("../../services/productStore").ProductCourse)=>course.id===COURSE_ID).sections.push({id:'extra-section',title:'Further lessons',lessons:[3,4,5].map(number=>({id:`lesson-${number}`,title:`Actual Lesson ${number}`,body:'Reading',durationMinutes:1,isPublic:false}))});await writeProductData(catalogue);
   const routes=await import('../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/[kind]/route');
   const overview=await import('../../app/api/courses/[courseId]/understanding/route');
   let failNextWrite=false, failNextRead=false, holdNextRead=false;let releaseRead:()=>void=()=>{};
@@ -146,22 +163,35 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
     assert.equal(activeUrl.hash,'#overview');
     await page.reload();await dialog.getByRole('textbox').waitFor();
     assert.equal(await dialog.getByRole('textbox').evaluate(element => element instanceof HTMLTextAreaElement ? element.value : element.textContent || ''),'Actual application draft');
+    const {report}=getMessages(locale).applicationAssessment;
     const submitApplication=async(target:import('playwright').Locator)=>{
-      const button=target.getByRole('button',{name:app.submit,exact:true});
-      if(await button.count()){await button.click();await target.page().getByRole('button',{name:getMessages(locale).assessmentFlow.confirm,exact:true}).click();}
-      else await target.getByRole('button',{name:flow.retryEvaluation,exact:true}).click();
+      await target.getByRole('button',{name:app.submit,exact:true}).click();
+      const submitted=target.page().waitForResponse(response=>response.url().endsWith('/application/evaluate') && response.request().method()==='POST');
+      await target.page().getByRole('button',{name:flow.confirm,exact:true}).click();
+      assert.equal((await submitted).status(),202);
+      await runStep();
+    };
+    const retryUnavailable=async(target:import('playwright').Locator,answer:string)=>{
+      await target.getByText(report.delayed,{exact:true}).waitFor();
+      await target.getByRole('button',{name:app.retake,exact:true}).click();
+      await target.getByRole('textbox').waitFor();
+      assert.equal(await target.getByRole('textbox').evaluate(element => element instanceof HTMLTextAreaElement ? element.value : element.textContent || ''),answer);
     };
     await page.screenshot({path:path.join(originalCwd,`test-results/understanding-real/${locale}-application-answer.png`)});
     failNextEvaluation=true;
-    await submitApplication(dialog);await dialog.getByRole('alert').waitFor();
-    await page.reload();await dialog.getByRole('button',{name:flow.retryEvaluation,exact:true}).waitFor();
+    await submitApplication(dialog);
+    await dialog.getByText(report.delayed,{exact:true}).waitFor();
+    await page.reload();
+    await retryUnavailable(dialog,'Actual application draft');
     assert.equal(await dialog.getByRole('progressbar').count(),0);
-    assert.equal(await dialog.getByRole('textbox').evaluate(element => element instanceof HTMLTextAreaElement ? element.value : element.textContent || ''),'Actual application draft');
-    pendingEvaluation=new Promise<void>(resolve=>{finishEvaluation=resolve;});
     const evaluationsBeforeRetry=evaluations;
+    let evaluationRequests=0;
+    page.on('request',request=>{
+      if(request.method()==='POST' && request.url().endsWith('/application/evaluate'))evaluationRequests++;
+    });
     const assessmentUrl=base+`/api/courses/${COURSE_ID}/lessons/${PREVIEW_LP}/assessments/application`;
     await submitApplication(dialog);
-    await dialog.getByText(flow.submitting,{exact:true}).waitFor();
+    await dialog.getByText(report.evaluating,{exact:true}).waitFor();
     await assertPending();
     async function assertPending(){
       for(let attempt=0;attempt<50;attempt++){
@@ -172,17 +202,18 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
       assert.fail('Evaluation did not reach the pending state');
     }
     await page.reload();
-    await dialog.getByRole('status').filter({hasText:app.evaluating}).waitFor();
-    assert.equal(await dialog.getByRole('textbox').isEditable(),false);
+    await dialog.getByRole('status').filter({hasText:report.evaluating}).waitFor();
+    assert.equal(await dialog.getByRole('textbox').count(),0);
     const reviewing=await (await context.request.get(base+`/api/courses/${COURSE_ID}/understanding`)).json();
     assert.equal(reviewing.data.lessons[0].application.percent,0);
     assert.equal(reviewing.data.completed,1);
     await page.screenshot({path:path.join(originalCwd,`test-results/understanding-real/${locale}-application-reviewing.png`)});
-    finishEvaluation();pendingEvaluation=undefined;
-    await dialog.getByRole('heading',{name:app.feedback,exact:true}).waitFor();
-    await page.reload();await dialog.getByRole('heading',{name:app.feedback,exact:true}).waitFor();
-    assert.equal(evaluations,evaluationsBeforeRetry+1,'reload does not submit an extra evaluation');
-    assert.equal(await dialog.getByText(app.strongResponse,{exact:true}).count(),1);
+    await runStep();
+    await dialog.getByRole('heading',{name:report.diagnosis,exact:true}).waitFor();
+    await page.reload();await dialog.getByRole('heading',{name:report.diagnosis,exact:true}).waitFor();
+    assert.equal(evaluationRequests,1,'reload does not resubmit the evaluation request');
+    assert.equal(evaluations,evaluationsBeforeRetry+1,'the worker completes one evaluation for the retry');
+    assert.equal(await dialog.getByText('Fixture feedback.',{exact:true}).count(),1);
     assert.equal(await dialog.getByRole('button',{name:app.tryKnowledge,exact:true}).count(),0);
     assert.equal(await dialog.getByRole('button',{name:app.retake,exact:true}).count(),1);assert.equal(await dialog.getByRole('button',{name:app.nextLesson,exact:true}).count(),0);
     const completedView=await (await context.request.get(base+`/api/courses/${COURSE_ID}/understanding`)).json();
@@ -210,9 +241,9 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
     await otherPage.locator('[data-assessment-kind="application"]').first().getByRole('button',{name:labels.start,exact:true}).click();
     const otherDialog=otherPage.getByRole('dialog');await otherDialog.getByRole('textbox').fill('A separate answer for this learner');
     // Provider failure retains the answer and allows an explicit retry.
-    failNextEvaluation=true;await submitApplication(otherDialog);await otherDialog.getByRole('alert').waitFor();
-    assert.equal(await otherDialog.getByRole('heading',{name:app.feedback,exact:true}).count(),0);
-    await submitApplication(otherDialog);await otherDialog.getByRole('heading',{name:app.feedback,exact:true}).waitFor();
+    failNextEvaluation=true;await submitApplication(otherDialog);await retryUnavailable(otherDialog,'A separate answer for this learner');
+    assert.equal(await otherDialog.getByRole('heading',{name:report.diagnosis,exact:true}).count(),0);
+    await submitApplication(otherDialog);await runStep();await otherDialog.getByRole('heading',{name:report.diagnosis,exact:true}).waitFor();
     assert.equal(await otherDialog.getByRole('button',{name:app.retake,exact:true}).count(),1);
     assert.equal(await otherDialog.getByRole('button',{name:app.tryKnowledge,exact:true}).count(),0);
     const independent=await (await otherContext.request.get(base+`/api/courses/${COURSE_ID}/understanding`)).json();
@@ -220,5 +251,5 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
     await otherDialog.getByRole('button',{name:app.back,exact:true}).click();await otherDialog.waitFor({state:'detached'});await otherPage.locator('[data-assessment-kind="knowledge"]').first().getByRole('button',{name:labels.start,exact:true}).click();
     await otherDialog.getByText('01/06',{exact:true}).waitFor();assert.equal(await otherDialog.getByRole('textbox').evaluate(element => element instanceof HTMLTextAreaElement ? element.value : element.textContent || ''),'');
     await otherContext.close();
-  }}finally{finishEvaluation();releaseRead();await browser.close();await new Promise<void>(resolve=>server.close(()=>resolve()));await restore();}
+  }}finally{releaseRead();await browser.close();await new Promise<void>(resolve=>server.close(()=>resolve()));await restore();}
 });

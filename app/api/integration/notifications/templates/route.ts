@@ -8,7 +8,7 @@ import { putTemplateResponse } from "./update";
 export const dynamic = "force-dynamic";
 
 /**
- * GET /api/integration/notifications/templates → the fixed 13-template
+ * GET /api/integration/notifications/templates → the fixed system-template
  * catalogue (service token). `variables` is the per-template allowlist the
  * Backoffice offers as insert tags (NTF-BO-016).
  */

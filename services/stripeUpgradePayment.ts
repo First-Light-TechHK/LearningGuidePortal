@@ -42,6 +42,7 @@ export async function reconcileStripeUpgradeInvoice(event: { id: string; type: s
     .map(payment => stripeIdentity(payment.payment.payment_intent)).find(Boolean) : undefined;
   return applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "upgrade_invoice", orderId: order.id,
     invoiceId: invoice.id, subscriptionId, customerId: snapshot.customerId, currency: invoice.currency, amountMinor: invoice.amount_due,
+    paidAt: invoice.status_transitions?.paid_at ? new Date(invoice.status_transitions.paid_at * 1000).toISOString() : undefined,
     status: invoice.status || undefined, subscriptionStatus: subscription.status, cancelAtPeriodEnd: subscription.cancel_at_period_end, paymentIntentId,
     periodStart: new Date(snapshot.periodStart * 1000).toISOString(), periodEnd: new Date(snapshot.periodEnd * 1000).toISOString() });
 }

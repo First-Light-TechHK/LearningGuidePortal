@@ -11,6 +11,8 @@ export type CourseMetadata = {
   discount?: number | null;
   outcomes?: string[];
   features?: string[];
+  professor?: string | null;
+  teacherName?: string | null;
 };
 
 export type AuthoringLesson = {

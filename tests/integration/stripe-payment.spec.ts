@@ -380,6 +380,7 @@ test("invoice before checkout, renewals and cancellation reconcile using current
   subscription.status = "canceled";
   expect((await send("customer.subscription.deleted", "evt_deleted", subscription.id)).status).toBe(200);
   expect((await store.checkEntitlement(result.buyer.id, "epicureanism")).allowed).toBe(false);
+  expect((await store.readProductData()).orders.find(order => order.stripeInvoiceId === renewed.id)?.status).toBe("paid");
 });
 
 test("free trial invoice does not convert trial into paid subscription", async () => {
@@ -391,7 +392,7 @@ test("free trial invoice does not convert trial into paid subscription", async (
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions[0].source).toBe("trial");
 });
 
-test("failed invoice grace is stable and recovery restores expired access", async () => {
+test("failed renewal retains one order through retries and recovery restores access", async () => {
   const result = await checkout();
   const { session, subscription, start, end } = paidSession(result.order);
   await send("checkout.session.completed", "evt_grace_start", session.id);
@@ -400,7 +401,13 @@ test("failed invoice grace is stable and recovery restores expired access", asyn
   expect((await send("invoice.payment_failed", "evt_grace", "in_failed")).status).toBe(200);
   const first = (await store.getLearningOverview(result.buyer.id)).subscriptions[0];
   expect(first.state).toBe("grace");
+  const renewalOrders = async () => (await store.readProductData()).orders.filter(order => order.stripeInvoiceId === "in_failed");
+  const [failed] = await renewalOrders();
+  expect(failed).toMatchObject({ status: "failed", amountMinor: result.order.amountMinor });
+  expect(failed.paidAt).toBeUndefined();
+  expect((await store.readProductData()).entitlements.some(item => item.sourceOrderId === failed.id)).toBe(false);
   expect((await send("invoice.payment_failed", "evt_grace_again", "in_failed")).status).toBe(200);
+  expect(await renewalOrders()).toHaveLength(1);
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions[0].validTo).toBe(first.validTo);
   invoices.set("in_failed_replacement", { ...invoices.get("in_failed")!, id: "in_failed_replacement" });
   expect((await send("invoice.payment_failed", "evt_grace_replacement", "in_failed_replacement")).status).toBe(200);
@@ -410,7 +417,13 @@ test("failed invoice grace is stable and recovery restores expired access", asyn
   subscription.status = "active";
   invoices.get("in_failed")!.status = "paid";
   invoices.get("in_failed")!.amount_paid = result.order.amountMinor;
+  invoices.get("in_failed")!.status_transitions = { paid_at: end } as Stripe.Invoice.StatusTransitions;
   expect((await send("invoice.paid", "evt_recovery", "in_failed")).status).toBe(200);
+  expect((await send("invoice.payment_failed", "evt_stale_after_payment", "in_failed")).status).toBe(200);
+  const recovered = await renewalOrders();
+  expect(recovered).toHaveLength(1);
+  expect(recovered[0]).toMatchObject({ id: failed.id, status: "paid", paidAt: new Date(end * 1000).toISOString() });
+  expect((await store.readProductData()).entitlements.some(item => item.sourceOrderId === failed.id && item.state === "active")).toBe(true);
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions[0].state).toBe("active");
   expect(start).toBeLessThan(end);
 });
