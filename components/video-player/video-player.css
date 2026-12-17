@@ -19,6 +19,9 @@
 .la-controlled-video .la-video-controls button:hover:not(:disabled) { background:rgba(255,255,255,.10); border-color:transparent; color:#fff; }
 .la-controlled-video .la-video-controls button:active:not(:disabled) { background:rgba(255,255,255,.16); }
 .la-video-seek-container { position:relative; flex:1; min-width:20px; width:0; }
+/* Match the travel of the 16px seek thumb. */
+.la-video-markers { position:absolute; inset:0 8px; pointer-events:none; }
+.la-video-markers > span { position:absolute; top:50%; transform:translate(-50%,-50%); box-sizing:border-box; width:12px; height:12px; border:2px solid white; border-radius:50%; background:#ffb323; }
 .la-controlled-video .la-video-controls input.la-video-seek[type=range] { display:block; width:100%; min-width:0; max-width:100%; height:24px; margin:0; padding:0; border:0; border-radius:4px; background:transparent; appearance:none; -webkit-appearance:none; touch-action:none; cursor:pointer; }
 .la-controlled-video .la-video-controls input.la-video-seek[type=range]:focus { border:0; box-shadow:none; }
 .la-controlled-video .la-video-controls input.la-video-seek[type=range]:focus-visible { outline:2px solid #60a5fa; outline-offset:2px; }
@@ -54,6 +57,9 @@
 
 .la-video-controls { position:absolute; bottom:0; left:0; right:0; background:rgba(16,24,32,.92); }
 @media (hover:hover) and (pointer:fine) {
-  .la-controlled-video[data-playing="true"]:not(:hover):not(:has(:hover, :focus-visible, :active)) .la-video-controls { opacity:0; pointer-events:none; }
+  .la-controlled-video[data-playing="true"]:not(:hover):not(:has(:hover, :focus-visible, :active)) {
+    --video-hint-bottom: 16px;
+    & .la-video-controls { opacity:0; pointer-events:none; }
+  }
 }
 .la-controlled-video:fullscreen > .la-video-controls, .la-video-expanded > .la-video-controls { position:relative; inset:auto; flex:none; }

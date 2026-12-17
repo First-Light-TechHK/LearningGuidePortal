@@ -7,7 +7,7 @@ import { PaymentError, type VerifiedStripeEvent, type PlanPurchaseAvailability }
 import { BackofficeOrderProblem } from "@/contracts/backoffice-orders";
 import type { PaymentReview, OrderAction } from "@/contracts/order-management";
 import { courseStudyDurationSeconds, entitledStudyHistory } from "@/lib/entitledStudyHistory";
-import { ProfileError } from "@/contracts/profile";
+import { parseEducationalBackground, ProfileError, type ProfileUpdateRequest } from "@/contracts/profile";
 import { passwordIssue, validateNewPassword, passwordDescriptions } from "@/lib/passwordValidation";
 import { SubscriptionManagementError, type SubscriptionChange } from "@/contracts/subscription-management";
 import { buildSubscriptionSelection, subscriptionCoverage } from "./subscriptionSelection";
@@ -351,7 +351,7 @@ async function passwordMatches(password: string, stored: string | null) {
 }
 
 export function publicUser(user: ProductUser) {
-  return { id: user.id, email: user.email, nickname: user.nickname, locale: user.locale, role: user.role || "student", status: user.status, emailVerifiedAt: user.emailVerifiedAt, country: user.country || null, ageRange: user.ageRange || null, education: user.education || null, areasOfInterest: user.areasOfInterest || [] };
+  return { id: user.id, email: user.email, nickname: user.nickname, locale: user.locale, role: user.role || "student", status: user.status, emailVerifiedAt: user.emailVerifiedAt, country: user.country || null, ageRange: user.ageRange || null, education: user.education || null, educationalBackground: user.educationalBackground ?? null, areasOfInterest: user.areasOfInterest || [] };
 }
 
 export function isOperator(user: ProductUser) {
@@ -736,10 +736,14 @@ export async function resetPassword(rawToken: string, newPassword: string) {
   });
 }
 
-export async function updateUserProfile(input: { userId: string; nickname: string; locale: Locale; country?: string | null; ageRange?: string | null; education?: string | null; areasOfInterest?: string[]; currentPassword?: string; newPassword?: string }) {
+export async function updateUserProfile(input: Omit<ProfileUpdateRequest, "educationalBackground"> & { userId: string; nickname: string; locale: Locale; educationalBackground?: unknown }) {
   return editData(async (data) => {
     const user = data.users.find((item) => item.id === input.userId);
     if (!user) throw new Error("User not found.");
+    const educationalBackground = parseEducationalBackground(input.educationalBackground);
+    if (input.educationalBackground != null && !educationalBackground) {
+      throw new ProfileError("EDUCATIONAL_BACKGROUND_INVALID", "Select an educational field in the chosen category.");
+    }
     // Older profile-only forms submit two empty password fields.
     const newPassword = input.newPassword === "" && !input.currentPassword ? undefined : input.newPassword;
     if (newPassword !== undefined) {
@@ -754,7 +758,10 @@ export async function updateUserProfile(input: { userId: string; nickname: strin
     user.country = input.country?.trim() || null;
     user.ageRange = input.ageRange?.trim() || null;
     user.education = input.education?.trim() || null;
-    user.areasOfInterest = [...new Set((input.areasOfInterest || []).map((item) => item.trim()).filter(Boolean))].slice(0, 5);
+    if (input.educationalBackground !== undefined) user.educationalBackground = educationalBackground ?? null;
+    if (input.areasOfInterest !== undefined) {
+      user.areasOfInterest = [...new Set((input.areasOfInterest || []).map((item) => item.trim()).filter(Boolean))].slice(0, 5);
+    }
     if (newPassword !== undefined) {
       user.passwordHash = await passwordHash(newPassword);
       data.sessions = data.sessions.filter((session) => session.userId !== user.id);

@@ -16,9 +16,10 @@ const players = [
     labels: english,
   },
   ...(["en-GB", "zh-CN"] as const).map(locale => ({
-    name: `Demo ControlledVideo (${locale})`,
-    component: `import {ControlledVideo} from "./components/portal/modeling-life-demo/ControlledVideo";
-      const player = <ControlledVideo locale="${locale}" src="/clip.webm" preload="auto" muted/>;`,
+    name: `Lesson VideoPlayer (${locale})`,
+    component: `import {VideoPlayer} from "./components/video-player/VideoPlayer";
+      import {videoPlayerLabels} from "./components/portal/videoPlayerLabels";
+      const player = <VideoPlayer labels={videoPlayerLabels("${locale}")} src="/clip.webm" preload="auto" muted/>;`,
     labels: locale === "en-GB" ? english : { play: "播放", seek: "播放进度", pip: "进入画中画" },
   })),
 ];

@@ -203,7 +203,10 @@ test("video exhibit surfaces follow clip windows and preserve playback across di
       playableVideo = true;
       openFailure = null;
       lesson.contents[0].url = "/fixture.webm?playable=1";
+      const firstTrigger = lesson.contents[0].nodes[0].triggerTime;
+      lesson.contents[0].nodes[0].triggerTime = 0.1;
       await mount("playing-controls");
+      lesson.contents[0].nodes[0].triggerTime = firstTrigger;
       const controls=page.locator(".la-video-controls");
       await page.waitForFunction(() => {
         const media = document.querySelector<HTMLVideoElement>("video.la-lesson-video");
@@ -228,6 +231,9 @@ test("video exhibit surfaces follow clip windows and preserve playback across di
       }
       await page.mouse.move(0,0);
       assert.equal(await controls.evaluate(element=>getComputedStyle(element).opacity),"0","playing video hides controls when the pointer leaves");
+      const playingHint = page.locator(".la-video-explore-hint");
+      await playingHint.waitFor();
+      assert.equal(await playingHint.evaluate(el => getComputedStyle(el).bottom), "16px");
       const picture = page.locator("video.la-lesson-video");
       const surface = page.locator(".la-video-surface");
       await page.locator(".la-video-action-feedback").waitFor({state:"hidden"});
@@ -235,6 +241,7 @@ test("video exhibit surfaces follow clip windows and preserve playback across di
       await page.screenshot({path:`test-results/video-exhibit/${locale}-playing-controls-hidden.png`,fullPage:true});
       await surface.hover();
       assert.equal(await controls.evaluate(element=>getComputedStyle(element).opacity),"1","hovering over the player shows its controls");
+      assert.equal(await playingHint.evaluate(el => getComputedStyle(el).bottom), "64px");
       await page.screenshot({path:`test-results/video-exhibit/${locale}-playing-controls-hover.png`,fullPage:true});
       await assertFlowerPicture(picture, locale + " on hover", true);
       await controls.hover();

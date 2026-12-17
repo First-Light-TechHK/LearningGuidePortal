@@ -14,6 +14,8 @@ import type { CoursewareCard, CoursewareReference, CoursewareState, CoursewareSu
 import type { CourseLearningMode, CourseLearningModePreferences, CourseLearningModeRevisions } from "@/contracts/course-learning-mode";
 import type { NotificationBroadcast, NotificationLogEntry, NotificationTemplate } from "@/services/notifications/types";
 
+import type { EducationalBackground } from "@/contracts/profile";
+
 export type Locale = "en-GB" | "zh-CN";
 export type ProductUser = {
   courseLearningModePreferences?: Record<string, CourseLearningModePreferences>;
@@ -37,6 +39,7 @@ export type ProductUser = {
   country?: string | null;
   ageRange?: string | null;
   education?: string | null;
+  educationalBackground?: EducationalBackground | null;
   areasOfInterest?: string[];
   createdAt: string;
   /** Student Management (PRD 4.2): set while a Backoffice employee has made the account Inactive; blocks every sign-in and session. */

@@ -12,27 +12,9 @@ import { Check, Eye, EyeOff, Lock, Mail, User, X } from "lucide-react";
 import { getMessages } from "@/lib/i18n/messages";
 import { passwordField, passwordMessage } from "./passwordField";
 import { AuthProviders } from "@/components/portal/AuthProviders";
-import { isBusinessEmail, isEmailTooLong } from "@/lib/emailValidation";
+import { isBusinessEmail, isEmailTooLong, normaliseEmail } from "@/lib/emailValidation";
+import { getRememberedEmail, setRememberedEmail } from "@/lib/rememberedPortalEmail";
 import { isNameTooLong, isValidAccountName } from "@/lib/nameValidation";
-
-const REMEMBERED_CREDENTIALS_KEY = "learning-guide.remembered-credentials";
-const REMEMBERED_CREDENTIALS_MAX_AGE_MS = 30 * 60 * 1000;
-
-// Keep me signed in remembers only the email for 30 minutes. The password is
-// never written to browser storage (it was kept there in plain text, readable
-// by anyone at a shared computer); the browser's own password manager can
-// still fill it through autocomplete="current-password".
-function rememberCredentials(credentials: { email: string } | null) {
-  try {
-    if (credentials) window.localStorage.setItem(REMEMBERED_CREDENTIALS_KEY, JSON.stringify({
-      email: credentials.email.trim(),
-      expiresAt: Date.now() + REMEMBERED_CREDENTIALS_MAX_AGE_MS
-    }));
-    else window.localStorage.removeItem(REMEMBERED_CREDENTIALS_KEY);
-  } catch {
-    // Storage may be disabled; signing in must still work.
-  }
-}
 
 export function AuthForm(props: Parameters<typeof AuthFormContent>[0]) {
   return <PortalProvider locale={props.locale}><AuthFormContent {...props}/></PortalProvider>;
@@ -55,28 +37,13 @@ function AuthFormContent({ locale, mode, copy, returnTo, googleEnabled, wechatEn
   const termsRow = useRef<HTMLLabelElement>(null);
   const labels = getMessages(locale).auth;
   const signIn = mode === "sign-in";
-  const verifiedEmail = initialEmail.trim().toLowerCase();
+  const verifiedEmail = normaliseEmail(initialEmail);
   const emailIsConfirmed = signIn && Boolean(verifiedEmail) && email.trim().toLowerCase() === verifiedEmail;
 
   useEffect(() => {
     if (!signIn) return;
-    try {
-      const saved = window.localStorage.getItem(REMEMBERED_CREDENTIALS_KEY);
-      if (saved) {
-        const credentials = JSON.parse(saved) as { email?: unknown; password?: unknown; expiresAt?: unknown };
-        // A row written before this fix still holds a password: drop it at once.
-        if (typeof credentials.email !== "string" || "password" in credentials || typeof credentials.expiresAt !== "number" || !Number.isFinite(credentials.expiresAt) || credentials.expiresAt <= Date.now()) {
-          rememberCredentials(null);
-          return;
-        }
-        const initialEmailMatches = !initialEmail || initialEmail.trim().toLowerCase() === credentials.email.trim().toLowerCase();
-        if (!initialEmail) setEmail(credentials.email);
-        if (initialEmailMatches) setRememberMe(true);
-      }
-    } catch {
-      // Invalid saved data is removed; unavailable browser storage must not block sign-in.
-      rememberCredentials(null);
-    }
+    const rememberedEmail = getRememberedEmail();
+    if (!initialEmail && rememberedEmail) setEmail(rememberedEmail);
   }, [signIn, initialEmail]);
 
   function hasRegistrationConsent() {
@@ -134,7 +101,7 @@ function AuthFormContent({ locale, mode, copy, returnTo, googleEnabled, wechatEn
           : labels.requestFailed;
         return fail(message);
       }
-      if (signIn) rememberCredentials(rememberMe ? { email } : null);
+      if (signIn) setRememberedEmail(email);
       if (data.data?.existingActiveEmail) {
         setExistingNotice(labels.existingEmailNotice);
         setExistingSeconds(3);
@@ -186,7 +153,7 @@ function AuthFormContent({ locale, mode, copy, returnTo, googleEnabled, wechatEn
           </span>
         </label>
       </div>
-      {signIn ? <div className="auth-options"><label><input type="checkbox" disabled={!ready} checked={rememberMe} onChange={event => { setRememberMe(event.target.checked); if (!event.target.checked) rememberCredentials(null); }} />{copy.keepSignedIn}</label><a href={`/${locale}/portal/forgot-password?${new URLSearchParams({ email, returnTo })}`}>{copy.forgotPassword}</a></div> : null}
+      {signIn ? <div className="auth-options"><label><input type="checkbox" disabled={!ready} checked={rememberMe} onChange={event => setRememberMe(event.target.checked)} />{copy.keepSignedIn}</label><a href={`/${locale}/portal/forgot-password?${new URLSearchParams({ email, returnTo })}`}>{copy.forgotPassword}</a></div> : null}
       {!signIn ? <label ref={termsRow} className="auth-signup-terms"><input ref={termsCheckbox} type="checkbox" disabled={!ready} name="termsAccepted" required checked={termsAccepted} aria-invalid={error === labels.registrationConsentRequired || undefined} aria-describedby={error === labels.registrationConsentRequired ? errorId : undefined} onInvalid={event => { event.currentTarget.setCustomValidity(labels.registrationConsentRequired); hasRegistrationConsent(); }} onChange={event => { event.currentTarget.setCustomValidity(""); setTermsAccepted(event.target.checked); termsRow.current?.getAnimations().forEach(animation => animation.cancel()); if (error === labels.registrationConsentRequired) setError(""); }} /><span>{copy.signUpTermsPrefix} <a href={`/${locale}/terms-of-service`} target="_blank" rel="noopener noreferrer">{copy.termsOfUse}</a> {copy.signUpTermsAnd} <a href={`/${locale}/privacy-policy`} target="_blank" rel="noopener noreferrer">{copy.privacyNotice}</a>.</span></label> : null}
       {error ? <p id={errorId} className="portal-form-error" role="alert">{error}</p> : null}
       {existingNotice ? <div className="portal-success" role="status"><p>{existingNotice}</p><p>{labels.existingEmailCountdown.replace("{seconds}", String(existingSeconds))}</p></div> : null}

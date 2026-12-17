@@ -21,12 +21,11 @@ test("catalogue and home keep other cards when a display cover cannot be signed"
     outdir: "cover-pages", bundle: true, write: false, platform: "node", format: "cjs", jsx: "automatic",
     external: ["react", "react/jsx-runtime", "/portal/*"], loader: { ".css": "local-css" },
     plugins: [{ name: "page-fixtures", setup(b) {
-      b.onResolve({ filter: /^(next\/|@\/services\/(productStore|productAuth|adminCatalogue|modelingLifeDemo|persistence\/s3)$|@\/components\/portal\/(PortalFooter|PortalHeader|BannerCarousel|StreamedContent)$)/ }, args => ({ path: args.path, namespace: "fixture" }));
+      b.onResolve({ filter: /^(next\/|@\/services\/(productStore|productAuth|adminCatalogue|persistence\/s3)$|@\/components\/portal\/(PortalFooter|PortalHeader|BannerCarousel|StreamedContent)$)/ }, args => ({ path: args.path, namespace: "fixture" }));
       b.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ contents:
         args.path.endsWith("productStore") ? "export async function listPublishedCourses(){if(globalThis.coverPageFixture.failCatalogue)throw new Error('catalogue failed');return globalThis.coverPageFixture.courses} export async function getPortalContent(){return {categories:[]}} export async function checkEntitlement(){return {allowed:false}}"
         : args.path.endsWith("productAuth") ? "export const currentProductUser=async()=>null"
         : args.path.endsWith("adminCatalogue") ? "export const adminCatalogueEnabled=()=>false"
-        : args.path.endsWith("modelingLifeDemo") ? "export const modelingLifeDemoEnabled=async()=>false;export const modelingLifeDemo=()=>null"
         : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(src){if(src.startsWith('https://example.test/private-old'))throw new Error('sign failed');return src==='new-cover'?'/signed-new.jpg':src==='new-thumb'?'/signed-thumb.jpg':src}"
         : args.path.endsWith("StreamedContent") ? "export const StreamedContent=({children})=>children"
         : args.path === "next/link" ? "import React from 'react';export default function Link({prefetch,...props}){return React.createElement('a',props)}"

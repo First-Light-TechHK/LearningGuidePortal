@@ -6,11 +6,12 @@ import { useHydrated } from "./ui/useHydrated";
 import { Input } from "antd";
 import { PortalButton } from "./ui/PortalButton";
 
-import { FormEvent, useRef, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { AuthProviders } from "@/components/portal/AuthProviders";
 import Image from "next/image";
 import Link from "next/link";
 import { isBusinessEmail, isEmailTooLong, normaliseEmail } from "@/lib/emailValidation";
+import { getRememberedEmail } from "@/lib/rememberedPortalEmail";
 
 type Copy = { email: string; emailInvalid: string; emailTooLong: string; emailContinue: string; emailEntryDescription: string; emailCheckFailed: string; or: string; google: string; wechat: string; backToPortal: string };
 
@@ -24,6 +25,11 @@ function AuthEntryFormContent({ locale, copy, returnTo, googleEnabled, wechatEna
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
+
+  useEffect(() => {
+    const rememberedEmail = getRememberedEmail();
+    if (rememberedEmail) setEmail(rememberedEmail);
+  }, []);
 
   async function submit(event: FormEvent) {
     event.preventDefault();

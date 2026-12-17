@@ -25,6 +25,7 @@ export type VideoPlayerProps = Omit<VideoHTMLAttributes<HTMLVideoElement>, "src"
   mediaRef?: Ref<HTMLVideoElement>;
   surfaceActionOverride?: { label: string; onClick: () => void };
   surfaceOverlay?: ReactNode;
+  markerTimes?: readonly number[];
   dialogOverlay?: ReactNode;
   hideFullscreen?: boolean;
   fullscreenExitRequest?: number;
@@ -37,7 +38,7 @@ export type VideoPlayerProps = Omit<VideoHTMLAttributes<HTMLVideoElement>, "src"
 
 // Fullscreen the stable container so replacing the native media keeps the toolbar and overlays.
 export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(function VideoPlayer({
-  labels, sourceKey, src, autoPlay, mediaRef, surfaceActionOverride, surfaceOverlay, dialogOverlay, hideFullscreen = false,
+  labels, sourceKey, src, autoPlay, mediaRef, surfaceActionOverride, surfaceOverlay, markerTimes, dialogOverlay, hideFullscreen = false,
   fullscreenExitRequest, onFullscreenChange, allowPlayback, onPlaybackError, onPlay, onPause, onEnded, onTimeUpdate,
   onLoadedMetadata, onDurationChange, onVolumeChange, onRateChange, onSeeked, onEmptied, onCanPlay, onError, ...props
 }, ref) {
@@ -531,6 +532,12 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
             seekTo(event.key === 'Home' ? 0 : event.key === 'End' ? duration : position + (event.key === 'ArrowLeft' ? -step : step));
           }}
           onChange={event => { const next = Number(event.target.value); if (scrubbing.current) showPosition(next); else seekTo(next); }}/>
+        {duration > 0 && markerTimes && markerTimes.length > 0 && (
+          <span className="la-video-markers" aria-hidden="true">
+            {markerTimes.map(seconds => seconds >= 0 && seconds < duration &&
+              <span key={seconds} style={{ left: `${seconds / duration * 100}%` }} />)}
+          </span>
+        )}
       </div>
       <span>{clock(time)} / {clock(duration)}</span>
       <div ref={volumeControl} className="la-video-volume"
