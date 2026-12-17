@@ -1,6 +1,6 @@
 import ts from "typescript";
 import { readdirSync, readFileSync, existsSync } from "node:fs";
-import { posix as path } from "node:path";
+import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
 // Check runtime imports, including barrels. Pure type edges do not initialize a module.
@@ -68,15 +68,16 @@ const { options } = ts.parseJsonConfigFileContent(config.config, { ...ts.sys, re
 // Use the compiler's path mappings, baseUrl, extension substitutions and
 // directory resolution. Test fixture graphs never see the real source tree.
 function resolver(files) {
+  const key = file => path.relative(project, file).replaceAll("\\", "/");
   const host = {
-    fileExists: file => files.has(path.relative(project, file)),
-    readFile: file => files.get(path.relative(project, file)),
+    fileExists: file => files.has(key(file)),
+    readFile: file => files.get(key(file)),
   };
   const cache = ts.createModuleResolutionCache(project, name => name, options);
   return (from, spec) => {
     const resolved = ts.resolveModuleName(spec, path.resolve(project, from), options, host, cache).resolvedModule;
     if (!resolved) return;
-    const target = path.relative(project, resolved.resolvedFileName);
+    const target = key(resolved.resolvedFileName);
     if (files.has(target)) return target;
   };
 }
@@ -91,6 +92,7 @@ const deferred = new Set([
 ]);
 
 export function inspect(files, auditDeferred = false) {
+  files = new Map(Array.from(files, ([name, text]) => [name.replaceAll("\\", "/"), text]));
   const unused = new Set(deferred);
   const resolve = resolver(files);
   const graph = new Map();

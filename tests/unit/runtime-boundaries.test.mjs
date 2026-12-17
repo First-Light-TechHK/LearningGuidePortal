@@ -73,3 +73,13 @@ test("approved adapters cannot become barrels and deferred edges cannot run on i
   }
   assert.match(inspect(new Map(), true).join(), /stale deferred exception/);
 });
+
+test("Windows paths preserve nested imports and deferred exceptions", () => {
+  const files = new Map([
+    ["services\\notifications\\email.ts", 'async function load() { await import("@/modules/group-study/runtime") }'],
+    ["modules\\group-study\\runtime.ts", 'import "../../services/notifications/email"'],
+  ]);
+  assert.deepEqual(inspect(files), []);
+  files.set("services\\notifications\\email.ts", 'import "@/modules/group-study/runtime"');
+  assert.match(inspect(files).join(), /runtime cycle/);
+});
