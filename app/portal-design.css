@@ -682,3 +682,11 @@ dialog.upgrade-confirmation .subscription-consents label { color:rgba(51,71,99,.
 .portal-account-dropdown .lg-ant-dropdown-menu a { color:inherit; text-decoration:none; }
 .contact-form,.contact-form label,.contact-name-fields,.contact-information-grid article,.contact-information-grid article > div { min-width:0; }
 .contact-information-grid a { overflow-wrap:anywhere; }
+
+.la-video-explore-hint::before {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 16px;
+  background: url("/portal/course-detail/hand-tap.svg") center / contain no-repeat;
+}
