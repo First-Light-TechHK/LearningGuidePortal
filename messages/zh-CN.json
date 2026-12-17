@@ -1036,8 +1036,10 @@
     "agePlaceholder": "请选择年龄范围",
     "education": "教育程度",
     "educationPlaceholder": "请选择教育程度",
-    "areasOfInterest": "感兴趣的领域",
-    "areasHint": "最多选择 5 项",
+    "educationalBackground": "专业背景",
+    "educationalBackgroundField": "专业方向",
+    "educationalBackgroundPlaceholder": "请选择",
+    "educationalBackgroundRequired": "请选择专业背景的专业方向。",
     "deviceManagement": "设备管理",
     "emailNotifications": "邮件通知",
     "language": "语言",
@@ -1924,15 +1926,24 @@
       "hongKong": "中国香港特别行政区"
     },
     "avatarRules": "JPG / PNG · 最大 5 MB · 比例 1:1",
-    "interestLabels": [
-      "人文",
-      "科学",
-      "历史",
-      "哲学",
-      "数学",
-      "文学",
-      "艺术"
-    ],
+    "educationalBackgroundCategories": {
+      "science": "科学",
+      "humanities": "人文"
+    },
+    "educationalBackgroundFields": {
+      "mathematics": "数学",
+      "physics": "物理学",
+      "chemistry": "化学",
+      "engineering": "工程学",
+      "economics": "经济学",
+      "computerScience": "计算机科学",
+      "business": "商学",
+      "philosophy": "哲学",
+      "history": "历史学",
+      "sociology": "社会学",
+      "literature": "文学",
+      "other": "其他"
+    },
     "ageLabels": [
       "18 岁以下",
       "18–24 岁",

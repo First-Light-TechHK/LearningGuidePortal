@@ -1052,8 +1052,10 @@
     "agePlaceholder": "Select your age range",
     "education": "Education",
     "educationPlaceholder": "Select your education level",
-    "areasOfInterest": "Areas of interest",
-    "areasHint": "Choose up to five",
+    "educationalBackground": "Educational background",
+    "educationalBackgroundField": "Educational field",
+    "educationalBackgroundPlaceholder": "Please select",
+    "educationalBackgroundRequired": "Please select a field for your educational background.",
     "deviceManagement": "Device management",
     "emailNotifications": "Email notifications",
     "language": "Language",
@@ -1940,15 +1942,24 @@
       "hongKong": "Hong Kong SAR"
     },
     "avatarRules": "JPG / PNG · 5 MB · 1:1",
-    "interestLabels": [
-      "Humanities",
-      "Science",
-      "History",
-      "Philosophy",
-      "Mathematics",
-      "Literature",
-      "Arts"
-    ],
+    "educationalBackgroundCategories": {
+      "science": "Science",
+      "humanities": "Humanities"
+    },
+    "educationalBackgroundFields": {
+      "mathematics": "Mathematics",
+      "physics": "Physics",
+      "chemistry": "Chemistry",
+      "engineering": "Engineering",
+      "economics": "Economics",
+      "computerScience": "ComputerScience",
+      "business": "Business",
+      "philosophy": "Philosophy",
+      "history": "History",
+      "sociology": "Sociology",
+      "literature": "Literature",
+      "other": "Other"
+    },
     "ageLabels": [
       "Under 18",
       "18–24",
