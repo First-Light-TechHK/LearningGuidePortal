@@ -84,6 +84,22 @@ export async function readTutorSession(userId: string, courseId: string, lessonI
     : (await localRead(localPath(userId, courseId))).find(item => item.record.lessonId === lessonId && item.record.kind === "application" && assessmentStorageId(item.record.lessonId, item.record.contentLanguage, item.record.applicationQuestionId) === storageLessonId);
   return row?.record;
 }
+const SUBMISSION_LIMIT = 5;
+const SUBMISSION_WINDOW = 60_000;
+
+// Only the first persisted claim counts. Worker retries keep their evaluation ID.
+function newSubmission(record: SavedAssessment, existing?: Stored) {
+  return record.evaluation?.status === "pending" && record.evaluation.id !== existing?.record.evaluation?.id &&
+    record.attempt.kind === "application" && record.attempt.phase === "evaluating";
+}
+
+export function checkSubmissionWindow(times: number[], now: number) {
+  const active = times.filter(t => t > now - SUBMISSION_WINDOW).sort((a, b) => b - a);
+  if (active.length >= SUBMISSION_LIMIT) {
+    throw new AssessmentError("ASSESSMENT_RATE_LIMITED", 429, "rateLimited", active[SUBMISSION_LIMIT - 1] + SUBMISSION_WINDOW - now);
+  }
+}
+
 export async function saveLessonAssessment(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, expectedVersion: number, clientEventId: string, payloadHash: string, record: SavedAssessment): Promise<SavedAssessment> {
   function validate(existing?: Stored) {
     if (existing?.lastEventId === clientEventId) {
@@ -104,6 +120,15 @@ export async function saveLessonAssessment(userId: string, courseId: string, les
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [JSON.stringify([userId, courseId, storageLessonId, kind])]);
       const rows = await client.query<Stored>('SELECT record, last_event_id AS "lastEventId", payload_hash AS "payloadHash" FROM lesson_assessments WHERE user_id=$1 AND course_id=$2 AND lesson_id=$3 AND kind=$4', [userId, courseId, storageLessonId, kind]);
       const duplicate = validate(rows.rows[0]);
+      if (!duplicate && newSubmission(record, rows.rows[0])) {
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [JSON.stringify(["assessment-submit", userId, courseId])]);
+        const now = Date.now();
+        const recent = await client.query<{ at: string }>(`SELECT s->>'submittedAt' AS at
+          FROM lesson_assessments a CROSS JOIN LATERAL jsonb_array_elements(a.record->'submissions') AS s
+          WHERE a.user_id=$1 AND a.course_id=$2 AND a.kind='application' AND s->>'submittedAt' > $3
+          ORDER BY at DESC LIMIT $4`, [userId, courseId, new Date(now - SUBMISSION_WINDOW).toISOString(), SUBMISSION_LIMIT]);
+        checkSubmissionWindow(recent.rows.map(row => Date.parse(row.at)), now);
+      }
       if (!duplicate) await client.query(`INSERT INTO lesson_assessments (user_id,course_id,lesson_id,kind,version,last_event_id,payload_hash,record) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)
         ON CONFLICT (user_id,course_id,lesson_id,kind) DO UPDATE SET version=EXCLUDED.version,last_event_id=EXCLUDED.last_event_id,payload_hash=EXCLUDED.payload_hash,record=EXCLUDED.record`, [userId, courseId, storageLessonId, kind, record.version, clientEventId, payloadHash, JSON.stringify(record)]);
       await client.query("COMMIT"); return duplicate || record;
@@ -120,6 +145,9 @@ export async function saveLessonAssessment(userId: string, courseId: string, les
   try {
     const all = await localRead(file), index = all.findIndex(row => row.record.lessonId === lessonId && row.record.kind === kind && assessmentStorageId(row.record.lessonId, row.record.contentLanguage, row.record.applicationQuestionId) === storageLessonId);
     const duplicate = validate(all[index]); if (duplicate) return duplicate;
+    if (newSubmission(record, all[index])) {
+      checkSubmissionWindow(all.flatMap(row => row.record.submissions?.map(s => Date.parse(s.submittedAt)) ?? []), Date.now());
+    }
     const stored = { record, lastEventId: clientEventId, payloadHash };
     if (index < 0) all.push(stored); else all[index] = stored;
     const temporary = file + "." + randomUUID() + ".tmp";

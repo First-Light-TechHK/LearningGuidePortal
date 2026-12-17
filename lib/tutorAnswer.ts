@@ -51,7 +51,7 @@ const ESCAPED_TEX_DISPLAY = /\\{2}\[([\s\S]*?)\\{2}\]/y;
 const DOUBLE_DOLLAR = /\$\$([^$]+?)\$\$/y;
 // Pandoc's tex_math_dollars: $ then a non-space; the closing $ follows a
 // non-space and is not followed by a digit; one line.
-const SINGLE_DOLLAR = /\$(?![\s$])((?:\\.|[^$\\\n])*?[^\s\\])\$(?!\d)/y;
+const SINGLE_DOLLAR = /\$(?![\s$])((?:\\[^\n]|[^$\\\n])+?)(?<!\s)\$(?!\d)/y;
 
 const SOURCE = /[ \t]*[[［【]\s*(?:Source|来源)\s*[:：]\s*([^\]］】]+?)\s*[\]］】]/gi;
 const SOURCES_LIST = /^[ \t]*(?:\*\*)?(?:Sources|来源)(?:\*\*)?[ \t]*[:：]?[ \t]*\n((?:[ \t]*(?:\*\*)?\[\d+\][^\n]*(?:\n|$))+)[ \t]*$/m;
@@ -99,13 +99,28 @@ function escapedBrackets(text: string, start: number, end: number, body: string,
   return /\S/.test(before) || /\S/.test(after) || (lineStart === 0 && !startsLine);
 }
 
+// Only trim the live view. The accumulated response and the saved Markdown stay intact.
+export function tutorAnswerPreview(text: string): string {
+  let offset = 0;
+  for (const part of splitCode(text)) {
+    if (!part.code) {
+      let end = part.text.length;
+      splitMath(part.text, !offset || text[offset - 1] === "\n", index => { end = index; });
+      if (end < part.text.length) return text.slice(0, offset + end);
+    }
+    offset += part.text.length;
+  }
+  return text;
+}
+
 /** Splits prose into formulas and the text between them; every $ left in the text is escaped as a plain dollar sign. */
-function splitMath(text: string, startsLine: boolean): TutorAnswerSegment[] {
+function splitMath(text: string, startsLine: boolean, pending?: (index: number) => void): TutorAnswerSegment[] {
   const out: TutorAnswerSegment[] = [];
   let prose = "";
   const flush = () => { if (prose) out.push({ kind: "prose", text: prose }); prose = ""; };
   const math = (tex: string, display: boolean) => {
-    const body = tex.trim();
+    // KaTeX treats an unescaped percent as a comment. Preserve existing escapes.
+    const body = tex.trim().replace(/(\\*)%/g, (token, slashes: string) => slashes.length % 2 ? token : slashes + "\\%");
     if (!body && !display) return;
     flush();
     out.push({ kind: "math", tex: body, display });
@@ -113,11 +128,16 @@ function splitMath(text: string, startsLine: boolean): TutorAnswerSegment[] {
   let i = 0;
   while (i < text.length) {
     const ch = text[i];
+    if (pending && ch === "\\" && (i + 1 === text.length || (i + 2 === text.length && text[i + 1] === "\\"))) {
+      pending(i);
+      break;
+    }
     if (ch === "\\" && text[i + 1] === "\\") {
       const rule = text[i + 2] === "(" ? ESCAPED_TEX_INLINE : text[i + 2] === "[" ? ESCAPED_TEX_DISPLAY : null;
       if (rule) {
         rule.lastIndex = i;
         const found = rule.exec(text);
+        if (pending && !found) { pending(i); break; }
         if (found && found[1].trim()) {
           let body = found[1];
           // Decode one JSON-escape layer only inside explicitly doubled math boundaries.
@@ -149,6 +169,10 @@ function splitMath(text: string, startsLine: boolean): TutorAnswerSegment[] {
         continue;
       }
     }
+    if (pending && ch === "\\" && (text[i + 1] === "[" || text[i + 1] === "(")) {
+      pending(i);
+      break;
+    }
     if (i === 0 ? startsLine : text[i - 1] === "\n") {
       DISPLAY_LINE.lastIndex = i;
       if (DISPLAY_LINE.exec(text)) {
@@ -160,6 +184,7 @@ function splitMath(text: string, startsLine: boolean): TutorAnswerSegment[] {
           const found = DISPLAY_CLOSE.exec(text);
           if (found) { end = found.index; after = DISPLAY_CLOSE.lastIndex; }
         }
+        if (pending && end === text.length) { pending(i); break; }
         math(bodyStart < 0 ? "" : text.slice(bodyStart + 1, end), true);
         i = after;
         continue;
@@ -172,6 +197,13 @@ function splitMath(text: string, startsLine: boolean): TutorAnswerSegment[] {
       SINGLE_DOLLAR.lastIndex = i;
       const single = SINGLE_DOLLAR.exec(text);
       if (single) { math(single[1], false); i = SINGLE_DOLLAR.lastIndex; continue; }
+      const tail = pending ? text.slice(i + 1) : "";
+      const price = /^\d+(?:\.\d+)?(?:[，。！；,;]|\.\s|\s+[a-z]{2,}\b)/i.test(tail);
+      if (pending && (tail.startsWith("$") ||
+          (!price && !/^\s|(?<!\\)\$|\n/.test(tail)))) {
+        pending(i);
+        break;
+      }
       prose += "\\$";
       i += 1;
       continue;
@@ -252,7 +284,10 @@ function layoutLines(markdown: string) {
 export function tutorAnswerParts(text: string): TutorAnswerParts {
   const { segments, sources } = tutorAnswerSegments(text);
   let markdown = "";
+  let previousMath = false;
   for (const segment of segments) {
+    if (previousMath && segment.kind === "math" && !segment.display) markdown += " ";
+    previousMath = segment.kind === "math" && !segment.display;
     if (segment.kind === "code") markdown += segment.fenced ? `\n${segment.text}\n` : segment.text;
     else if (segment.kind === "math") markdown += segment.display ? `\n$$\n${segment.tex}\n$$\n` : (segment.tex.includes("$") ? `$$${segment.tex}$$` : `$${segment.tex}$`);
     else markdown += segment.text.replace(/(\d)\*(?=\d)/g, "$1\\*");

@@ -12,10 +12,10 @@ type SessionRecord = SavedAssessment & {
 export function publicTutor(record: SessionRecord) {
   const turns = record.tutorSession.turns;
   const last = turns.at(-1);
-  const finished = !!last && (last.status === "completed" && !!last.completion ||
+  const finished = !!last?.state?.session?.learning || !!last && (last.status === "completed" && !!last.completion ||
     (!last.status && !last.state && !!last.completed?.length));
   const status = finished ? "completed" : last?.state ? "active" : "unavailable";
-  return { version: record.version, finished, status,
+  return { version: record.version, finished, status, paused: last?.state?.session?.paused === true,
     turns: turns.map(({ message, text, sentAt, receivedAt }) => ({ message, text, sentAt, receivedAt })) };
 }
 
@@ -53,7 +53,8 @@ export async function applicationTutor(userId: string, courseId: string, lessonI
   const expected = recover ? existing!.version : Number(version);
   if ((existing?.version ?? 0) !== expected || (!existing && action !== "start")) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
   const last = turns.at(-1);
-  if ((action === "send" && !last?.state) || (["undo", "regenerate"].includes(action) && turns.length < 2))
+  const completed = existing && publicTutor(existing).finished;
+  if ((action === "send" && !last?.state && !completed) || (["undo", "regenerate"].includes(action) && turns.length < 2))
     throw new AssessmentError("ASSESSMENT_INVALID");
   const text = action === "send" ? String(message).trim() : "";
   const sentAt = new Date().toISOString();
@@ -67,13 +68,19 @@ export async function applicationTutor(userId: string, courseId: string, lessonI
     const source = await readTutorSession(userId, course.id, lessonId, assessment?.contentLanguage, questionId === "legacy" ? undefined : questionId);
     if (source?.evaluation?.id !== evaluationId || source.evaluation.releaseId !== evaluation.releaseId ||
       source.evaluation.result?.bindingId !== bindingId) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
-    const reply = await askApplicationTutor({
+    const state = last?.state ?? (completed && last ? {
+      key: "discussion", question: evaluation.questionParagraphs.join("\n\n"), prompted: false, returns: [],
+      completed: last.completed ?? [], session: { version: 2 as const, learning: last.completion ?? "explained" as const, recap: last.text },
+    } : undefined);
+    const unified = !last || recover || !!state?.session;
+    const reply: ApplicationTutorReply = await askApplicationTutor({
+      ...(unified && {dialogueVersion: "socratic.v2"}),
       teachingVersion: "teaching.v1", teaching: source.teaching,
       ...(pin && { courseVersionId: pin.courseVersionId, lessonId, applicationQuestionId: pin.applicationQuestionId }),
       contentLanguage: pin?.contentLanguage ?? assessment?.contentLanguage ?? course.defaultContentLanguage ?? "en-GB",
       evaluationId, externalCourseId: course.slug, releaseId: evaluation.releaseId, bindingId,
       question: evaluation.questionParagraphs.join("\n\n"), answer,
-      locale: evaluation.locale ?? locale, userId, message: text, state: last?.state, seen: [...exposed],
+      locale: evaluation.locale ?? locale, uiLocale: locale, userId, message: text, state, seen: [...exposed],
       assessment: feedback && ["application_feedback.v2","application_feedback.v3","application_feedback.v4"].includes(feedback.schemaVersion) ? feedback : undefined,
       discipline: pin ? pin.discipline : course.category === "Society" ? undefined : course.category,
       regenerate: action === "regenerate" ? last?.text : undefined,
@@ -83,15 +90,25 @@ export async function applicationTutor(userId: string, courseId: string, lessonI
     }, requestId, ref, onDelta);
     if (action === "start" && reply.status === "completed" && (unresolved || !feedback?.dimensions?.length))
       throw new AssessmentError("ASSESSMENT_UNAVAILABLE", 503);
+    if (reply.status === "completed" && reply.completion && unified) {
+      const learning = reply.completion === "explained" ? "explained" : reply.completed?.some(step => step.outcome === "prompted") ? "prompted" : "demonstrated";
+      reply.status = "active";
+      reply.state = { key:"discussion", view:reply.view, question:evaluation.questionParagraphs.join("\n\n"), prompted:false, returns:[],
+        completed: reply.completed ?? [], session:{version:2, learning, recap:reply.text, anchor:state?.session?.anchor, asked:state?.session?.asked, generatedAsked:state?.session?.generatedAsked} };
+    }
     const receivedAt = new Date().toISOString();
     if (action === "regenerate" && last) next[next.length - 1] = {
       ...last, text: reply.text, receivedAt,
-      state: last.state?.prompted ? { ...last.state, hint: reply.text } :
+      state: reply.text === last.text ? last.state :
+        last.state?.prompted ? { ...last.state, hint: reply.text } :
         last.state && reply.state?.key === last.state.key && !reply.state.prompted
           ? { ...last.state, question: reply.state.question, asked: reply.state.asked ?? last.state.asked } : last.state,
     };
     else {
-      if (last?.state && (reply.state?.prompted || last.state.prompted)) exposed.add(last.state.key);
+      if (!reply.presentationOnly && last?.state && (reply.state?.prompted || last.state.prompted || reply.state?.session?.support)) exposed.add(last.state.key);
+      for (const step of reply.state?.completed ?? reply.completed ?? []) {
+        if (step.outcome === "explained" || step.outcome === "prompted") exposed.add(step.key);
+      }
       next.push({ ...reply, message: text, sentAt, receivedAt });
     }
   }

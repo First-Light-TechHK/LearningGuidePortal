@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApplicationAssessmentResult } from "@/contracts/application-assessment";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
+import { pollAssessment } from "@/lib/assessmentPolling";
+import { tutorErrorMessage } from "./tutorChatError";
 import { createClientEventId } from "@/lib/clientEventId";
 import { APPLICATION_EVALUATION_LEASE_MS, type AssessmentAttempt, type AssessmentFailureReason, type AssessmentKind, type SavedAssessment } from "@/contracts/lesson-assessment";
 import { APPLICATION_TEST_ANSWER_LIMIT, APPLICATION_TEST_LEGACY_EVALUATION_LIMIT, type ApplicationTestAttempt, type ApplicationTestEntrySource } from "@/contracts/application-test";
@@ -177,17 +179,25 @@ function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, l
       return undefined;
     }
   }, [acceptRecord, readRecord]);
+  const poller = useRef<ReturnType<typeof pollAssessment> | null>(null);
+  const polling = record?.evaluation?.status === "pending" || uncertain;
+  const evaluationId = record?.evaluation?.id;
   useEffect(() => {
-    if (record?.evaluation?.status !== "pending" && !uncertain) return;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      await readStatus();
-      if (active) timer = setTimeout(() => void poll(), 2000);
-    };
-    timer = setTimeout(() => void poll(), 2000);
-    return () => { active = false; clearTimeout(timer); };
-  }, [record?.evaluation?.status, uncertain, readStatus]);
+    if (!polling) return;
+    const active = pollAssessment({
+      current: () => recordRef.current,
+      read: (params, signal) => fetch(params ? endpoint + "?" + params.toString() : endpoint,
+        { signal, cache: "no-store", headers: { "x-learning-content-language": locale, ...(questionId ? { "x-application-question-id": questionId } : {}) } }),
+      accept: data => {
+        if (!mounted.current || !acceptRecord(data)) return false;
+        setUncertain(false);
+        return true;
+      },
+      failed: () => { if (mounted.current) setUncertain(true); },
+    });
+    poller.current = active;
+    return () => { active.stop(); poller.current = null; };
+  }, [polling, evaluationId, acceptRecord, endpoint, locale, questionId]);
 
   const readDraftConflict = useCallback(async () => {
     conflictDetected.current = true;
@@ -319,6 +329,7 @@ function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, l
       } catch {
         // A dropped response can still correspond to a saved evaluation.
       }
+      if (response?.status === 429) throw new Error(tutorErrorMessage(locale, 429, JSON.stringify(body) ?? ""));
       if (response?.status === 409 && body?.code === "ASSESSMENT_SOURCE_CHANGED") {
         evaluationEvent.current = null;
         throw new Error(locale === "zh-CN"
@@ -397,7 +408,7 @@ function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, l
   return <ApplicationTestDialog progressReport={evaluation?.progress ? {...evaluation.progress,evaluationId:evaluation.id}:undefined} tutorEndpoint={endpoint + "/tutor" + (questionId ? "?questionId=" + encodeURIComponent(questionId) : "")} key={draftReload} question={question} locale={locale} lessonNumber={lessonNumber} lessonTitle={lessonTitle} entrySource={entrySource} knowledgeCompleted={hasKnowledgeCompleted}
     initialAttempt={application ? { answer: application.answer, phase: application.phase === "submitted" ? "result" : "answer", startedAt: record?.evaluationStartedAt ? Date.parse(record.evaluationStartedAt) : null } : undefined}
     onAttemptChange={updateApplication}
-    onEvaluateAnswer={evaluate} requestReference={requestReference} onCheckStatus={() => { void readStatus(); }}
+    onEvaluateAnswer={evaluate} requestReference={requestReference} onCheckStatus={() => { if (poller.current) void poller.current.check(); else void readStatus(); }}
     evaluationFailureReason={evaluationExpired ? "timedOut" : evaluation?.failureReason}
     draftConflict={draftConflict ? { pending: conflictPending, onRefresh: () => { void readDraftConflict(); }, serverAnswer: draftConflict.server?.attempt.kind === "application" ? draftConflict.server.attempt.answer : "", onKeepLocal: () => resolveDraftConflict(true), onUseSaved: () => resolveDraftConflict(false) } : undefined} initialResult={application?.phase === "submitted" ? record?.evaluation?.result || record?.submissions?.findLast(item=>item.result)?.result : undefined}
     submissionState={uncertain ? "unknown" : evaluationExpired ? "failed" : evaluationStatus === "pending" || evaluationStatus === "failed" ? evaluationStatus : undefined}

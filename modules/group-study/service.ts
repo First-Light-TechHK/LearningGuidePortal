@@ -131,7 +131,7 @@ export type StudyGroupDeps = {
   // KS Lecture proxy (2026-10-23): the room Tutor asks KnowledgeSystem's
   // learner chat-stream, so the model/prompt/key stay the course AI Tutor's.
   // Absent (unit fixtures) means the room answers unavailable.
-  tutorKs?: (input: { courseId: string; message: string; locale: "en-GB" | "zh-CN"; history: Array<{ role: "user" | "assistant"; content: string }>; deadline: number; onProgress?: (text: string) => Promise<void> }) => Promise<string>;
+  tutorKs?: (input: { sessionId: string; courseId: string; message: string; locale: "en-GB" | "zh-CN"; history: Array<{ role: "user" | "assistant"; content: string }>; deadline: number; onProgress?: (text: string) => Promise<void> }) => Promise<string>;
   // KS course-level status (Online switch and why not, D4); checked before the
   // host enables the Tutor, again when the Host starts the Live Session, and
   // shown in the room while it is off.
@@ -644,6 +644,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         } else {
           try {
             text = (await ksTutor({
+              sessionId: session.id,
               courseId: group.courseId,
               message: item.text,
               locale: asker?.locale ?? "en-GB",

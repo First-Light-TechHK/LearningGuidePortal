@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { KsTutorError } from "@/services/ksTutorClient";
 import { randomUUID } from "node:crypto";
 import { currentProductUserFromRequest } from "@/services/productAuth";
 import { requestOriginMatches } from "@/services/adminHost";
@@ -52,6 +53,12 @@ export async function POST(request: Request, context: { params: Promise<{ course
     const data = await applicationTutor(user.id, courseId, lessonId, value, requestId);
     return NextResponse.json({ ok: true, data, requestId }, { headers });
   } catch (error) {
+    if (error instanceof KsTutorError && error.status === 429) {
+      const { code, retryAfterMs } = error;
+      const retryHeaders = new Headers(headers);
+      if (retryAfterMs) retryHeaders.set("Retry-After", String(Math.ceil(retryAfterMs / 1000)));
+      return NextResponse.json({ ok: false, code, retryAfterMs, requestId }, { status: 429, headers: retryHeaders });
+    }
     const failure = error instanceof AssessmentError ? error : new AssessmentError("ASSESSMENT_UNAVAILABLE", 503);
     console.warn(JSON.stringify({ event: "application_tutor_failed", requestId, code: failure.code, status: failure.status }));
     return NextResponse.json({

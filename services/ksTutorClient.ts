@@ -45,13 +45,15 @@ async function applicationRequest(path: string, requestId: string, signal: Abort
   });
   if (!response.ok) {
     const error = await readError(response);
-    throw new KsTutorError(error.message, response.status, error.code);
+    throw new KsTutorError(error.message, response.status, error.code, error.retryAfterMs);
   }
   return response;
 }
 
 export type TutorStep = { key: string; outcome: "independent" | "prompted" | "explained" };
 export type ApplicationTutorState = {
+  view?: {locale: Locale; locked?: boolean; shown?: [number, number, number, string][]};
+  session?: {version: 2; learning?: "demonstrated" | "prompted" | "explained"; paused?: boolean; support?: 'explained' | 'prompted'; recap?: string; anchor?: string; asked?: string[]; generatedAsked?: string[]};
   question: string; key: string; prompted: boolean; completed: TutorStep[]; returns: string[];
   firstAttempt?: string; hint?: string; asked?: string[];
   route?: string[]; depth?: "low" | "medium" | "high";
@@ -59,12 +61,15 @@ export type ApplicationTutorState = {
   progress?: { key: string; question: string; contribution: string }[];
 };
 export type ApplicationTutorReply = {
+  view?: ApplicationTutorState["view"]; presentationOnly?: boolean;
   text: string; state?: ApplicationTutorState; completed?: TutorStep[];
   status?: "active" | "completed"; completion?: "demonstrated" | "explained";
 };
 export async function askApplicationTutor(input: ApplicationAssessmentRequest & {
+  uiLocale?: Locale;
   teaching?: Record<string, unknown>;
   assessment?: ApplicationAssessmentResult["feedback"];
+  dialogueVersion?: "socratic.v2";
   message: string; state?: ApplicationTutorState; regenerate?: string; previousDifficulty?: string; seen: string[]; bindingId?: string;
 }, requestId: string, courseRef: TutorCourseRef, onDelta?: (delta: string) => void): Promise<ApplicationTutorReply> {
   const path = applicationPath(onDelta ? "/tutor/stream" : "/tutor", courseRef);
@@ -78,6 +83,8 @@ export async function askApplicationTutor(input: ApplicationAssessmentRequest & 
     (reply.state && (typeof reply.state.question !== "string" || !reply.state.question.trim() ||
       typeof reply.state.key !== "string" || typeof reply.state.prompted !== "boolean" ||
       !Array.isArray(reply.state.completed) || !Array.isArray(reply.state.returns)))) throw new Error("INVALID_TUTOR_REPLY");
+  if (reply.state?.session && (reply.state.session.version !== 2 ||
+    (reply.state.session.learning && !["demonstrated","prompted","explained"].includes(reply.state.session.learning)))) throw new Error("INVALID_TUTOR_SESSION");
   if (reply.status === "completed") {
     if (reply.state || (!input.regenerate && !["explained","demonstrated"].includes(reply.completion ?? "")))
       throw new Error("INVALID_TUTOR_COMPLETION");
@@ -308,6 +315,7 @@ export class KsTutorError extends Error {
     message: string,
     readonly status: number,
     readonly code: string,
+    readonly retryAfterMs?: number,
   ) {
     super(message);
     this.name = "KsTutorError";
@@ -401,6 +409,8 @@ export async function* streamTutorText(input: {
   // KS quota bucket: the learning page's 1:1 Tutor ("portal", the default)
   // and the Live Session room ("study-group") never spend each other's budget.
   channel?: "portal" | "study-group";
+  groupSessionId?: string;
+  regenerate?: boolean;
   requireCompletion?: boolean;
   // Portal 学员 userId：用于 KS 侧日志审计和用户级限流分桶（2026-10-28）
   userId?: string;
@@ -435,6 +445,8 @@ export async function* streamTutorText(input: {
           : item),
         ...(input.coursewareContext ? { coursewareContext: input.coursewareContext } : {}),
         channel: input.channel ?? "portal",
+        ...(input.groupSessionId ? { groupSessionId: input.groupSessionId } : {}),
+        ...(input.regenerate ? { regenerate: true } : {}),
         ...(input.userId ? { userId: input.userId } : {}),
         ...(input.conversationId ? { conversationId: input.conversationId } : {}),
       }),
@@ -449,9 +461,9 @@ export async function* streamTutorText(input: {
   }
 
   if (!response.ok) {
-    const { code, message } = await readError(response);
+    const { code, message, retryAfterMs } = await readError(response);
     timeout.dispose();
-    throw new KsTutorError(message, response.status, code);
+    throw new KsTutorError(message, response.status, code, retryAfterMs);
   }
   if (!response.body) {
     timeout.dispose();
@@ -497,14 +509,16 @@ export async function* streamTutorText(input: {
   }
 }
 
-async function readError(response: Response): Promise<{ code: string; message: string }> {
+async function readError(response: Response): Promise<{ code: string; message: string; retryAfterMs?: number }> {
   try {
     const payload = (await response.json()) as {
       code?: string;
       message?: string;
-      error?: { code?: string; message?: string };
+      error?: { code?: string; message?: string; details?: { retryAfterMs?: number } };
     };
+    const wait = payload.error?.details?.retryAfterMs ?? Number(response.headers.get("Retry-After")) * 1000;
     return {
+      ...(Number.isFinite(wait) && wait > 0 ? { retryAfterMs: Math.ceil(wait) } : {}),
       code: payload.error?.code || payload.code || `KS_HTTP_${response.status}`,
       message: payload.error?.message || payload.message || `AI Tutor returned HTTP ${response.status}.`,
     };

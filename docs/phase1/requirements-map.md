@@ -789,6 +789,10 @@ Portal 的 TutorChat 在测试环境通过输入指令开启反馈入口，Tutor
 
 `[feedback:on]` 和 `[feedback:off]` 按 Portal 用户持久化。默认关闭，重新登录或换浏览器会恢复该账号的偏好。开启后，支持反馈的 Tutor 回答在复制图标右侧显示可键盘操作的反馈图标。
 
+## Understanding / Assessment · Socratic
+
+ApplicationTestDialog 与 ApplicationTutor 使用 TutorConversation 的输入、消息和复制控件。services/applicationTutorService.ts 分离原答、报告和会话，services/ksTutorClient.ts 校验回包。tests/unit/application-assessment-api.test.ts 与 application-assessment-page.test.ts 覆盖持久化和界面。
+
 ## Independent loading on learner paths (2026-12-16)
 
 - A signed-in learner may read and use a Lesson as soon as identity, access, the allowed content, media and progress are ready. Tutor status and published courseware can arrive in either order. A missing helper cannot hide the Lesson, restart its video or close an open exploration. Preview uses the existing cut and offers the plan action even while suggested courses load.

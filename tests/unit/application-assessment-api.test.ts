@@ -98,9 +98,18 @@ test("application evaluation uses real persistence, enforces access, replays, re
       }
       if(endpoint.pathname.endsWith("/application-assessment/tutor")){
         const body=JSON.parse(String(init.body));
+        assert.equal(body.uiLocale,"en-GB");
         assert.equal(body.userId,user.id);
         assert.equal(body.releaseId,"existing-live");
         assert.equal(body.assessment.overallBand,"developing");
+        if (!body.state || body.state.session) assert.equal(body.dialogueVersion,"socratic.v2");
+        if (body.message === "I can explain the conclusion.") return Response.json({data:{
+          status:"completed", completion:"explained", completed:[{key:"private-card",outcome:"explained"}], text:"Check complete."
+        }});
+        if (body.message === "another exercise") {
+          assert.equal(body.state.session.learning,"explained");
+          return Response.json({data:{status:"active",state:body.state,text:"What follows?"}});
+        }
         if(body.regenerate){
           assert.equal(body.state.firstAttempt,"hint");
           assert.equal(body.state.progress[0].contribution,"private-progress");
@@ -108,7 +117,7 @@ test("application evaluation uses real persistence, enforces access, replays, re
         }
         return Response.json({data:{
           text: body.regenerate ? "Try checking the sign." : body.message ? "Check the sign." : "How do you represent a loss?",
-          state:{key:"private-card",question:"How do you represent a loss?",prompted:!!body.message,completed:[],returns:[],
+          state:{session:{version:2},key:"private-card",question:"How do you represent a loss?",prompted:!!body.message,completed:[],returns:[],
             depth:"medium",followUpId:"private-qa",usedFollowUps:["private-qa"],
             progress:[{key:"task",question:"Why?",contribution:"private-progress"}]}
         }});
@@ -161,8 +170,18 @@ test("application evaluation uses real persistence, enforces access, replays, re
     const key=JSON.stringify(["application-tutor",lessonId,firstResult.evaluation.id]);
     const old=await repository.readTutorSession(user.id,courseId,key);
     assert.ok(old);
-    const corrupt={...old,version:old.version+1,tutorSession:{turns:[{message:"",text:"Premature solution"}],seen:[],events:[]}};
-    await repository.saveLessonAssessment(user.id,courseId,key,"application",old.version,randomUUID(),"legacy",corrupt);
+    assert.deepEqual((old as unknown as {tutorSession:{seen:string[]}}).tutorSession.seen,["private-card"]);
+    const done = await chat("send",old.version,"I can explain the conclusion.");
+    assert.equal(done.finished,true);
+    const more=await chat("send",done.version,"another exercise");
+    assert.equal(more.finished,true);
+    assert.equal(more.turns.at(-1)?.text,"What follows?");
+    assert.doesNotMatch(JSON.stringify(more),/private-card|private-progress|private-qa/);
+    assert.deepEqual(await records.readAssessment(user.id,courseId,lessonId,"application","en-GB"),firstResult);
+    const completedSession=await repository.readTutorSession(user.id,courseId,key);
+    assert.ok(completedSession);
+    const corrupt={...completedSession,version:completedSession.version+1,tutorSession:{turns:[{message:"",text:"Premature solution"}],seen:[],events:[]}};
+    await repository.saveLessonAssessment(user.id,courseId,key,"application",completedSession.version,randomUUID(),"legacy",corrupt);
     const recovered=await chat("start",0);
     assert.equal(recovered.version,corrupt.version+1);
     assert.equal(recovered.status,"active");
@@ -237,6 +256,15 @@ test("application evaluation uses real persistence, enforces access, replays, re
       renameMock.mock.restore();
       syncBuiltinESMExports();
     }
+    const sixth = await post({ ...value, background: true, clientEventId: randomUUID(), expectedVersion: saved!.version });
+    assert.equal(sixth.status, 429);
+    const cooldown = await sixth.json();
+    assert.equal(cooldown.code, "ASSESSMENT_RATE_LIMITED");
+    assert.ok(cooldown.retryAfterMs > 0 && cooldown.retryAfterMs <= 60000);
+    assert.equal(sixth.headers.get("Retry-After"), String(Math.ceil(cooldown.retryAfterMs / 1000)));
+    assert.equal((await records.readAssessment(user.id,courseId,lessonId,"application"))?.version, saved!.version);
+    // Later scenarios intentionally exercise unrelated failures in fresh submission windows.
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 60001 });
     const abandoned={...saved!,version:saved!.version+1,evaluation:{id:randomUUID(),eventId:randomUUID(),requestHash:"abandoned",status:"pending" as const,startedAt:new Date(Date.now()-90001).toISOString()}};
     await repository.saveLessonAssessment(user.id,courseId,lessonId,"application",saved!.version,randomUUID(),"abandoned",abandoned);
     delete process.env.KS_TUTOR_API_KEY;
@@ -268,6 +296,7 @@ test("application evaluation uses real persistence, enforces access, replays, re
       saved = (await response.json()).data;
       assert.equal(saved.evaluation.result.yourAnswer, answer);
     }
+    t.mock.timers.tick(60001);
     const overLimit = { ...value, clientEventId: randomUUID(), expectedVersion: saved!.version, attempt: { ...value.attempt, answer: "推".repeat(4000) + "\n" } };
     const draftRoute = await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/[kind]/route");
     const draftResponse = await draftRoute.PUT(jsonRequest("PUT", "http://localhost/api/application", overLimit), { params: Promise.resolve({ courseId, lessonId, kind: "application" }) });
@@ -342,6 +371,7 @@ test("application evaluation uses real persistence, enforces access, replays, re
       ["ASSESSMENT_KNOWLEDGE_UNAVAILABLE", "knowledgeUnavailable"],
       ["ASSESSMENT_FEEDBACK_INVALID", "invalidFeedback"],
     ]) {
+      t.mock.timers.tick(60001);
       fetchMock.mock.mockImplementation(async (_url: unknown, init: RequestInit) =>
         init.method === "GET" ? Response.json({ data: { releaseId: "mapped-release" } })
           : Response.json({ error: { code, message: "Private upstream diagnostic" } }, { status: 502 }));
