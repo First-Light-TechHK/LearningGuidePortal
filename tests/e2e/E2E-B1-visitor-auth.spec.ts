@@ -1,6 +1,7 @@
 import { expect, test } from "playwright/test";
 import "../integration/helpers/preload-native-modules";
 import { useLocalStore } from "./helpers/local-store";
+import { getMessages } from "../../lib/i18n/messages";
 import { mkdtemp, rm } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
@@ -28,29 +29,63 @@ test("header sign-in returns to the source page including query and hash", async
   await page.waitForURL(url => url.pathname + url.search + url.hash === source);
 });
 
-test("Remember password restores credentials after logout and clears on opt-out", async ({ page }) => {
-  const email = "remember-test@example.test";
-  await page.route("**/api/auth/login", route => route.fulfill({ json: { ok: true } }));
-  await page.goto("/en-GB/portal/sign-in?step=password&returnTo=/en-GB/portal");
-  await expect(page.locator(".portal-header-link").first()).toHaveAttribute("href", "/en-GB/portal/sign-in?returnTo=%2Fen-GB%2Fportal");
-  await page.locator('input[type="email"]').fill(email);
-  await page.locator('input[autocomplete="current-password"]').fill(PASSWORD);
-  await page.getByRole("checkbox", { name: "Keep me signed in" }).check();
-  await page.locator('button[type="submit"], button.auth-submit').click();
-  await page.waitForURL("**/en-GB/portal");
-  await page.request.post("/api/auth/logout");
-  await page.goto("/en-GB/portal/sign-in?step=password");
-  await expect(page.locator('input[type="email"]')).toHaveValue(email);
-  // The password is never kept in browser storage (plain-text password, 2026-11-03).
-  await expect(page.locator('input[autocomplete="current-password"]')).toHaveValue("");
-  expect(await page.evaluate(() => window.localStorage.getItem("learning-guide.remembered-credentials"))).not.toContain(PASSWORD);
-  await expect(page.getByRole("checkbox", { name: "Keep me signed in" })).toBeChecked();
-  await page.getByRole("checkbox", { name: "Keep me signed in" }).uncheck();
-  await page.reload();
-  await expect(page.locator('input[type="email"]')).toHaveValue("");
-  await expect(page.locator('input[autocomplete="current-password"]')).toHaveValue("");
-  await expect(page.getByRole("checkbox", { name: "Keep me signed in" })).not.toBeChecked();
-});
+for (const [locale, keepSignedIn] of [["en-GB", false], ["zh-CN", true]] as const) {
+  test(`remembered account survives sign-out with Keep me signed in ${keepSignedIn ? "on" : "off"} (${locale})`, async ({ page, request }) => {
+    test.skip(Boolean(process.env.CI) && process.env.PORTAL_E2E_LOCAL_BUILD !== "1", "Requires a disposable local account");
+
+    const copy = getMessages(locale);
+    const email = `remember-${locale.toLowerCase()}-${Date.now()}@example.test`;
+    const nickname = "Remembered Learner";
+    const home = `/${locale}/portal`;
+    const signIn = `${home}/sign-in`;
+    const registered = await request.post("/api/auth/register", {
+      data: { email, password: PASSWORD, nickname, locale, termsAccepted: true },
+    });
+    expect(registered.ok()).toBe(true);
+
+    const emailInput = page.locator('input[type="email"]');
+    const passwordInput = page.locator('input[autocomplete="current-password"]');
+    const remember = page.getByRole("checkbox", { name: copy.auth.keepSignedIn });
+    const continueToPassword = page.locator(".auth-entry-form button[type=submit]");
+    await page.goto(signIn);
+    await emailInput.fill(email);
+    await continueToPassword.click();
+    await passwordInput.fill(PASSWORD);
+    await remember.setChecked(keepSignedIn);
+    await page.locator("button.auth-submit").click();
+    await page.waitForURL(url => url.pathname === home);
+    const session = (await page.context().cookies()).find(cookie => cookie.name === "learning_guide_session");
+    expect(session).toBeDefined();
+    expect(session!.expires > 0).toBe(keepSignedIn);
+
+    await page.getByRole("button", { name: copy.portal.accountMenu.replace("{name}", nickname) }).click();
+    const loggedOut = page.waitForResponse(response => response.url().endsWith("/api/auth/logout")
+      && response.request().method() === "POST");
+    await page.getByRole("menuitem", { name: copy.learning.signOut, exact: true }).click();
+    expect((await loggedOut).ok()).toBe(true);
+    await page.locator(".portal-header-link").first().click();
+    await expect(page).toHaveURL(url => url.pathname === signIn && !url.searchParams.has("step"));
+    expect((await (await page.request.get("/api/auth/me")).json()).user).toBeNull();
+    await expect(emailInput).toHaveValue(email);
+    await expect(passwordInput).toHaveCount(0);
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("learning-guide.remembered-credentials") ?? "null"));
+    expect(saved).toEqual({ email, expiresAt: expect.any(Number) });
+
+    await continueToPassword.click();
+    await expect(emailInput).toHaveValue(email);
+    await expect(passwordInput).toHaveValue("");
+    await expect(remember).not.toBeChecked();
+    await remember.check();
+    await remember.uncheck();
+
+    const otherEmail = "another-learner@example.test";
+    await page.goto(`${signIn}?step=password&email=${encodeURIComponent(otherEmail)}`);
+    await expect(emailInput).toHaveValue(otherEmail);
+    await expect(passwordInput).toHaveValue("");
+    await page.goto(signIn);
+    await expect(emailInput).toHaveValue(email);
+  });
+}
 
 test("a remembered row from before the fix that still holds a password is removed", async ({ page }) => {
   await page.goto("/en-GB/portal/sign-in?step=password");
