@@ -304,7 +304,7 @@ test("a signed Stripe refund leaves the order paid until staff confirmation; ret
   }
 });
 
-test("confirming a prior billing period preserves the current period and a late event cannot revive a confirmed period", async () => {
+test("confirming a prior billing period preserves the current period and a late event cannot revive a confirmed period", async t => {
   const old = order("old-period", "sub_active", date(-75), date(-4));
   const current = order("current-period", "sub_active", old.servicePeriodEnd!, date(30));
   const active = subscription("subscription-current", current);
@@ -326,11 +326,23 @@ test("confirming a prior billing period preserves the current period and a late 
     invoiceId: "in_next_period", status: "paid", amountMinor: 7800, currency: "usd",
     periodStart: current.servicePeriodEnd!, periodEnd: date(60),
   });
-  const next = await store.readProductData();
-  const newOrder = next.orders.find(item => item.stripeInvoiceId === "in_next_period");
+  const boundary = Date.parse(current.servicePeriodEnd!);
+  t.mock.timers.enable({ apis: ["Date"], now: boundary - 1 });
+  const prepaid = await store.readProductData();
+  const newOrder = prepaid.orders.find(item => item.stripeInvoiceId === "in_next_period");
   assert.ok(newOrder);
+  assert.equal(newOrder.status, "paid");
+  assert.equal(prepaid.entitlements.some(item => item.state === "active"), false);
+  assert.equal((await store.checkEntitlement(old.userId, COURSE_ID)).allowed, false);
+
+  // A new period can grant access without replaying the payment or reviving a refund.
+  t.mock.timers.setTime(boundary);
+  const next = await store.readProductData();
   assert.equal(next.entitlements.find(item => item.state === "active")?.sourceOrderId, newOrder.id);
   assert.equal(next.orders.find(item => item.id === current.id)?.status, "refunded");
+  assert.equal((await store.checkEntitlement(old.userId, COURSE_ID)).allowed, true);
+  t.mock.timers.setTime(Date.parse(newOrder.servicePeriodEnd!));
+  assert.equal((await store.checkEntitlement(old.userId, COURSE_ID)).allowed, false);
 });
 
 test("ambiguous historical access keeps the order and permissions intact until a safe retry", async () => {
