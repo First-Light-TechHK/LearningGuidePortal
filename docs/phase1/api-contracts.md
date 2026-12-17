@@ -6,6 +6,8 @@ Admin lesson projection (2026-12-13). A lesson or video learning point title and
 
 ## Application Assessment and AI tutor
 
+The existing application assessment GET accepts `view=status&evaluationId=…&knownVersion=…` and an optional opaque `progressToken`. The authenticated, language-bound response contains `status` with the evaluation ID, version, state and optional stage. A changed pending snapshot includes all verified rows and a new progress token. A claim alone does not invalidate that token. HTTP 409 requires reconciliation with the full GET. For a terminal state read the full record before replacing partial feedback. Only the saved final report enables Tutor. A personal HTTP 429 carries `retryAfterMs` and a rounded-up `Retry-After` in seconds. Retries reuse the original event ID.
+
 For a published Admin lesson, the application definition includes an opaque `revision` and an empty `reference` array. The browser echoes `displayedRevision`. A changed question, reference or criterion returns HTTP 409 with `ASSESSMENT_SOURCE_CHANGED` on new submissions. Already accepted events keep their original evaluation. Portal derives the commerce course, published version, lesson and effective content language from the entitled course. A learner cannot select an arbitrary course version or send the grading rubric.
 
 Portal stores `evaluation.courseSource` with the course ID, course version ID, lesson ID, content language and discipline. The internal preparation request omits `releaseId` until Backoffice resolves it. A string pins a KS Release. Explicit null pins course-only mode when enabled. Temporary retrieval errors never select that mode. Retries and Tutor use these same values and verify the question binding. Older evaluations without a course source retain KS matching. A missing course rubric selects subject defaults.
@@ -544,6 +546,10 @@ BackOffice 员工会话访问 `GET /api/orders`、`GET /api/orders/:id`、`GET /
 The optional Admin course projection field `mediaByLanguage` carries language-specific video segments, durations, and trial cutoffs. Portal authorizes segment media before proxying Range requests. The player applies the cutoff within the last permitted segment.
 
 For Admin-projected video, a segment timeline entry and its learning point may both reference the same timed exhibit ID. Both must carry the same segment identity, source media URL and exhibit fields (including asset and trigger time). Each entry can reference it once, in either order. Other duplicate IDs are invalid. Both references count towards the lesson node and byte limits and both assets must belong to the course.
+
+## Application Tutor · Socratic v2
+
+Portal 的 application/tutor 继续使用 start、send、undo、regenerate、eventId 与 version，内部调用传 dialogueVersion=socratic.v2，沿用 teaching.v1。私有 session.version=2 保存卡片、返回目标和 learning。finished 只表示原题已完成，paused 表示已暂停，均允许继续对话。未带版本的活动记录按原协议恢复。
 
 ## Lesson, support and reschedule timing (2026-12-16)
 

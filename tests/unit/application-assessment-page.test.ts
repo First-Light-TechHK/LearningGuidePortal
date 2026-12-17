@@ -28,7 +28,7 @@ test("persisted application evaluates, retries, renders five regions and restore
       if(url.pathname.endsWith("/tutor")) {
         tutorEventIds.push(body.eventId);
         return route.fulfill({json:{ok:true,data:{
-          version:body.version+1,finished:false,turns:[{message:"",text:"What was your first step?"},
+          version:body.version+1,finished:longChat,turns:[{message:"",text:"What was your first step?"},
             ...(longChat ? Array.from({length:15},(_,i)=>({message:"Step "+i,text:"What follows from that condition?"})) : []),
             ...(body.action==="send"?[{message:body.message,text:"Which condition applies?"}]:[])]
         }}});
@@ -233,6 +233,8 @@ test("persisted application evaluates, retries, renders five regions and restore
     longChat=true;
     await mount();
     await tutor.getByText("Step 14",{exact:true}).waitFor({timeout:5000});
+    await tutor.getByText(report.complete, {exact:true}).waitFor({timeout:3000});
+    assert.equal(await reply.isEnabled(), true, "A10 original problem completion keeps discussion open");
     for(const [width,height,expected] of [[1440,900,550],[1440,720,440],[1920,1080,660],[901,900,550],[900,900,480],[681,600,420],[680,600,360],[390,500,325],[390,844,360]]){
       await page.setViewportSize({width,height});
       assert.equal(await tutorHeight(),expected,`AI tutor at ${width}x${height}`);
