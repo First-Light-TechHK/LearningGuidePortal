@@ -64,7 +64,7 @@ test("personal settings edits profile fields and offers no password change", asy
       await listbox.getByRole("option").first().waitFor();
       return listbox;
     };
-    await background.getByText("Please select", { exact: true }).waitFor();
+    await background.getByText("Select your educational background", { exact: true }).waitFor();
     assert.equal(await field.count(), 0);
 
     const startingWidth = (await background.boundingBox())!.width;
@@ -74,6 +74,7 @@ test("personal settings edits profile fields and offers no password change", asy
     assert.deepEqual(await categoryOptions.getByRole("option").allTextContents(), ["Science", "Humanities"]);
     await categoryOptions.getByRole("option", { name: "Science", exact: true }).click();
     await field.waitFor();
+    await background.getByText("Please select", { exact: true }).waitFor();
     assert.equal((await background.boundingBox())!.width, startingWidth);
 
     const scienceOptions = await openOptions(field);

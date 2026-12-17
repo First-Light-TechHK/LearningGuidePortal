@@ -14,7 +14,8 @@ import { isNameTooLong, isValidAccountName, normaliseName, normalisePastedName }
 type Copy = {
   avatar: string; uploadAvatar: string; removeAvatar: string; nickname: string; email: string; language: string; english: string; chinese: string;
   country: string; countryPlaceholder: string; ageRange: string; agePlaceholder: string; education: string; educationPlaceholder: string;
-  educationalBackground: string; educationalBackgroundField: string; educationalBackgroundPlaceholder: string; educationalBackgroundRequired: string;
+  educationalBackground: string; educationalBackgroundField: string; educationalBackgroundPlaceholder: string;
+  educationalBackgroundFieldPlaceholder: string; educationalBackgroundRequired: string;
   deviceManagement: string; emailNotifications: string; currentPassword: string; newPassword: string;
   confirmPassword: string; save: string; saved: string;
 };
@@ -151,7 +152,7 @@ export function SettingsForm({ uiLocale, initialNickname, initialEmail, initialL
             {backgroundCategory && <Select<EducationalBackgroundField | null>
               aria-label={copy.educationalBackgroundField} style={{ width: "100%", height: 38 }}
               disabled={busy} showSearch={false} popupMatchSelectWidth={false}
-              value={backgroundField} placeholder={copy.educationalBackgroundPlaceholder}
+              value={backgroundField} placeholder={copy.educationalBackgroundFieldPlaceholder}
               options={educationalBackgroundFields[backgroundCategory].map(field => ({
                 value: field, label: design.educationalBackgroundFields[field],
               }))}
