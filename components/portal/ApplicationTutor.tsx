@@ -79,8 +79,8 @@ export function ApplicationTutor({ endpoint, evaluationId, locale }: {
     try { await navigator.clipboard.writeText(value); setCopyError(false); }
     catch { setCopyError(true); }
   };
-  return <section className={styles.tutor} aria-label="AI tutor">
-    <h3>AI tutor {unread && <button type="button" onClick={() => {
+  return <section className={styles.tutor} aria-label={learning.tutor}>
+    <h3>{learning.tutor} {unread && <button type="button" onClick={() => {
       if (history.current) history.current.scrollTop = history.current.scrollHeight;
       setUnread(false);
     }}>{labels.unread}</button>}</h3>

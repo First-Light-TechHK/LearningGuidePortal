@@ -138,7 +138,8 @@ test("persisted application evaluates, retries, renders five regions and restore
     assert.equal(calls,2);assert.equal(await page.getByText(copy.applicationAssessment.developing,{exact:true}).count(),1);
     assert.equal(await page.getByText("MUST NOT DISPLAY PORTAL REFERENCE").count(),0);
     assert.ok(await page.locator(".katex").count()>=3);assert.equal(await page.locator("table").count(),1);
-    const tutor=page.getByRole("region",{name:"AI tutor"});
+    const tutor=page.getByRole("region",{name:copy.learning.tutor,exact:true});
+    await tutor.getByRole("heading",{name:copy.learning.tutor,exact:true}).waitFor();
     const tutorHeight=()=>tutor.evaluate(el=>Math.round(el.getBoundingClientRect().height));
     await tutor.getByText("What was your first step?").waitFor();
     const reply=tutor.getByRole("textbox");
