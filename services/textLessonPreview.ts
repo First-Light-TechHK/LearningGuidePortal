@@ -2,16 +2,18 @@ import { lessonPreviewLimit, previewVideoAllowed } from "@/lib/lessonVideoSegmen
 import type { LessonContent } from "@/contracts/lesson-content";
 import type { TextLessonPreview } from "@/contracts/text-lesson-preview";
 import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
+import { excerptNodes } from "./textExcerptNodes";
 import { sanitiseLessonContents } from "./lessonContent";
 import type { LessonPreviewConfiguration } from "@/contracts/lesson-resources";
 
 export function buildTextLessonPreview(lesson: { contents?: LessonContent[]; body: string; preview?: LessonPreviewConfiguration }, courseId: string, entitled: boolean, mirror?: { origin?: string; adminCourseId?: string }): { contents: LessonContent[]; body: string; textPreview?: TextLessonPreview } {
-  const source = (lesson.contents || []).map(({ previewHtml, ...content }) => {
+  const authored = lesson.contents;
+  const malformed = authored != null && (!Array.isArray(authored) || authored.some(item => !item || typeof item !== "object"));
+  // Reject the malformed projection without falling back to an ungated body.
+  const source = (malformed ? [] : authored || []).map(({ previewHtml, ...content }) => {
     if (entitled || content.type !== "text") return content;
     if (previewHtml !== undefined) {
-      // Admin currently sends no text nodes. Do not carry over references
-      // from the complete article to its narrower, independently scoped excerpt.
-      return { ...content, html: previewHtml, nodes: [] };
+      return { ...content, html: previewHtml, nodes: excerptNodes({...content, previewHtml}, courseId) };
     }
     // Older Admin projections have neither an excerpt nor separate content
     // items for their headings. Only keep legacy paragraphs that fit one point.
@@ -27,7 +29,7 @@ export function buildTextLessonPreview(lesson: { contents?: LessonContent[]; bod
   return {
     textPreview,
     // Legacy bodies are not an alternative route to an authored Lesson's text.
-    body: contents.length || lesson.preview ? "" : Array.from(lesson.body).slice(0, Math.ceil(Array.from(lesson.body).length / 2)).join(""),
+    body: malformed || authored?.length || lesson.preview ? "" : Array.from(lesson.body).slice(0, Math.ceil(Array.from(lesson.body).length / 2)).join(""),
     contents: contents.map(content => {
       if (content.type === "video") {
         if (!previewVideoAllowed(content, cutoff)) {

@@ -271,3 +271,30 @@ test("old digests only resume when the current source and segment can be verifie
     assert.equal(resolveLessonEntry({ lessonId, snapshot: changedSegment, completed: false, courseMode: "video" }).bookmarkRestore, "start");
   } finally { await restore(); }
 });
+
+test("a historical timestamp or empty slot in another language cannot veto or rewrite this save", async () => {
+  const { restore } = await isolate("historical-bookmarks-");
+  try {
+    const en = video("en", "/english.mp4");
+    const zh = video("zh", "/chinese.mp4");
+    const { read, save, userId } = await prepareCourse([en], {
+      "en-GB": { contents: [en], durationSeconds: 10 },
+      "zh-CN": { contents: [zh], durationSeconds: 10 },
+    });
+    const existing = await save({
+      mode: "video", language: "zh-CN", contentId: zh.id, contentVersion: (await read("zh-CN")).versions[lessonId].video!,
+      expectedRevision: 0, expectedLessonRevision: 0, positionMs: 4700, clientEventId: "zh-history",
+    });
+    const data = await readProductData();
+    const history = { [lessonId]: { video: { ...existing, updatedAt: "unknown" }, text: null } };
+    data.studyRecords.find((r: {userId: string}) => r.userId === userId).lessonBookmarksByLanguage["zh-CN"] = history;
+    await writeProductData(data);
+    const saved = await save({
+      mode: "video", language: "en-GB", contentId: en.id, contentVersion: (await read("en-GB")).versions[lessonId].video!,
+      expectedRevision: 0, expectedLessonRevision: 0, positionMs: 1700, clientEventId: "en-next",
+    });
+    assert.deepEqual((await read("en-GB")).bookmarks[lessonId].video, saved);
+    const persisted = (await readProductData()).studyRecords.find((r: {userId: string}) => r.userId === userId);
+    assert.deepEqual(persisted.lessonBookmarksByLanguage["zh-CN"], history);
+  } finally { await restore(); }
+});

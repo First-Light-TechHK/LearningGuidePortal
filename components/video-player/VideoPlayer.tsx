@@ -23,7 +23,8 @@ export type VideoPlayerProps = Omit<VideoHTMLAttributes<HTMLVideoElement>, "src"
   /** Keep this key stable when refreshing credentials for the same media. */
   sourceKey?: string;
   mediaRef?: Ref<HTMLVideoElement>;
-  fullscreenOverlay?: ReactNode;
+  surfaceActionOverride?: { label: string; onClick: () => void };
+  surfaceOverlay?: ReactNode;
   dialogOverlay?: ReactNode;
   hideFullscreen?: boolean;
   fullscreenExitRequest?: number;
@@ -36,7 +37,7 @@ export type VideoPlayerProps = Omit<VideoHTMLAttributes<HTMLVideoElement>, "src"
 
 // Fullscreen the stable container so replacing the native media keeps the toolbar and overlays.
 export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(function VideoPlayer({
-  labels, sourceKey, src, autoPlay, mediaRef, fullscreenOverlay, dialogOverlay, hideFullscreen = false,
+  labels, sourceKey, src, autoPlay, mediaRef, surfaceActionOverride, surfaceOverlay, dialogOverlay, hideFullscreen = false,
   fullscreenExitRequest, onFullscreenChange, allowPlayback, onPlaybackError, onPlay, onPause, onEnded, onTimeUpdate,
   onLoadedMetadata, onDurationChange, onVolumeChange, onRateChange, onSeeked, onEmptied, onCanPlay, onError, ...props
 }, ref) {
@@ -113,19 +114,22 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
     setTime(next);
   }, []);
   const updateDuration = useCallback((video: HTMLVideoElement) => {
+    if (session.recoveryTarget(video) !== undefined && displayedDuration.current > 0
+      && (video.readyState < video.HAVE_METADATA || !Number.isFinite(video.duration))) return displayedDuration.current;
     const total = playbackDuration(video);
     if (displayedDuration.current !== total) {
       displayedDuration.current = total;
       setDuration(total);
     }
     return total;
-  }, []);
+  }, [session]);
   const syncPosition = useCallback((video: HTMLVideoElement, minimumChange = 0) => {
-    if (scrubbing.current || video.seeking) return;
-    const current = video.currentTime;
+    const target = session.recoveryTarget(video);
+    if (scrubbing.current || (video.seeking && target === undefined)) return;
+    const current = target ?? video.currentTime;
     const next = Number.isFinite(current) ? Math.min(displayedDuration.current, Math.max(0, current)) : 0;
     showPosition(next, minimumChange);
-  }, [showPosition]);
+  }, [session, showPosition]);
 
   const resetTimeline = useCallback(() => {
     scrubbing.current = false;
@@ -228,7 +232,8 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
     const next = Math.min(total, Math.max(0, value));
     showPosition(next);
     // Pointer drags preview locally and make one media seek on release.
-    try { if (Math.abs(video.currentTime - next) > .001) video.currentTime = next; }
+    const position = session.recoveryTarget(video) ?? video.currentTime;
+    try { if (Math.abs(position - next) > .001) session.seek(video, next); }
     catch { syncPosition(video); }
   }
   function finishScrub(value: number) {
@@ -448,6 +453,7 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
       onTimeUpdate={event => {
         const video = event.currentTarget;
         if (!session.owns(video)) return;
+        session.observeTime(video);
         if (!Number.isFinite(video.duration)) updateDuration(video);
         if (toolbarVisible.current) syncPosition(video, .02);
         onTimeUpdate?.(event);
@@ -480,15 +486,23 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
         onError?.(event);
         if (!session.wantsPlayback(video) && isUnplayableMediaError(video.error)) reportPlaybackError(video);
       }}
-      onEmptied={event => { if (session.owns(event.currentTarget)) { surfaceAction.current += 1; setFeedback(null); resetTimeline(); onEmptied?.(event); } }}
+      onEmptied={event => {
+        const video = event.currentTarget;
+        if (!session.owns(video)) return;
+        surfaceAction.current += 1;
+        setFeedback(null);
+        if (session.recoveryTarget(video) === undefined) resetTimeline();
+        else syncPosition(video);
+        onEmptied?.(event);
+      }}
       onVolumeChange={event => { if (session.owns(event.currentTarget)) { updateVolume(event.currentTarget); onVolumeChange?.(event); } }}
       onRateChange={event => { if (session.owns(event.currentTarget)) { setRate(event.currentTarget.playbackRate); onRateChange?.(event); } }}/>
-    <button type="button" className="la-video-surface" disabled={!controlsReady} aria-label={playing ? t.videoSurfacePause : t.videoSurfacePlay} onClick={() => void toggle(true)}>
+    <button type="button" className="la-video-surface" disabled={!controlsReady} aria-label={surfaceActionOverride?.label ?? (playing ? t.videoSurfacePause : t.videoSurfacePlay)} onClick={surfaceActionOverride?.onClick ?? (() => void toggle(true))}>
       {buffering ? <span className="la-video-buffering" aria-hidden="true"><LoaderCircle size={30}/></span> : feedback && <span key={feedback.id} className="la-video-action-feedback" data-video-action={feedback.kind} aria-hidden="true">
         {feedback.kind === 'pause' ? <Pause size={36} fill="currentColor"/> : <Play size={36} fill="currentColor"/>}
       </span>}
     </button>
-    {fullscreenOverlay && <div className="la-video-fullscreen-exhibit">{fullscreenOverlay}</div>}
+    {surfaceOverlay}
     {dialogOverlay}
     <div ref={toolbar} className="la-video-controls">
       <button type="button" disabled={!controlsReady} aria-label={playing ? t.videoPause : t.videoPlay} onClick={() => void toggle()}>{playing ? <Pause size={18}/> : <Play size={18}/>}</button>
@@ -510,8 +524,11 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
           onKeyDown={event => {
             if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
             event.preventDefault();
+            const video = media.current;
+            if (!video) return;
+            const position = session.recoveryTarget(video) ?? Number(event.currentTarget.value);
             const step = Math.min(5, duration / 10);
-            seekTo(event.key === 'Home' ? 0 : event.key === 'End' ? duration : Number(event.currentTarget.value) + (event.key === 'ArrowLeft' ? -step : step));
+            seekTo(event.key === 'Home' ? 0 : event.key === 'End' ? duration : position + (event.key === 'ArrowLeft' ? -step : step));
           }}
           onChange={event => { const next = Number(event.target.value); if (scrubbing.current) showPosition(next); else seekTo(next); }}/>
       </div>

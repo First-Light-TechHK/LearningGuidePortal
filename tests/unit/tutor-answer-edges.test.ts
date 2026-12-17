@@ -137,6 +137,8 @@ test("plain text copy reads the answer the same way: formulas as TeX, code as wr
 
 test("the lesson drawer's plain-text copy uses the shared reading, not its own regexes", () => {
   const chat = readFileSync("components/portal/TutorChat.tsx", "utf8");
-  assert.match(chat, /tutorAnswerPlainText\(message\.content, actions\.tutorSources\)/);
-  assert.doesNotMatch(chat, /replace\(\/\[\*_`\]\/g, ""\)/);
+  const conversation = readFileSync("components/portal/TutorConversation.tsx", "utf8");
+  assert.match(chat, /<TutorMessage\b[^>]*copyText=\{copyText\}/);
+  assert.match(conversation, /copyText\(tutorAnswerPlainText\(content, actions\.tutorSources\)\)/);
+  assert.doesNotMatch(chat + conversation, /replace\(\/\[\*_`\]\/g, ""\)/);
 });

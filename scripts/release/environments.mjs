@@ -6,6 +6,7 @@ export const releaseEnvironments = {
   DEV: {
     appEnv: "DEV",
     origin: "https://www.ilovelearningguide.com",
+    oauthCanonicalOrigin: "https://ilovelearningguide.com",
     adminOrigin: "https://admin.ilovelearningguide.com",
     branch: "dev",
     serviceName: "learning-guide-portal",

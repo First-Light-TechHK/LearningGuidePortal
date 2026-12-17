@@ -24,7 +24,7 @@ test("text reading navigation preserves anchors and silently attempts to save be
   });
   const output = "test-results/reading-navigation";
   await mkdir(output, { recursive: true });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ["--mute-audio"] });
   try { for (const locale of ["en-GB", "zh-CN"] as const) {
     const copy = getMessages(locale).readingNavigation;
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -94,35 +94,55 @@ test("text reading navigation preserves anchors and silently attempts to save be
     assert.equal(await paragraph("t1", 8).evaluate(element => element.getBoundingClientRect().top + scrollY), documentY, "showing the bar does not shift the document");
     assert.equal(await bar.evaluate(element => element.getBoundingClientRect().top), 0);
     assert.ok(await page.locator("[data-reading-outline]").evaluate(element => element.getBoundingClientRect().top >= document.querySelector("[data-reading-toolbar]")!.getBoundingClientRect().bottom), "sticky outline clears the bar");
-    for (const width of [1440, 1401, 1400, 1399, 1200, 1024, 1023, 900, 768, 701, 700, 390, 320]) {
+    for (const width of [1536, 1440, 1401, 1400, 1399, 1366, 1280, 1200, 1199, 1024, 1023, 901, 900, 768, 701, 700, 390, 320]) {
       await page.setViewportSize({ width, height: 900 });
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), width > 700 && width < 1400, `${locale}/${width}: only narrow non-mobile layouts scroll horizontally`);
-      if (width > 700) {
-        const layout = await page.locator('[data-reading-outline]').evaluate(left => {
-          const main = left.parentElement!.querySelector("article")!, right = left.parentElement!.querySelector("[data-reading-tools]")!;
-          const l=left.getBoundingClientRect(),m=main.getBoundingClientRect(),r=right.getBoundingClientRect();
-          return {left:{width:l.width,y:l.y},main:{width:m.width,right:m.right},right:{width:r.width,y:r.y,x:r.x},width:left.parentElement!.getBoundingClientRect().width};
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const size = `${locale}/${width}`;
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, `${size}: reading fits without horizontal scrolling`);
+      const [layout, outlineBox, article, panel] = await page.locator("[data-reading-outline]").evaluate(left => {
+        const grid = left.parentElement!;
+        return [grid, left, grid.querySelector("article")!, grid.querySelector("[data-reading-tools]")!].map(element => {
+          const { left, right, top, bottom, width } = element.getBoundingClientRect();
+          return { left, right, top, bottom, width };
         });
-        assert.equal(layout.left.width, 304);
-        assert.equal(layout.right.width, 160);
-        assert.ok(Math.abs(layout.main.width - (layout.width - 304 - 160 - 12)) < 1, "only the middle column stretches");
-        assert.ok(layout.right.x >= layout.main.right - 1, `${width}: Deep Learning remains beside the content ${JSON.stringify(layout)}`);
-        if (width < 1400) {
-          const y = await page.evaluate(() => scrollY);
-          await page.evaluate(() => window.scrollTo(document.documentElement.scrollWidth - innerWidth, scrollY));
-          assert.ok(await page.locator('[data-reading-tools]').evaluate(element => element.getBoundingClientRect().right <= innerWidth), "horizontal scroll reaches the complete tool panel");
-          assert.equal(await page.evaluate(() => scrollY), y);
-          await page.evaluate(() => window.scrollTo(0, scrollY));
-        }
+      });
+      assert.equal(layout.width, Math.min(width, 1440), `${size}: reading fills the available width up to 1440px`);
+      assert.equal(layout.left, (width - layout.width) / 2, `${size}: reading stays centered`);
+      for (const box of [outlineBox, article, panel]) {
+        assert.ok(box.width > 0 && box.left >= layout.left && box.right <= layout.right, `${size}: content stays inside the frame ${JSON.stringify(box)}`);
+      }
+      if (width > 900) {
+        const leftWidth = width >= 1200 ? 304 : Math.min(260, width * .22);
+        const rightWidth = width >= 1200 ? 160 : 144;
+        assert.ok(Math.abs(outlineBox.width - leftWidth) < 1, `${size}: outline width follows the desktop breakpoint`);
+        assert.equal(panel.width, rightWidth, `${size}: tools keep their column width`);
+        assert.ok(Math.abs(article.width - (layout.width - leftWidth - rightWidth - 12)) < 1, `${size}: article fills the remaining space`);
+        assert.ok(outlineBox.right <= article.left && article.right <= panel.left, `${size}: sidebars flank the article without overlap`);
+        const toolbarBottom = await bar.evaluate(element => element.getBoundingClientRect().bottom);
+        assert.ok([outlineBox, panel].every(box => box.top >= toolbarBottom && box.bottom <= 900), `${size}: both sidebars stay within the viewport below navigation`);
+      } else {
+        assert.equal(article.width, layout.width, `${size}: stacked article fills the frame`);
+        assert.ok(article.bottom <= panel.top, `${size}: tools follow the article`);
+        if (width > 700) assert.ok(panel.bottom <= outlineBox.top, `${size}: tablet outline follows the tools`);
+        else assert.ok(outlineBox.bottom <= article.top, `${size}: mobile outline precedes the article`);
       }
       const frame = await page.locator('[data-course-id="course"]').evaluate(root => {
         const layout=root.querySelector('[data-reading-outline]')!.parentElement!,crumb=root.querySelector('[data-lesson-breadcrumb]')!;
         return {shell:root.closest(".portal-public-lesson-page")!.getBoundingClientRect().right,outer:root.getBoundingClientRect().right,layout:layout.getBoundingClientRect().right,crumb:crumb.getBoundingClientRect().right,header:document.querySelector(".portal-header")!.getBoundingClientRect().right};
       });
-      assert.ok(frame.outer >= frame.layout && frame.crumb >= frame.layout && frame.header >= frame.layout, `${locale}/${width}: text frame covers the content ${JSON.stringify(frame)}`);
+      assert.ok(frame.outer >= frame.layout && frame.crumb >= frame.layout && frame.header >= frame.layout && frame.shell >= frame.layout, `${locale}/${width}: text frame covers the content ${JSON.stringify(frame)}`);
       assert.deepEqual(await bar.getByRole("link").allTextContents(), [copy.backToCourse, copy.myLearning]);
       assert.equal(await bar.locator('details,summary,[title]').count(), 0, "reading bar contains no title or overflow menu");
       if ([1440, 1024, 768, 390].includes(width)) await page.screenshot({ path: `${output}/${locale}-${width}.png` });
+      // Trial clicks check for disabled or obscured controls without leaving the lesson.
+      const y = await page.evaluate(() => scrollY);
+      const readingTools = page.locator("[data-reading-tools]");
+      for (const control of [readingTools.getByRole("link"), readingTools.getByRole("button"), page.locator("[data-reading-point]").first()]) {
+        await control.click({ trial: true });
+        assert.equal(await page.evaluate(() => scrollX), 0, `${size}: tools and outline need no horizontal scroll`);
+      }
+      if (width > 900) assert.equal(await page.evaluate(() => scrollY), y, `${size}: desktop controls are reachable in place`);
+      else await page.evaluate(top => window.scrollTo(0, top), y);
     }
     assert.equal(await bar.getByRole("button", {name:copy.outline,exact:true}).count(), 0, "compact navigation has no Outline entry");
     assert.equal(await page.getByRole("dialog").count(), 0);

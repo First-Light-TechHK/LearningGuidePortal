@@ -418,8 +418,7 @@ test("multipart streaming enforces the server cap even with no Content-Length an
   await assert.rejects(media.readCourseMediaUpload(new Request("http://localhost/upload", { method: "POST", headers: { "content-type": "multipart/form-data; boundary=test", "content-length": String(length) }, body: "small" })), { status: 413 });
 });
 
-test("a wrapped video streams its initial GET and Range with request-local cancellation", async () => {
-  const size = 9 * 1024 * 1024;
+function videoFixture(size: number) {
   const bytes = Buffer.alloc(size, 13);
   bytes.writeUInt32BE(16, 0);
   bytes.write("ftypisom\0\0\0\0", 4);
@@ -428,6 +427,12 @@ test("a wrapped video streams its initial GET and Range with request-local cance
   bytes.writeUInt32BE(9, size - 9);
   bytes.write("moov", size - 5);
   bytes[size - 1] = 51;
+  return bytes;
+}
+
+test("a wrapped video streams its initial GET and Range with request-local cancellation", async () => {
+  const size = 9 * 1024 * 1024;
+  const bytes = videoFixture(size);
   const asset = await media.uploadCourseMedia(teacher, courseId, input(bytes, "video.mp4", "video/mp4"));
   const controller = new AbortController();
   const response = await get(new Request(`https://${adminHost}${asset.url}`, {
@@ -451,4 +456,69 @@ test("a wrapped video streams its initial GET and Range with request-local cance
   assert.equal(tail.status, 206);
   assert.equal(tail.headers.get("content-range"), `bytes ${start}-${size - 1}/${size}`);
   assert.deepEqual(Buffer.from(await tail.arrayBuffer()), bytes.subarray(start));
+});
+
+test("parallel video readers keep independent ranges, cancellation and backpressure", async t => {
+  const total = 24;
+  const length = 512 * 1024;
+  const bytes = videoFixture(2 * 1024 * 1024);
+  for (let i = 24; i < bytes.length - 9; i++) bytes[i] = i % 251;
+  const asset = await media.uploadCourseMedia(teacher, courseId, input(bytes, "parallel.mp4", "video/mp4"));
+  const started = performance.now();
+  const readers = await Promise.all(Array.from({ length: total }, async (_, index) => {
+    const start = 1024 + index * 8192;
+    const end = start + length - 1;
+    const response = await fetchAdminAsset(asset, teacherToken, { range: `bytes=${start}-${end}` });
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get("content-range"), `bytes ${start}-${end}/${bytes.length}`);
+    const reader = response.body!.getReader();
+    t.after(async () => { await reader.cancel().catch(() => {}); });
+    const first = await reader.read();
+    assert.ok(first.value && first.value.byteLength > 0 && first.value.byteLength < length);
+    assert.deepEqual(Buffer.from(first.value), bytes.subarray(start, start + first.value.byteLength));
+    return { reader, start, offset: first.value.byteLength };
+  }));
+  // Keep one slow consumer open while the others cancel or drain their bodies.
+  async function drain({ reader, start, offset }: typeof readers[number]) {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      assert.deepEqual(Buffer.from(chunk.value), bytes.subarray(start + offset, start + offset + chunk.value.byteLength));
+      offset += chunk.value.byteLength;
+    }
+    assert.equal(offset, length);
+  }
+  await Promise.all(readers.slice(0, 6).map(({ reader }) => reader.cancel()));
+  await Promise.all(readers.slice(7).map(drain));
+  await drain(readers[6]);
+  t.diagnostic(`${total} open readers, 6 cancelled, 18 verified in ${Math.round(performance.now() - started)} ms`);
+});
+
+test("historical display gaps preserve the public exhibit through GET, Range and HEAD without granting hidden or later assets", async () => {
+  const id = "legacy-exhibit";
+  const now = new Date().toISOString();
+  await editFixture(data => { data.courses.push({
+    id, slug: id, title: "Historical", description: "Test", status: "published", authorIds: [teacher.id],
+    sections: [{id:"s",title:"S",lessons:[{id:"l",title:"First",body:"",durationMinutes:5,isPublic:true}]}],
+    createdAt: now, updatedAt: now,
+  }); });
+  const visible = await media.uploadCourseMedia(teacher, id, input());
+  const hidden = await media.uploadCourseMedia(teacher, id, input());
+  const locked = await media.uploadCourseMedia(teacher, id, input());
+  const first = contents(visible)[0];
+  const sibling = contents(hidden)[0].nodes[0];
+  const second = contents(locked)[0];
+  await editFixture(data => {
+    const lesson = data.courses.find(course => course.id === id)!.sections[0].lessons[0];
+    lesson.contents = [
+      {...first, nodes:[{...first.nodes[0], thumbnail:""}, {...sibling,id:"off",active:false,triggerTime:null}]},
+      {...second,id:"paid",nodes:[{...second.nodes[0],id:"paid-image"}]},
+    ] as unknown as LessonContent[];
+  });
+  assert.equal((await checkMetadata(fetchAsset(visible))).status,200);
+  assert.equal((await checkMetadata(fetchAsset(visible,"",{range:"bytes=0-7"}))).status,206);
+  for (const method of ["GET","HEAD"]) {
+    assert.equal((await checkMetadata(fetchAsset(visible,"",{},id,method))).status,200);
+    for (const denied of [hidden,locked]) assert.equal((await fetchAsset(denied,"",{},id,method)).status,404);
+  }
 });

@@ -24,6 +24,7 @@ export type AdminCourseSummary = {
   title?: string;
   /** Published title per content language; older projections may omit it. */
   titlesByLanguage?: Record<string, string>;
+  shortDescriptionsByLanguage?: Record<string, string>;
   subtitle?: string | null;
   shortDescription?: string | null;
   description?: string | null;
@@ -37,6 +38,13 @@ export type AdminCourseSummary = {
   totalDurationSeconds?: number;
   learningMode?: string | null;
   learningLanguages?: unknown;
+};
+
+export type AdminCataloguePage = {
+  courses: AdminCourseSummary[];
+  completeness: "complete" | "partial";
+  unavailableIds: string[];
+  nextAfterId: string | null;
 };
 
 export type AdminProjectionTrial = {
@@ -77,6 +85,8 @@ export type AdminProjectionLesson = {
   contents?: unknown;
   assessmentByLanguage?: Record<string, unknown>;
   mediaByLanguage?: Record<string, {
+    summary?: string | null;
+    resources?: unknown;
     contents?: unknown;
     durationSeconds?: number | null;
     videoCutoffSeconds?: number | null;
@@ -96,6 +106,7 @@ export type AdminCourseDetail = AdminCourseSummary & {
   whatYouLearn?: unknown;
   provides?: unknown;
   detailByLanguage?: Record<string, {
+    licensor?: string | null;
     shortDescription?: string | null;
     overview?: string | null;
     whatYouLearn?: unknown;

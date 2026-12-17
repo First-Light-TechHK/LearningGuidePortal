@@ -4,7 +4,9 @@ export function studyGroupPane(input: { status: PaneStatus; selected: { role: "h
   if (input.status === "loading") return { kind: "loading" as const };
   if (input.status === "error") return { kind: "error" as const };
   if (!input.selected) return { kind: "empty" as const };
-  if (input.selected.sessions === null) return { kind: "join-gate" as const };
+  if (input.selected.sessions === null) {
+    return input.selected.role ? { kind: "sessions-loading" as const } : { kind: "join-gate" as const };
+  }
   return { kind: "sessions" as const };
 }
 
@@ -96,21 +98,6 @@ export function uniqueReminderBodies<T extends { body: string; sessionId?: strin
     seen.add(key);
     return true;
   });
-}
-
-/**
- * QA N10: where a failed list load shows. Before the first load every failure
- * is the page's error pane. After it, a failed 3 s poll keeps what is on
- * screen and the next poll heals it; a lost sign-in is the exception, since no
- * poll heals it and the error pane carries the sign-in link (N10-b). A load
- * the viewer asked for always shows its failure (N10-c): a search or Course
- * filter under the search box, since only Discover failed and the open group
- * stays (QA3 groups N-b); anything else on the error pane.
- */
-export function studyGroupListFailurePlace(input: { poll: boolean; loadedOnce: boolean; discoverOnly: boolean; code: string }): "pane" | "discover" | "none" {
-  if (!input.loadedOnce || input.code === "unauthenticated") return "pane";
-  if (input.poll) return "none";
-  return input.discoverOnly ? "discover" : "pane";
 }
 
 /**

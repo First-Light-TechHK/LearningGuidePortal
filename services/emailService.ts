@@ -77,7 +77,14 @@ async function sendViaSmtp(input: MailInput) {
       code: error instanceof Error ? (error as { code?: string }).code || error.name : "Error",
       message: error instanceof Error ? error.message.slice(0, 160) : "unknown"
     });
-    throw new EmailDeliveryError(undefined, "provider");
+    // Nodemailer also uses CONN for a socket lost after DATA. The two
+    // setup deadlines and an explicit connect refusal precede any message.
+    const smtp = error as { command?: string; code?: string; timeoutType?: string; originalCode?: string; syscall?: string } | null;
+    const beforeData = smtp?.command === "CONN" && (
+      (smtp.code === "ETIMEDOUT" && (smtp.timeoutType === "CONNECT_TIMEOUT" || smtp.timeoutType === "GREETING_TIMEOUT"))
+      || (smtp.originalCode === "ECONNREFUSED" && smtp.syscall === "connect")
+    );
+    throw new EmailDeliveryError(undefined, "provider", beforeData);
   }
 }
 
@@ -85,6 +92,7 @@ export class EmailDeliveryError extends Error {
   constructor(
     message = "Verification email could not be sent. Use a mailbox that this environment is allowed to mail.",
     public readonly code: "not_configured" | "provider" = "provider",
+    public readonly failedBeforeData = false,
   ) {
     super(message);
     this.name = "EmailDeliveryError";

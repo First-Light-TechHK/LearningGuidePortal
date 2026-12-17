@@ -337,6 +337,8 @@ test("localized authored questions map independently and old projections keep th
   assert.deepEqual(lessonForLanguage(lesson, "en-GB", "en-GB").assessments?.knowledge.map(item => item.id), ["K-01"]);
   assert.deepEqual(lessonForLanguage(lesson, "zh-CN", "en-GB").assessments?.knowledge.map(item => item.id), ["K-02"]);
   assert.equal(lessonForLanguage(toProductCourseDetail(detail, NOW).sections[0].lessons[0], "zh-CN", "en-GB").assessments, undefined);
+  const published = toProductCourseDetail({ ...detail, publishedVersionId: "published" }, NOW);
+  assert.equal(published.sections[0].lessons[0].assessments?.application, null);
 });
 
 test("a course preserves its published learning languages independently of localized titles", () => {

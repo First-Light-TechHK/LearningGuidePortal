@@ -1,3 +1,4 @@
+import { lessonSlots } from "@/lib/courseSyllabus";
 import { createHash } from "node:crypto";
 import type { ProductCourse, ProductLesson, ProductStudyEvent, ProductStudyRecord } from "./productStore";
 import type { LessonBookmark, LessonBookmarkInput, LessonBookmarksByLanguage, LessonBookmarkSnapshot } from "@/contracts/lesson-bookmark";
@@ -9,8 +10,8 @@ import { LessonBookmarkError } from "@/contracts/lesson-bookmark";
 import { lessonEditionLanguage as bookmarkLanguage, lessonForLanguage } from "@/lib/adminCourseAdapter";
 
 export function lessonBookmarkContext(course: ProductCourse, lessonId: string, mode: "video" | "text", language?: string) {
-  const lessons = course.sections.flatMap(section => section.lessons);
-  const sourceLesson = lessons.find(item => item.id === lessonId);
+  const lessons = lessonSlots(course);
+  const sourceLesson = lessons.find(item => item?.id === lessonId);
   if (!sourceLesson) throw new LessonBookmarkError("not_found", 404);
   const lesson = lessonForLanguage(sourceLesson, language || course.defaultContentLanguage || "", course.defaultContentLanguage);
   const points = (lesson.contents || []).filter(point => point.active !== false && (mode === "video" ? point.type === "video" : point.type !== "video"));
@@ -42,11 +43,23 @@ function bookmarkVersion(mode: LessonBookmarkInput["mode"], body: string, points
 
 /** Read old single-slot checkpoints in the language they were written for. */
 export function studyBookmarkSlots(course: ProductCourse, record: ProductStudyRecord | undefined): LessonBookmarksByLanguage {
-  if (record?.lessonBookmarksByLanguage) return record.lessonBookmarksByLanguage;
+  const valid = (bookmark: LessonBookmark | undefined): bookmark is LessonBookmark =>
+    Boolean(bookmark && (bookmark.mode === "text" || bookmark.mode === "video")
+      && Number.isSafeInteger(bookmark.revision) && bookmark.revision >= 0);
+  if (record?.lessonBookmarksByLanguage) {
+    // Treat an absent historical slot as empty. Keep valid siblings and do
+    // not mutate the stored object while reading it for another language.
+    return Object.fromEntries(Object.entries(record.lessonBookmarksByLanguage).map(([language, lessons]) => [
+      language, Object.fromEntries(Object.entries(lessons ?? {}).map(([id, modes]) => [
+        id, Object.fromEntries(Object.entries(modes ?? {}).filter(([mode, value]) => valid(value) && value.mode === mode)),
+      ])),
+    ]));
+  }
   const result: LessonBookmarksByLanguage = {};
-  const lessons = new Map(course.sections.flatMap(section => section.lessons).map(lesson => [lesson.id, lesson]));
+  const lessons = new Map(lessonSlots(course).filter(lesson => lesson !== null).map(lesson => [lesson.id, lesson]));
   for (const [lessonId, modes] of Object.entries(record?.lessonBookmarks || {})) {
-    for (const bookmark of Object.values(modes)) {
+    for (const bookmark of Object.values(modes ?? {})) {
+      if (!valid(bookmark)) continue;
       const language = bookmarkLanguage(lessons.get(lessonId), course.defaultContentLanguage, bookmark.language);
       const current = result[language];
       if (!current?.[lessonId]?.[bookmark.mode]) {
@@ -60,7 +73,8 @@ export function studyBookmarkSlots(course: ProductCourse, record: ProductStudyRe
 export function lessonBookmarkSnapshot(course: ProductCourse, record: ProductStudyRecord | undefined, language?: string, bookmarkedOnly = false): LessonBookmarkSnapshot {
   const slots = studyBookmarkSlots(course, record);
   const snapshot: LessonBookmarkSnapshot = { bookmarks: {}, versions: {} };
-  for (const lesson of course.sections.flatMap(section => section.lessons)) {
+  for (const lesson of lessonSlots(course)) {
+    if (!lesson) continue;
     const stored = slots[bookmarkLanguage(lesson, course.defaultContentLanguage, language)]?.[lesson.id];
     if (!stored && bookmarkedOnly) continue;
     if (stored) snapshot.bookmarks[lesson.id] = { ...stored };
@@ -93,7 +107,7 @@ export function lessonBookmarkSnapshot(course: ProductCourse, record: ProductStu
 export function localizedStudyPosition(course: ProductCourse, record: ProductStudyRecord | undefined,
   events: ProductStudyEvent[], mode: LessonBookmarkInput["mode"], language?: string): KnowledgePosition | undefined {
   const cursor = record?.knowledgePositions?.[mode];
-  const lessons = new Map(course.sections.flatMap(section => section.lessons).map(lesson => [lesson.id, lesson]));
+  const lessons = new Map(lessonSlots(course).filter(lesson => lesson !== null).map(lesson => [lesson.id, lesson]));
   const multipleEditions = (lesson?: ProductLesson) => Object.keys(lesson?.mediaByLanguage || {}).length > 1;
   if (!language || ![...lessons.values()].some(multipleEditions)) return cursor;
   const points = courseKnowledgePoints(course, mode, language);

@@ -24,7 +24,7 @@ test("real short video seeks accurately at endpoints and fractions, cancels draf
       const page = await context.newPage(); page.setDefaultTimeout(8000);
       page.on("pageerror", error => errors.push(error.message));
       await page.route("http://seek.test/**", route => {
-        if (!new URL(route.request().url()).pathname.endsWith(".webm")) return route.fulfill({ contentType:"text/html",body:`<html lang="${locale}"><div id="root"></div></html>` });
+        if (!new URL(route.request().url()).pathname.endsWith(".webm")) return route.fulfill({ contentType:"text/html",body:`<!doctype html><html lang="${locale}"><div id="root"></div></html>` });
         const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
         const start = Number(range?.[1] || 0), end = range?.[2] ? Math.min(Number(range[2]),videoBytes.length-1) : videoBytes.length-1;
         return route.fulfill({status:range?206:200,contentType:"video/webm",body:videoBytes.subarray(start,end+1),headers:{"Accept-Ranges":"bytes",...(range?{"Content-Range":`bytes ${start}-${end}/${videoBytes.length}`}:{})}});

@@ -5,12 +5,13 @@ import { VideoSession } from "../../components/video-player/video-session";
 
 function mediaClock(t: TestContext) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const page = Object.assign(new EventTarget(), { hidden: false, pictureInPictureElement: null as EventTarget | null });
+  const window = Object.assign(new EventTarget(), { navigator: { onLine: true } });
+  const page = Object.assign(new EventTarget(), { defaultView: window, hidden: false, pictureInPictureElement: null as EventTarget | null });
   let reloads = 0;
   let actionsAllowed = true;
   const media = Object.assign(new EventTarget(), {
     ownerDocument: page, currentTime: 0, paused: true, ended: false, playbackRate: 1, isConnected: true, seeking: false,
-    readyState: 4, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, buffered: { length: 0 },
+    readyState: 4, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, buffered: { length: 0, start: (): number => 0, end: (): number => 0 },
     error: null as { message: string; code: number; MEDIA_ERR_ABORTED: number; MEDIA_ERR_DECODE: number; MEDIA_ERR_SRC_NOT_SUPPORTED: number } | null,
     getAttribute: () => "/lesson.webm",
     load: () => { reloads++; media.error = null; },
@@ -34,13 +35,21 @@ function mediaClock(t: TestContext) {
   }, session);
   t.after(() => { watcher.dispose(); detach(); });
   return {
-    intent, buffering, retryReady, reloads: () => reloads,
+    intent, buffering, retryReady, reloads: () => reloads, position: () => media.currentTime,
     elapsed: (ms: number) => t.mock.timers.tick(ms),
     play: () => watcher.beginPlayback(video, false) ?? session.play(video),
     pause: () => session.pause(video),
     detach: () => { watcher.dispose(); detach(); },
     sourceUpdated: watcher.sourceUpdated,
     denyAutoplay: () => { actionsAllowed = false; },
+    online: (online: boolean) => {
+      window.navigator.onLine = online;
+      window.dispatchEvent(new Event(online ? "online" : "offline"));
+    },
+    bufferThrough: (end: number) => {
+      media.buffered = { length: 1, start: () => 0, end: () => end };
+      media.dispatchEvent(new Event("progress"));
+    },
     readyState: (state: number, event: string) => {
       media.readyState = state;
       media.dispatchEvent(new Event(event));
@@ -64,12 +73,19 @@ function mediaClock(t: TestContext) {
       media.currentTime += seconds;
       media.dispatchEvent(new Event("timeupdate"));
     },
-    jump(target: number) {
+    pendingRecoverySeek() {
       media.seeking = true;
-      media.currentTime = target;
+      media.currentTime = 0.1;
       media.dispatchEvent(new Event("seeking"));
-      media.seeking = false;
-      media.dispatchEvent(new Event("seeked"));
+    },
+    jump(target: number, pending = false) {
+      media.seeking = true;
+      session.seek(video, target);
+      media.dispatchEvent(new Event("seeking"));
+      if (!pending) {
+        media.seeking = false;
+        media.dispatchEvent(new Event("seeked"));
+      }
     },
   };
 }
@@ -264,4 +280,139 @@ test("a stale ended event cannot cancel native-failure recovery on the current m
   clock.ended(false);
   clock.elapsed(500);
   assert.equal(clock.reloads(), 1);
+});
+
+test("a data-starved playhead with no browser error is recovered after time and buffered bytes stop advancing", async t => {
+  const clock = mediaClock(t);
+  await clock.play();
+  clock.advance(40);
+  clock.bufferThrough(40.1);
+  clock.readyState(2, "waiting");
+  clock.elapsed(18_000);
+  assert.equal(clock.reloads(), 0, "keep a long native buffer wait alive");
+  clock.bufferThrough(40.2);
+  clock.elapsed(19_000);
+  assert.equal(clock.reloads(), 0, "a growing playback buffer renews the native wait");
+  clock.elapsed(1_500);
+  assert.equal(clock.reloads(), 1);
+  assert.deepEqual(clock.intent, [true]);
+  assert.deepEqual(clock.retryReady, []);
+  clock.readyState(2, "waiting");
+  clock.elapsed(20_999);
+  assert.equal(clock.reloads(), 1, "a second silent outage waits through the next backoff");
+  clock.elapsed(1);
+  assert.equal(clock.reloads(), 2, "a replacement request that is also stuck may recover");
+
+  clock.readyState(4, "canplay");
+  clock.advance(2.1);
+  clock.readyState(2, "waiting");
+  clock.elapsed(20_500);
+  assert.equal(clock.reloads(), 3, "a later independent stall can recover after real playback");
+});
+
+for (const exit of ["pause", "source detach", "hidden", "offline", "seek"] as const) {
+  test(`${exit} cancels a pending silent-stall recovery`, async t => {
+    const clock = mediaClock(t);
+    await clock.play();
+    clock.advance(40);
+    clock.readyState(2, "waiting");
+    clock.elapsed(19_000);
+    if (exit === "pause") clock.pause();
+    else if (exit === "source detach") clock.detach();
+    else if (exit === "hidden") clock.visibility(true);
+    else if (exit === "offline") clock.online(false);
+    else clock.jump(47);
+    clock.elapsed(10_000);
+    assert.equal(clock.reloads(), 0);
+    if (exit === "offline") {
+      clock.online(true);
+      clock.elapsed(20_500);
+      assert.equal(clock.reloads(), 1);
+    }
+  });
+}
+
+
+test("explicit Play starts a fresh native wait and recovers if a previously playing source remains starved", async t => {
+  const clock = mediaClock(t);
+  await clock.play();
+  clock.advance(40);
+  clock.readyState(2, "waiting");
+  clock.pause();
+  clock.elapsed(60_000);
+  assert.equal(clock.reloads(), 0);
+  assert.deepEqual(clock.intent, [true, false]);
+  await clock.play();
+  clock.readyState(2, "waiting");
+  clock.elapsed(20_499);
+  assert.equal(clock.reloads(), 0);
+  clock.elapsed(1);
+  assert.equal(clock.reloads(), 1);
+  assert.deepEqual(clock.intent, [true, false, true]);
+});
+
+test("silent recovery preserves the native-error recovery budget", async t => {
+  const clock = mediaClock(t);
+  await clock.play();
+  clock.advance(40);
+  clock.readyState(2, "waiting");
+  clock.elapsed(20_500);
+  assert.equal(clock.reloads(), 1);
+  clock.error(2);
+  clock.elapsed(499);
+  assert.equal(clock.reloads(), 1);
+  clock.elapsed(1);
+  assert.equal(clock.reloads(), 2);
+});
+
+test("prolonged silent outages cap the delay without losing the chance to reopen the source", async t => {
+  const clock = mediaClock(t);
+  await clock.play();
+  clock.advance(40);
+  clock.readyState(2, "waiting");
+  for (const delay of [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]) {
+    const attempts = clock.reloads();
+    clock.elapsed(20_000 + delay - 1);
+    assert.equal(clock.reloads(), attempts);
+    clock.elapsed(1);
+    assert.equal(clock.reloads(), attempts + 1);
+  }
+  assert.deepEqual(clock.intent, [true]);
+  assert.deepEqual(clock.retryReady, []);
+  clock.readyState(4, "canplay");
+  clock.advance(2.1);
+  clock.readyState(2, "waiting");
+  clock.elapsed(20_500);
+  assert.equal(clock.reloads(), 10);
+});
+
+test("a silent transport failure during the recovery seek retries at the original playhead", async t => {
+  const clock = mediaClock(t);
+  await clock.play();
+  clock.advance(40);
+  clock.readyState(2, "waiting");
+  clock.elapsed(20_500);
+  assert.equal(clock.reloads(), 1);
+  clock.readyState(1, "waiting");
+  clock.pendingRecoverySeek();
+  clock.elapsed(21_000);
+  assert.equal(clock.reloads(), 2);
+  assert.equal(clock.position(), 40);
+  assert.deepEqual(clock.intent, [true]);
+});
+
+test("an explicit seek supersedes an interrupted recovery seek", async t => {
+  const clock = mediaClock(t);
+  await clock.play();
+  clock.advance(40);
+  clock.readyState(2, "waiting");
+  clock.elapsed(20_500);
+  clock.readyState(1, "waiting");
+  clock.pendingRecoverySeek();
+  clock.elapsed(20_000);
+  clock.jump(87, true);
+  clock.elapsed(40_000);
+  assert.equal(clock.reloads(), 1);
+  assert.equal(clock.position(), 87);
+  assert.deepEqual(clock.intent, [true]);
 });

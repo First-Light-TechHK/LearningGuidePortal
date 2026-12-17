@@ -7,7 +7,7 @@ import { APPLICATION_TEST_EVALUATION_MS } from "../../contracts/application-test
 import type { ApplicationAttempt, KnowledgeAttempt } from "../../contracts/lesson-assessment";
 import { modelingLifeLesson2Assessments } from "../../db/data-migrations/015_add_modeling_life_lesson2_assessments";
 
-test("migrated Lesson 02 serves eight Knowledge questions and its Application reference through real gated APIs", async t => {
+test("Lesson 02 assessment APIs return all questions without exposing the authored Application reference", async t => {
   const { restore } = await isolate("lg-modeling-life-lesson2-");
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   try {
@@ -45,13 +45,16 @@ test("migrated Lesson 02 serves eight Knowledge questions and its Application re
     t.mock.timers.setTime(Date.now() + APPLICATION_TEST_EVALUATION_MS + 1);
     assert.equal((await put("application", firstId, { ...evaluating, phase: "submitted" }, 1)).status, 400, "elapsed time cannot manufacture an AI result");
 
+    const expectedDefinition = { ...supplied, application: { ...supplied.application, reference: [] } };
     for (const kind of ["knowledge", "application"]) {
       const response = await get(kind);
       assert.equal(response.status, 200);
       const payload = await response.json();
       assert.equal(payload.data, null);
-      assert.deepEqual(payload.definition, supplied);
+      assert.deepEqual(payload.definition, expectedDefinition, `${kind} GET must omit only the Application reference content`);
     }
+    const storedLesson = (await store.getProductCourse(courseId))?.sections.flatMap(section => section.lessons).find(lesson => lesson.id === lessonId);
+    assert.deepEqual(storedLesson?.assessments, supplied, "reading either assessment must preserve the full authored definition");
     const draft: KnowledgeAttempt = { kind: "knowledge", responses: supplied.knowledge.map(() => ({ answer: "", rating: null })), phase: "question", index: 0 };
     assert.equal((await put("knowledge", lessonId, { ...draft, responses: draft.responses.slice(0, 6) })).status, 400, "sample-sized six-question writes are rejected");
     const eventId = randomUUID(); draft.responses[0].answer = "My Lesson 02 note";

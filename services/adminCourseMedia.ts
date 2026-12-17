@@ -1,7 +1,11 @@
 import { lessonPreviewLimit, previewVideoAllowed } from "@/lib/lessonVideoSegments";
+import { isLocale } from "@/lib/i18n/config";
+import type { LessonNode } from "@/contracts/lesson-content";
 import { AdminCatalogueError, adminCatalogueConfig, getCourse } from "./adminCatalogue";
-import { hasMirroredMediaGrant, publicFirstLesson, readProductData, type ProductCourse, type ProductLesson, type ProductUser } from "./productStore";
+import { hasMirroredMediaGrant, publicFirstLesson, readLearnerCourse, readProductData, type ProductCourse, type ProductLesson, type ProductUser } from "./productStore";
 import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
+import { excerptNodes } from "./textExcerptNodes";
+import { isContentId } from "./lessonContent";
 import { adminAccessCategory, lessonForLanguage, toProductCourseDetail } from "@/lib/adminCourseAdapter";
 
 /**
@@ -22,25 +26,47 @@ export class AdminMediaError extends Error {
   }
 }
 
-function mediaAssetId(url: unknown): string | null {
-  if (typeof url !== "string") return null;
-  const marker = "/assets/";
-  const index = url.indexOf(marker);
-  if (index < 0) return null;
-  const assetId = url.slice(index + marker.length).split(/[?#]/)[0];
-  return assetId || null;
-}
-
-function contentsReferenceAsset(contents: NonNullable<ProductLesson["contents"]>, assetId: string) {
-  return contents.some(content =>
-    mediaAssetId(content.url) === assetId
-    || (content.nodes || []).some(node => mediaAssetId(node.url) === assetId));
+/** Only the course's own proxy path, with the optional published language selector. */
+function mediaAssetId(url: unknown, courseId?: string): string | null {
+  if (!courseId || typeof url !== "string") return null;
+  const prefix = `/api/admin-course-media/${encodeURIComponent(courseId)}/assets/`;
+  if (!url.startsWith(prefix)) return null;
+  const match = /^([a-zA-Z0-9_-]+)(?:\?language=([a-zA-Z0-9-]+))?$/.exec(url.slice(prefix.length));
+  if (!match || (match[2] && !isLocale(match[2]))) return null;
+  return match[1];
 }
 
 function courseReferencesAsset(course: ProductCourse, assetId: string) {
-  return course.sections.some(section => section.lessons.some(lesson =>
-    contentsReferenceAsset(lesson.contents || [], assetId)
-    || Object.values(lesson.mediaByLanguage || {}).some(variant => contentsReferenceAsset(variant.contents, assetId))));
+  // Mirrors can predate the current adapter. Missing fields must neither
+  // suppress a later valid reference nor count as evidence of membership.
+  const owned = (value: unknown) => mediaAssetId(value, course.adminCourseId);
+  const referencesNode = (node?: LessonNode, thumbnail = node?.thumbnail) => {
+    if (!node || !isContentId(node.id) || (node.active !== undefined && node.active !== true)
+      || !["image", "video", "model3d", "audio"].includes(node.type)) return false;
+    const source = owned(node.url);
+    return source !== null && (source === assetId || owned(thumbnail) === assetId);
+  };
+  const referencesContent = (contents: ProductLesson["contents"]) => Array.isArray(contents) && contents.some(content => {
+    if (!content || !isContentId(content.id) || (content.active !== undefined && content.active !== true)) return false;
+    if (content.type !== "text") {
+      if (content.type !== "video" && content.type !== "pdf") return false;
+      const source = owned(content.url);
+      if (!source) return false;
+      if (source === assetId) return true;
+    }
+    return Array.isArray(content.nodes) && content.nodes.some(node => referencesNode(node));
+  });
+  return Array.isArray(course.sections) && course.sections.some(section =>
+    Array.isArray(section?.lessons) && section.lessons.some(lesson => {
+      if (referencesContent(lesson?.contents)) return true;
+      const variants = lesson?.mediaByLanguage;
+      if (!variants || typeof variants !== "object" || Array.isArray(variants)) return false;
+      return Object.values(variants).some(variant => {
+        if (referencesContent(variant?.contents)) return true;
+        const exhibits = variant?.exploration?.exhibits;
+        return Array.isArray(exhibits) && exhibits.some(item => referencesNode(item?.node, item?.thumbnail));
+      });
+    }));
 }
 
 function allowsPreview(
@@ -59,8 +85,10 @@ function allowsPreview(
   return contents.some(content => {
     if (content.active === false || policy.points[content.id] === "locked") return false;
     if ((content.videoSegment && !user) || !previewVideoAllowed(content, cutoff)) return false;
-    return mediaAssetId(content.url) === assetId ||
-      (content.nodes || []).some(node => mediaAssetId(node.url) === assetId && previewVideoAllowed(content, cutoff, node.triggerTime));
+    return mediaAssetId(content.url, course.adminCourseId) === assetId ||
+      excerptNodes(content, course.id).some(node =>
+        (mediaAssetId(node.url, course.adminCourseId) === assetId || mediaAssetId(node.thumbnail, course.adminCourseId) === assetId) &&
+        previewVideoAllowed(content, cutoff, node.triggerTime));
   });
 }
 
@@ -85,7 +113,14 @@ export async function proxyAdminCourseMedia(
   const course = data.courses.find(item => item.origin === "admin"
     && item.adminCourseId === adminCourseId && item.status === "published");
   if (!course) throw new AdminMediaError("Media not found.", 404);
-  const enrolledAudience = Boolean(course.adminHidden && user && hasMirroredMediaGrant(data, user.id, course));
+  // An unscanned row is an identity only. Require the current UUID projection
+  // and its grant before inspecting assets, even for direct course grants.
+  const live = course.adminCatalogueUnavailable ? await readLearnerCourse(course.id, user?.id, request.signal) : undefined;
+  if (live?.status === "unavailable") throw new AdminMediaError("Could not verify current course access.", 502);
+  if (live && (live.status !== "available" || live.course.adminCourseId !== adminCourseId)) {
+    throw new AdminMediaError("Media not found.", 404);
+  }
+  const enrolledAudience = Boolean(course.adminHidden && user && (live ? live.entitled : hasMirroredMediaGrant(data, user.id, course)));
   if (course.adminHidden && !enrolledAudience) throw new AdminMediaError("Media not found.", 404);
 
   if (kind === "asset") {
@@ -93,14 +128,21 @@ export async function proxyAdminCourseMedia(
     // Direct previews can reference new assets before the ordinary detail cache
     // catches up. Only known assets with a category-independent grant may skip
     // the detail read. Admin still checks publication and membership on each Range.
-    if (enrolledAudience || !user || !hasMirroredMediaGrant(data, user.id, { ...course, category: null }) || !courseReferencesAsset(course, assetId)) {
-      const detail = await getCourse(adminCourseId, enrolledAudience).catch((error: unknown) => {
-        if (error instanceof AdminCatalogueError && error.status === 404) throw new AdminMediaError("Media not found.", 404);
-        throw new AdminMediaError("Could not verify current course access.", 502);
-      });
-      const current = toProductCourseDetail(detail, new Date().toISOString(), course);
+    if (live || enrolledAudience || !user || !hasMirroredMediaGrant(data, user.id, { ...course, category: null }) || !courseReferencesAsset(course, assetId)) {
+      let current: ProductCourse;
+      let entitled: boolean;
+      if (live) {
+        current = live.course;
+        entitled = live.entitled;
+      } else {
+        const detail = await getCourse(adminCourseId, enrolledAudience, request.signal).catch((error: unknown) => {
+          if (error instanceof AdminCatalogueError && error.status === 404) throw new AdminMediaError("Media not found.", 404);
+          throw new AdminMediaError("Could not verify current course access.", 502);
+        });
+        current = toProductCourseDetail(detail, new Date().toISOString(), course);
+        entitled = Boolean(user && hasMirroredMediaGrant(data, user.id, { ...current, category: adminAccessCategory(detail.category) }));
+      }
       if (!courseReferencesAsset(current, assetId)) throw new AdminMediaError("Media not found.", 404);
-      const entitled = user && hasMirroredMediaGrant(data, user.id, { ...current, category: adminAccessCategory(detail.category) });
       if (!entitled && (enrolledAudience || !allowsPreview(request, user, current, assetId))) {
         throw new AdminMediaError("This media requires course access.", 403);
       }

@@ -1,3 +1,4 @@
+import { fitPublishedCopy, rewriteInlineImages } from "@/contracts/lesson-delivery";
 import { localeFrom } from "@/lib/i18n/config";
 import { lessonPreviewLimit, parseVideoSegmentIdentity } from "@/lib/lessonVideoSegments";
 import type { LessonAssessments } from "@/contracts/lesson-resources";
@@ -27,7 +28,7 @@ const FALLBACK_CATEGORY: AdminCourseCategory = "European Humanities";
 const MEDIA_PROXY_BASE = "/api/admin-course-media";
 
 function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function stringValue(value: unknown): string | undefined {
@@ -115,10 +116,14 @@ function mapNode(adminCourseId: string, raw: unknown, index: number, language?: 
     id: nonEmptyString(raw.id) ?? `node-${index}`,
     title: nonEmptyString(raw.title) ?? `Exhibit ${index + 1}`,
     type: type as LessonNode["type"],
+    ...(raw.active !== undefined && raw.active !== true ? { active: false } : {}),
     triggerTime: finiteNumber(raw.triggerTime) ?? 0,
+    ...(finiteNumber(raw.triggerEndTime) != null ? { triggerEndTime: finiteNumber(raw.triggerEndTime)! } : {}),
   };
   const url = adminAssetProxyUrl(adminCourseId, raw.url, language);
   if (url) node.url = url;
+  if (typeof raw.description === "string") node.description = raw.description;
+  if (typeof raw.source === "string") node.source = raw.source;
   const thumbnail = nonEmptyString(raw.thumbnail);
   if (thumbnail) {
     node.thumbnail = thumbnail.startsWith("/api/portal/v1/media/")
@@ -126,6 +131,24 @@ function mapNode(adminCourseId: string, raw: unknown, index: number, language?: 
       : thumbnail;
   }
   return node;
+}
+
+function publishedResources(value: unknown, courseId: string, language: string) {
+  if (!isObject(value)) return undefined;
+  const readings = list(value.readings).flatMap(raw => {
+    if (!isObject(raw) || !nonEmptyString(raw.title) || !nonEmptyString(raw.id)) return [];
+    return [{id: String(raw.id), kind: raw.kind === "book" ? "book" as const : "article" as const,
+      title: String(raw.title), author: stringValue(raw.author) ?? "", description: stringValue(raw.description) ?? "", lessonNumber: ""}];
+  });
+  const exhibits = list(value.exhibits).flatMap((raw, i) => {
+    const node = mapNode(courseId, raw, i, language);
+    if (!node?.url || node.active === false || !["image","video","model3d"].includes(node.type)) return [];
+    node.title = fitPublishedCopy("title", node.title);
+    if (node.description) node.description = fitPublishedCopy("description", node.description);
+    if (node.source) node.source = fitPublishedCopy("source", node.source);
+    return [{ node, lessonNumber:"", thumbnail: node.thumbnail || (node.type === "image" ? node.url : "") }];
+  });
+  return {readings, exhibits};
 }
 
 function mapContent(adminCourseId: string, raw: unknown, index: number, lessonTitle: string, language?: string): LessonContent | null {
@@ -143,13 +166,21 @@ function mapContent(adminCourseId: string, raw: unknown, index: number, lessonTi
     nodes,
   };
   if (payload.type === "text") {
-    base.html = stringValue(payload.html) ?? "";
-    if (typeof payload.previewHtml === "string") base.previewHtml = payload.previewHtml;
+    // Only rewrite asset references for which this projection has an explicit node.
+    const images = new Map(nodes.filter(n => n.type === "image" && n.id.startsWith("inline-"))
+      .map(n => [n.id.slice(7), n.url]));
+    const rewrite = (html: string) => rewriteInlineImages(html, adminCourseId, images);
+    base.html = rewrite(stringValue(payload.html) ?? "");
+    base.exhibitMode = "authored";
+    if (Object.prototype.hasOwnProperty.call(payload, "previewHtml")) {
+      base.previewHtml = typeof payload.previewHtml === "string" ? rewrite(payload.previewHtml) : "";
+    }
     return base;
   }
   if (payload.type === "video") {
     const segment = parseVideoSegmentIdentity(payload.videoSegment);
-    if (segment) { base.videoSegment = segment; base.exhibitMode = "authored"; }
+    if (segment) base.videoSegment = segment;
+    base.exhibitMode = "authored";
   }
   const url = adminAssetProxyUrl(adminCourseId, payload.url, language);
   if (url) base.url = url;
@@ -171,7 +202,15 @@ function mapAssessment(value: unknown): LessonAssessments | undefined {
   const id = application ? nonEmptyString(application.id) : undefined;
   const paragraphs = application ? list(application.paragraphs).filter((item): item is string => typeof item === "string") : [];
   const reference = application ? list(application.reference).filter((item): item is string => typeof item === "string") : [];
-  return { knowledge, application: id && paragraphs.length ? { id, paragraphs, reference } : null };
+  const revision = nonEmptyString(application?.revision);
+  const questions = application ? list(application.questions).flatMap(q => {
+    if (!isObject(q)) return [];
+    const id = nonEmptyString(q.id);
+    const paragraphs = list(q.paragraphs).filter((x): x is string => typeof x === "string");
+    const reference = list(q.reference).filter((x): x is string => typeof x === "string");
+    return id && paragraphs.length ? [{ id, paragraphs, reference }] : [];
+  }) : [];
+  return { knowledge, application: id && paragraphs.length ? { id, paragraphs, reference, ...(questions.length ? { questions } : {}), ...(revision ? {revision} : {}) } : null };
 }
 
 function mapLesson(adminCourseId: string, raw: unknown, index: number, selected?: ReadonlySet<string>): ProductLesson | null {
@@ -203,15 +242,26 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number, selected?
   }));
   const durationSeconds = finiteNumber(payload.durationSeconds);
   const lessonTitle = nonEmptyString(payload.title) ?? `Lesson ${index + 1}`;
-  const mapContents = (value: unknown, language?: string) => list(value)
-    .map((content, contentIndex) => mapContent(adminCourseId, content, contentIndex, lessonTitle, language))
-    .filter((content): content is LessonContent => Boolean(content));
+  const mapContents = (value: unknown, language?: string): LessonContent[] => {
+    const points: LessonContent[] = [];
+    for (const [i, raw] of list(value).entries()) {
+      const point = mapContent(adminCourseId, raw, i, lessonTitle, language);
+      // Dropping a point shifts a positional preview boundary. Keep other
+      // editions usable but never promote the next point into this preview.
+      if (!point) return [];
+      points.push(point);
+    }
+    return points;
+  };
   const mediaByLanguage = Object.fromEntries(Object.entries(payload.mediaByLanguage || {}).map(([language, variant]) => {
+    if (!isObject(variant) || Array.isArray(variant)) return [language, { contents: [], durationSeconds: null }];
     const hasVideoCutoff = Object.prototype.hasOwnProperty.call(variant, "videoCutoffSeconds");
     const hasTextCutoffFields = Object.prototype.hasOwnProperty.call(variant, "textCutoffLearningPointId") || Object.prototype.hasOwnProperty.call(variant, "textCutoffCode");
     const hasTextCutoff = Boolean(nonEmptyString(variant.textCutoffLearningPointId) || nonEmptyString(variant.textCutoffCode));
     const variantDuration = finiteNumber(variant.durationSeconds);
     return [language, {
+      ...(typeof variant.summary === "string" ? { summary: variant.summary } : {}),
+      ...(isObject(variant.resources) ? { exploration: publishedResources(variant.resources, adminCourseId, language) } : {}),
       contents: mapContents(variant.contents, language),
       durationSeconds: variantDuration,
       ...(isPublic && (hasVideoCutoff || hasTextCutoffFields) ? {
@@ -251,14 +301,34 @@ export function lessonEditionLanguage(lesson: ProductLesson | undefined, default
 
 /** Selects a language variant while retaining old default-only projections. */
 export function lessonForLanguage<T extends ProductLesson>(lesson: T, language: string, defaultLanguage?: string): T {
-  const variant = lesson.mediaByLanguage?.[language] ?? lesson.mediaByLanguage?.[defaultLanguage || ""];
-  const assessments = lesson.assessmentByLanguage?.[language] ?? lesson.assessmentByLanguage?.[defaultLanguage || ""] ?? lesson.assessments;
-  const localizedLesson = { ...lesson, title: localizedTitle(lesson.title, lesson.titlesByLanguage, language), ...(assessments ? { assessments } : {}) };
+  const media = lesson.mediaByLanguage;
+  const variant = media && Object.prototype.hasOwnProperty.call(media, language) ? media[language] : media?.[defaultLanguage || ""];
+  const definitions = lesson.assessmentByLanguage;
+  const definition = definitions && Object.prototype.hasOwnProperty.call(definitions, language)
+    ? definitions[language] : definitions?.[defaultLanguage || ""] ?? lesson.assessments;
+  // Only an entirely absent definition denotes the legacy sample questions.
+  const assessments = definition === undefined ? undefined : mapAssessment(definition) ?? { knowledge: [], application: null };
+  const localizedLesson = {
+    ...lesson,
+    title: localizedTitle(lesson.title, lesson.titlesByLanguage, language),
+    body: stringValue(lesson.body) ?? "",
+    summary: stringValue(lesson.summary),
+    ...(assessments ? { assessments } : {}),
+  };
+  // Never shift an authored preview boundary by dropping a malformed
+  // learning point. Quarantine just this edition, including its body fallback.
+  const contents = variant ? variant.contents : lesson.contents;
+  if (variant === null || (variant && !Array.isArray(contents)) ||
+      (contents !== undefined && (!Array.isArray(contents) || contents.some(item => !item || typeof item !== "object")))) {
+    return { ...localizedLesson, contents: [], body: "" };
+  }
   if (!variant) return localizedLesson;
   const hasVideoCutoff = Object.prototype.hasOwnProperty.call(variant, "videoCutoffSeconds");
   const hasTextCutoff = Object.prototype.hasOwnProperty.call(variant, "textCutoffLearningPointId") || Object.prototype.hasOwnProperty.call(variant, "textCutoffCode");
   return {
     ...localizedLesson,
+    summary: stringValue(variant.summary) ?? localizedLesson.summary,
+    ...(variant.exploration ? { exploration: variant.exploration } : {}),
     contents: variant.contents,
     videoDurationSeconds: variant.durationSeconds,
     durationMinutes: variant.durationSeconds === null ? 0 : Math.max(0, Math.ceil(variant.durationSeconds / 60)),
@@ -273,7 +343,9 @@ export function lessonForLanguage<T extends ProductLesson>(lesson: T, language: 
 }
 
 function mapSection(adminCourseId: string, raw: unknown, index: number, selected?: ReadonlySet<string>): ProductSection | null {
-  if (!isObject(raw)) return null;
+  // Do not turn a structurally incomplete upstream detail into an empty,
+  // apparently current syllabus when the catalogue omitted its lesson count.
+  if (!isObject(raw) || !Array.isArray(raw.lessons)) return null;
   const payload = raw as AdminProjectionSection;
   return {
     id: nonEmptyString(payload.id) ?? `section-${index}`,
@@ -302,7 +374,9 @@ function localizedCourseDetail(raw: unknown): ProductCourse["detailByLanguage"] 
   if (!isObject(raw)) return undefined;
   const entries = Object.entries(raw).flatMap(([language, entry]) => {
     if (!isObject(entry)) return [];
+    const licensor = nonEmptyString(entry.licensor);
     const copy: ProductCourseDetailCopy = {
+      ...(licensor ? { licensor } : {}),
       shortDescription: nonEmptyString(entry.shortDescription),
       overview: nonEmptyString(entry.overview),
       outcomes: Array.isArray(entry.whatYouLearn) ? stringList(entry.whatYouLearn) : undefined,
@@ -330,6 +404,10 @@ function baseCourse(adminCourseId: string, summary: AdminCourseSummary, now: str
     adminPublishedVersionId: nonEmptyString(summary.publishedVersionId),
     title: nonEmptyString(summary.title) ?? slug,
     titlesByLanguage: titleMap(summary.titlesByLanguage),
+    ...(isObject(summary.shortDescriptionsByLanguage) ? {
+      detailByLanguage: Object.fromEntries(Object.entries(summary.shortDescriptionsByLanguage)
+        .filter(([, text]) => typeof text === "string").map(([language, text]) => [language, {shortDescription: text}])),
+    } : {}),
     learningLanguages: summary.learningLanguages === undefined
       ? prior?.learningLanguages
       : Array.from(new Set(stringList(summary.learningLanguages).map(language => language.trim()))),
@@ -368,7 +446,7 @@ export function toProductCourseSummary(summary: AdminCourseSummary, now: string,
 export function toProductCourseDetail(detail: AdminCourseDetail, now: string, previous?: ProductCourse): ProductCourse {
   const course = baseCourse(detail.id, detail, now, previous);
   course.overview = nonEmptyString(detail.description);
-  course.detailByLanguage = localizedCourseDetail(detail.detailByLanguage);
+  course.detailByLanguage = localizedCourseDetail(detail.detailByLanguage) ?? course.detailByLanguage;
   course.outcomes = stringList(detail.whatYouLearn);
   course.features = provideTitles(detail.provides);
   course.professor = nonEmptyString(detail.professor);
@@ -377,9 +455,27 @@ export function toProductCourseDetail(detail: AdminCourseDetail, now: string, pr
   // An explicitly disabled, empty or malformed selection cannot grant a preview.
   const selected = detail.trial === undefined ? undefined
     : new Set(detail.trial?.enabled === true ? stringList(detail.trial.lessonIds) : []);
-  course.sections = list(detail.sections)
-    .map((section, index) => mapSection(detail.id, section, index, selected))
-    .filter((section): section is ProductSection => Boolean(section));
+  if (!Array.isArray(detail.sections)) return course;
+  const sections: ProductSection[] = [];
+  let firstSlot: "pending" | "missing" | "resolved" = "pending";
+  for (const [index, raw] of detail.sections.entries()) {
+    const section = mapSection(detail.id, raw, index, selected);
+    if (!section) return course;
+    // The first projected slot owns the public boundary, even if damaged.
+    const lessons = list(raw.lessons);
+    if (firstSlot === "pending" && lessons.length) firstSlot = isObject(lessons[0]) ? "resolved" : "missing";
+    if (firstSlot === "missing" && section.lessons.length) {
+      section.lessons[0].isPublic = false;
+      firstSlot = "resolved";
+    }
+    sections.push(section);
+  }
+  course.sections = sections;
+  if (course.adminPublishedVersionId) {
+    for (const section of course.sections) for (const lesson of section.lessons) {
+      if (!lesson.assessmentByLanguage) lesson.assessments = { knowledge: [], application: null };
+    }
+  }
   course.defaultContentLanguage = nonEmptyString(detail.defaultContentLanguage);
   course.adminDetailSyncedAt = now;
   return course;

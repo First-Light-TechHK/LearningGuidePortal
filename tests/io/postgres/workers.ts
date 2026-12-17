@@ -272,6 +272,11 @@ async function main(): Promise<Record<string, unknown>> {
         return { role: ROLE, ok: false, code: (error as { code?: string }).code ?? null, ensureRoomCalls: stats.ensureRoomCalls, incidents: stats.incidents };
       }
     }
+    case "service-reschedules": {
+      const { service, stats } = serviceFor(repository);
+      await service.dispatchReschedules();
+      return { role: ROLE, notifications: stats.notifications, mails: stats.mails };
+    }
     case "service-reminders": {
       const { service, stats } = serviceFor(repository);
       await service.dispatchDueReminders();

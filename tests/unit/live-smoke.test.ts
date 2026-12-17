@@ -256,6 +256,36 @@ test("live smoke fails when Google stays on the product origin", async () => {
   assert.ok(result.failures.some((item) => item.startsWith("google.redirect:")));
 });
 
+test("live smoke permits the known canonical OAuth origin only from the DEV portal", async () => {
+  const devOrigin = "https://www.ilovelearningguide.com";
+  const canonicalOrigin = "https://ilovelearningguide.com";
+  for (const [appEnv, origin, accepted] of [
+    ["DEV", devOrigin, true],
+    ["DEV", "https://dev.example.test", false],
+    ["SIT", "https://sit.ilovelearningguide.com", false]
+  ]) {
+    const base = stub({
+      "/api/health": () => json(200, { ready: true, environment: appEnv }),
+      "/api/ai-tutor": options => json(options.headers?.origin === origin ? 401 : 403, { ok: false })
+    });
+    const aliasRequests = [];
+    const result = await runLiveSmoke({ origin, appEnv, checkMail: false }, async (path, options) => {
+      if (/^\/api\/auth\/(?:google|wechat)\?/.test(path)) return html(303, "", { location: canonicalOrigin + path });
+      if (path.startsWith(canonicalOrigin)) {
+        aliasRequests.push(path);
+        const response = await base(path.slice(canonicalOrigin.length), options);
+        const target = new URL(response.headers.get("location"));
+        target.searchParams.set("redirect_uri", target.searchParams.get("redirect_uri").replace("https://sit.example.test", canonicalOrigin));
+        return html(307, "", { location: target.href });
+      }
+      return base(path, options);
+    });
+    assert.equal(result.ok, accepted, result.failures.join("; "));
+    assert.equal(aliasRequests.length, accepted ? 2 : 0);
+    if (!accepted) assert.equal(result.failures.length, 2);
+  }
+});
+
 test("live release fails if Google rejects the callback after our successful redirect", async () => {
   const result = await runLiveSmoke({ origin: "https://sit.example.test", appEnv: "SIT", checkMail: false }, async (path, options) => {
     if (path.startsWith("https://accounts.google.com/")) return {

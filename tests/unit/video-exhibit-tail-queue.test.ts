@@ -21,11 +21,11 @@ test("the end event cannot drop a pending simultaneous group or the last interva
       b.onLoad({filter:/.*/,namespace:"stub"},()=>({contents:"export const CourseModelPreview=()=>null; export const CoursePdfPreview=()=>null;"}));
     }}],
   });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({args:["--mute-audio", "--disable-audio-output"]});
   try {
     const page = await browser.newPage();
     page.setDefaultTimeout(3000);
-    await page.setContent("<main></main>");
+    await page.setContent("<!doctype html><main></main>");
     for (const path of ["components/portal/lesson-authoring.css", "components/video-player/video-player.css"]) {
       await page.addStyleTag({ path });
     }
@@ -40,11 +40,7 @@ test("the end event cannot drop a pending simultaneous group or the last interva
       video.dispatchEvent(new Event("timeupdate"));
       video.dispatchEvent(new Event("ended"));
     });
-    for (let index = 0; index < 3; index++) {
-      await page.getByRole("heading", {name:"Item " + index, exact:true}).waitFor();
-      assert.equal(await completed(), null, "must wait for Item " + index);
-      await page.getByRole("button",{name:"Not Now",exact:true}).click();
-    }
-    assert.equal(await completed(),"yes");
+    assert.equal(await completed(),"yes","a final interval does not open an exhibit or delay lesson completion");
+    assert.equal(await page.getByRole("dialog").count(),0);
   } finally { await browser.close(); }
 });

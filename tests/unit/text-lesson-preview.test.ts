@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LessonContent } from "../../contracts/lesson-content";
+import { textExhibitCardIds } from "../../lib/textExhibitLayout";
+import { excerptNodes } from "../../services/textExcerptNodes";
 import { buildTextLessonPreview } from "../../services/textLessonPreview";
 import { isolate, setCookie, clearCookies, SESSION_COOKIE, jsonRequest } from "../io/harness";
 import { verifiedUser, readProductData, writeProductData, COURSE_ID, PREVIEW_LP } from "./helpers/my-learning";
@@ -13,6 +15,76 @@ test("text preview includes exhibit cards in 1.1 and withholds those in 1.2", ()
   assert.match(preview.contents[0].html!, /data-exhibit-card="visible"/);
   assert.deepEqual(preview.contents[0].nodes.map(node => node.id), ["visible"]);
   assert.doesNotMatch(JSON.stringify(preview), /hidden\.png|data-exhibit-card=\\"hidden/);
+});
+
+test("inline exhibit references in the first point retain only their own media", () => {
+  const media = (number: number) =>
+    `/api/course-media/course/00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
+  const nodes = [
+    { id: "1-video", title: "Visible video", type: "video" as const, url: media(1), triggerTime: 0 },
+    { id: "2-image", title: "Visible image", type: "image" as const, url: media(2), triggerTime: 0 },
+    { id: "3-locked", title: "Locked image", type: "image" as const, url: media(3), triggerTime: 0 },
+  ];
+  const firstPoint = `<p>
+    <span data-exhibit-card="1-video">Watch</span>
+    <img alt="Diagram" src="${media(2)}" data-exhibit-card="2-image">
+  </p>`;
+  const lockedPoint = `<p><img src="${media(3)}" data-exhibit-card="3-locked"></p>`;
+  const source: LessonContent = {
+    ...points[0],
+    html: firstPoint + lockedPoint,
+    previewHtml: firstPoint,
+    nodes: [...nodes, { id: "inactive", title: "Inactive", type: "image", url: media(4), triggerTime: 0, active: false }],
+  };
+  const preview = buildTextLessonPreview({ body: "", contents: [source] }, "course", false);
+  assert.deepEqual(preview.contents[0].nodes.map(node => node.id), ["1-video", "2-image"]);
+  assert.match(preview.contents[0].html!, /data-exhibit-card="1-video"/);
+  assert.match(preview.contents[0].html!, /data-exhibit-card="2-image"/);
+  assert.doesNotMatch(JSON.stringify(preview), /3-locked|Locked image|000000000003/);
+  const full = buildTextLessonPreview({ body: "", contents: [source] }, "course", true);
+  assert.equal(full.contents[0].nodes.length, 3);
+});
+
+test("reference parsing accepts numeric historical IDs and ignores attributes inside quoted values", () => {
+  const html = `<SPAN title=' data-exhibit-card="fake"' data-exhibit-card="7-video">Watch</SPAN>
+    <img alt="a > b" DATA-EXHIBIT-CARD = '8-image' src="/figure">
+    <div data-exhibit-card="9-legacy"></div>`;
+  assert.deepEqual([...textExhibitCardIds(html)], ["7-video", "8-image", "9-legacy"]);
+});
+
+test("an image URL cannot expose a locked linked node with the same source", () => {
+  const url = "/api/course-media/course/00000000-0000-4000-8000-000000000001";
+  const hidden = { id: "inline-hidden", type: "image" as const, title: "Private", url, triggerTime: 0 };
+  const visible = { id: "inline-visible", type: "image" as const, title: "Picture", url, triggerTime: 0 };
+  const content: LessonContent = {
+    ...points[0],
+    html: `<img src="${url}"><span data-exhibit-card="inline-hidden">Locked</span>`,
+    previewHtml: `<img src="${url}">`,
+    nodes: [visible, hidden],
+  };
+  assert.deepEqual(excerptNodes(content, "course").map(node => node.id), ["inline-visible"]);
+});
+
+test("comments and non-rendered containers cannot unlock exhibit media", () => {
+  const url = "/api/course-media/course/00000000-0000-4000-8000-000000000001";
+  const privateNode = { id: "private", type: "image" as const, title: "Private", url, triggerTime: 0 };
+  const hiddenImage = { id: "inline-private", type: "image" as const, title: "Private image", url, triggerTime: 0 };
+  const reference = `<span data-exhibit-card="private">Private</span><img src="${url}">`;
+  for (const wrap of [
+    (value: string) => `<!-- ${value} -->`,
+    (value: string) => `<script>${value}</script>`,
+    (value: string) => `<template>${value}</template>`,
+    (value: string) => `<svg>${value}</svg>`,
+  ]) {
+    const source: LessonContent = {
+      ...points[0], html: wrap(reference), previewHtml: wrap(reference),
+      nodes: [privateNode, hiddenImage],
+    };
+    assert.deepEqual(excerptNodes(source, "course"), []);
+    const preview = buildTextLessonPreview({ body: "", contents: [source] }, "course", false);
+    assert.deepEqual(preview.contents[0].nodes, []);
+    assert.doesNotMatch(preview.contents[0].html!, /private|Private|000000000001/);
+  }
 });
 
 test("text preview caps configured and default access at 1.1 and preserves entitled material", () => {

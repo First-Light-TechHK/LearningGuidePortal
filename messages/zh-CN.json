@@ -1,4 +1,5 @@
 {
+  "lessonAccessUnavailable": "暂时无法确认课程访问权限，请重新加载。",
   "courseNotFound": "找不到此课程或课时。",
   "readingNavigation": {"myLearning": "我的学习", "label": "阅读导航", "backToCourse": "返回课程", "courses": "课程列表", "outline": "目录", "more": "更多导航", "close": "关闭"},
   "lessonBookmark": {"reload": "重新加载", "video": "视频 · 已观看至 {lp}", "text": "文字 · 已阅读至 {lp}", "saveError": "无法保存阅读位置。请重试，或重新加载以恢复到最近保存的位置。"},
@@ -123,6 +124,7 @@
     "failed": "无法加载展示，关闭后重新打开以重试。"
   },
   "videoExhibit": {
+    "inlineExplore": "探索更多",
     "available": "可查看展示内容",
     "untitled": "展示内容",
     "notNow": "暂不查看",
@@ -203,7 +205,21 @@
       "submitting": "正在提交答案…",
       "submissionError": "答案提交失败，请重试。",
       "submissionUnknown": "暂时无法确认答案是否已提交。",
-      "evaluationError": "暂未生成 AI 反馈，可重试评价。",
+      "evaluationError": "暂未完成评估，已保存的作答仍可查看。",
+      "evaluationFailures": {
+        "courseMappingUnavailable": "无法匹配本课程的知识库，请联系课程管理员。",
+        "releaseUnavailable": "本课程没有可用于评价的已发布知识库版本，请联系课程管理员。",
+        "tutorOffline": "本课程的 AI 评价已关闭，请联系课程管理员。",
+        "serviceUnavailable": "评价服务暂时不可用。",
+        "serviceAccessDenied": "评价服务认证失败，请联系支持人员。",
+        "timedOut": "本次评估超时。",
+        "rateLimited": "评价请求过于频繁。",
+        "knowledgeUnavailable": "无法加载本次评估所需的课程资料。",
+        "modelConnectionFailed": "连接 AI 模型时中断。",
+        "modelUnavailable": "暂时无法生成评估结果。",
+        "invalidFeedback": "尚未获得可核实的评估结果。你的原答已保存。",
+        "resultSaveFailed": "暂时无法保存评估结果。"
+      },
       "legacyEvaluationLimit": "草稿已保存。请将答案缩短至 {limit} 个字符以内，再提交获取反馈。",
       "checkStatus": "查询提交状态",
       "requestReference": "请求编号",
@@ -252,6 +268,43 @@
     "apply": "应用"
 },
   "applicationAssessment": {
+    "report": {
+      "title": "学习能力评估",
+      "queued": "答案已保存，正在准备评估。",
+      "evaluating": "正在分析你的回答，离开页面后仍会继续。",
+      "repairing": "已完成部分评估，正在核对剩余内容。",
+      "retrying": "正在自动恢复评估，已保存的内容会保留。",
+      "delayed": "答案已保存，部分评估暂时无法完成。已核实的内容仍可查看。",
+      "evaluationId": "评估编号",
+      "waiting": "正在评估",
+      "incomplete": "暂未完成",
+      "dimension": "评估维度",
+      "outcome": "评估结果",
+      "basis": "判断依据",
+      "diagnosis": "核心诊断",
+      "original": "查看我的原始回答",
+      "correct": "已掌握",
+      "partial": "部分掌握",
+      "missing": "尚未体现",
+      "needsPractice": "需要加强",
+      "unknown": "无法判断",
+      "wrong": "结论有误",
+      "reasoning": "推理有误",
+      "calculation": "过程正确，结果有误",
+      "unverified": "尚未验证",
+      "unproven": "结论正确，依据不足",
+      "insufficient": "原答没有提供可核实的过程。",
+      "gap": "先说明得出结论的依据，再检查推导与计算。",
+      "mastered": "你的回答已经涵盖了本题的必要步骤。",
+      "compose": "输入你的回答…",
+      "undo": "撤回",
+      "regenerate": "重新生成",
+      "retry": "重试",
+      "unavailable": "暂时无法获取回复。",
+      "complete": "本题辅导已结束",
+      "thinking": "正在思考…",
+      "unread": "查看新回复"
+    },
       "preview": "预览",
       "edit": "编辑",
       "formula": "插入公式",
@@ -377,7 +430,7 @@
   },
   "upgradePanel": {
     "eyebrow": "升级订阅",
-    "title": "升级到 PC Everything",
+    "title": "升级到 PC 全部课程",
     "description": "按当前订阅期限支付一次性补差价，付款前可确认金额。保留原到期日，其他分类订阅不受影响。",
     "calculate": "查看升级价格",
     "error": "升级价格计算失败。"
@@ -440,6 +493,8 @@
     "unlock": "解锁完整课程"
   },
   "previewAccess": {
+    "loadingRelated": "正在加载相关课程…",
+    "relatedUnavailable": "相关课程暂时无法加载。",
     "previewEnds": "免费试看已结束",
     "choosePlan": "选择访问方案",
     "heroTitle": "喜欢这门课程吗？",
@@ -547,7 +602,6 @@
     "completed": "已完成",
     "lastStudied": "上次学习",
     "provides": "本课程提供",
-    "inCollaborationWith": "合作教授",
     "licensedFrom": "学习资料授权方",
     "features": [
       "视频与文本双模式学习",
@@ -821,7 +875,7 @@
       "continue": "完成并继续",
       "finish": "完成本课程"
     },
-    "title": "My Learning",
+    "title": "我的学习",
     "signInRequired": "登录后查看你的课程。",
     "noCourses": "你还没有开始课程。",
     "noPreviewCourses": "暂无已进入试看范围的课程。",
@@ -877,7 +931,7 @@
     "payNow": "立即支付",
     "plan": "计划",
     "validPeriod": "有效期",
-    "upgrade": "升级到 Everything",
+    "upgrade": "升级到全部课程",
     "manage": "管理支付",
     "validUntil": "有效期至",
     "records": "支付记录",
@@ -1073,7 +1127,7 @@
         },
         {
           "question": "如何继续学习课程？",
-          "answer": "打开 My Learning，选择要继续学习的课程内容。"
+          "answer": "打开“我的学习”，选择要继续学习的课程内容。"
         },
         {
           "question": "支持哪些支付方式？",
@@ -1103,7 +1157,7 @@
         },
         {
           "question": "课程有证书吗？",
-          "answer": "如有提供，课程完成信息会显示在 My Learning 中。"
+          "answer": "如有提供，课程完成信息会显示在“我的学习”中。"
         },
         {
           "question": "课程访问权限持续多久？",
@@ -1127,7 +1181,7 @@
           },
           {
             "question": "如何继续学习课程？",
-            "answer": "打开 My Learning，选择课程和课程内容，完成学习后点击“标记课程完成”。进度会保存到你的账号。"
+            "answer": "打开“我的学习”，选择课程和课程内容，完成学习后点击“标记课程完成”。进度会保存到你的账号。"
           }
         ]
       },
@@ -1161,7 +1215,7 @@
       },
       {
         "question": "如何继续学习课程？",
-        "answer": "打开 My Learning，选择课程和课程内容，完成学习后点击“标记课程完成”。进度会保存到你的账号。"
+        "answer": "打开“我的学习”，选择课程和课程内容，完成学习后点击“标记课程完成”。进度会保存到你的账号。"
       },
       {
         "question": "AI Tutor 如何使用课程内容？",
@@ -1291,6 +1345,14 @@
     "focus": "本节重点",
     "aiTutorLabel": "AI Tutor",
     "enableAiTutor": "为本节启用 AI Tutor",
+    "loadMineError": "无法加载我的学习小组。",
+    "loadDiscoverError": "无法加载可发现的学习小组。",
+    "loadCoursesError": "无法加载可创建学习小组的课程。",
+    "loadRemindersError": "无法加载学习小组提醒。",
+    "loadLessonsError": "无法加载课时。",
+    "aiTutorCanDisable": "你仍可关闭 AI 导师。",
+    "aiTutorChecking": "正在查询 AI 导师状态…",
+    "aiTutorCheckFailed": "暂时无法查询 AI 导师状态。",
     "aiTutorOfflineHint": "本课程的 AI 导师未开放，无法开启。",
     "plan": "计划参加",
     "planNote": "计划参加不保留座位。",
@@ -1352,8 +1414,9 @@
       "raiseHand": "举手",
       "leave": "离开本节",
       "host": "主持人",
-      "chatPlaceholder": "输入消息或 @AI Tutor...",
+      "chatPlaceholder": "输入消息…",
       "send": "发送",
+      "chatLiveOnly": "这里只显示本次加入后收发的消息。离开再加入时，聊天记录会清空。",
       "chatUnavailable": "只有浏览器已连接到直播课时才能聊天。",
       "notConnected": "直播课无法连接。请检查连接后重试。",
       "reconnect": "重新连接",
@@ -1380,7 +1443,7 @@
       "unread": "{count} 条未读",
       "youLeft": "你已离开直播课。",
       "leaveConfirmTitle": "离开这节直播课？",
-      "leaveConfirmBody": "直播课还在进行时，你可以随时重新加入。",
+      "leaveConfirmBody": "其他人可以继续上课，最后一人离开时直播课结束。直播期间可以重新加入，但你之前的聊天记录和草稿会清空。",
       "leaveConfirmLast": "你是最后一位在场的人，离开后这节直播课就会结束。",
       "confirmLeave": "确认离开",
       "leaveFailed": "你还没有离开：请求没有成功。",
@@ -1408,6 +1471,7 @@
       "group_already_exists": "已存在相同的学习小组。",
       "course_access_required": "需要有效的课程访问权限。",
       "course_unavailable": "该课程已不再提供，无法加入这个学习小组。",
+      "course_verification_unavailable": "暂时无法核实课程访问权限，请稍后重试。",
       "forbidden": "你不能进行这个操作。",
       "session_time_only": "即将开始的直播课只能修改日期、开始时间和 AI Tutor 开关。",
       "not_found": "找不到该学习小组或直播课。",
@@ -1653,8 +1717,8 @@
     "alreadyHave": "你已拥有",
     "details": "查看订阅详情",
     "owned": "已拥有",
-    "upgrade": "升级至 Everything",
-    "upgradeDescription": "解锁另外 {count} 个分类，付款成功后 Everything 开始新的订阅周期。",
+    "upgrade": "升级至全部课程",
+    "upgradeDescription": "解锁另外 {count} 个分类，付款成功后全部课程开始新的订阅周期。",
     "extraCategories": "+{count} 个分类",
     "estimate": "一次性抵扣 Category 完整套餐价格；如适用税费，以 Checkout 为准。",
     "upgradeAction": "升级 · {price}",
@@ -1666,14 +1730,14 @@
     "lastCategory": "你的最后一个分类",
     "addTitle": "加购{category}",
     "addAction": "加购{category} · {price}",
-    "upgradeNote": "想探索更多内容？仅拥有一个分类订阅时可以升级至 Everything。",
+    "upgradeNote": "想探索更多内容？仅拥有一个分类订阅时可以升级至全部课程。",
     "allOwned": "你已解锁所有分类",
     "separateRenewals": "每个分类按各自的日期自动续订。",
     "separateDates": "各分类保留独立的有效期，请前往订阅详情查看续订安排。",
     "loading": "正在加载订阅方案…",
     "loadError": "订阅方案暂时无法加载。",
     "retry": "重试",
-    "everythingOwned": "你已拥有 Everything",
+    "everythingOwned": "你已拥有全部课程",
     "coverage": "全部 {count} 个分类及所有课程",
     "nextPayment": "下次付款日期：{date}（当前价格 {price}）",
     "accessUntil": "可访问至 {date}",
@@ -1770,8 +1834,8 @@
     "pastSubscriptions": "历史订阅",
     "upgraded": "已升级",
     "upgradedOn": "升级日期",
-    "includedEverything": "已包含在你的 Everything 套餐中",
-    "nowEverything": "现已升级为 Everything 套餐",
+    "includedEverything": "已包含在你的全部课程套餐中",
+    "nowEverything": "现已升级为全部课程套餐",
     "endingSoon": "即将到期",
     "daysLeft": "剩余 {days} 天",
     "paymentType": "类型",
@@ -1888,12 +1952,12 @@
   },
   "upgradeConfirmation": {
     "newCycle": "付款成功后开始新的订阅周期。",
-    "newTerm": "Everything 新周期为 {months} 个月，实际起止日期以 Stripe 确认为准。",
+    "newTerm": "全部课程新周期为 {months} 个月，实际起止日期以 Stripe 确认为准。",
     "fullCredit": "Category 完整套餐价格一次性抵扣",
-    "newConsentSchedule": "我理解升级将创建新的 Everything 订阅，付款成功后旧 Category 订阅停止续费。",
-    "newRenewalNote": "本次基础费用不含可能适用的税费。付款成功后 Everything 替代 {category}，后续按 {price} / {months} 个月续费，不再享受本次升级抵扣。",
+    "newConsentSchedule": "我理解升级将创建新的全部课程订阅，付款成功后旧 Category 订阅停止续费。",
+    "newRenewalNote": "本次基础费用不含可能适用的税费。付款成功后全部课程替代 {category}，后续按 {price} / {months} 个月续费，不再享受本次升级抵扣。",
     "title": "确认升级",
-    "intro": "您将把所选的有效分类订阅升级为全站订阅。",
+    "intro": "您将把所选的有效分类订阅升级为全部课程订阅。",
     "source": "原订阅方案",
     "target": "升级方案",
     "validUntil": "有效期至 {date}",
@@ -1901,18 +1965,18 @@
     "validDate": "有效日期",
     "retainDate": "保留您现有的到期日",
     "points": "{points} AI 导师点数（+{added}）",
-    "remainingDays": "Everything · 剩余 {days} 天",
+    "remainingDays": "全部课程 · 剩余 {days} 天",
     "creditDays": "未使用的{category}抵扣 · {days} 天",
     "consentRefund": "我了解本次升级付款不予退款，法律另有规定的情况除外。",
-    "consentRenewal": "我授权 Stripe 在每个新周期按 Everything 价格扣款，直至我取消订阅。",
-    "consentSchedule": "我了解订阅将于 {date} 按届时价格以 Everything 方案续订。",
-    "renewalNote": "{category}将停止续订。从 {date} 起，您的订阅将按当前价格（{price} / {months} 个月）以 Everything 方案续订。",
+    "consentRenewal": "我授权 Stripe 在每个新周期按全部课程价格扣款，直至我取消订阅。",
+    "consentSchedule": "我了解订阅将于 {date} 按届时价格以全部课程方案续订。",
+    "renewalNote": "{category}将停止续订。从 {date} 起，您的订阅将按当前价格（{price} / {months} 个月）以全部课程方案续订。",
     "price": "升级费用",
-    "targetPrice": "全站订阅当前价格",
+    "targetPrice": "全部课程当前价格",
     "credit": "Category 剩余时间抵扣",
     "payToday": "本次升级应付金额",
-    "otherCategories": "订阅周期和续订日期保持不变。付款成功后即可使用 Everything。",
-    "remainingPrice": "Everything 剩余周期费用",
+    "otherCategories": "订阅周期和续订日期保持不变。付款成功后即可使用全部课程。",
+    "remainingPrice": "全部课程剩余周期费用",
     "adjustments": "税费、折扣及账户余额调整",
     "renewal": "在原续订日期续费"
   },
@@ -1944,7 +2008,7 @@
     "provider_unavailable": "暂时无法确认订阅变更结果，请重试。"
   },
   "paymentErrors": {
-    "upgrade_unavailable": "仅拥有一个 Category 订阅时可以升级至 Everything。",
+    "upgrade_unavailable": "仅拥有一个 Category 订阅时可以升级至全部课程。",
     "already_subscribed": "你已有覆盖此方案的有效订阅，到期后可再次订阅。",
     "price_unavailable": "此套餐暂时无法购买，请稍后重试。",
     "quote_expired": "报价或支付会话已过期，请重新选择套餐。",

@@ -5,6 +5,7 @@ import type { ProductCourse } from "../../services/productStore";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { writeProductData } from "./helpers/my-learning";
 
 const originalCwd = process.cwd(), backend = process.env.STORAGE_BACKEND;
 let isolated: string;
@@ -43,8 +44,9 @@ test("empty courses and missing lessons produce a valid presentation", () => {
 });
 
 test("Overview catalogue service reads all published courses without persisting sample progress", async () => {
-    const { listPublishedCourses } = await import("../../services/productStore");
+    const { listPublishedCourses, readProductData } = await import("../../services/productStore");
     const { getLearningOverviewDisplay } = await import("../../services/learningOverviewDisplay");
+    await writeProductData(await readProductData());
     const seededCourses = await listPublishedCourses();
     const file = path.join(isolated, "data", "knowledge_system", "learning_guide", "product.json");
     const fixture = JSON.parse(await readFile(file, "utf8"));

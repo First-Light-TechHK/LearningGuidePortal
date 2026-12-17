@@ -102,6 +102,7 @@ async function webhookFixture(options: { gateway?: LiveKitRoomGateway } = {}): P
     abandonStaleWebhookReceipts: (input) => base.abandonStaleWebhookReceipts(input),
     listLiveSessionsWithOpenPresences: (limit) => base.listLiveSessionsWithOpenPresences(limit),
     listSessionsWithPendingTutorWork: (input) => base.listSessionsWithPendingTutorWork(input),
+    listPendingReschedules: (input) => base.listPendingReschedules(input),
     studyGroupOperationalMetrics: () => base.studyGroupOperationalMetrics()
   };
   const deps: StudyGroupDeps = {

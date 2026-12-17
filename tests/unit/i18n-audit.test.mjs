@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import catalogue from "../../scripts/catalogue-audit.cjs";
 import audit from "../../scripts/i18n-audit.cjs";
 
 const { compareCatalogues, inspectSource, newFindings } = audit;
@@ -87,4 +88,64 @@ test('new concatenated prose, template prose and direct raw error paths are bloc
   assert.equal(newFindings(findings, []).length, 4);
   const localized = inspectSource('app/Panel.tsx', '<p>{t(locale, "delete", {name})}</p>').findings;
   assert.deepEqual(newFindings(localized, []), []);
+});
+
+const { readLocales, catalogueIndex, auditPackages } = catalogue;
+
+test('the locale registry accepts a third locale and refuses ambiguous or executable definitions', () => {
+  const source = 'export const LOCALES = ["en-GB","zh-CN","fr-FR"] as const; export const DEFAULT_LOCALE = "fr-FR";';
+  const config = readLocales('config.ts', source);
+  assert.deepEqual(config.locales, ['en-GB', 'zh-CN', 'fr-FR']);
+  assert.equal(config.defaultLocale, 'fr-FR');
+  for (const alternative of ['[]', '["fr-FR", "fr-FR"]', '["en-GB"]', '[""]', 'compute()', '[']) {
+    assert.throws(() => readLocales('config.ts', source.replace(/\[.*?\]/, alternative)), /config.ts/);
+  }
+});
+
+test('each language and namespace needs a declared, imported, valid raw JSON file without fallback', () => {
+  const config = { directory: 'messages', locales: ['en-GB', 'zh-CN', 'fr-FR'], defaultLocale: 'fr-FR' };
+  const files = config.locales.map(locale => 'messages/' + locale + '.json');
+  const imports = new Map(files.map(file => [file, [{ file: 'lib/i18n/messages.ts', line: 1 }]]));
+  const data = new Map(files.map(file => [file, '{"hello":"{name}","list":[]}']));
+  const deleted = config.locales.map(locale => 'messages/nested/' + locale + '.json');
+  const index = catalogueIndex(config, files, deleted, imports);
+  const packages = auditPackages(config, index, file => data.get(file), compareCatalogues, new Map());
+  const main = packages.find(item => item.name === 'messages/{locale}.json');
+  assert.deepEqual(main.issues, []);
+  assert.deepEqual(main.counts, [1, 1, 1]);
+  assert.equal(main.leaves.filter(item => item.usage === 'unresolved').length, 3);
+  const lost = packages.find(item => item.name === 'messages/nested/{locale}.json');
+  assert.equal(lost.issues.filter(item => item.kind === 'missing catalogue').length, 3);
+  imports.delete(files[1]);
+  data.set(files[1], '{"hello":"{not-valid}"}');
+  const broken = catalogueIndex(config, [files[0], files[1], 'messages/es-ES.json'], [], imports);
+  assert.equal(broken.issues[0].kind, 'undeclared locale');
+  const [result] = auditPackages(config, broken, file => data.get(file), compareCatalogues, new Map());
+  for (const kind of ['missing catalogue', 'unimported catalogue', 'invalid placeholder']) {
+    assert.ok(result.issues.some(item => item.kind === kind), kind);
+  }
+});
+
+test('paired inline copy is counted per occurrence and moving lines cannot conceal new copy', () => {
+  const file = 'basic-components/Banner.tsx';
+  const call = "L(locale, '继续', 'Continue')";
+  const previous = inspectSource(file, call).findings;
+  const current = inspectSource(file, '\n' + call + ';' + call + ';const banner = <div>New copy</div>').findings;
+  assert.deepEqual(newFindings(current, previous).map(item => item.kind), ['paired inline call', 'direct UI literal']);
+});
+
+test('direct static t calls must resolve, while computed keys remain unverified', () => {
+  const inspected = inspectSource('components/Label.tsx', `
+    import {t} from '../lib/i18n/messages';
+    t(locale, 'bad.key');
+    t(locale, dynamicKey);
+  `);
+  assert.equal(inspected.unresolved.length, 1);
+  const [{key, ...site}] = inspected.references;
+  const config = { directory: 'messages', locales: ['fr-FR'], defaultLocale: 'fr-FR' };
+  const file = 'messages/fr-FR.json';
+  const index = catalogueIndex(config, [file], [], new Map([[file, [{file: 'messages.ts', line: 1}]]]));
+  const references = new Map([['messages/{locale}.json', new Map([[key, [site]]])]]);
+  const [result] = auditPackages(config, index, () => '{"good":{"key":"Bonjour"}}', compareCatalogues, references);
+  assert.deepEqual(result.issues.map(item => item.kind), ['missing literal key']);
 });

@@ -50,6 +50,7 @@ test("application evaluation uses real persistence, enforces access, replays, re
     const route=await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/application/evaluate/route");
     const records=await import("../../services/lessonAssessmentService");
     const {submitApplicationAssessment}=await import("../../services/applicationAssessmentService");
+    const {applicationTutor}=await import("../../services/applicationTutorService");
     const user=await verifiedUser(store,"assessment@example.test");
     const courseId="modeling-life",lessonId="modeling-life-lesson-1";
     const context={params:Promise.resolve({courseId,lessonId})};
@@ -82,8 +83,40 @@ test("application evaluation uses real persistence, enforces access, replays, re
         }
         return Response.json({data:{releaseId:liveRelease}});
       }
+      if(endpoint.pathname.endsWith("/application-assessment/tutor/stream")){
+        const pending=JSON.parse(String(init.body)).state;
+        assert.equal(pending.depth,"medium");
+        assert.equal(pending.followUpId,"private-qa");
+        const data={text:"核对符号。\n\nHow do you represent a loss?",
+          state:{...pending,prompted:true,firstAttempt:"hint",hint:"核对符号。"}};
+        const bytes=new TextEncoder().encode(JSON.stringify({delta:"核对符号。\n\n"})+"\n"+JSON.stringify({done:true,data})+"\n");
+        return new Response(new ReadableStream({start(controller){
+          controller.enqueue(bytes.slice(0,11));
+          controller.enqueue(bytes.slice(11));
+          controller.close();
+        }}),{headers:{"Content-Type":"application/x-ndjson"}});
+      }
+      if(endpoint.pathname.endsWith("/application-assessment/tutor")){
+        const body=JSON.parse(String(init.body));
+        assert.equal(body.userId,user.id);
+        assert.equal(body.releaseId,"existing-live");
+        assert.equal(body.assessment.overallBand,"developing");
+        if(body.regenerate){
+          assert.equal(body.state.firstAttempt,"hint");
+          assert.equal(body.state.progress[0].contribution,"private-progress");
+          assert.deepEqual(body.state.usedFollowUps,["private-qa"]);
+        }
+        return Response.json({data:{
+          text: body.regenerate ? "Try checking the sign." : body.message ? "Check the sign." : "How do you represent a loss?",
+          state:{key:"private-card",question:"How do you represent a loss?",prompted:!!body.message,completed:[],returns:[],
+            depth:"medium",followUpId:"private-qa",usedFollowUps:["private-qa"],
+            progress:[{key:"task",question:"Why?",contribution:"private-progress"}]}
+        }});
+      }
       calls++;if(release) await new Promise<void>(resolve=>{release=resolve;});
       const input=JSON.parse(String(init.body));
+      assert.equal(input.feedbackVersion,"application_feedback.v4");
+      assert.equal(input.teachingVersion,"teaching.v1");
       evaluations.push({releaseId:input.releaseId,question:input.question,requestId});
       if(fail) return Response.json({error:{code:"INTERNAL_ERROR"}},{status:502});
       assert.equal(input.externalCourseId,courseId);assert.equal(input.userId,user.id);assert.ok(input.question.includes("hawks"));
@@ -96,6 +129,49 @@ test("application evaluation uses real persistence, enforces access, replays, re
     assert.equal(evaluations[0].requestId,requestId);
     assert.equal(saved.evaluation.releaseId,"existing-live");
     assert.equal(saved.attempt.answer,value.attempt.answer);assert.equal(saved.evaluation.result.feedback.overallBand,"developing");
+    const chat=(action:string,version:number,message="",eventId=randomUUID())=>applicationTutor(user.id,courseId,lessonId,
+      {evaluationId:firstResult.evaluation.id,locale:"en-GB",action,version,message,eventId},randomUUID());
+    const initial=await chat("start",0);
+    assert.equal(initial.version,1);
+    assert.ok(!JSON.stringify(initial).includes("private-card"));
+    const event=randomUUID();
+    const tutorRoute=await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/application/tutor/route");
+    const sendStream=(eventId:string)=>tutorRoute.POST(jsonRequest("POST","http://localhost/api/tutor",
+      {evaluationId:firstResult.evaluation.id,locale:"en-GB",action:"send",version:1,message:"hint",eventId},
+      {Accept:"application/x-ndjson"}),context);
+    const stream=await sendStream(event);
+    assert.match(stream.headers.get("Content-Type")??"",/application\/x-ndjson/);
+    const wire=await stream.text();
+    assert.doesNotMatch(wire,/private-card|private-progress|private-qa/);
+    const frames=wire.trim().split("\n").map(line=>JSON.parse(line));
+    assert.deepEqual(frames.slice(0,-1),[{delta:"核对符号。\n\n"},{delta:"How do you represent a loss?"}]);
+    assert.equal(frames.at(-1).done,true);
+    const hint=frames.at(-1).data;
+    assert.equal(hint.turns.length,2);
+    assert.equal(hint.turns[1].text,frames[0].delta+frames[1].delta);
+    assert.equal((await sendStream(randomUUID())).status,409);
+    assert.deepEqual(await chat("send",1,"hint",event),hint);
+    assert.deepEqual(await chat("start",0),hint);
+    await assert.rejects(chat("send",1,"stale"),{status:409});
+    const regenerated=await chat("regenerate",2);
+    assert.equal(regenerated.turns.length,2);
+    assert.equal(regenerated.turns[1].text,"Try checking the sign.");
+    assert.deepEqual((await chat("undo",3)).turns,initial.turns);
+    const repository=await import("../../repositories/lessonAssessmentRepository");
+    const key=JSON.stringify(["application-tutor",lessonId,firstResult.evaluation.id]);
+    const old=await repository.readTutorSession(user.id,courseId,key);
+    assert.ok(old);
+    const corrupt={...old,version:old.version+1,tutorSession:{turns:[{message:"",text:"Premature solution"}],seen:[],events:[]}};
+    await repository.saveLessonAssessment(user.id,courseId,key,"application",old.version,randomUUID(),"legacy",corrupt);
+    const recovered=await chat("start",0);
+    assert.equal(recovered.version,corrupt.version+1);
+    assert.equal(recovered.status,"active");
+    assert.equal(recovered.finished,false);
+    assert.equal(recovered.turns.length,1);
+    assert.equal(recovered.turns[0].text,initial.turns[0].text);
+    assert.deepEqual(await chat("start",0),recovered);
+    assert.ok(!JSON.stringify(recovered).includes("Premature solution"));
+    assert.deepEqual(await records.readAssessment(user.id,courseId,lessonId,"application","en-GB"),firstResult);
     assert.deepEqual((await (await post()).json()).data,saved);assert.equal(calls,1,"same event reuses saved result");
     assert.equal((await post({...value,locale:"zh-CN"})).status,409,"changed payload cannot reuse an event");
     assert.equal((await post({...value,attempt:{...value.attempt,answer:"changed"}})).status,409);
@@ -106,9 +182,12 @@ test("application evaluation uses real persistence, enforces access, replays, re
     assert.equal(saved.submissions?.[0].answer,value.attempt.answer);assert.ok(saved.submissions?.[0].result,"autosaving a revision preserves submitted feedback");
     fail=true;
     const retry={...draft,clientEventId:randomUUID(),expectedVersion:saved.version};
-    assert.equal((await post(retry)).status,503);
+    const unavailable = await post(retry);
+    assert.equal(unavailable.status, 503);
+    assert.equal((await unavailable.json()).reason, "serviceUnavailable");
     saved=await records.readAssessment(user.id,courseId,lessonId,"application");
     assert.equal(saved?.evaluation?.status,"failed");assert.equal(saved?.attempt.answer,"Retake");
+    assert.equal(saved?.evaluation?.failureReason, "serviceUnavailable");
     const failedVersion=saved!.version;
     const failedId=saved!.evaluation!.id;
     const originalQuestion=saved!.evaluation!.questionParagraphs!.join("\n\n");
@@ -158,7 +237,6 @@ test("application evaluation uses real persistence, enforces access, replays, re
       renameMock.mock.restore();
       syncBuiltinESMExports();
     }
-    const repository=await import("../../repositories/lessonAssessmentRepository");
     const abandoned={...saved!,version:saved!.version+1,evaluation:{id:randomUUID(),eventId:randomUUID(),requestHash:"abandoned",status:"pending" as const,startedAt:new Date(Date.now()-90001).toISOString()}};
     await repository.saveLessonAssessment(user.id,courseId,lessonId,"application",saved!.version,randomUUID(),"abandoned",abandoned);
     delete process.env.KS_TUTOR_API_KEY;
@@ -222,7 +300,12 @@ test("application evaluation uses real persistence, enforces access, replays, re
     lookupError = "missing-course";
     const unknownCourse = await post({ ...legacy, clientEventId: randomUUID(), expectedVersion: saved.version });
     assert.equal(unknownCourse.status, 503);
+    assert.equal((await unknownCourse.json()).reason, "courseMappingUnavailable");
     assert.equal(calls, previousCalls + 1, "a missing course does not fall back to evaluation");
+    saved = await records.readAssessment(user.id, courseId, lessonId, "application");
+    const missingReleaseForLongAnswer = await post({ ...legacyDraft, clientEventId: randomUUID(), expectedVersion: saved.version });
+    assert.equal(missingReleaseForLongAnswer.status, 503);
+    assert.equal((await missingReleaseForLongAnswer.json()).reason, "courseMappingUnavailable");
 
     const knowledgeCourseId = "cd41c40b-b3cd-4aac-8549-ed690b562d87";
     await store.editProductData(data => {
@@ -249,6 +332,28 @@ test("application evaluation uses real persistence, enforces access, replays, re
     assert.equal(scopedResponse.status, 200);
     assert.equal((await scopedResponse.json()).data.evaluation.releaseId, "mapped-release");
     assert.deepEqual(scopedRequests, ["GET", "POST"]);
+
+    for (const [code, reason] of [
+      ["ASSESSMENT_MODEL_TIMEOUT", "timedOut"],
+      ["ASSESSMENT_MODEL_RATE_LIMITED", "rateLimited"],
+      ["ASSESSMENT_RELEASE_UNAVAILABLE", "releaseUnavailable"],
+      ["ASSESSMENT_MODEL_CONNECTION_FAILED", "modelConnectionFailed"],
+      ["ASSESSMENT_MODEL_UNAVAILABLE", "modelUnavailable"],
+      ["ASSESSMENT_KNOWLEDGE_UNAVAILABLE", "knowledgeUnavailable"],
+      ["ASSESSMENT_FEEDBACK_INVALID", "invalidFeedback"],
+    ]) {
+      fetchMock.mock.mockImplementation(async (_url: unknown, init: RequestInit) =>
+        init.method === "GET" ? Response.json({ data: { releaseId: "mapped-release" } })
+          : Response.json({ error: { code, message: "Private upstream diagnostic" } }, { status: 502 }));
+      saved = await records.readAssessment(user.id, courseId, lessonId, "application");
+      const failed = await post({ ...value, clientEventId: randomUUID(), expectedVersion: saved!.version });
+      assert.equal(failed.status, 503);
+      const body = await failed.json();
+      assert.equal(body.code, "ASSESSMENT_UNAVAILABLE");
+      assert.equal(body.reason, reason);
+      assert.doesNotMatch(JSON.stringify(body), /Private upstream diagnostic/);
+      assert.equal((await records.readAssessment(user.id, courseId, lessonId, "application"))?.evaluation?.failureReason, reason);
+    }
     clearCookies();assert.equal((await post()).status,401);
   } finally {t.mock.restoreAll();await restore();}
 });

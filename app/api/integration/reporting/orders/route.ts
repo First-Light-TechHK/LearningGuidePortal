@@ -1,6 +1,6 @@
 import { StudentProblem } from "@/contracts/student-management";
 import { orderCurrency, orderSummary } from "@/modules/reporting/orders";
-import type { ReportingPeriod } from "@/modules/reporting/registrations";
+import type { ReportingPeriod } from "@/modules/reporting/window";
 import { requireStudentIntegration, studentJson, studentProblem } from "@/modules/student-management/http";
 
 export const runtime = "nodejs";

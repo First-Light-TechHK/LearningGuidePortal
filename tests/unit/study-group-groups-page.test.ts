@@ -5,7 +5,7 @@ import en from "../../messages/en-GB.json";
 import zh from "../../messages/zh-CN.json";
 const createForm = readFileSync(new URL("../../components/portal/CreateStudyGroupForm.tsx", import.meta.url), "utf8");
 import { fillCount, groupCourseLabel, PHONE_LAYOUT_QUERY, revealOnPhone, sessionFullForViewer, STUDY_GROUP_REQUEST_TIMEOUT_MS, studyGroupFormProblem, studyGroupIdFromQuery, studyGroupPath, studyGroupRequest, studyGroupSignInHref, studyGroupsPageHref } from "../../components/portal/studyGroupClient";
-import { discoverEmptyCopy, groupAnswerStep, joinGate, latestOnly, mineEmptyCopy, paneStatusAfterGroup, studyGroupListFailurePlace, waitingDialogStep } from "../../modules/group-study/uiState";
+import { discoverEmptyCopy, groupAnswerStep, joinGate, latestOnly, mineEmptyCopy, paneStatusAfterGroup, waitingDialogStep } from "../../modules/group-study/uiState";
 
 // Round 2 of the SG groups-page QA fixes (lg-qa/sg-tutor-qa-2026-10-19.md
 // section 二 and the final review's r1/r2/r4 items). Each test names its item.
@@ -47,20 +47,9 @@ test("r1-F-3: a missing field is reported before a Start Time in the past", () =
   assert.equal(studyGroupFormProblem(form([{}, {}])), null);
 });
 
-test("r4-N10: group refresh clears its error, a lost sign-in always shows, asked-for loads show, the error code clears", () => {
-  // N10-a: a refresh that loads the group drops the failed-open panel.
+test("r4-N10: group detail recovery clears its error without changing list errors", () => {
   assert.equal(groupAnswerStep({ ok: true, code: "ok", shown: false, poll: true }), "show");
-  assert.match(app, /setSelected\(result\.data\);\s*\/\/[^\n]*\n\s*setGroupError\(null\);/);
-  // N10-b / N10-c: only a poll after the first load swallows its failure, and never a lost sign-in.
-  const place = (input: { poll: boolean; loadedOnce: boolean; code: string }) => studyGroupListFailurePlace({ ...input, discoverOnly: false });
-  assert.equal(place({ poll: true, loadedOnce: true, code: "error" }), "none");
-  assert.equal(place({ poll: true, loadedOnce: true, code: "network" }), "none");
-  assert.equal(place({ poll: true, loadedOnce: true, code: "unauthenticated" }), "pane");
-  assert.equal(place({ poll: false, loadedOnce: true, code: "error" }), "pane");
-  assert.equal(place({ poll: true, loadedOnce: false, code: "error" }), "pane");
-  assert.match(app, /showFailure\(myResult\.ok \? discoverResult\.code : myResult\.code\);/);
-  // N10-d: back from the error pane to the lists, the stale code goes.
-  assert.match(app, /setStatus\("ready"\);\s*if \(listFailed\.current\) \{\s*\/\/[^\n]*\n\s*listFailed\.current = false;\s*setErrorCode\("idle"\);\s*\}/);
+  assert.match(app, /setSelected\(result\.data\);[\s\S]{0,120}setGroupError\(null\);/);
 });
 
 test("r4-N12-a: on a phone the details scroll into view before the group request", () => {
@@ -77,8 +66,11 @@ test("r4-N12-a: on a phone the details scroll into view before the group request
   assert.ok(scroll < request, "the scroll comes before the await");
 });
 
-test("M1: long unbroken titles wrap on the groups page and About keeps its line breaks", () => {
-  for (const selector of [".card h3", ".groupTitle", ".facts p", ".sessionBody", ".waitingTitle", ".waitingFocus + p", ".memberCol li", ".attendeeList"]) {
+test("M1: sidebar titles truncate, detail text wraps and About keeps its line breaks", () => {
+  assert.match(css, /\.card h3 \{[^}]*white-space: nowrap;[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;/);
+  assert.equal((app.match(/<h3>\{group\.title\}<\/h3>/g) || []).length, 2);
+  assert.match(app, /<h2 className=\{styles\.groupTitle\}>\{selected\.title\}<\/h2>/);
+  for (const selector of [".groupTitle", ".facts p", ".sessionBody", ".waitingTitle", ".waitingFocus + p", ".memberCol li", ".attendeeList"]) {
     const rule = new RegExp(`(?:^|\\n)${selector.replace(/[.+]/g, (char) => `\\${char}`)} \\{[^}]*overflow-wrap: anywhere[^}]*\\}`);
     assert.match(css, rule, selector);
   }
@@ -113,7 +105,9 @@ test("M3: Discover says when nothing matches, and the search waits 300 ms and as
   assert.match(app, /window\.setTimeout\(\(\) => setQuery\(queryInput\), SEARCH_DEBOUNCE_MS\)/);
   assert.match(app, /<input value=\{queryInput\} onChange=\{\(event\) => setQueryInput\(event\.target\.value\)\}/);
   assert.match(app, /void loadLists\(\{ discoverOnly: true \}\);\s*\}, \[courseFilter, query\]\);/);
-  assert.match(app, /const fetchAll = signedIn && !discoverOnly;/);
+  assert.match(app, /const discoverLoad = discoverList\.load\(discoverUrl\(appliedFilters\.current\), options\);\s*if \(!signedIn \|\| options\.discoverOnly\) return discoverLoad;/);
+  assert.match(app, /void courseList\.load\(COURSES_URL, options\);\s*void reminderList\.load\(remindersUrl, options\);/);
+  assert.match(app, /return mineList\.load\(MINE_URL, options\);/);
   // The first load still asks for everything.
   assert.match(app, /useEffect\(\(\) => \{\s*void loadLists\(\);\s*\}, \[signedIn\]\);/);
 });
@@ -326,14 +320,33 @@ test("QA3 #9: a group never shown that is not found keeps its error panel; one o
 
 test("QA3 N-a / N-b: Discover's outcome is announced, and a failed search shows under the search box", () => {
   assert.match(app, /<div role="status">\{discoverEmpty && !discoverError \? <p className=\{styles\.noMine\}>/);
-  assert.equal(studyGroupListFailurePlace({ poll: false, loadedOnce: true, discoverOnly: true, code: "error" }), "discover");
-  assert.equal(studyGroupListFailurePlace({ poll: false, loadedOnce: true, discoverOnly: true, code: "unauthenticated" }), "pane");
-  assert.equal(studyGroupListFailurePlace({ poll: false, loadedOnce: false, discoverOnly: true, code: "error" }), "pane");
-  assert.equal(studyGroupListFailurePlace({ poll: true, loadedOnce: true, discoverOnly: false, code: "error" }), "none");
+  assert.match(app, /onClick=\{\(\) => void loadLists\(\{ discoverOnly: true \}\)\}>\{copy\.retry\}/);
   assert.match(css, /\.discoverError \{[^}]*\}/);
 });
 
 test("QA3 N-c: the zh-CN sidebar lines end alike, and Dismiss is not Close", () => {
   for (const key of ["noMine", "noHosted", "noDiscover", "noDiscoverMatch"] as const) assert.ok(zh.studyGroupsPage[key].endsWith("。"), key);
   assert.notEqual(zh.studyGroupsPage.dismiss, zh.studyGroupsPage.close);
+});
+
+test("a gateway response cannot confirm departure or hide the retry prompt", async () => {
+  const originalFetch = globalThis.fetch;
+  const leave = (status: number, body: unknown) => {
+    globalThis.fetch = async () => Response.json(body, { status });
+    return studyGroupRequest("/api/study-groups/sessions/example/leave", { method: "POST" });
+  };
+  try {
+    const network = { ok: false, code: "network", message: "", data: null };
+    assert.deepEqual(await leave(503, { ok: false, error: "unavailable" }), network);
+    assert.deepEqual(await leave(502, { ok: true, code: "ok", message: "", data: {} }), network);
+    assert.deepEqual(await leave(200, null), network);
+    assert.deepEqual(await leave(200, { ok: "true" }), network);
+    assert.deepEqual(await leave(503, { ok: false, code: "  " }), network);
+    const ended = { ok: false, code: "session_unavailable", message: "Ended", data: null };
+    assert.deepEqual(await leave(409, ended), ended);
+    assert.deepEqual(await leave(200, { ok: true, code: "ok", message: "" }), network);
+    assert.deepEqual(await leave(200, { ok: true, code: "error", message: "", data: {} }), network);
+    const success = { ok: true, code: "ok", message: "", data: { left: true } };
+    assert.deepEqual(await leave(200, success), success);
+  } finally { globalThis.fetch = originalFetch; }
 });

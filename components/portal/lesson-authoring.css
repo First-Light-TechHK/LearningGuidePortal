@@ -2,7 +2,7 @@
 .la *, .la *::before, .la *::after { box-sizing:border-box; }
 .la button, .la input, .la select, .la textarea { font:inherit; letter-spacing:0; }
 .la button { display:inline-flex; align-items:center; justify-content:center; gap:6px; border:1px solid var(--la-line); border-radius:5px; background:#fff; color:inherit; min-height:34px; padding:6px 10px; cursor:pointer; white-space:normal; }
-.la button:hover:not(:disabled) { background:#edf7f3; border-color:#6ca898; }
+.la button:hover:not(:disabled):where(:not(.la-video-surface)) { background:#edf7f3; border-color:#6ca898; }
 .la button:disabled { opacity:.4; cursor:not-allowed; }
 .la button[aria-pressed=true] { background:#d9eee7; color:#0c6256; border-color:#529987; }
 .la :focus-visible { outline:2px solid #167568; outline-offset:2px; }
@@ -104,3 +104,25 @@
 @media(max-width:600px) { .la-pdf-toolbar { gap:4px; }.la-pdf-toolbar-spacer { flex-basis:100%; height:0; }.la-pdf-viewport { max-height:65dvh; } }
 @media(max-width:760px) { .la-trial-modal { width:min(100%,calc(100vw - 40px)); min-height:0; max-height:calc(100dvh - 40px); overflow:auto; padding:40px 20px 24px; }.la-trial-upgrade h3 { margin-inline:0; font-size:24px; }.la-trial-upgrade li { align-items:flex-start; gap:6px; }.la-trial-related { margin-top:24px; }.la-trial-course-list { grid-template-columns:1fr; }.la-trial-course { grid-template-columns:84px minmax(0,1fr); }.la-trial-course img, .la-trial-course-placeholder { width:84px; height:64px; }.la-trial-pricing { margin-top:24px; } }
 @media(max-width:600px) { .la-columns { grid-template-columns:1fr; }.la-content-group > .la-heading { flex-wrap:wrap; }.la-content-group > .la-heading > label { flex-basis:calc(100% - 36px); }.la-content-group > .la-heading > .la-actions { margin-left:auto; }.la-rich .tiptap { padding:12px; }.la-toolbar { padding:4px; gap:2px; }.la-toolbar > select { max-width:145px; font-size:12px; }.la-modal { padding:14px; }.la-upload .la-file { width:100%; justify-content:center; }.la-option { flex-wrap:wrap; }.la-option > strong { flex-basis:100%; }.la-prose h1 { font-size:25px; } }
+.lesson-exhibit-link { cursor: pointer; }
+span.lesson-exhibit-link { color: #2458c6; text-decoration: underline; }
+.lesson-exhibit-image { position: relative; display: inline-block; max-width: 100%; cursor: pointer; vertical-align: middle; }
+.lesson-exhibit-image img { display: block; max-width: 100%; height: auto; }
+.lesson-exhibit-badge { position: absolute; right: 6px; bottom: 6px; padding: 4px 8px; border-radius: 5px; background: #183c83; color: white; font-size: 12px; pointer-events: none; }
+
+/* The surface remains underneath the separate, interactive player toolbar. */
+.la-video-explore-hint {
+  position: absolute;
+  left: 16px;
+  bottom: 64px;
+  z-index: 1;
+  pointer-events: none;
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, .72);
+  color: white;
+  font-size: 14px;
+}
+@media (max-width: 480px) {
+  .la-video-explore-hint { bottom: 104px; left: 8px; }
+}

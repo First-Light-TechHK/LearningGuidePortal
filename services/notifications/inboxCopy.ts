@@ -8,6 +8,18 @@ import type { NotificationLanguage, NotificationTemplate } from "./types";
 
 type Params = Record<string, unknown>;
 
+/** Apply the current plan label when displaying delivered subscription messages. */
+export function subscriptionInboxBody(item: ProductNotification, body: string, language: NotificationLanguage) {
+  const label = getMessages(language === "zh" ? "zh-CN" : "en-GB").pricingDesign.everything;
+  if (item.templateId === "SUB_UPGRADE_SUCCESS") {
+    return body.replace(/(\bfrom |\bto |从|升级为)Everything(?= to |升级为|[.。])/g, `$1${label}`);
+  }
+  if (item.templateId?.startsWith("SUB_") || (!item.templateId && item.title === "Trial activated")) {
+    return body.replace(/\bEverything(?=\s*·\s*(?:(?:PC|Mobile)\s*·\s*)?(?:6|12) months\b| subscription\b|订阅)/g, label);
+  }
+  return body;
+}
+
 function chineseScope(name: string) {
   return name === "Everything" ? getMessages("zh-CN").pricingDesign.everything : subscriptionCategoryLabel(name, "zh-CN");
 }

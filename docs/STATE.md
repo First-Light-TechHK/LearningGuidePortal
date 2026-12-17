@@ -35,6 +35,7 @@
 - `overlay-check`
 - `deploy`
 - `verify`
+- `reporting-production`
 - `Study Group PostgreSQL I/O`
 - `Audit (${{ matrix.environment }})`
 - `UAT deployment and learner acceptance`

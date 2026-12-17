@@ -1,6 +1,7 @@
 "use client";
 
 import { PortalProvider } from "./ui/PortalProvider";
+import { useHydrated } from "./ui/useHydrated";
 
 import { Input } from "antd";
 import { PortalButton } from "./ui/PortalButton";
@@ -18,6 +19,7 @@ export function AuthEntryForm(props: Parameters<typeof AuthEntryFormContent>[0])
 }
 
 function AuthEntryFormContent({ locale, copy, returnTo, googleEnabled, wechatEnabled }: { locale: "en-GB" | "zh-CN"; copy: Copy; returnTo: string; googleEnabled?: boolean; wechatEnabled?: boolean }) {
+  const ready = useHydrated();
   const [email, setEmail] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -49,5 +51,5 @@ function AuthEntryFormContent({ locale, copy, returnTo, googleEnabled, wechatEna
     }
   }
 
-  return <form className="portal-form auth-entry-form" onSubmit={submit}><div className="auth-entry-fields"><label>{copy.email}<span className="auth-input"><Image src="/portal/figma-signin-mail.svg" width={16} height={16} alt="" /><Input onInput={event => event.currentTarget.setCustomValidity("")} type="email" value={email} onChange={(event) => { const value = event.target.value; setEmail(value); if (isEmailTooLong(value)) setError(copy.emailTooLong); else if (error === copy.emailTooLong) setError(""); }} onInvalid={(event) => event.currentTarget.setCustomValidity(isEmailTooLong(event.currentTarget.value) ? copy.emailTooLong : copy.emailInvalid)} required autoComplete="email" placeholder="you@example.com" /></span></label>{error ? <p className="portal-form-error" role="alert">{error}</p> : null}<PortalButton disabled={busy} type="primary" htmlType="submit" loading={busy}>{copy.emailContinue}<Image src="/portal/figma-signin-arrow.svg" width={16} height={16} alt="" /></PortalButton></div><AuthProviders locale={locale} returnTo={returnTo} copy={copy} googleEnabled={googleEnabled} wechatEnabled={wechatEnabled} variant="signin" /><Link className="auth-entry-back" href={`/${locale}/portal`}>{copy.backToPortal}</Link></form>;
+  return <form className="portal-form auth-entry-form" onSubmit={submit}><div className="auth-entry-fields"><label>{copy.email}<span className="auth-input"><Image src="/portal/figma-signin-mail.svg" width={16} height={16} alt="" /><Input disabled={!ready} onInput={event => event.currentTarget.setCustomValidity("")} type="email" value={email} onChange={(event) => { const value = event.target.value; setEmail(value); if (isEmailTooLong(value)) setError(copy.emailTooLong); else if (error === copy.emailTooLong) setError(""); }} onInvalid={(event) => event.currentTarget.setCustomValidity(isEmailTooLong(event.currentTarget.value) ? copy.emailTooLong : copy.emailInvalid)} required autoComplete="email" placeholder="you@example.com" /></span></label>{error ? <p className="portal-form-error" role="alert">{error}</p> : null}<PortalButton disabled={!ready || busy} type="primary" htmlType="submit" loading={busy}>{copy.emailContinue}<Image src="/portal/figma-signin-arrow.svg" width={16} height={16} alt="" /></PortalButton></div><AuthProviders locale={locale} returnTo={returnTo} copy={copy} googleEnabled={googleEnabled} wechatEnabled={wechatEnabled} variant="signin" /><Link className="auth-entry-back" href={`/${locale}/portal`}>{copy.backToPortal}</Link></form>;
 }

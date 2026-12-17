@@ -11,7 +11,7 @@ const content = () => ({ id: "content-1", title: "Lesson content", type: "text",
 test("authored exhibit cards retain only known active node references and remove executable attributes", () => {
   const value = { ...content(), html: '<div onclick="alert(1)" data-exhibit-card="node-1"></div><div data-exhibit-card="unknown"></div><span data-exhibit-card="node-1">Text</span>', nodes: [{ id: "node-1", title: "Image", type: "image", url, triggerTime: 0 }] };
   const saved = validateLessonContents([value], courseId);
-  assert.equal(saved[0].html, '<div data-exhibit-card="node-1"></div><div></div><span>Text</span>');
+  assert.equal(saved[0].html, '<div data-exhibit-card="node-1"></div><div></div><span data-exhibit-card="node-1">Text</span>');
   saved[0].nodes[0].active = false;
   assert.doesNotMatch(sanitiseLessonContents(saved, courseId)[0].html!, /data-exhibit-card/);
 });
@@ -142,4 +142,15 @@ test("task lists and image caption/alignment round-trip while form behaviour is 
   assert.match(result, /data-caption="A &amp; B"/);
   assert.doesNotMatch(result, /onclick|autofocus|password|type="text"/);
   assert.equal(sanitiseRichHtml(result, courseId), result);
+});
+
+test("inline exhibit links retain only authorised node IDs and course-owned images", () => {
+  const image = url;
+  const html = sanitiseRichHtml(
+    `<p><span data-exhibit-card="node-1" onclick="alert(1)">Text</span><span data-exhibit-card="foreign">Other</span><img src="${image}" data-exhibit-card="node-1" onerror="alert(1)"></p>`,
+    courseId, ["node-1"],
+  );
+  assert.match(html, /<span data-exhibit-card="node-1">Text<\/span>/);
+  assert.match(html, /<span>Other<\/span>/);
+  assert.doesNotMatch(html, /onclick|onerror|foreign/);
 });

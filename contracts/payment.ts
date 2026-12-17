@@ -35,13 +35,25 @@ export class PaymentError extends Error {
   }
 }
 
+export type CheckoutPaymentAttempt = {
+  eventId: string;
+  state: "processing" | "synchronising" | "failed";
+  attemptedAt: string;
+  paymentIntentId?: string;
+  failureReason?: "insufficient_funds" | "card_declined" | "payment_failed";
+  canRetry: boolean;
+};
+
 export type VerifiedStripeEvent = {
   id: string;
   type: string;
-  action: "checkout" | "invoice" | "subscription" | "processing_checkout" | "failed_checkout" | "upgrade_invoice" | "credit_upgrade" | "refund";
+  action: "checkout" | "invoice" | "subscription" | "processing_checkout" | "failed_checkout" | "checkout_attempt" | "upgrade_invoice" | "credit_upgrade" | "refund";
   chargeId?: string;
   refundedAmountMinor?: number;
   paidAt?: string;
+  attemptedAt?: string;
+  checkoutAttempt?: Omit<CheckoutPaymentAttempt, "eventId">;
+  previousCheckoutAttemptId?: string;
   taxAmountMinor?: number;
   orderId?: string;
   sessionId?: string;

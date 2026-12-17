@@ -14,7 +14,10 @@ async function respond(request: Request, context: Context, write: boolean) {
     let input: unknown;
     if (write) { try { input = await request.json(); } catch { throw new AssessmentError("ASSESSMENT_INVALID"); } }
     const locale = request.headers.get("x-learning-content-language") ?? undefined;
-    const result = write ? { data: await writeAssessment(user.id, courseId, lessonId, kind, input, locale) } : await readAssessmentBundle(user.id, courseId, lessonId, kind, locale);
+    const questionId = request.headers.get("x-application-question-id") ?? undefined;
+    const result = write ? { data: await writeAssessment(user.id, courseId, lessonId, kind, input, locale, questionId) } : await readAssessmentBundle(user.id, courseId, lessonId, kind, locale, questionId);
+    if (!write && request.headers.get("x-assessment-record-only") === "1")
+      return NextResponse.json({ ok: true, data: result.data, requestId }, { headers });
     return NextResponse.json({ ok: true, ...result, requestId }, { headers });
   } catch (error) {
     const failure = error instanceof AssessmentError ? error : new AssessmentError("ASSESSMENT_UNAVAILABLE", 503);

@@ -42,16 +42,27 @@ for (const { name, plan, entitled } of scenarios) {
       }
       const lesson = page.locator(`[data-course-id="${course}"][data-lesson-id]`);
       const mode = page.getByRole("dialog").filter({ has: page.getByRole("radio") });
-      await lesson.or(mode).first().waitFor();
+      await expect(lesson.or(mode)).toBeVisible();
       if (await mode.isVisible()) {
         await mode.getByRole("radio", { name: copy.courseLearningMode.text }).check();
         await mode.getByRole("button", { name: copy.courseLearningMode.continueText }).click();
       }
-      await expect(lesson.getByRole("heading", { level: 1 })).toBeVisible();
+      const title = lesson.locator("article > header").getByRole("heading", { level: 1 });
+      await expect(title).toHaveCount(1);
+      await expect(title).toBeVisible();
+      await expect(title).toHaveText(/\S/);
       const accessOffer = lesson.getByRole("button", { name: copy.previewAccess.choosePlan });
       if (entitled) {
         await expect(page).toHaveURL(new RegExp(`/${locale}/account/learn/${course}`));
         await expect(accessOffer).toHaveCount(0);
+        // A returning learner can land in video mode. Open the full text so its own
+        // H1 is present when we check the lesson title in both languages.
+        const textLesson = lesson.locator("[data-reading-outline]").getByRole("link", { name: /Odes Appreciation/ });
+        if (await textLesson.getAttribute("aria-current") !== "page") await textLesson.click();
+        const body = lesson.locator("[data-text-reader]");
+        await expect(body.getByRole("heading", { level: 1, name: "Introduction", exact: true })).toBeVisible();
+        await expect(title).toHaveText("Odes Appreciation");
+        await expect(title).toBeVisible();
       } else {
         await expect(page).toHaveURL(new RegExp(`/${locale}/portal/courses/${course}/public-lesson`));
         await expect(accessOffer).toBeVisible();

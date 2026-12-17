@@ -16,6 +16,7 @@ let directory: string;
 let store: typeof import("../../services/productStore");
 let list: typeof import("../../app/api/integration/orders/route");
 let action: typeof import("../../app/api/integration/orders/[id]/confirm-refund/route");
+let detail: typeof import("../../app/api/integration/orders/[id]/route");
 let receipt: typeof import("../../app/api/integration/orders/[id]/receipt/route");
 let webhook: typeof import("../../app/api/payment/webhook/route");
 let stripe: Stripe;
@@ -30,6 +31,7 @@ before(async () => {
   store = await import("../../services/productStore");
   list = await import("../../app/api/integration/orders/route");
   action = await import("../../app/api/integration/orders/[id]/confirm-refund/route");
+  detail = await import("../../app/api/integration/orders/[id]/route");
   receipt = await import("../../app/api/integration/orders/[id]/receipt/route");
   webhook = await import("../../app/api/payment/webhook/route");
   stripe = (await import("../../services/stripeClient")).getStripe();
@@ -107,6 +109,92 @@ test("only the orders token can list payments; composed filters use actual payme
   assert.equal(all.total, 2);
   assert.equal(all.page, 2);
   assert.equal(all.items[0].status, "processing");
+});
+
+test("signed Checkout attempts appear in BackOffice and allow a same-order retry", async () => {
+  const seconds = 1796983200;
+  const day = new Date(seconds * 1000).toISOString().slice(0, 10);
+  const pending: ProductOrder = { ...order("same-checkout"), status: "pending", paidAt: undefined, stripeSubscriptionId: null,
+    stripeInvoiceId: null, stripePaymentIntentId: null, stripeCheckoutSessionId: "cs_attempt",
+    price: { stripePriceId: "price_attempt", lookupKey: "price_attempt", amountMinor: 7800, currency: "usd", termMonths: 6 } };
+  await seed([pending]);
+  const metadata = { app: "learning_guide", orderId: pending.id, userId: pending.userId, quoteId: pending.quoteId, planId: pending.planId };
+  const paidSubscription = { id: "sub_attempt", status: "active", items: { data: [{ current_period_start: seconds, current_period_end: seconds + 86400 }] } };
+  const session = { id: pending.stripeCheckoutSessionId, livemode: false, status: "open", payment_status: "unpaid", mode: "subscription",
+    amount_total: pending.amountMinor, currency: "usd", metadata, payment_intent: null as string | null,
+    line_items: { has_more: false, data: [{ quantity: 1, price: { id: pending.price!.stripePriceId } }] },
+    url: "https://checkout.stripe.com/c/pay/cs_attempt", subscription: null as typeof paidSubscription | null };
+  const intent = { id: "pi_attempt", livemode: false, amount: pending.amountMinor, currency: "usd", status: "requires_payment_method",
+    latest_charge: "ch_first", last_payment_error: { code: "card_declined", decline_code: "insufficient_funds" } };
+  const deliver = async (type: string, id: string, object: object = intent, offset = 0) => {
+    const payload = JSON.stringify({ id, type, livemode: false, created: seconds + offset, data: { object } });
+    const signature = stripe.webhooks.generateTestHeaderString({ payload, secret: signingSecret });
+    const response = await webhook.POST(new Request("http://localhost/api/payment/webhook", { method: "POST", body: payload, headers: { "stripe-signature": signature } }));
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const lookup = () => detail.GET(request(`/${pending.id}`, token), params(pending.id));
+  const originalList = stripe.checkout.sessions.list;
+  const originalRetrieve = stripe.checkout.sessions.retrieve;
+  const originalIntent = stripe.paymentIntents.retrieve;
+  stripe.checkout.sessions.list = (async ({ payment_intent }: { payment_intent: string }) => ({ data: payment_intent === intent.id ? [session] : [] })) as unknown as typeof originalList;
+  stripe.checkout.sessions.retrieve = (async () => session) as unknown as typeof originalRetrieve;
+  stripe.paymentIntents.retrieve = (async () => intent) as unknown as typeof originalIntent;
+  try {
+    assert.equal((await lookup()).status, 404);
+    assert.equal((await deliver("payment_intent.payment_failed", "evt_unrelated", { id: "pi_elsewhere" })).ignored, true);
+    await deliver("payment_intent.payment_failed", "evt_first_decline");
+    assert.equal((await deliver("payment_intent.payment_failed", "evt_first_decline")).duplicate, true);
+    intent.latest_charge = "ch_second";
+    await deliver("payment_intent.payment_failed", "evt_second_decline", intent, 1);
+    assert.equal((await deliver("payment_intent.payment_failed", "evt_stale_decline", { ...intent, latest_charge: "ch_first" })).ignored, true);
+    const failed = await (await lookup()).json();
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.paymentDate, null);
+    assert.equal(failed.receiptAvailable, false);
+    assert.deepEqual(failed.paymentAttempt, { reason: "insufficient_funds", canRetry: true, processingStage: null });
+    assert.equal((await store.readProductData()).orders[0].status, "pending");
+    assert.equal((await store.readProductData()).entitlements.length, 0);
+    const { manageOrderPayment } = await import("../../services/orderPaymentService");
+    assert.equal((await manageOrderPayment(pending.userId, pending.id, "resume")).checkoutUrl, session.url);
+    const filtered = `?status=failed&from=${day}&to=${day}`;
+    assert.equal((await (await list.GET(request(filtered, token))).json()).total, 0);
+    assert.deepEqual((await (await list.GET(request(filtered + "&dateBasis=attempt", token))).json()).items.map((row: ProductOrder) => row.id), [pending.id]);
+    assert.equal((await list.GET(request("?dateBasis=unknown", token))).status, 400);
+
+    intent.status = "processing";
+    await deliver("payment_intent.processing", "evt_retry_processing", intent, 2);
+    assert.equal((await deliver("payment_intent.processing", "evt_retry_processing", intent, 2)).duplicate, true);
+    assert.equal((await (await lookup()).json()).paymentAttempt.processingStage, "provider");
+    assert.equal((await store.readProductData()).entitlements.length, 0);
+
+    intent.status = "succeeded";
+    session.status = "complete";
+    session.payment_status = "paid";
+    session.payment_intent = intent.id;
+    session.subscription = paidSubscription;
+    await deliver("checkout.session.completed", "evt_retry_paid", session, 3);
+    await deliver("payment_intent.payment_failed", "evt_late_decline", intent, 1);
+    const saved = await store.readProductData();
+    assert.deepEqual(saved.orders.map(item => [item.id, item.status]), [[pending.id, "paid"]]);
+    assert.equal(saved.entitlements.length, 1);
+
+    await seed([pending]);
+    session.status = "open";
+    session.payment_status = "unpaid";
+    intent.status = "requires_payment_method";
+    await deliver("payment_intent.payment_failed", "evt_decline_then_expiry");
+    session.status = "expired";
+    await deliver("checkout.session.expired", "evt_expiry_after_decline", session, 4);
+    const expired = await (await lookup()).json();
+    assert.equal(expired.status, "failed");
+    assert.equal(expired.paymentAttempt.canRetry, false);
+    assert.equal((await store.readProductData()).orders[0].status, "canceled");
+  } finally {
+    stripe.checkout.sessions.list = originalList;
+    stripe.checkout.sessions.retrieve = originalRetrieve;
+    stripe.paymentIntents.retrieve = originalIntent;
+  }
 });
 
 test("order category filters group different plans and prefer the purchase snapshot", async () => {

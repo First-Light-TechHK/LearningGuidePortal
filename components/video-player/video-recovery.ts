@@ -1,23 +1,14 @@
-import type { VideoSession } from "./video-session";
+import { playbackDecision } from "./playback-policy";
+import { errorDelay, initialClock, stablePlayback, stallDelay, updateClock } from "./recovery-clock";
 
 const BUFFERING_DELAY_MS = 250;
-const RECOVERY_DELAYS_MS = [500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
-const RECOVERY_PROGRESS_SECONDS = 2;
 
-type Timeline = { position: number; played: number };
-
-function sampleTimeline(previous: Timeline, position: number, advancing: boolean): Timeline {
-  const delta = position - previous.position;
-  return { position, played: advancing && delta >= 0 ? previous.played + delta : 0 };
-}
-
-function needsData(media: HTMLVideoElement) {
-  if (media.error || media.readyState < media.HAVE_FUTURE_DATA) return true;
-  if (!media.seeking || !media.buffered.length) return false;
-  for (let i = 0; i < media.buffered.length; i++) {
-    if (media.buffered.start(i) <= media.currentTime && media.buffered.end(i) > media.currentTime) return false;
+function bufferedThrough(media: HTMLVideoElement) {
+  const { buffered, currentTime } = media;
+  for (let i = 0; i < buffered.length; i++) {
+    if (buffered.start(i) <= currentTime && buffered.end(i) > currentTime) return buffered.end(i);
   }
-  return true;
+  return currentTime;
 }
 
 export function isUnplayableMediaError(error: MediaError | null) {
@@ -29,35 +20,57 @@ export function isUnplayableMediaError(error: MediaError | null) {
     && /^PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN:/.test(error.message);
 }
 
-type RecoveryControls = {
+// Independent of the React component and its session implementation.
+export type PlaybackIntent = {
+  watchIntent(listener: (requested: boolean) => void): () => void;
+  wantsPlayback(media: HTMLVideoElement): boolean;
+  recoveryTarget(media: HTMLVideoElement): number | undefined;
+};
+
+export type RecoveryControls = {
   onBuffering: (buffering: boolean) => void;
   onRetryReady: (ready: boolean) => void;
   reload: (media: HTMLVideoElement, allowMutedFallback?: boolean) => Promise<boolean>;
   fail: (media: HTMLVideoElement) => void;
 };
 
-/** Buffering belongs to the browser's current request. Reload only after it reports a failure. */
+/** Keep the native request through ordinary buffering and recover a stopped transport at the current playhead. */
 export function watchVideo(
   media: HTMLVideoElement,
   controls: RecoveryControls,
-  session: Pick<VideoSession, "watchIntent" | "wantsPlayback">,
+  session: PlaybackIntent,
 ) {
   const page = media.ownerDocument;
   const window = page.defaultView;
   let disposed = false;
-  let timeline: Timeline = { position: media.currentTime, played: 0 };
+  let clock = initialClock(media.currentTime);
   let buffering = false;
   let retryReady = false;
-  let retries = 0;
   let accessDenied = false;
   let probedSource: string | undefined;
   let probe: AbortController | undefined;
   let bufferingTimer: ReturnType<typeof setTimeout> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let bufferStall: { timer: ReturnType<typeof setTimeout>; through: number } | undefined;
+
+  function decision() {
+    const error = media.error;
+    return playbackDecision({
+      intended: !disposed && session.wantsPlayback(media),
+      connected: media.isConnected, ended: media.ended, rate: media.playbackRate,
+      visible: !page.hidden, inPicture: page.pictureInPictureElement === media,
+      online: isOnline(), paused: media.paused, seeking: media.seeking,
+      restoring: media.seeking && session.recoveryTarget(media) !== undefined,
+      played: clock.played, hasFutureData: media.readyState >= media.HAVE_FUTURE_DATA,
+      seekOutsideBuffer: media.seeking && media.buffered.length > 0 && bufferedThrough(media) <= media.currentTime,
+      error: !error ? "none" : isUnplayableMediaError(error) ? "fatal"
+        : error.code === error.MEDIA_ERR_ABORTED ? "interrupted" : "transient",
+      denied: accessDenied, canRetry: errorDelay(clock) !== undefined,
+    });
+  }
 
   function shouldWatch() {
-    return !disposed && session.wantsPlayback(media) && media.isConnected && !media.ended && media.playbackRate !== 0
-      && (!page.hidden || page.pictureInPictureElement === media);
+    return decision().kind !== "idle";
   }
 
   function setBuffering(next: boolean) {
@@ -117,12 +130,18 @@ export function watchVideo(
     retryTimer = undefined;
   }
 
+  function clearBufferStall() {
+    clearTimeout(bufferStall?.timer);
+    bufferStall = undefined;
+  }
+
   function rebase() {
-    timeline = { position: media.currentTime, played: 0 };
+    clock = updateClock(clock, { kind: "rebase", position: media.currentTime });
   }
 
   function stopWatching() {
     rebase();
+    clearBufferStall();
     clearRetryTimer();
     clearBufferingTimer();
     setBuffering(false);
@@ -135,31 +154,66 @@ export function watchVideo(
     return controls.reload(media, allowMutedFallback);
   }
 
+  function isOnline() {
+    return window?.navigator.onLine !== false;
+  }
+
+  function canRecoverBufferStall() {
+    const next = decision();
+    return next.kind === "buffering" && next.watchStall;
+  }
+
+  function watchBufferStall() {
+    const through = bufferedThrough(media);
+    if (bufferStall && through <= bufferStall.through) return;
+    clearBufferStall();
+    const delay = stallDelay(clock);
+    const timer = setTimeout(() => {
+      bufferStall = undefined;
+      if (!canRecoverBufferStall() || observeTime()) return;
+      if (bufferedThrough(media) > through) {
+        watchBufferStall();
+        return;
+      }
+      // Some native requests stop after a socket closes without a MediaError.
+      // Keep a fresh observation window and reuse the existing backoff, even
+      // if a replacement also stalls. Real playback restores the short delay.
+      clock = updateClock(clock, { kind: "retry-stall" });
+      void reload();
+      sync();
+    }, delay);
+    bufferStall = { timer, through };
+  }
+
   function recoverError() {
     const error = media.error;
-    if (!error || error.code === error.MEDIA_ERR_ABORTED || retryTimer !== undefined || !shouldWatch()) return;
-    const delay = RECOVERY_DELAYS_MS[retries];
+    if (!error || retryTimer !== undefined) return;
+    const delay = errorDelay(clock);
     if (delay === undefined) return;
     if (error.code === error.MEDIA_ERR_SRC_NOT_SUPPORTED || error.code === error.MEDIA_ERR_NETWORK) probeAccess();
     retryTimer = setTimeout(() => {
       retryTimer = undefined;
-      if (!shouldWatch() || media.error !== error) return;
-      retries++;
+      const next = decision();
+      if (next.kind !== "buffering" || !next.retryError || media.error !== error) return;
+      clock = updateClock(clock, { kind: "retry-error" });
       void reload();
     }, delay);
   }
 
   function sync() {
-    if (!shouldWatch()) {
+    const next = decision();
+    if (next.kind === "idle") {
       stopWatching();
       return;
     }
-    if (isUnplayableMediaError(media.error)) {
+    if (next.kind === "buffering" && next.watchStall) watchBufferStall();
+    else clearBufferStall();
+    if (next.kind === "failed") {
       stopWatching();
       controls.fail(media);
       return;
     }
-    if (media.error && (accessDenied || retries >= RECOVERY_DELAYS_MS.length)) {
+    if (next.kind === "manual") {
       clearRetryTimer();
       clearBufferingTimer();
       setBuffering(false);
@@ -170,28 +224,28 @@ export function watchVideo(
     setRetryReady(false);
     // A live window opening is evidence the browser can retry; clock movement is
     // still required to clear an indicator that was already displayed.
-    if (!needsData(media)) clearBufferingTimer();
+    if (next.kind !== "buffering") clearBufferingTimer();
     else if (!buffering && bufferingTimer === undefined) {
       bufferingTimer = setTimeout(() => {
         bufferingTimer = undefined;
-        if (shouldWatch() && needsData(media) && !observeTime()) setBuffering(true);
+        if (decision().kind === "buffering" && !observeTime()) setBuffering(true);
       }, BUFFERING_DELAY_MS);
     }
-    if (media.error) recoverError();
+    if (next.kind === "buffering" && next.retryError) recoverError();
     else clearRetryTimer();
   }
 
   function observeTime() {
-    const previous = timeline;
+    const previous = clock;
     const advancing = shouldWatch() && !media.paused && !media.seeking && !media.error;
-    timeline = sampleTimeline(previous, media.currentTime, advancing);
-    if (!advancing || timeline.position <= previous.position) return false;
-    if (timeline.played >= RECOVERY_PROGRESS_SECONDS && (retries > 0 || probedSource)) {
-      retries = 0;
+    clock = updateClock(previous, { kind: "sample", position: media.currentTime, advancing });
+    if (!advancing || !(clock.position > previous.position)) return false;
+    if (stablePlayback(clock) && (previous.failures || probedSource)) {
       accessDenied = false;
       resetProbe();
     }
     clearBufferingTimer();
+    clearBufferStall();
     setBuffering(false);
     sync();
     return true;
@@ -199,21 +253,23 @@ export function watchVideo(
 
   function seek() {
     rebase();
+    clearBufferStall();
     sync();
   }
 
   function resetRecovery() {
-    retries = 0;
+    clock = updateClock(clock, { kind: "reset" });
     accessDenied = false;
     clearRetryTimer();
     clearBufferingTimer();
+    clearBufferStall();
     setRetryReady(false);
     resetProbe();
   }
 
   function connectionAvailable() {
-    if (!shouldWatch() || !media.error) return;
-    resetRecovery();
+    if (!shouldWatch()) return;
+    if (media.error) resetRecovery();
     sync();
   }
 
@@ -225,6 +281,7 @@ export function watchVideo(
   for (const [name, listener] of Object.entries(listeners)) media.addEventListener(name, listener);
   page.addEventListener("visibilitychange", sync);
   window?.addEventListener("online", connectionAvailable);
+  window?.addEventListener("offline", sync);
   const unsubscribe = session.watchIntent(sync);
 
   return {
@@ -246,6 +303,7 @@ export function watchVideo(
       stopWatching();
       page.removeEventListener("visibilitychange", sync);
       window?.removeEventListener("online", connectionAvailable);
+      window?.removeEventListener("offline", sync);
       for (const [name, listener] of Object.entries(listeners)) media.removeEventListener(name, listener);
     },
   };

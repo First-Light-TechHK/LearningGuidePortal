@@ -1,11 +1,17 @@
 import { expect, test } from "playwright/test";
+import "../integration/helpers/preload-native-modules";
+import { useLocalStore } from "./helpers/local-store";
+import { expectError } from "./helpers/expect-error";
 import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
 
+useLocalStore();
+
 const PASSWORD = "Passw0rd!123";
 const COURSE_ID = "epicureanism";
 const LESSON_ID = "pleasure-and-the-good-life";
+const tutorMessage = { courseId: COURSE_ID, lessonId: LESSON_ID, message: "hello" };
 
 const originalCwd = process.cwd();
 let isolatedCwd: string | undefined;
@@ -28,7 +34,7 @@ test.afterAll(async () => {
 });
 
 test.describe("E2E-B1-009", () => {
-  test("unauthenticated entitlements, study, and ai-tutor return 401", async ({ request }) => {
+  test("unauthenticated entitlements, study, and ai-tutor return 401", async ({ request, baseURL }) => {
     const entitlements = await request.get(`/api/entitlements/check?courseId=${COURSE_ID}`);
     const study = await request.post("/api/study/events", {
       data: {
@@ -40,35 +46,17 @@ test.describe("E2E-B1-009", () => {
       },
     });
     const tutor = await request.post("/api/ai-tutor", {
-      data: { courseId: COURSE_ID, lessonId: LESSON_ID, message: "hello" },
+      headers: { origin: new URL(baseURL!).origin },
+      data: tutorMessage,
     });
-    expect(entitlements.status()).toBe(401);
-    expect(study.status()).toBe(401);
-    expect(tutor.status()).toBe(401);
+    await expectError(entitlements, 401, "Sign in is required.");
+    await expectError(study, 401, "Sign in is required.");
+    await expectError(tutor, 401, "Sign in is required.");
   });
 
-  test("signed-in without entitlement: study 400 and tutor 403", async ({ request }) => {
-    const email = `e2e-009-${Date.now()}@example.com`;
-    const registered = await request.post("/api/auth/register", {
-      data: { termsAccepted: true, email, password: PASSWORD, nickname: "E2E User", locale: "en-GB" },
-    });
-    if (registered.status() !== 200) {
-      test.skip(true, `live register returned ${registered.status()} (PROD verification / no SMTP); store path below covers the same rule`);
-    }
-    const study = await request.post("/api/study/events", {
-      data: {
-        courseId: COURSE_ID,
-        lessonId: LESSON_ID,
-        event: "open",
-        seconds: 1,
-        clientEventId: `no-entitlement-${Date.now()}`,
-      },
-    });
-    const tutor = await request.post("/api/ai-tutor", {
-      data: { courseId: COURSE_ID, lessonId: LESSON_ID, message: "hello" },
-    });
-    expect(study.status()).toBe(400);
-    expect(tutor.status()).toBe(403);
+  test("ai-tutor rejects a missing Origin before checking the session", async ({ request }) => {
+    const tutor = await request.post("/api/ai-tutor", { data: tutorMessage });
+    await expectError(tutor, 403, "Invalid origin.");
   });
 
   test("store: signed-in without entitlement cannot study or tutor", async () => {

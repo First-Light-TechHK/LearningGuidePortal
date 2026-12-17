@@ -1,4 +1,4 @@
-import { registrationReport, type ReportingPeriod } from "./registrations";
+import { hongKongDate, reportingWindow, type ReportingPeriod } from "./window";
 
 /** Only successful, canonical live transactions may be supplied by the existing payment system. */
 export type ConfirmedPayment = { key: string; studentId: string; currency: string; amountMinor: number; successAt: string; live: boolean };
@@ -19,10 +19,10 @@ export function calculateLedger(payments: ConfirmedPayment[], refunds: Confirmed
   const confirmed = unique(payments).filter(p => p.live);
   if (confirmed.some(p => !p.studentId)) throw new Error("missing student identity");
   const refundsLive = unique(refunds).filter(r => r.live);
-  const dates = registrationReport([], period, now);
-  const daily = dates.daily.map(d => ({ date: d.date, paidOrders: 0, netCollectedMinor: 0, paying: 0 }));
+  const { dates } = reportingWindow(period, now);
+  const daily = dates.map(date => ({ date, paidOrders: 0, netCollectedMinor: 0, paying: 0 }));
   const index = new Map(daily.map((d, i) => [d.date, i]));
-  const localDate = (timestamp: string) => new Date(Date.parse(timestamp) + 8 * 3600000).toISOString().slice(0, 10);
+  const localDate = (timestamp: string) => hongKongDate(Date.parse(timestamp));
   const first = new Map<string, ConfirmedPayment>();
   const currencies = new Set<string>();
   for (const p of confirmed) {

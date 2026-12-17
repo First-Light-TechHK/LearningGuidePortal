@@ -1,10 +1,65 @@
 import type Stripe from "stripe";
+import type { CheckoutPaymentAttempt } from "@/contracts/payment";
 import { applyVerifiedStripeEvent, stripeOrderContext, assertStripeUpgradeAllowed, listPendingStripeCategoryCheckouts } from "./productStore";
 import { getStripe } from "./stripeClient";
 import { reconcileCreditUpgradeCheckout } from "./stripeCreditUpgradePayment";
 
 const identifier = (value: string | { id: string } | null | undefined) => typeof value === "string" ? value : value?.id;
 const iso = (value: number | null | undefined) => value ? new Date(value * 1000).toISOString() : undefined;
+
+export async function reconcileStripeCheckoutAttempt(event: Stripe.PaymentIntentPaymentFailedEvent | Stripe.PaymentIntentProcessingEvent) {
+  const stripe = getStripe();
+  const incoming = event.data.object;
+  const { data: sessions } = await stripe.checkout.sessions.list({ payment_intent: incoming.id, limit: 2 });
+  const candidates = sessions.filter(session => session.metadata?.app === "learning_guide" && session.mode === "subscription");
+  if (candidates.length === 0) return { ignored: true };
+  if (candidates.length !== 1) throw new Error("Ambiguous Checkout payment attempt.");
+  const candidate = candidates[0];
+  const orderId = candidate.metadata?.orderId;
+  if (!orderId) return { ignored: true };
+  const context = await stripeOrderContext(orderId);
+  if (!context) throw new Error("Checkout order is not available yet.");
+  const { order } = context;
+  if (order.kind === "trial_activation" || order.kind === "upgrade" || !order.amountMinor || order.status !== "pending") return { ignored: true };
+  const [session, intent] = await Promise.all([
+    stripe.checkout.sessions.retrieve(candidate.id, { expand: ["line_items"] }),
+    stripe.paymentIntents.retrieve(incoming.id),
+  ]);
+  const metadata = session.metadata;
+  const line = session.line_items?.data[0];
+  const sessionIntent = identifier(session.payment_intent);
+  if (session.id !== order.stripeCheckoutSessionId || metadata?.app !== "learning_guide" || metadata.orderId !== order.id
+    || metadata.userId !== order.userId || metadata.quoteId !== order.quoteId || metadata.planId !== order.planId
+    || session.mode !== "subscription" || (sessionIntent && sessionIntent !== intent.id)
+    || session.currency !== order.currency || session.amount_total !== order.amountMinor
+    || intent.id !== incoming.id || intent.livemode !== event.livemode || session.livemode !== event.livemode
+    || intent.currency !== order.currency || intent.amount !== order.amountMinor
+    || !order.price || session.line_items?.has_more || session.line_items?.data.length !== 1
+    || line?.quantity !== 1 || line.price?.id !== order.price.stripePriceId) throw new Error("Checkout payment attempt mismatch.");
+  if (session.status === "expired") return { ignored: true };
+  const previousIntentId = order.checkoutPaymentAttempt?.paymentIntentId;
+  if (!sessionIntent && previousIntentId && previousIntentId !== intent.id) {
+    const previous = await stripe.paymentIntents.retrieve(previousIntentId);
+    if (intent.created <= previous.created) return { ignored: true };
+  }
+
+  const attemptedAt = new Date(event.created * 1000).toISOString();
+  let attempt: Omit<CheckoutPaymentAttempt, "eventId">;
+  if (event.type === "payment_intent.payment_failed") {
+    const error = intent.last_payment_error;
+    const charge = identifier(incoming.latest_charge);
+    if (intent.status !== "requires_payment_method" || !error || session.payment_status === "paid"
+      || (charge && charge !== identifier(intent.latest_charge))) return { ignored: true };
+    const failureReason = error.decline_code === "insufficient_funds" ? "insufficient_funds"
+      : error.code === "card_declined" ? "card_declined" : "payment_failed";
+    attempt = { state: "failed", attemptedAt, paymentIntentId: intent.id, failureReason, canRetry: session.status === "open" };
+  } else {
+    if (intent.status !== "processing" && intent.status !== "succeeded") return { ignored: true };
+    attempt = { state: intent.status === "succeeded" ? "synchronising" : "processing", attemptedAt, paymentIntentId: intent.id, canRetry: false };
+  }
+  return applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "checkout_attempt", orderId: order.id, sessionId: session.id,
+    checkoutAttempt: attempt, previousCheckoutAttemptId: order.checkoutPaymentAttempt?.eventId });
+}
 
 export async function reconcileStripeCheckout(event: { id: string; type: string; created?: number }, sessionId: string) {
   const stripe = getStripe();
@@ -17,11 +72,18 @@ export async function reconcileStripeCheckout(event: { id: string; type: string;
   if (session.metadata.userId !== order.userId || session.metadata.quoteId !== order.quoteId || session.metadata.planId !== order.planId
     || (order.stripeCheckoutSessionId && order.stripeCheckoutSessionId !== session.id)) throw new Error("Checkout identity mismatch.");
   if (session.status === "expired" || event.type === "checkout.session.async_payment_failed" && session.payment_status !== "paid") {
-    return applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "failed_checkout", orderId: order.id, status: session.status === "expired" ? "expired" : "failed" });
+    const paymentIntentId = identifier(session.payment_intent) || order.checkoutPaymentAttempt?.paymentIntentId;
+    if (session.status !== "expired" && paymentIntentId) {
+      const intent = await stripe.paymentIntents.retrieve(paymentIntentId);
+      if (["processing", "succeeded", "requires_capture"].includes(intent.status)) return { pending: true };
+    }
+    return applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "failed_checkout", orderId: order.id, sessionId: session.id,
+      status: session.status === "expired" ? "expired" : "failed", attemptedAt: iso(event.created), paymentIntentId,
+      previousCheckoutAttemptId: order.checkoutPaymentAttempt?.eventId });
   }
   const upgrade = order.kind === "upgrade";
   if (session.status === "complete" && session.payment_status === "unpaid") {
-    await applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "processing_checkout", orderId: order.id });
+    await applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "processing_checkout", orderId: order.id, attemptedAt: iso(event.created) });
     return { pending: true };
   }
   if (session.status !== "complete" || !["paid", "no_payment_required"].includes(session.payment_status)) return { pending: true };

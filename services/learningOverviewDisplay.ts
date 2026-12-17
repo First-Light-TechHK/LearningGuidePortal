@@ -2,7 +2,7 @@ import type { LearningOverviewDisplay, OverviewCourseIdentity } from "@/contract
 import type { ProductCourse } from "@/services/productStore";
 import { getLearningDashboard } from "@/services/productStore";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
-import { signCourseMediaUrl } from "@/services/persistence/s3";
+import { signCourseCover } from "@/services/courseCoverSigning";
 
 /** Temporary presentation samples requested for Overview design acceptance.
  * Never persist these percentages or create Study Records/Entitlements.
@@ -39,7 +39,7 @@ export async function getLearningOverviewDisplay(userId: string): Promise<Learni
     }),
     previewed: courses.map(course => ({courseId:course.id,slug:course.slug,title:course.title,titlesByLanguage:course.titlesByLanguage,category:course.categoryId || course.category || "",cover:course.cover || course.thumbnailPath || null,kind:"preview"})),
   };
-  const covers = new Map(await Promise.all(display.learning.map(async course => [course.courseId, await signCourseMediaUrl(course.cover || "")] as const)));
+  const covers = new Map(await Promise.all(display.learning.map(async course => [course.courseId, await signCourseCover(course.cover || "")] as const)));
   return {
     learning: display.learning.map(course => ({ ...course, cover: covers.get(course.courseId) || null })),
     previewed: display.previewed.map(course => ({ ...course, cover: covers.get(course.courseId) || null })),

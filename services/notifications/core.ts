@@ -4,8 +4,8 @@ import type {
   ProductData,
   ProductNotification,
   ProductUser,
-} from "../productStore";
-import { historicalSubscriptionCopy, inboxCopies, localizedSubscriptionSnapshotBody, renderInbox } from "./inboxCopy";
+} from "@/contracts/product";
+import { historicalSubscriptionCopy, inboxCopies, localizedSubscriptionSnapshotBody, renderInbox, subscriptionInboxBody } from "./inboxCopy";
 import { formatRelativeTime } from "./format";
 import {
   FIELD_LABELS,
@@ -668,7 +668,7 @@ function learnerItems(data: ProductData, userId: string, language: NotificationL
         templateId: item.templateId || null,
         broadcastId: item.broadcastId || null,
         title: copy?.title ?? item.title,
-        body: localizedSubscriptionSnapshotBody(item, language) ?? copy?.body ?? item.body,
+        body: subscriptionInboxBody(item, localizedSubscriptionSnapshotBody(item, language) ?? copy?.body ?? item.body, language),
         buttonText,
         buttonLink: subscriptionSuccessLink(item.templateId, buttonText,
           liveSessionInboxLink(item.templateId, item.sessionId, buttonLink, language), language),

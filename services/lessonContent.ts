@@ -1,3 +1,5 @@
+import { deliveryIssue, deliverySizeIssue, fitPublishedCopy, LESSON_COPY_LIMITS, type LessonCopyField } from "@/contracts/lesson-delivery";
+import { isLocale } from "@/lib/i18n/config";
 import { parseVideoSegmentIdentity } from "@/lib/lessonVideoSegments";
 import sanitizeHtml from "sanitize-html";
 import { createHash } from "node:crypto";
@@ -59,7 +61,7 @@ export function courseMediaAssetId(value: unknown, courseId: string): string | n
 }
 
 function safeHref(value: string, courseId: string): boolean {
-  if (courseMediaAssetId(value, courseId)) return true;
+  if (courseMediaAssetId(value, courseId) || isCourseStaticImage(value, courseId)) return true;
   // Navigation links are not media embeds. Do not allow alternate asset paths,
   // encoded API URLs or credentials disguised as external links.
   try {
@@ -79,15 +81,15 @@ function safeExternalMediaUrl(value: unknown): value is string {
 }
 
 /** Apply again on the server before rendering historical or imported HTML. */
-export function sanitiseRichHtml(value: unknown, courseId: string, nodeIds: Iterable<string> = []): string {
+export function sanitiseRichHtml(value: unknown, courseId: string, nodeIds: Iterable<string> = [], images?: ReadonlySet<string>): string {
   if (typeof value !== "string" || value.length > LIMITS.htmlCharacters || !isContentId(courseId)) return "";
   const nodes = new Set(nodeIds);
   return sanitizeHtml(value, {
     allowedTags: ["p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "em", "i", "u", "s", "del", "mark", "sub", "sup", "blockquote", "pre", "code", "ul", "ol", "li", "span", "a", "img", "table", "thead", "tbody", "tfoot", "tr", "th", "td", "label", "input", "div"],
     allowedAttributes: {
       a: ["href", "title", "rel", "data-node-id"],
-      span: ["data-node-id", "style", "data-image-align", "data-image-inline", "data-caption", "class", "data-instance-type", "data-instance-answer-type", "data-instance-answer-result"],
-      img: ["src", "alt", "title", "width", "height", "data-align", "data-inline", "data-image-align", "data-image-inline", "data-caption"],
+      span: ["data-exhibit-card", "data-node-id", "style", "data-image-align", "data-image-inline", "data-caption", "class", "data-instance-type", "data-instance-answer-type", "data-instance-answer-result"],
+      img: ["data-exhibit-card", "src", "alt", "title", "width", "height", "data-align", "data-inline", "data-image-align", "data-image-inline", "data-caption"],
       ul: ["data-type"], li: ["data-type", "data-checked"], input: ["type", "checked", "disabled"],
       p: ["style"], h1: ["style"], h2: ["style"], h3: ["style"], h4: ["style"], h5: ["style"], h6: ["style"], mark: ["style"],
       div: ["data-exhibit-card"],
@@ -97,6 +99,9 @@ export function sanitiseRichHtml(value: unknown, courseId: string, nodeIds: Iter
     allowedSchemes: ["https", "http"],
     allowProtocolRelative: false,
     disallowedTagsMode: "discard",
+    // These containers do not contribute readable lesson content. Discard
+    // their contents as well as their tags before resolving exhibit links.
+    nonTextTags: ["script", "style", "textarea", "option", "template", "noscript", "svg", "math", "iframe", "object", "head"],
     enforceHtmlBoundary: true,
     transformTags: {
       "*": (tagName, attributes) => {
@@ -126,13 +131,13 @@ export function sanitiseRichHtml(value: unknown, courseId: string, nodeIds: Iter
         delete attribs["data-instance-content"];
         const nodeId = attribs["data-node-id"];
         if (!nodes.has(nodeId)) delete attribs["data-node-id"];
-        if (tagName !== "div" || !nodes.has(attribs["data-exhibit-card"])) delete attribs["data-exhibit-card"];
+        if (!["div", "span", "img"].includes(tagName) || !nodes.has(attribs["data-exhibit-card"])) delete attribs["data-exhibit-card"];
         if (tagName === "a") {
           if (nodes.has(nodeId)) attribs.href = `#node-${nodeId}`;
           else if (!safeHref(attribs.href || "", courseId)) delete attribs.href;
           attribs.rel = "noopener noreferrer";
         }
-        if (tagName === "img" && !courseMediaAssetId(attribs.src, courseId) && !isCourseStaticImage(attribs.src, courseId)) delete attribs.src;
+        if (tagName === "img" && !courseMediaAssetId(attribs.src, courseId) && !isCourseStaticImage(attribs.src, courseId) && !images?.has(attribs.src)) delete attribs.src;
         for (const name of ["width", "height", "colspan", "rowspan", "start"]) {
           if (name in attribs && !/^[1-9][0-9]{0,3}$/.test(attribs[name])) delete attribs[name];
         }
@@ -168,19 +173,29 @@ function isAdminMirrorMedia(value: unknown, mirror?: ReadMirror): boolean {
   const query = new URLSearchParams(queryParts[0]);
   return [...query.keys()].length === 1 &&
     query.getAll("language").length === 1 &&
-    ["en-GB", "zh-CN"].includes(query.get("language") || "");
+    isLocale(query.get("language") || "");
 }
 
 export function validateLessonContents(value: unknown, courseId: string, options: { allowExternalMedia?: boolean } = {}): LessonContent[] {
-  return validateLessonContentsInternal(value, courseId, options);
+  return validateLessonContentsInternal(value, courseId, { allowExternalMedia: options.allowExternalMedia });
 }
 
-function validateLessonContentsInternal(value: unknown, courseId: string, options: { allowExternalMedia?: boolean; mirror?: ReadMirror } = {}): LessonContent[] {
+type HistoricalRead = { omittedExhibits: number; missingFields: number };
+
+function validateLessonContentsInternal(value: unknown, courseId: string, options: { allowExternalMedia?: boolean; mirror?: ReadMirror; history?: HistoricalRead }): LessonContent[] {
   if (!isContentId(courseId) || !Array.isArray(value) || value.length > LIMITS.contents) throw new LessonContentError();
   try {
-    if (Buffer.byteLength(JSON.stringify(value), "utf8") > LIMITS.lessonBytes) throw new LessonContentError("Lesson content is too large.");
+    if (deliverySizeIssue(value)) throw new LessonContentError("Lesson content is too large.");
   } catch { throw new LessonContentError("Lesson content is too large or invalid."); }
   const identities = new LessonContentIdentities();
+  // A historical Admin projection can contain oversized labels. Fit them only
+  // for display after checking the original payload size and node identity.
+  // A new write and all non-display fields still use the strict validator.
+  const displayText = (field: LessonCopyField, value: unknown) => {
+    const copy = options.mirror?.origin === "admin" && typeof value === "string"
+      ? fitPublishedCopy(field, value) : value;
+    return text(copy, LESSON_COPY_LIMITS[field], field === "title");
+  };
   let nodeCount = 0;
   const url = (value: unknown, image = false) => {
     if (!courseMediaAssetId(value, courseId) && !isAdminMirrorMedia(value, options.mirror) && !(image && isCourseStaticImage(value, courseId)) && !(options.allowExternalMedia && safeExternalMediaUrl(value))) throw new LessonContentError("Media must belong to this course.");
@@ -202,15 +217,40 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
     const reference: VideoExhibitReference | undefined = segment && typeof input.url === "string"
       ? { segment, mediaUrl: input.url, entry: input.startSeconds === undefined ? "segment" : "learningPoint" }
       : undefined;
-    const nodes: LessonNode[] = input.nodes.map(item => {
+    const checked = input.nodes.map((item): LessonNode | null => {
       const node = record(item);
-      if (++nodeCount > LIMITS.nodesPerLesson || !["text", "video", "image", "audio", "model3d", "exercise"].includes(node.type as string) || typeof node.triggerTime !== "number" || !Number.isFinite(node.triggerTime) || node.triggerTime < 0 || node.triggerTime > LIMITS.triggerSeconds) throw new LessonContentError();
-      const result: LessonNode = { id: identities.claimExhibit(node, reference), title: text(node.title, LIMITS.titleCharacters), type: node.type as LessonNode["type"], active: active(node.active), triggerTime: node.triggerTime };
-      if (["video", "image", "audio", "model3d"].includes(result.type)) result.url = url(node.url, result.type === "image");
-      else if (node.url) throw new LessonContentError();
-      if (node.thumbnail !== undefined) result.thumbnail = url(node.thumbnail, true);
-      if (node.description !== undefined) result.description = text(node.description, 5000, false);
-      if (node.source !== undefined) result.source = text(node.source, 2000, false);
+      if (++nodeCount > LIMITS.nodesPerLesson || !["text", "video", "image", "audio", "model3d", "exercise"].includes(node.type as string)) throw new LessonContentError();
+      // Claim the original object (including paired video references) and verify
+      // media before deciding which historical display fields are usable.
+      const nodeId = identities.claimExhibit(node, reference);
+      const enabled = active(node.active);
+      const type = node.type as LessonNode["type"];
+      const hasMedia = ["video", "image", "audio", "model3d"].includes(type);
+      if (!hasMedia && node.url) throw new LessonContentError();
+      const media = hasMedia ? url(node.url, type === "image") : undefined;
+      const history = options.history;
+      const emptyThumbnail = node.thumbnail === null || (typeof node.thumbnail === "string" && !node.thumbnail.trim());
+      const thumbnail = node.thumbnail === undefined || (history && emptyThumbnail) ? undefined : url(node.thumbnail, true);
+      if (history) {
+        if (typeof node.html === "string" && node.html.length > LIMITS.htmlCharacters) throw new LessonContentError();
+        if (!enabled) return null;
+        // A nameless exhibit has no usable label. Keep the learning point
+        // and all its siblings, but remove this exhibit and its markup links.
+        if (typeof node.title !== "string" || !node.title.trim()) {
+          history.omittedExhibits++;
+          return null;
+        }
+        if (emptyThumbnail) history.missingFields++;
+        if (node.description === null) history.missingFields++;
+        if (node.source === null) history.missingFields++;
+      }
+      if (typeof node.triggerTime !== "number" || !Number.isFinite(node.triggerTime) || node.triggerTime < 0 || node.triggerTime > LIMITS.triggerSeconds) throw new LessonContentError();
+      if (node.triggerEndTime != null && (typeof node.triggerEndTime !== "number" || !Number.isFinite(node.triggerEndTime) || node.triggerEndTime <= node.triggerTime || node.triggerEndTime > LIMITS.triggerSeconds)) throw new LessonContentError();
+      const result: LessonNode = { id: nodeId, title: displayText("title", node.title), type, active: enabled, triggerTime: node.triggerTime, ...(typeof node.triggerEndTime === "number" ? { triggerEndTime: node.triggerEndTime } : {}) };
+      if (media) result.url = media;
+      if (thumbnail) result.thumbnail = thumbnail;
+      if (node.description !== undefined && !(history && node.description === null)) result.description = displayText("description", node.description);
+      if (node.source !== undefined && !(history && node.source === null)) result.source = displayText("source", node.source);
       if (result.type === "exercise") {
         result.question = text(node.question, 10_000);
         if (node.options !== undefined) {
@@ -227,12 +267,15 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
       } else if (node.question !== undefined || node.answer !== undefined || node.options !== undefined || node.correctOptions !== undefined) throw new LessonContentError();
       return result;
     });
+    const nodes = checked.filter(node => node !== null);
     const nodeIds = nodes.map(node => node.id);
-    nodes.forEach((node, index) => {
+    // Keep raw indexes aligned even if a previous exhibit was withheld.
+    checked.forEach((node, index) => {
+      if (!node) return;
       const raw = input.nodes as Record<string, unknown>[];
       if (raw[index].html !== undefined) node.html = html(raw[index].html, nodeIds);
     });
-    const result: LessonContent = { id, title: text(input.title, LIMITS.titleCharacters), type: input.type as LessonContent["type"], mode: input.mode as LessonContent["mode"], active: active(input.active), nodes };
+    const result: LessonContent = { id, title: displayText("title", input.title), type: input.type as LessonContent["type"], mode: input.mode as LessonContent["mode"], active: active(input.active), nodes };
     if (input.startSeconds !== undefined) {
       if (result.type !== "video" || typeof input.startSeconds !== "number" || !Number.isFinite(input.startSeconds) || input.startSeconds < 0 || input.startSeconds > LIMITS.triggerSeconds) throw new LessonContentError("Invalid video start position.");
       result.startSeconds = input.startSeconds;
@@ -244,7 +287,11 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
     }
     if (result.type !== "text") result.url = url(input.url);
     else if (input.url) throw new LessonContentError();
-    if (input.html !== undefined) result.html = html(input.html, nodeIds);
+    if (input.html !== undefined) {
+      const images = new Set(nodes.flatMap(node => node.active !== false && node.type === "image" && node.url &&
+        isAdminMirrorMedia(node.url, options.mirror) ? [node.url] : []));
+      result.html = sanitiseRichHtml(text(input.html, LIMITS.htmlCharacters, false), courseId, nodeIds, images);
+    }
     return result;
   });
 }
@@ -252,10 +299,29 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
 /** Read defence: malformed stored content is withheld, never returned unsanitised. */
 export function sanitiseLessonContents(value: unknown, courseId: string, mirror?: ReadMirror): LessonContent[] {
   try {
-    return validateLessonContentsInternal(restoreLegacyLessonNodes(value, courseId), courseId, { allowExternalMedia: true, mirror }).filter(content => content.active !== false).map(content => {
+    // Existing Admin pages may have valid media beside an oversized Word article.
+    // Only isolate a size/inline failure. Keep all remaining identity and URL checks.
+    if (mirror?.origin === "admin" && Array.isArray(value) && value.length <= LIMITS.contents) {
+      // Bound old inline images before the sanitizer. Keep the authored words.
+      value = value.map(row => {
+        if (row?.type !== "text") return row;
+        const strip = (html: unknown) => typeof html === "string" && html.length <= LIMITS.lessonBytes
+          ? html.replace(/<img\b[^>]*\bsrc\s*=\s*["']?data:[^>]*>/gi, "") : html;
+        return { ...row, html: strip(row.html), previewHtml: strip(row.previewHtml) };
+      });
+      const issue = deliveryIssue(value as unknown[]);
+      if (issue === "html" || issue === "bytes" || issue === "inline") {
+        value = (value as {type?:string}[]).filter(row => row?.type !== "text");
+      }
+    }
+    const history: HistoricalRead = { omittedExhibits: 0, missingFields: 0 };
+    const clean = validateLessonContentsInternal(restoreLegacyLessonNodes(value, courseId), courseId, { allowExternalMedia: true, mirror, history });
+    if (history.omittedExhibits || history.missingFields) console.warn("lesson_exhibits_degraded", history);
+    return clean.filter(content => content.active !== false).map(content => {
       const nodes = content.nodes.filter(node => node.active !== false);
       const ids = nodes.map(node => node.id);
-      return { ...content, ...(content.html !== undefined ? { html: sanitiseRichHtml(content.html, courseId, ids) } : {}), nodes: nodes.map(node => ({ ...node, ...(node.html !== undefined ? { html: sanitiseRichHtml(node.html, courseId, ids) } : {}) })) };
+      const images = new Set(nodes.flatMap(node => node.type === "image" && node.url && isAdminMirrorMedia(node.url, mirror) ? [node.url] : []));
+      return { ...content, ...(content.html !== undefined ? { html: sanitiseRichHtml(content.html, courseId, ids, images) } : {}), nodes: nodes.map(node => ({ ...node, ...(node.html !== undefined ? { html: sanitiseRichHtml(node.html, courseId, ids) } : {}) })) };
     });
   } catch { return []; }
 }
@@ -264,7 +330,7 @@ export function sanitiseLessonContents(value: unknown, courseId: string, mirror?
 // The normal node validator and media signer still govern everything sent to a learner.
 function restoreLegacyLessonNodes(value: unknown, courseId: string): unknown {
   if (!Array.isArray(value) || value.length > LIMITS.contents) return value;
-  if (Buffer.byteLength(JSON.stringify(value), 'utf8') > LIMITS.lessonBytes) throw new LessonContentError();
+  if (deliverySizeIssue(value)) throw new LessonContentError();
   return value.map(content => {
     if (!content || typeof content !== 'object' || typeof content.html !== 'string' || !Array.isArray(content.nodes)) return content;
     if (content.html.length > LIMITS.htmlCharacters || content.nodes.length > LIMITS.nodesPerContent) throw new LessonContentError();

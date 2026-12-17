@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   SESSION_DURATION_SECONDS,
   STORED_SESSION_DURATION_SECONDS,
@@ -13,6 +13,7 @@ import {
   type EffectiveSessionState,
   type GroupRole,
   type LiveSessionRow,
+  type PendingReschedule,
   type StudyGroupRow,
   type StudyGroupStore,
   type TutorReplyTo
@@ -63,6 +64,8 @@ export type StudyGroupCatalogueNotice = {
   eventKey: string;
   /** Defaults to the template's own channels. */
   channels?: Array<"in_app" | "email">;
+  deferReminderEmail?: boolean;
+  moveId?: string;
   now?: string;
 };
 
@@ -84,11 +87,14 @@ export type StudyGroupDeps = {
   repository: StudyGroupRepository;
   now: () => Date;
   hasCourseAccess: (userId: string, courseId: string) => Promise<boolean>;
+  courseAccess?: (userId: string, courseId: string) => Promise<{ course: CourseSummary | null; allowed: boolean }>;
   courseSummary: (courseId: string) => Promise<CourseSummary | null>;
   listCourseSummaries?: () => Promise<CourseSummary[]>;
   courseLessons?: (courseId: string) => Promise<Array<{ id: string; title: string }>>;
   accessibleCourses: (userId: string) => Promise<Array<CourseSummary & { shortDescription?: string }>>;
   userProfile: (userId: string) => Promise<UserProfile | null>;
+  readDisplayNames?: (userIds: readonly string[]) => Promise<ReadonlyMap<string, string> | undefined>;
+  wakeReschedules?: () => void;
   notify: (input: StudyGroupNotifyInput) => Promise<void>;
   /**
    * Whether the account can still be reached (Student Management, owner 2026-11-03): a deactivated account keeps its
@@ -103,7 +109,7 @@ export type StudyGroupDeps = {
   // recorded before `sentBefore` (a reschedule withdraws only the old time's
   // reminder). Optional so existing wiring keeps its shape; the runtime
   // always provides it.
-  withdrawReminders?: (input: { sessionIds: string[]; userId?: string; sentBefore?: string }) => Promise<void>;
+  withdrawReminders?: (input: { sessionIds: string[]; userId?: string; sentBefore?: string; move?: { id: string; startsAt: string } }) => Promise<void>;
   // `link` is the Live Session's own page (a deep link), when one can be
   // built; the T-10 reminder carries it so the recipient enters in one click.
   sendMail: (input: { to: string; subject: string; text: string; locale: "en-GB" | "zh-CN"; link?: string | null }) => Promise<void>;
@@ -357,16 +363,41 @@ function requiredValue(value: unknown, label: string) {
 const START_TIME_MAX_AHEAD_MS = 366 * 24 * 60 * 60 * 1000;
 const START_TIME_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 
-function parseStartTime(value: unknown, now: Date, stored?: string) {
+function parseStartInstant(value: unknown) {
   const text = clean(value);
   const startsAt = new Date(text);
   if (!START_TIME_PATTERN.test(text) || Number.isNaN(startsAt.getTime())) throw new StudyGroupError("validation", "Start Time is required.");
-  // Edit Session may resend the Start Time it showed: an unchanged time stays
-  // valid after it has passed, so a late Host can still turn the AI Tutor off.
-  if (stored !== undefined && startsAt.getTime() === new Date(stored).getTime()) return startsAt;
+  return startsAt;
+}
+
+function assertSchedulableStart(startsAt: Date, now: Date) {
   if (startsAt.getTime() <= now.getTime()) throw new StudyGroupError("start_in_past", "Start Time must be in the future.");
   if (startsAt.getTime() > now.getTime() + START_TIME_MAX_AHEAD_MS) throw new StudyGroupError("validation", "Start Time must be within a year.");
+}
+
+function parseStartTime(value: unknown, now: Date, stored?: string) {
+  const startsAt = parseStartInstant(value);
+  // Edit Session may resend the Start Time it showed: an unchanged time stays
+  // valid after it has passed, so a late Host can still turn the AI Tutor off.
+  if (stored === undefined || startsAt.getTime() !== new Date(stored).getTime()) assertSchedulableStart(startsAt, now);
   return startsAt;
+}
+
+const MAX_SCHEDULE_ALIASES = 16;
+const SCHEDULE_EVENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function scheduledSessionId(actorUserId: string, groupId: string, clientEventId: unknown) {
+  if (clientEventId === undefined) return undefined;
+  if (typeof clientEventId !== "string" || clientEventId.length !== 36 || !SCHEDULE_EVENT_ID.test(clientEventId)) {
+    throw new StudyGroupError("validation", "Client event ID must be a UUID.");
+  }
+  const hash = createHash("sha256")
+    .update(JSON.stringify(["study-group-schedule-v1", actorUserId, groupId, clientEventId.toLowerCase()]))
+    .digest();
+  hash[6] = (hash[6] & 0x0f) | 0x80; // UUID version 8
+  hash[8] = (hash[8] & 0x3f) | 0x80; // RFC variant
+  const hex = hash.toString("hex", 0, 16);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 // A lesson id is an id, not free text.
@@ -403,7 +434,12 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
   // other. Nothing slow runs inside a queue: the session lookup and the
   // course-access check are its preparation.
   const entryQueue = createTicketQueue({ maxPrepareMs: deps.entryOrderWaitMs ?? ENTRY_ORDER_WAIT_MS });
-  const startingSessions = new Map<string, Promise<unknown>>();
+  type StartedSession = { store: StudyGroupStore; session: LiveSessionRow };
+  type SessionProjection = Awaited<ReturnType<typeof sessionView>>;
+  const startingSessions = new Map<string, {
+    snapshot: Promise<StartedSession>;
+    views: Map<boolean, Promise<SessionProjection>>;
+  }>();
   // Per room: the shared provider read for entries (single flight, reused
   // briefly) and when the sweep last asked about it (oldest asked first).
   const roomReads = new Map<string, { at: number; read: Promise<RoomRead | null> }>();
@@ -682,6 +718,13 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     return store.sessions.some((session) => session.groupId === groupId && effectiveSessionState(session, deps.now()) === "live");
   }
 
+  // Use a single course projection for both the summary and the viewer's grant.
+  async function courseAccess(userId: string, courseId: string) {
+    if (deps.courseAccess) return deps.courseAccess(userId, courseId);
+    const course = await deps.courseSummary(courseId);
+    return { course, allowed: await deps.hasCourseAccess(userId, courseId) };
+  }
+
   // A list shares one lazy snapshot, indexed by canonical course ID. Single
   // lookups remain available for adapters that do not expose a bulk read.
   function courseSummaries() {
@@ -732,9 +775,12 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     return Math.max(0, session.maxParticipants - seats - reserved);
   }
 
-  async function sessionView(store: StudyGroupStore, session: LiveSessionRow, actorUserId: string) {
-    const state = effectiveSessionState(session, deps.now());
-    if (state === "removed") throw new StudyGroupError("not_found", "Live Session was not found.");
+  async function readDisplayName(userId: string): Promise<string> {
+    const profile = await deps.userProfile(userId);
+    return profile?.displayName || "";
+  }
+
+  function sessionAttendeeIds(store: StudyGroupStore, sessionId: string, state: EffectiveSessionState | "removed", now: Date) {
     // PRD 6.6: View attendees shows the PLANNED attendees for an unstarted
     // Session and actual attendees once the Session is live or completed.
     // Starting Soon is still unstarted; entered waiting users count towards
@@ -743,12 +789,24 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     // start and left never attended it.
     const showActual = state === "live" || state === "completed";
     const people = showActual
-      ? store.presences.filter((item) => item.sessionId === session.id && item.enteredAt && (state === "completed" ? item.phase === "live" : seatHeld(item, deps.now())))
-      : store.intents.filter((item) => item.sessionId === session.id && !item.cancelledAt);
+      ? store.presences.filter((item) => item.sessionId === sessionId && item.enteredAt && (state === "completed" ? item.phase === "live" : seatHeld(item, now)))
+      : store.intents.filter((item) => item.sessionId === sessionId && !item.cancelledAt);
+    return people.map((person) => person.userId);
+  }
+
+  async function sessionView(
+    store: StudyGroupStore,
+    session: LiveSessionRow,
+    actorUserId: string,
+    options: { displayNames?: ReadonlyMap<string, string>; includeTutorStatus?: boolean; snapshotTime?: Date; attendeeIds?: string[] } = {}
+  ) {
+    const { displayNames, includeTutorStatus = true, snapshotTime = deps.now() } = options;
+    const state = effectiveSessionState(session, snapshotTime);
+    if (state === "removed") throw new StudyGroupError("not_found", "Live Session was not found.");
     const attendees = [];
-    for (const person of people) {
-      const profile = await deps.userProfile(person.userId);
-      attendees.push({ userId: person.userId, displayName: profile?.displayName || "" });
+    for (const userId of options.attendeeIds ?? sessionAttendeeIds(store, session.id, state, snapshotTime)) {
+      const displayName = displayNames ? displayNames.get(userId) || "" : await readDisplayName(userId);
+      attendees.push({ userId, displayName });
     }
     const tutorGroup = store.groups.find((item) => item.id === session.groupId);
     return {
@@ -776,7 +834,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       // infra 2026-10-20): decided here, so the room only renders it. Only a
       // live session with the Tutor enabled carries it.
       ...(state === "live" && session.aiTutorEnabled ? {
-        tutor: await tutorAvailability(tutorGroup?.courseId ?? ""),
+        ...(includeTutorStatus ? { tutor: await tutorAvailability(tutorGroup?.courseId ?? "") } : {}),
         // The viewer's own questions still waiting, each with how many the
         // Tutor answers first (0 = being answered or next).
         viewerTutorQuestions: store.tutorRequests
@@ -976,12 +1034,38 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     };
   }
 
-  async function dispatchDueReminders(snapshot?: StudyGroupStore, onlySessionId?: string) {
+  function recordReminder(store: StudyGroupStore, sessionId: string, userId: string, sentAt: string) {
+    const existing = store.reminders.find((item) => item.sessionId === sessionId && item.userId === userId);
+    if (existing) existing.sentAt = sentAt;
+    else store.reminders.push({ id: randomUUID(), sessionId, userId, sentAt });
+  }
+
+  function sendReminder(job: ReminderJob, locale: UserProfile["locale"] | undefined, now: Date, move?: PendingReschedule) {
+    const copy = reminderCopy(job, locale, now);
+    return deps.notify({
+      userId: job.userId,
+      title: copy.title,
+      body: copy.body,
+      sessionId: job.sessionId,
+      copies: reminderCopies(job, now),
+      catalogue: {
+        templateId: "LIVE_SESSION_REMINDER",
+        params: noticeParams({ id: job.sessionId, title: job.sessionTitle, startsAt: job.startsAt }, job.groupTitle, locale),
+        eventKey: `live-session-reminder:${job.sessionId}:${job.userId}:${job.startsAt}${move ? `:move:${move.id}` : ""}`,
+        channels: ["in_app", "email"],
+        deferReminderEmail: Boolean(move),
+        moveId: move?.id,
+        now: move && move.movedAt > now.toISOString() ? move.movedAt : now.toISOString(),
+      },
+    });
+  }
+
+  async function dispatchDueReminders(snapshot?: StudyGroupStore) {
     const now = deps.now();
     const dueJobs = (store: StudyGroupStore, record: boolean) => {
       const jobs: ReminderJob[] = [];
       for (const session of store.sessions) {
-        if (session.status !== "scheduled" || (onlySessionId && session.id !== onlySessionId)) continue;
+        if (session.status !== "scheduled") continue;
         const startsAt = new Date(session.startsAt).getTime();
         if (now.getTime() < startsAt - STARTING_SOON_MS || now.getTime() >= startsAt) continue;
         const group = store.groups.find((item) => item.id === session.groupId && item.status === "active");
@@ -992,6 +1076,9 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         }
         for (const userId of audience) {
           if (!activeMembership(store, group.id, userId)) continue;
+          // The move owns its T-10 reminders until their catalogue rows commit.
+          // New bookings and other sessions remain eligible on ordinary ticks.
+          if (session.pendingReschedule?.remind.includes(userId)) continue;
           // One reminder per Start Time, not per Session (QA 2026-10-19 N9):
           // a reminder sent before the current reminder window belongs to a
           // Start Time the Host has since moved, so the new time gets its
@@ -999,10 +1086,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
           // PostgreSQL), its sentAt moved to this send.
           const existing = store.reminders.find((item) => item.sessionId === session.id && item.userId === userId);
           if (existing && Date.parse(existing.sentAt) >= startsAt - STARTING_SOON_MS) continue;
-          if (record) {
-            if (existing) existing.sentAt = now.toISOString();
-            else store.reminders.push({ id: randomUUID(), sessionId: session.id, userId, sentAt: now.toISOString() });
-          }
+          if (record) recordReminder(store, session.id, userId, now.toISOString());
           jobs.push({ userId, sessionId: session.id, sessionTitle: session.title, groupTitle: group.title, startsAt: session.startsAt });
         }
       }
@@ -1029,74 +1113,126 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       // One recipient's failure must not cost the rest their reminder, nor
       // fail the page poll that triggered the dispatch (QA M11).
       try {
-        const profile = profiles[index];
-        // The row title is localised at write time and doubles as the reminders
-        // view's marker (hunt L1): the en-GB title must stay exactly this
-        // string — the view filters on the known per-locale titles — and the
-        // zh-CN title is its Chinese counterpart. Both match the email subject.
-        // The body names the group and the minutes really left (QA M10-a): a
-        // reminder sent again after a reschedule rarely lands at T-10.
-        const copy = reminderCopy(job, profile?.locale, now);
-        await deps.notify({
-          userId: job.userId,
-          title: copy.title,
-          body: copy.body,
-          sessionId: job.sessionId,
-          copies: reminderCopies(job, now),
-          catalogue: {
-            templateId: "LIVE_SESSION_REMINDER",
-            params: noticeParams({ id: job.sessionId, title: job.sessionTitle, startsAt: job.startsAt }, job.groupTitle, profile?.locale),
-            // One reminder per learner per Start Time: a moved Start Time gets
-            // its own key, the same one never reminds twice.
-            eventKey: `live-session-reminder:${job.sessionId}:${job.userId}:${job.startsAt}`,
-            channels: ["in_app", "email"],
-            now: now.toISOString(),
-          },
-        });
+        await sendReminder(job, profiles[index]?.locale, now);
       } catch {
         // Best-effort per recipient; the reminder row is already written.
       }
     }
   }
 
-  // A moved Start Time (QA 2026-10-19 N9): the move's own write already reset
-  // the session's reminder rows, so a reminder is due again for the new time
-  // (final review N9-a). Here the reminders sent before the move, for the old
-  // time, are withdrawn; one a dispatch sent after the move is for the new
-  // time and stays, and counts as sent, so the new time is reminded once
-  // (N9-b, r3 server 7a). Then this session's reminders are dispatched
-  // (only this session's: r3 server 7b) and every member who planned to
-  // attend is told. Best-effort throughout: the move itself has been saved.
-  async function announceReschedule(session: { id: string; title: string; startsAt: string; groupTitle: string; planned: string[]; movedAt: string }) {
-    await deps.withdrawReminders?.({ sessionIds: [session.id], sentBefore: session.movedAt })?.catch(() => undefined);
-    await dispatchDueReminders(undefined, session.id).catch(() => undefined);
-    for (const userId of session.planned) {
-      if (!(await reachable(userId))) continue;
-      try {
-        const profile = await deps.userProfile(userId);
-        const copies = rescheduleCopies(session.title);
-        const copy = profile?.locale === "zh-CN" ? copies["zh-CN"] : copies["en-GB"];
-        // Linked to its Session so the reminders strip on the Study Group page
-        // shows it until the Session starts (there is no in-site inbox).
-        await deps.notify({
-          userId,
-          title: copy.title,
-          body: copy.body,
-          sessionId: session.id,
-          copies,
-          catalogue: {
-            templateId: "LIVE_SESSION_RESCHEDULED",
-            params: noticeParams(session, session.groupTitle, profile?.locale),
-            // One notice per time change (the move's timestamp).
-            eventKey: `live-session-rescheduled:${session.id}:${userId}:${session.movedAt}`,
-            channels: ["in_app"],
-            now: session.movedAt,
-          },
-        });
-      } catch {
-        // One recipient's failure never blocks the others.
-      }
+  // Recheck the lease, start and attendance AFTER the potentially slow profile
+  // read. Replayed catalogue writes use the same event key even after a crash
+  // between creating the notification and settling this session's lease.
+  async function deliverMove(sessionId: string, pending: PendingReschedule, userId: string, reminder: boolean) {
+    if (deps.accountActive && !await withTimeout(deps.accountActive(userId), 5_000)) return;
+    const profile = await withTimeout(deps.userProfile(userId), 5_000);
+    const current = await withTimeout(deps.repository.read({ session: sessionId }), 5_000);
+    const session = current.sessions.find((row) => row.id === sessionId);
+    const now = deps.now();
+    if (!session || session.pendingReschedule?.leaseOwner !== pending.leaseOwner ||
+        session.status !== "scheduled" || session.startsAt !== pending.startsAt ||
+        now.getTime() >= Date.parse(session.startsAt) || now.getTime() >= Date.parse(pending.availableAt)) return;
+    const group = current.groups.find((row) => row.id === session.groupId && row.status === "active");
+    if (!group || !activeMembership(current, group.id, userId)) return;
+    if (userId !== group.hostUserId && !current.intents.some((item) =>
+      item.sessionId === sessionId && item.userId === userId && !item.cancelledAt && item.plannedAt <= pending.movedAt
+    )) return;
+    if (reminder) {
+      await withTimeout(sendReminder({
+        sessionId, userId, startsAt: session.startsAt, sessionTitle: session.title, groupTitle: group.title,
+      }, profile?.locale, now, pending), 5_000);
+      return now.toISOString();
     }
+    const copies = rescheduleCopies(session.title);
+    const copy = copies[profile?.locale ?? "en-GB"];
+    await withTimeout(deps.notify({
+      userId, ...copy, sessionId, copies,
+      catalogue: {
+        templateId: "LIVE_SESSION_RESCHEDULED",
+        params: noticeParams(session, group.title, profile?.locale),
+        eventKey: `live-session-rescheduled:${sessionId}:${userId}:${pending.id}`,
+        moveId: pending.id,
+        channels: ["in_app"],
+        now: pending.movedAt,
+      },
+    }), 5_000);
+  }
+
+  async function dispatchReschedule(sessionId: string) {
+    const scope = { session: sessionId };
+    const claim = await deps.repository.update((store) => {
+      const session = store.sessions.find((row) => row.id === sessionId);
+      const pending = session?.pendingReschedule;
+      const now = deps.now();
+      if (!session || !pending || pending.availableAt > now.toISOString()) return;
+      if (session.status !== "scheduled" || session.startsAt !== pending.startsAt ||
+          Date.parse(session.startsAt) <= now.getTime() || !store.groups.some((group) => group.id === session.groupId && group.status === "active")) {
+        delete session.pendingReschedule;
+        return;
+      }
+      pending.leaseOwner = randomUUID();
+      pending.availableAt = new Date(now.getTime() + 45_000).toISOString();
+      pending.attempts++;
+      return pending;
+    }, scope);
+    if (!claim) return;
+
+    // No database lock during product lookups, withdrawal or delivery. Bound
+    // work even for sessions with many planners. Successful recipients leave
+    // the job, while an interrupted lease is reclaimed by another tick.
+    // Alternate reminder and reschedule recipients. Rotate failed deliveries
+    // behind untouched ones, even when every send in the first batch fails.
+    const tasks: Array<{ userId: string; reminder: boolean }> = [];
+    for (let i = 0; tasks.length < 8 && i < Math.max(claim.remind.length, claim.planned.length); i++) {
+      if (claim.remind[i]) tasks.push({ userId: claim.remind[i], reminder: true });
+      if (claim.planned[i] && tasks.length < 8) tasks.push({ userId: claim.planned[i], reminder: false });
+    }
+    const completed: Array<{ userId: string; reminder: boolean; sentAt?: string }> = [];
+    let failed = false;
+    try {
+      if (deps.withdrawReminders) {
+        await withTimeout(deps.withdrawReminders({
+          sessionIds: [sessionId], sentBefore: claim.movedAt, move: { id: claim.id, startsAt: claim.startsAt },
+        }), 5_000);
+      }
+      await Promise.all(tasks.map(async (task) => {
+        try {
+          const sentAt = await deliverMove(sessionId, claim, task.userId, task.reminder);
+          completed.push({ ...task, sentAt });
+        } catch {
+          failed = true;
+        }
+      }));
+    } catch {
+      failed = true;
+    }
+    await deps.repository.update((store) => {
+      const session = store.sessions.find((row) => row.id === sessionId);
+      const pending = session?.pendingReschedule;
+      const now = deps.now();
+      if (!session || !pending || pending.leaseOwner !== claim.leaseOwner || pending.availableAt <= now.toISOString()) return;
+      for (const { userId, reminder } of tasks) {
+        const recipients = reminder ? pending.remind : pending.planned;
+        const result = completed.find((item) => item.userId === userId && item.reminder === reminder);
+        recipients.shift();
+        if (!result) recipients.push(userId);
+        if (result?.sentAt) recordReminder(store, sessionId, userId, result.sentAt);
+      }
+      if (!failed && !pending.planned.length && !pending.remind.length) {
+        delete session.pendingReschedule;
+        return;
+      }
+      delete pending.leaseOwner;
+      if (!failed) pending.attempts = 0;
+      const retryMs = failed ? Math.min(120_000, 5_000 * 2 ** (pending.attempts - 1)) : 0;
+      pending.availableAt = new Date(now.getTime() + retryMs).toISOString();
+    }, scope);
+    if (failed) deps.operationalLog?.({ type: "study_group.reschedule_retry", count: 1 });
+  }
+
+  async function dispatchReschedules(ids?: string[]) {
+    const due = ids ?? await deps.repository.listPendingReschedules({ now: deps.now().toISOString(), limit: 8 });
+    for (const id of due) await dispatchReschedule(id);
   }
 
   // The LiveKit identities in a live session's room, or null when the
@@ -1205,7 +1341,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     return deps.repository.update((current) => sweepSeats(current, deps.now(), keepLive));
   }
 
-  // The portal's view routes call this on every poll. A sweep reads the whole
+  // The reminders view and legacy group detail call this. A sweep reads the whole
   // store, so polling must not turn into a per-request scan (hunt L5): at most
   // one sweep per window, never two sweeps in flight, and a request inside
   // the window is skipped without touching the store at all. The unthrottled
@@ -1250,16 +1386,149 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     });
   }
 
+  async function groupDisplayNames(userIds: string[]): Promise<ReadonlyMap<string, string>> {
+    if (!userIds.length) return new Map();
+    const batch = await deps.readDisplayNames?.(userIds);
+    if (batch) return batch;
+
+    const names = new Map<string, string>();
+    for (const userId of userIds) names.set(userId, await readDisplayName(userId));
+    return names;
+  }
+
+  async function readGroupDetail(input: { actorUserId: string | null; groupId: string }, includeTutorStatus: boolean) {
+    const store = await deps.repository.read({ group: input.groupId });
+    const group = store.groups.find((item) => item.id === input.groupId && item.status === "active");
+    if (!group) throw new StudyGroupError("not_found", "Study Group was not found.");
+    const active = store.memberships.filter((item) => item.groupId === group.id && !item.leftAt);
+    const mine = active.find((item) => item.userId === input.actorUserId) || null;
+    const snapshotTime = deps.now();
+    const visibleSessions = mine ? store.sessions
+      .filter((item) => item.groupId === group.id && item.status !== "removed")
+      .map((session) => ({
+        session,
+        attendeeIds: sessionAttendeeIds(store, session.id, effectiveSessionState(session, snapshotTime), snapshotTime)
+      })) : [];
+    const userIds = new Set(active.map((membership) => membership.userId));
+    for (const { attendeeIds } of visibleSessions) {
+      for (const userId of attendeeIds) userIds.add(userId);
+    }
+    const joinAccess = !mine && input.actorUserId && deps.courseAccess
+      ? deps.courseAccess(input.actorUserId, group.courseId) : undefined;
+    const [view, displayNames] = await Promise.all([
+      toView(group, store, active.length, mine?.role || null, joinAccess ? async () => (await joinAccess).course : deps.courseSummary),
+      groupDisplayNames([...userIds])
+    ]);
+    const members = active.map(({ userId, role }) => ({ userId, displayName: displayNames.get(userId) || "", role }));
+    const sessions = mine ? sortSessions(await Promise.all(visibleSessions.map(({ session, attendeeIds }) =>
+      sessionView(store, session, mine.userId, { displayNames, includeTutorStatus, snapshotTime, attendeeIds })
+    ))) : null;
+    // A group whose Course is gone cannot be joined (QA r3 groups 3), the
+    // same rule that keeps it out of Discover.
+    const canJoin = !mine && Boolean(input.actorUserId) && view.courseAvailable
+      && (joinAccess ? (await joinAccess).allowed : await deps.hasCourseAccess(input.actorUserId || "", group.courseId));
+    return { ...view, members, sessions, canJoin };
+  }
+
+  async function readSessionForMember(input: { actorUserId: string; sessionId: string }) {
+    const store = await deps.repository.read({ session: input.sessionId });
+    const session = store.sessions.find((item) => item.id === input.sessionId);
+    if (!session || session.status === "removed") throw new StudyGroupError("not_found", "Live Session was not found.");
+    const group = store.groups.find((item) => item.id === session.groupId);
+    if (!group || !activeMembership(store, group.id, input.actorUserId)) throw new StudyGroupError(group ? "forbidden" : "not_found", group ? "Join the Study Group first." : "Study Group was not found.");
+    if (group.status !== "active" && session.status !== "completed") throw new StudyGroupError("not_found", "Study Group was not found.");
+    return { store, session, group };
+  }
+
+  async function startSessionSnapshot(input: { actorUserId: string; sessionId: string }): Promise<StartedSession> {
+    const pending = await deps.repository.read({ session: input.sessionId });
+    const pendingSession = pending.sessions.find((item) => item.id === input.sessionId);
+    // KS-owned Tutor (2026-10-23): the Host set the switch earlier, but the
+    // course may have gone offline since. Refuse to start with it on so the
+    // room never opens promising a Tutor it cannot offer.
+    if (pendingSession && pendingSession.status !== "live" && pendingSession.aiTutorEnabled && deps.tutorStatus) {
+      const membership = activeMembership(pending, pendingSession.groupId, input.actorUserId);
+      const group = pending.groups.find((item) => item.id === pendingSession.groupId);
+      if (membership?.role === "host" && group && !(await tutorAvailability(group.courseId, { fresh: true })).available) {
+        // Its own code, so the Host is told the way out: turn the switch off in Edit Session.
+        throw new StudyGroupError("tutor_offline_at_start", "AI Tutor is offline for this course. Save the session with AI Tutor off in Edit Session, then start the Live Session.");
+      }
+    }
+    let assignedProjectId: string | null = null;
+    if (pendingSession && pendingSession.status !== "live" && deps.liveKitProjects && deps.liveKitGateway) {
+      const { session: current, membership } = requireOpenSession(pending, input.sessionId, input.actorUserId);
+      if (membership.role !== "host") throw new StudyGroupError("forbidden", "Only the Host can start the Live Session.");
+      const state = effectiveSessionState(current, deps.now());
+      if (state === "completed") throw new StudyGroupError("session_unavailable", "This Live Session has ended.");
+      if (state === "scheduled") throw new StudyGroupError("session_not_open", "Start is available from 10 minutes before the scheduled time.");
+      if (missedUnstarted(current, deps.now(), seatCount(pending, current.id, deps.now()))) throw new StudyGroupError("session_not_open", "This Live Session was not started.");
+      assignedProjectId = await provisionProject(current, deps.liveKitProjects, deps.liveKitGateway);
+    }
+    const now = deps.now().toISOString();
+    const session = await deps.repository.update((store) => {
+      const { session: current, membership } = requireOpenSession(store, input.sessionId, input.actorUserId);
+      if (membership.role !== "host") throw new StudyGroupError("forbidden", "Only the Host can start the Live Session.");
+      const state = effectiveSessionState(current, deps.now());
+      if (state === "completed") throw new StudyGroupError("session_unavailable", "This Live Session has ended.");
+      if (state === "scheduled") throw new StudyGroupError("session_not_open", "Start is available from 10 minutes before the scheduled time.");
+      closeLapsedSeats(store, deps.now(), current.id);
+      if (missedUnstarted(current, deps.now(), seatCount(store, current.id, deps.now()))) throw new StudyGroupError("session_not_open", "This Live Session was not started.");
+      // The Host opens the room only with a seat to enter it: starting a
+      // session that waiting members have filled would put them in a room
+      // the Host cannot join (QA 2026-10-19 N7). The reservation in seat()
+      // keeps this from happening; this is the backstop.
+      if (current.status !== "live") {
+        const hostSeated = store.presences.some((item) => item.sessionId === current.id && item.userId === input.actorUserId && seatHeld(item, deps.now()));
+        if (!hostSeated && seatCount(store, current.id, deps.now()) >= current.maxParticipants) throw new StudyGroupError("session_full", "Session Full.");
+      }
+      if (current.status !== "live") {
+        if (assignedProjectId) current.liveKitProjectId = assignedProjectId;
+        current.status = "live";
+        current.startedAt = now;
+        current.updatedAt = now;
+        for (const presence of store.presences) {
+          if (presence.sessionId === current.id && presence.enteredAt && !presence.leftAt) presence.phase = "live";
+        }
+        // The Host's reserved seat becomes a held one in this same write:
+        // once the session is live the reservation is gone, so a member's
+        // Join Now landing between this start and the Host's own entry
+        // could otherwise take it (QA 2026-10-19 final review F-1).
+        const hostSeat = store.presences.find((item) => item.sessionId === current.id && item.userId === input.actorUserId);
+        if (hostSeat && seatHeld(hostSeat, deps.now())) {
+          hostSeat.lastSeenAt = now;
+        } else if (hostSeat) {
+          Object.assign(hostSeat, { enteredAt: now, lastSeenAt: now, leftAt: null, phase: "live", liveKitParticipantSid: null });
+        } else {
+          store.presences.push({ id: randomUUID(), sessionId: current.id, userId: input.actorUserId, requestedAt: now, enteredAt: now, lastSeenAt: now, leftAt: null, phase: "live", liveKitParticipantSid: null });
+        }
+        if (!store.meetings.some((item) => item.sessionId === current.id)) {
+          store.meetings.push({ id: randomUUID(), sessionId: current.id, startedAt: now, endedAt: null });
+        }
+      }
+      return current;
+    }, { session: input.sessionId });
+    return { store: await deps.repository.read({ session: input.sessionId }), session };
+  }
+
+  async function requireGroupMember(input: { actorUserId: string; groupId: string }) {
+    const store = await deps.repository.read({ group: input.groupId });
+    const group = store.groups.find((item) => item.id === input.groupId && item.status === "active");
+    if (!group) throw new StudyGroupError("not_found", "Study Group was not found.");
+    const membership = activeMembership(store, group.id, input.actorUserId);
+    if (!membership) throw new StudyGroupError("forbidden", "Join the Study Group first.");
+    return { group, membership };
+  }
+
   return {
     async createGroup(input: { actorUserId: string; title: string; courseId: string; about?: string }) {
       const title = requireText(input.title, "Study Group Title", 50);
       const about = boundedText(input.about, "About this Study Group", 200);
       const courseId = clean(input.courseId || "");
       if (!courseId) throw new StudyGroupError("validation", "Related Course is required.");
-      if (!await deps.hasCourseAccess(input.actorUserId, courseId)) {
+      const { course, allowed } = await courseAccess(input.actorUserId, courseId);
+      if (!allowed) {
         throw new StudyGroupError("course_access_required", "Valid Course access is required.");
       }
-      const course = await deps.courseSummary(courseId);
       if (!course) throw new StudyGroupError("validation", "Related Course is required.");
       const now = deps.now().toISOString();
       const group = await deps.repository.update((store) => {
@@ -1287,7 +1556,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         });
         return row;
       });
-      return toView(group, await deps.repository.read({ group: group.id }), 1, "host");
+      return toView(group, await deps.repository.read({ group: group.id }), 1, "host", async () => course);
     },
 
     async listMine(actorUserId: string) {
@@ -1325,45 +1594,55 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     },
 
     async getGroup(input: { actorUserId: string | null; groupId: string }) {
-      const store = await deps.repository.read({ group: input.groupId });
-      const group = store.groups.find((item) => item.id === input.groupId && item.status === "active");
-      if (!group) throw new StudyGroupError("not_found", "Study Group was not found.");
-      const active = store.memberships.filter((item) => item.groupId === group.id && !item.leftAt);
-      const mine = active.find((item) => item.userId === input.actorUserId) || null;
-      const members = [];
-      for (const membership of active) {
-        const profile = await deps.userProfile(membership.userId);
-        members.push({ userId: membership.userId, displayName: profile?.displayName || "", role: membership.role });
-      }
-      const view = await toView(group, store, active.length, mine?.role || null);
-      const sessions = mine ? sortSessions(await Promise.all(store.sessions.filter((item) => item.groupId === group.id && item.status !== "removed").map((item) => sessionView(store, item, input.actorUserId || "")))) : null;
-      // A group whose Course is gone cannot be joined (QA r3 groups 3), the
-      // same rule that keeps it out of Discover.
-      const canJoin = !mine && Boolean(input.actorUserId) && view.courseAvailable && await deps.hasCourseAccess(input.actorUserId || "", group.courseId);
-      // The Course's lessons name the members' sessions and fill the Host's
-      // schedule dialog; someone outside the group sees neither.
-      const lessons = mine && deps.courseLessons ? await deps.courseLessons(group.courseId) : [];
+      const detail = await readGroupDetail(input, true);
+      // Preserve the combined view for clients that have not switched to the
+      // independently loaded course lessons and Tutor status.
+      const lessons = detail.role ? await deps.courseLessons?.(detail.courseId) ?? [] : [];
       // KS-owned Tutor (2026-10-23): the Host's schedule dialog disables the
       // AI Tutor switch when the related course's Tutor is offline.
-      const tutorOnline = deps.tutorStatus && mine?.role === "host" ? (await tutorAvailability(group.courseId, { fresh: true })).available : undefined;
-      return { ...view, members, sessions, canJoin, lessons, ...(tutorOnline === undefined ? {} : { tutorOnline }) };
+      const tutorOnline = deps.tutorStatus && detail.role === "host" ? (await tutorAvailability(detail.courseId, { fresh: true })).available : undefined;
+      return { ...detail, lessons, ...(tutorOnline === undefined ? {} : { tutorOnline }) };
+    },
+
+    getGroupContent(input: { actorUserId: string | null; groupId: string }) {
+      return readGroupDetail(input, false);
+    },
+
+    async getGroupLessons(input: { actorUserId: string; groupId: string }) {
+      const { group } = await requireGroupMember(input);
+      return { lessons: await deps.courseLessons?.(group.courseId) ?? [] };
+    },
+
+    async getGroupTutorStatus(input: { actorUserId: string; groupId: string }): Promise<
+      { tutorOnline: true } | { tutorOnline: false; reason: RoomTutorOffReason }
+    > {
+      const { group, membership } = await requireGroupMember(input);
+      if (membership.role !== "host") throw new StudyGroupError("forbidden", "Only the Host can read Tutor status.");
+      if (!deps.tutorStatus) return { tutorOnline: false, reason: "no_key" };
+      const status = await tutorAvailability(group.courseId, { fresh: true });
+      return status.available ? { tutorOnline: true } : { tutorOnline: false, reason: status.reason };
     },
 
     async joinGroup(input: { actorUserId: string; groupId: string }) {
       const store = await deps.repository.read({ group: input.groupId });
       const group = store.groups.find((item) => item.id === input.groupId && item.status === "active");
       if (!group) throw new StudyGroupError("not_found", "Study Group was not found.");
-      if (!await deps.hasCourseAccess(input.actorUserId, group.courseId)) {
+      // A retry acknowledges an existing membership only. It cannot grant
+      // course or session access and must not depend on a fresh permission check.
+      const membership = activeMembership(store, group.id, input.actorUserId);
+      if (membership) {
+        const count = store.memberships.filter(item => item.groupId === group.id && !item.leftAt).length;
+        return toView(group, store, count, membership.role);
+      }
+      const access = await courseAccess(input.actorUserId, group.courseId);
+      if (!access.course) throw new StudyGroupError("course_unavailable", "This Course is no longer available.");
+      if (!access.allowed) {
         throw new StudyGroupError("course_access_required", "Valid Course access is required.");
       }
       const now = deps.now().toISOString();
-      const courseAvailable = Boolean(await deps.courseSummary(group.courseId));
       const memberCount = await deps.repository.update((current) => {
         const existing = current.memberships.find((item) => item.groupId === input.groupId && item.userId === input.actorUserId);
         if (existing && !existing.leftAt) return current.memberships.filter((item) => item.groupId === input.groupId && !item.leftAt).length;
-        // Joining needs the Course the group studies (QA r3 groups 3); a
-        // member already in stays in, so a repeated Join still answers.
-        if (!courseAvailable) throw new StudyGroupError("course_unavailable", "This Course is no longer available.");
         if (existing) {
           existing.leftAt = null;
           existing.joinedAt = now;
@@ -1373,7 +1652,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         }
         return current.memberships.filter((item) => item.groupId === input.groupId && !item.leftAt).length;
       }, { group: input.groupId });
-      return { ...(await toView(group, await deps.repository.read({ group: input.groupId }), memberCount, "member")), role: "member" as const, memberCount };
+      return toView(group, await deps.repository.read({ group: input.groupId }), memberCount, "member", async () => access.course);
     },
 
     async leaveGroup(input: { actorUserId: string; groupId: string }) {
@@ -1540,61 +1819,94 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       }));
     },
 
-    async scheduleSession(input: { actorUserId: string; groupId: string; title: string; startsAt: string; durationSeconds: number; maxParticipants: number; relatedLessonId?: string | null; focus?: string | null; aiTutorEnabled?: boolean }) {
+    async scheduleSession(input: { actorUserId: string; groupId: string; title: string; startsAt: string; durationSeconds: number; maxParticipants: number; relatedLessonId?: string | null; focus?: string | null; aiTutorEnabled?: boolean; clientEventId?: string }) {
+      const id = scheduledSessionId(input.actorUserId, input.groupId, input.clientEventId);
       // Owner ruling 2026-10-15 (BUG-0128): Session Title allows 50 characters (the Study
       // Group Title limit), mirrored by SESSION_TITLE_MAX in the client.
       const title = requireText(input.title, "Session Title", 50);
-      const startsAt = parseStartTime(input.startsAt, deps.now());
+      const startsAt = parseStartInstant(input.startsAt);
+      const startsAtIso = startsAt.toISOString();
       if (!SESSION_DURATION_SECONDS.includes(input.durationSeconds as (typeof SESSION_DURATION_SECONDS)[number])) throw new StudyGroupError("validation", "Duration is required.");
       if (!Number.isInteger(input.maxParticipants) || input.maxParticipants < 2 || input.maxParticipants > 6) throw new StudyGroupError("validation", "Maximum Participants must be from 2 to 6.");
-      const focus = clean(input.focus || "");
-      if (focus.length > SESSION_FOCUS_MAX) throw new StudyGroupError("validation", "Session Focus is too long.");
+      const focus = clean(input.focus || "") || null;
+      if (focus && focus.length > SESSION_FOCUS_MAX) throw new StudyGroupError("validation", "Session Focus is too long.");
       const relatedLessonId = clean(input.relatedLessonId) || null;
       if (relatedLessonId && relatedLessonId.length > RELATED_LESSON_ID_MAX) throw new StudyGroupError("validation", "Related Lesson is not part of this Course.");
-      // The Related Lesson is one of the group's Course lessons, the list the
-      // schedule dialog offers; anything else would point the room at another
-      // course's material.
-      if (relatedLessonId && deps.courseLessons) {
-        const pre = await deps.repository.read({ group: input.groupId });
-        const group = pre.groups.find((item) => item.id === input.groupId && item.status === "active");
-        if (group && !(await deps.courseLessons(group.courseId)).some((lesson) => lesson.id === relatedLessonId)) {
+      if (input.aiTutorEnabled !== undefined && typeof input.aiTutorEnabled !== "boolean") throw new StudyGroupError("validation", "aiTutorEnabled must be true or false.");
+
+      function activeGroup(store: StudyGroupStore) {
+        return store.groups.find((item) => item.id === input.groupId && item.status === "active");
+      }
+      function requireHost(store: StudyGroupStore) {
+        const group = activeGroup(store);
+        if (!group) throw new StudyGroupError("not_found", "Study Group was not found.");
+        if (activeMembership(store, group.id, input.actorUserId)?.role !== "host") throw new StudyGroupError("forbidden", "Only the Host can schedule a Live Session.");
+        return group;
+      }
+      function sameDetails(item: LiveSessionRow, tutor: boolean) {
+        return item.title === title && item.startsAt === startsAtIso && item.durationSeconds === input.durationSeconds
+          && item.maxParticipants === input.maxParticipants && (item.focus || null) === focus
+          && (item.relatedLessonId || null) === relatedLessonId && item.aiTutorEnabled === tutor;
+      }
+
+      let aiTutorEnabled = input.aiTutorEnabled !== false;
+      if (!id) assertSchedulableStart(startsAt, deps.now());
+      const pre = id || (relatedLessonId && deps.courseLessons) || (aiTutorEnabled && deps.tutorStatus)
+        ? await deps.repository.read({ group: input.groupId })
+        : undefined;
+      const group = pre ? (id ? requireHost(pre) : activeGroup(pre)) : undefined;
+      const findAttempt = (store: StudyGroupStore) => id === undefined ? undefined :
+        store.sessions.find((item) => item.id === id || item.scheduleAliases?.includes(id));
+      const replay = pre && findAttempt(pre);
+      let tutorUnavailable = false;
+      if (!replay) {
+        if (id) assertSchedulableStart(startsAt, deps.now());
+        // The Related Lesson must remain within this Group's course.
+        if (group && relatedLessonId && deps.courseLessons && !(await deps.courseLessons(group.courseId)).some((lesson) => lesson.id === relatedLessonId)) {
           throw new StudyGroupError("validation", "Related Lesson is not part of this Course.");
         }
-      }
-      if (input.aiTutorEnabled !== undefined && typeof input.aiTutorEnabled !== "boolean") throw new StudyGroupError("validation", "aiTutorEnabled must be true or false.");
-      let aiTutorEnabled = input.aiTutorEnabled !== false;
-      if (aiTutorEnabled && deps.tutorStatus) {
-        const pre = await deps.repository.read({ group: input.groupId });
-        const group = pre.groups.find((item) => item.id === input.groupId && item.status === "active");
-        if (group && !(await tutorAvailability(group.courseId, { fresh: true })).available) {
-          // An explicit "on" is the Host asking for something the course does
-          // not offer; an omitted field (legacy clients) simply defaults off.
-          if (input.aiTutorEnabled === true) {
-            throw new StudyGroupError("tutor_unavailable", "AI Tutor is offline for this course.");
-          }
+        if (group && aiTutorEnabled && deps.tutorStatus && !(await tutorAvailability(group.courseId, { fresh: true })).available) {
+          // Omitted switch (legacy clients) defaults off when KS is unavailable.
+          tutorUnavailable = input.aiTutorEnabled === true;
+          if (tutorUnavailable && !id) throw new StudyGroupError("tutor_unavailable", "AI Tutor is offline for this course.");
           aiTutorEnabled = false;
         }
       }
+
       const now = deps.now().toISOString();
       const session = await deps.repository.update((store) => {
-        const group = store.groups.find((item) => item.id === input.groupId && item.status === "active");
-        if (!group) throw new StudyGroupError("not_found", "Study Group was not found.");
-        if (activeMembership(store, group.id, input.actorUserId)?.role !== "host") throw new StudyGroupError("forbidden", "Only the Host can schedule a Live Session.");
-        // A duplicate is the same request again: every field the Host chose
-        // matches, so a second session that differs only in its Focus, lesson
-        // or AI Tutor switch is a new session (QA final review F-5).
-        const duplicate = store.sessions.find((item) => item.groupId === group.id && item.status === "scheduled" && item.title === title && item.startsAt === startsAt.toISOString() && item.durationSeconds === input.durationSeconds && item.maxParticipants === input.maxParticipants
-          && (item.focus || null) === (focus || null) && (item.relatedLessonId || null) === relatedLessonId && item.aiTutorEnabled === aiTutorEnabled && sameSubmitWindow(item.createdAt, now));
-        if (duplicate) return duplicate;
+        const group = requireHost(store);
+        const existing = findAttempt(store);
+        if (existing) {
+          if (existing.groupId !== group.id || existing.status === "removed" || !sameDetails(existing, input.aiTutorEnabled ?? existing.aiTutorEnabled)) {
+            throw new StudyGroupError("conflict", "This schedule attempt already belongs to a different or cancelled Live Session.");
+          }
+          return existing;
+        }
+        if (replay) throw new StudyGroupError("conflict", "This schedule attempt is no longer available.");
+        if (tutorUnavailable) throw new StudyGroupError("tutor_unavailable", "AI Tutor is offline for this course.");
+        // Keep the short content-based deduplication for legacy clients and two tabs.
+        const duplicate = store.sessions.find((item) => item.groupId === group.id && item.status === "scheduled" &&
+          sameDetails(item, aiTutorEnabled) && sameSubmitWindow(item.createdAt, now));
+        if (duplicate) {
+          if (id) {
+            const aliases = duplicate.scheduleAliases ?? [];
+            if (aliases.length >= MAX_SCHEDULE_ALIASES) {
+              throw new StudyGroupError("conflict", "This Live Session already has the maximum number of merged schedule attempts.");
+            }
+            duplicate.scheduleAliases = [...aliases, id];
+          }
+          return duplicate;
+        }
         const row: LiveSessionRow = {
-          id: randomUUID(),
+          id: id ?? randomUUID(),
           groupId: group.id,
           title,
           relatedLessonId,
-          startsAt: startsAt.toISOString(),
+          startsAt: startsAtIso,
           durationSeconds: input.durationSeconds,
           maxParticipants: input.maxParticipants,
-          focus: focus || null,
+          focus,
           aiTutorEnabled,
           liveKitProjectId: null,
           status: "scheduled",
@@ -1606,7 +1918,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         store.sessions.push(row);
         return row;
       }, { group: input.groupId });
-      return sessionView(await deps.repository.read({ session: session.id }), session, input.actorUserId);
+      return sessionView(await deps.repository.read({ session: session.id }), session, input.actorUserId, { includeTutorStatus: !id });
     },
 
     async editSession(input: { actorUserId: string; groupId: string; sessionId: string; title?: string; relatedLessonId?: string | null; startsAt?: string; durationSeconds?: number; maxParticipants?: number; focus?: string | null; aiTutorEnabled?: boolean }) {
@@ -1628,8 +1940,8 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
           throw new StudyGroupError("tutor_unavailable", "AI Tutor is offline for this course.");
         }
       }
-      const now = deps.now().toISOString();
-      const session = await deps.repository.update((store) => {
+      const { session, moved } = await deps.repository.update((store) => {
+        const now = deps.now().toISOString();
         const current = store.sessions.find((item) => item.id === input.sessionId && item.groupId === input.groupId);
         if (!current || current.status === "removed") throw new StudyGroupError("not_found", "Live Session was not found.");
         if (activeMembership(store, current.groupId, input.actorUserId)?.role !== "host") throw new StudyGroupError("forbidden", "Only the Host can edit a Live Session.");
@@ -1650,20 +1962,27 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         const previousStartsAt = current.startsAt;
         // Same instant written another way is not a move (no reschedule notice).
         if (startsAt && startsAt.getTime() !== new Date(current.startsAt).getTime()) current.startsAt = startsAt.toISOString();
-        current.updatedAt = now;
         const moved = current.startsAt !== previousStartsAt;
+        // Give even two moves in one millisecond an ordered withdrawal cutoff.
+        current.updatedAt = new Date(Math.max(Date.parse(now), Date.parse(current.updatedAt) + Number(moved))).toISOString();
         if (moved) {
-          // In the same write as the move: from the moment the new time is
-          // saved, its reminder is due (announceReschedule).
+          // The scoped write both invalidates the old reminder and records
+          // this generation. Repeating the same Start Time leaves it alone.
           for (const row of store.reminders) {
             if (row.sessionId === current.id) row.sentAt = new Date(0).toISOString();
           }
+          const planned = store.intents
+            .filter((item) => item.sessionId === current.id && !item.cancelledAt && item.userId !== input.actorUserId)
+            .map((item) => item.userId);
+          current.pendingReschedule = {
+            id: randomUUID(), startsAt: current.startsAt, movedAt: current.updatedAt, planned,
+            remind: Date.parse(current.startsAt) - Date.parse(now) <= STARTING_SOON_MS ? [input.actorUserId, ...planned] : [],
+            availableAt: now, attempts: 0,
+          };
         }
-        const group = store.groups.find((item) => item.id === current.groupId);
-        const planned = store.intents.filter((item) => item.sessionId === current.id && !item.cancelledAt && item.userId !== group?.hostUserId).map((item) => item.userId);
-        return { ...current, moved, planned, movedAt: now, groupTitle: group?.title ?? "" };
+        return { session: current, moved };
       }, { session: input.sessionId });
-      if (session.moved) await announceReschedule(session);
+      if (moved) deps.wakeReschedules?.();
       return sessionView(await deps.repository.read({ session: input.sessionId }), session, input.actorUserId);
     },
 
@@ -1725,14 +2044,17 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       }
     },
 
-    async getSession(input: { actorUserId: string; sessionId: string }) {
-      const store = await deps.repository.read({ session: input.sessionId });
-      const session = store.sessions.find((item) => item.id === input.sessionId);
-      if (!session || session.status === "removed") throw new StudyGroupError("not_found", "Live Session was not found.");
-      const group = store.groups.find((item) => item.id === session.groupId);
-      if (!group || !activeMembership(store, group.id, input.actorUserId)) throw new StudyGroupError(group ? "forbidden" : "not_found", group ? "Join the Study Group first." : "Study Group was not found.");
-      if (group.status !== "active" && session.status !== "completed") throw new StudyGroupError("not_found", "Study Group was not found.");
-      return sessionView(store, session, input.actorUserId);
+    async getSession(input: { actorUserId: string; sessionId: string; view?: "content" }) {
+      const { store, session } = await readSessionForMember(input);
+      return sessionView(store, session, input.actorUserId, { includeTutorStatus: input.view !== "content" });
+    },
+
+    async getSessionTutorStatus(input: { actorUserId: string; sessionId: string }) {
+      const { session, group } = await readSessionForMember(input);
+      const tutor = effectiveSessionState(session, deps.now()) === "live" && session.aiTutorEnabled
+        ? await tutorAvailability(group.courseId)
+        : null;
+      return { tutor };
     },
 
     // Where a link to this session sends the viewer (SG deep links,
@@ -1755,7 +2077,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       const effective = session && group ? effectiveSessionState(session, now) : "removed";
       const state = effective === "removed" ? null : effective;
       if (!session || !group || !state) return nothing(true);
-      const course = await deps.courseSummary(group.courseId);
+      const { course, allowed } = await courseAccess(userId, group.courseId);
       const member = Boolean(activeMembership(store, group.id, userId));
       const host = group.hostUserId === userId;
       const own = store.presences.find((item) => item.sessionId === session.id && item.userId === userId && Boolean(item.enteredAt));
@@ -1772,7 +2094,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         state,
         missed: state === "starting_soon" && !seatRenewable(session, now),
         courseAvailable: Boolean(course),
-        courseAccess: await deps.hasCourseAccess(userId, group.courseId),
+        courseAccess: allowed,
         member,
         host,
         seatForViewer: seated || reseat || seatsOpen(store, session, state) > 0
@@ -1905,83 +2227,31 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
 
     enterSession,
 
-    startSession(input: { actorUserId: string; sessionId: string }) {
+    startSession(input: { actorUserId: string; sessionId: string; view?: "content" }) {
       // Single-flight is scoped to the caller: a shared entry keyed only by
       // session handed a member's rejection to the Host's concurrent start.
       const startKey = `${input.sessionId}:${input.actorUserId}`;
-      const alreadyStarting = startingSessions.get(startKey);
-      if (alreadyStarting) return alreadyStarting as Promise<ReturnType<typeof sessionView>>;
-      const operation = (async () => {
-      const pending = await deps.repository.read({ session: input.sessionId });
-      const pendingSession = pending.sessions.find((item) => item.id === input.sessionId);
-      // KS-owned Tutor (2026-10-23): the Host set the switch earlier, but the
-      // course may have gone offline since. Refuse to start with it on so the
-      // room never opens promising a Tutor it cannot offer.
-      if (pendingSession && pendingSession.status !== "live" && pendingSession.aiTutorEnabled && deps.tutorStatus) {
-        const membership = activeMembership(pending, pendingSession.groupId, input.actorUserId);
-        const group = pending.groups.find((item) => item.id === pendingSession.groupId);
-        if (membership?.role === "host" && group && !(await tutorAvailability(group.courseId, { fresh: true })).available) {
-          // Its own code, so the Host is told the way out: turn the switch off in Edit Session.
-          throw new StudyGroupError("tutor_offline_at_start", "AI Tutor is offline for this course. Save the session with AI Tutor off in Edit Session, then start the Live Session.");
-        }
+      let start = startingSessions.get(startKey);
+      if (!start) {
+        const snapshot = startSessionSnapshot(input);
+        start = { snapshot, views: new Map() };
+        startingSessions.set(startKey, start);
       }
-      let assignedProjectId: string | null = null;
-      if (pendingSession && pendingSession.status !== "live" && deps.liveKitProjects && deps.liveKitGateway) {
-        const { session: current, membership } = requireOpenSession(pending, input.sessionId, input.actorUserId);
-        if (membership.role !== "host") throw new StudyGroupError("forbidden", "Only the Host can start the Live Session.");
-        const state = effectiveSessionState(current, deps.now());
-        if (state === "completed") throw new StudyGroupError("session_unavailable", "This Live Session has ended.");
-        if (state === "scheduled") throw new StudyGroupError("session_not_open", "Start is available from 10 minutes before the scheduled time.");
-        if (missedUnstarted(current, deps.now(), seatCount(pending, current.id, deps.now()))) throw new StudyGroupError("session_not_open", "This Live Session was not started.");
-        assignedProjectId = await provisionProject(current, deps.liveKitProjects, deps.liveKitGateway);
-      }
-      const now = deps.now().toISOString();
-      const session = await deps.repository.update((store) => {
-        const { session: current, membership } = requireOpenSession(store, input.sessionId, input.actorUserId);
-        if (membership.role !== "host") throw new StudyGroupError("forbidden", "Only the Host can start the Live Session.");
-        const state = effectiveSessionState(current, deps.now());
-        if (state === "completed") throw new StudyGroupError("session_unavailable", "This Live Session has ended.");
-        if (state === "scheduled") throw new StudyGroupError("session_not_open", "Start is available from 10 minutes before the scheduled time.");
-        closeLapsedSeats(store, deps.now(), current.id);
-        if (missedUnstarted(current, deps.now(), seatCount(store, current.id, deps.now()))) throw new StudyGroupError("session_not_open", "This Live Session was not started.");
-        // The Host opens the room only with a seat to enter it: starting a
-        // session that waiting members have filled would put them in a room
-        // the Host cannot join (QA 2026-10-19 N7). The reservation in seat()
-        // keeps this from happening; this is the backstop.
-        if (current.status !== "live") {
-          const hostSeated = store.presences.some((item) => item.sessionId === current.id && item.userId === input.actorUserId && seatHeld(item, deps.now()));
-          if (!hostSeated && seatCount(store, current.id, deps.now()) >= current.maxParticipants) throw new StudyGroupError("session_full", "Session Full.");
-        }
-        if (current.status !== "live") {
-          if (assignedProjectId) current.liveKitProjectId = assignedProjectId;
-          current.status = "live";
-          current.startedAt = now;
-          current.updatedAt = now;
-          for (const presence of store.presences) {
-            if (presence.sessionId === current.id && presence.enteredAt && !presence.leftAt) presence.phase = "live";
-          }
-          // The Host's reserved seat becomes a held one in this same write:
-          // once the session is live the reservation is gone, so a member's
-          // Join Now landing between this start and the Host's own entry
-          // could otherwise take it (QA 2026-10-19 final review F-1).
-          const hostSeat = store.presences.find((item) => item.sessionId === current.id && item.userId === input.actorUserId);
-          if (hostSeat && seatHeld(hostSeat, deps.now())) {
-            hostSeat.lastSeenAt = now;
-          } else if (hostSeat) {
-            Object.assign(hostSeat, { enteredAt: now, lastSeenAt: now, leftAt: null, phase: "live", liveKitParticipantSid: null });
-          } else {
-            store.presences.push({ id: randomUUID(), sessionId: current.id, userId: input.actorUserId, requestedAt: now, enteredAt: now, lastSeenAt: now, leftAt: null, phase: "live", liveKitParticipantSid: null });
-          }
-          if (!store.meetings.some((item) => item.sessionId === current.id)) {
-            store.meetings.push({ id: randomUUID(), sessionId: current.id, startedAt: now, endedAt: null });
-          }
-        }
-        return current;
-      }, { session: input.sessionId });
-      return sessionView(await deps.repository.read({ session: input.sessionId }), session, input.actorUserId);
-      })().finally(() => { startingSessions.delete(startKey); });
-      startingSessions.set(startKey, operation);
-      return operation;
+      const { snapshot, views } = start;
+      const includeTutorStatus = input.view !== "content";
+      const existingView = views.get(includeTutorStatus);
+      if (existingView) return existingView;
+
+      // Both response types share the authoritative start, even when a legacy
+      // request still awaits the room status after the content response is ready.
+      const response = snapshot.then(({ store, session }) =>
+        sessionView(store, session, input.actorUserId, { includeTutorStatus })
+      ).finally(() => {
+        views.delete(includeTutorStatus);
+        if (views.size === 0) startingSessions.delete(startKey);
+      });
+      views.set(includeTutorStatus, response);
+      return response;
     },
 
     // A deactivated account (Student Management, review 2026-11-03 M3) is out
@@ -2258,6 +2528,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       return { sessions: sessions.length };
     },
 
+    dispatchReschedules,
     dispatchDueReminders: () => dispatchDueReminders(),
     dispatchDueRemindersOnRequest,
 

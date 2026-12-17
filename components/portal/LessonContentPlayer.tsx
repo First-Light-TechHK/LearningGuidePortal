@@ -12,23 +12,24 @@ import './lesson-authoring.css';
 import { VideoPlayer, type VideoPlayerHandle } from '@/components/video-player/VideoPlayer';
 import { videoPlayerLabels } from './videoPlayerLabels';
 import { LessonPlaybackPolicy } from './lessonPlaybackPolicy';
-import { VideoExhibitBar } from './VideoExhibitBar';
 import { ExhibitDialog } from './ExhibitDialog';
 import { TextExhibitContent } from './TextExhibitContent';
 import { segmentTrialLimit } from '@/lib/lessonVideoSegments';
-import { VideoExhibitQueue } from '@/lib/videoExhibitPrompt';
+import { VideoExerciseQueue, videoExhibitAt } from '@/lib/videoExhibitPrompt';
 import { videoExhibitNodes } from '@/lib/videoExhibitSamples';
 import { playbackDuration } from '@/lib/videoLessonCompletion';
 import { sameVideoSource, sourceKey, videoLessonPoint } from '@/lib/videoLessonPoint';
 import { textExhibitCardIds } from '@/lib/textExhibitLayout';
 import { getMessages } from '@/lib/i18n/messages';
+import { useLessonResource } from './useLessonResource';
 import { PortalDialog } from './PortalDialog';
 
 type TrialRecommendation = { title: string; href: string; image?: string | null };
-export type TrialGate = { pricingHref: string; recommendations: TrialRecommendation[]; videoLimitSeconds?: number };
+export type TrialGate = { pricingHref: string; recommendations: TrialRecommendation[] | Promise<TrialRecommendation[] | null>; videoLimitSeconds?: number };
 
 export function TrialLimitModal({ gate, locale, onClose }: { gate: TrialGate; locale: LessonLocale; onClose: () => void }) {
   const copy = getMessages(locale).previewAccess;
+  const recommendations = useLessonResource(gate.recommendations, null);
   const [target, setTarget] = useState<HTMLElement | null>(null);
   useEffect(() => { setTarget(document.body); }, []);
   return target ? createPortal(<PortalDialog className="la-trial-modal" labelledBy="la-trial-title" describedBy="la-trial-description" onClose={onClose}>
@@ -40,7 +41,10 @@ export function TrialLimitModal({ gate, locale, onClose }: { gate: TrialGate; lo
       </div>
       <div className="la-trial-related">
         <strong>{copy.other}</strong>
-        <div className="la-trial-course-list">{gate.recommendations.length ? gate.recommendations.slice(0, 2).map((course, index) => <a className="la-trial-course" href={course.href} key={course.href}>
+        <div className="la-trial-course-list" aria-busy={recommendations === undefined}>
+          {recommendations === undefined ? <p className="la-trial-empty" role="status">{copy.loadingRelated}</p>
+            : recommendations === null ? <p className="la-trial-empty" role="status">{copy.relatedUnavailable}</p>
+            : recommendations.length ? recommendations.slice(0, 2).map((course, index) => <a className="la-trial-course" href={course.href} key={course.href}>
           {course.image ? <img src={course.image} alt=""/> : <span className={`la-trial-course-placeholder la-trial-course-placeholder-${index + 1}`} aria-hidden="true"/>}
           <span><b>{course.title}</b><small>{copy.relatedBody}</small><em>{copy.viewCourse}<ArrowRight size={15} aria-hidden="true" /></em></span>
         </a>) : <p className="la-trial-empty">{copy.empty}</p>}</div>
@@ -66,7 +70,7 @@ type VideoSeekTarget = { id: string; startSeconds: number; request?: VideoNaviga
 
 function ContentPlayer({
   content, locale, trialGate, boundary, videoSeekTarget, videoPresentation, nodeRequest, onVideoProgress,
-  onVideoEnded, onVideoStart, exhibitContainer, onPreviewAccess,
+  onVideoEnded, onVideoStart, onPreviewAccess,
 }: {
   content: LessonContent;
   boundary?: LessonPlaybackBoundary;
@@ -85,12 +89,15 @@ function ContentPlayer({
   const video = useRef<HTMLVideoElement>(null);
   const player = useRef<VideoPlayerHandle>(null);
   const activeRef = useRef<LessonNode | null>(null);
-  const [exhibits] = useState(() => new VideoExhibitQueue());
+  const [exhibits] = useState(() => new VideoExerciseQueue());
   const resumeAfterExhibit = useRef(false);
+  // The browser settles the playhead during pause. Seeking back to the
+  // pre-pause sample can stall an incomplete stream on an index lookup.
+  const exhibitMedia = useRef<HTMLVideoElement | null>(null);
   const previousTarget = useRef<VideoSeekTarget | undefined>(undefined);
   const previousNodeRequest = useRef<typeof nodeRequest>(undefined);
   const promptRef = useRef<LessonNode | null>(null);
-  const [active, setActive] = useState<LessonNode | null>(null);
+  const [selection, setActive] = useState<{id:string;locale:typeof locale} | null>(null);
   const [trialOpen, setTrialOpen] = useState(false);
   const [started, setStarted] = useState(false);
   const [exhibitPrompt, setExhibitPrompt] = useState<LessonNode | null>(null);
@@ -99,9 +106,15 @@ function ContentPlayer({
   const [policy] = useState(() => new LessonPlaybackPolicy(() => player.current?.pause()));
 
   const nodes = useMemo(() => videoExhibitNodes(content, locale), [content, locale]);
+  const active = selection?.locale === locale ? nodes.find(node => node.id === selection.id && node.active !== false) : undefined;
+  useLayoutEffect(() => {
+    if (!selection) return;
+    if (active) activeRef.current = active;
+    else close(true, true);
+  }, [selection, active]);
   const titles = Object.fromEntries(nodes.map(node => [node.id, node.title || t.newNode]));
   const inlineCards = content.type === "text" ? textExhibitCardIds(content.html || "") : new Set<string>();
-  const linkedNodes = nodes.filter(node => !inlineCards.has(node.id) || !["image", "video", "model3d"].includes(node.type));
+  const linkedNodes = nodes.filter(node => !node.id.startsWith("inline-") && (!inlineCards.has(node.id) || !["image", "video", "model3d"].includes(node.type)));
   const sourceUrl = content.type === "video" ? safeMediaUrl(content.url) : "";
   const mediaKey = sourceUrl ? JSON.stringify([content.videoSegment?.id, sourceKey(sourceUrl)]) : "";
   const trialLimit = content.type === "video" && trialGate ? segmentTrialLimit(content, trialGate.videoLimitSeconds ?? 60) : undefined;
@@ -151,20 +164,13 @@ function ContentPlayer({
     if (node) open(node);
   }, [nodeRequest, trialLimit]);
 
-  useEffect(() => {
-    if (!exhibitPrompt) return;
-    const timeout = window.setTimeout(() => {
-      if (promptRef.current === exhibitPrompt) nextExhibit();
-    }, 15_000);
-    return () => window.clearTimeout(timeout);
-  }, [exhibitPrompt]);
-
   function setPrompt(node: LessonNode | null) {
     promptRef.current = node;
     setExhibitPrompt(node);
   }
 
   function resetExhibits(start: number) {
+    exhibitMedia.current = null;
     resumeAfterExhibit.current = false;
     activeRef.current = null;
     setActive(null);
@@ -205,39 +211,39 @@ function ContentPlayer({
     setPrompt(null);
     const media = video.current;
     if (media) {
-      if (!activeRef.current) resumeAfterExhibit.current = !media.paused && !media.ended;
+      if (!activeRef.current) {
+        resumeAfterExhibit.current = !media.ended;
+        exhibitMedia.current = media;
+      }
       policy.suspend("exhibit");
     } else if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => undefined);
     }
     activeRef.current = node;
-    setActive(node);
+    setActive({ id: node.id, locale });
   }
 
-  function nextExhibit() {
+  function nextExercise() {
     const next = exhibits.next();
-    if (!next) {
-      setPrompt(null);
-      const media = video.current;
-      if (media) settleVideoEnd(media);
-    } else if (next.type === "exercise") {
-      open(next);
-    } else {
-      setPrompt({ ...next });
-    }
+    if (next) open(next);
   }
 
-  function close(resumePlayback: boolean) {
+  function close(resumePlayback: boolean, invalidated = false) {
+    const wasExercise = activeRef.current?.type === "exercise";
     const resume = resumePlayback && resumeAfterExhibit.current;
     resumeAfterExhibit.current = false;
     activeRef.current = null;
     setActive(null);
     const media = video.current;
-    if (media) policy.release("exhibit");
-    nextExhibit();
-    if (!resume || !media) return;
-    if (activeRef.current) resumeAfterExhibit.current = true;
-    else void requestPlayback(media);
+    const pausedMedia = exhibitMedia.current;
+    exhibitMedia.current = null;
+    if (!media || pausedMedia !== media) return;
+    policy.release("exhibit");
+    if (wasExercise && !invalidated) nextExercise();
+    if (activeRef.current) { resumeAfterExhibit.current = resume; return; }
+    tick(media);
+    settleVideoEnd(media);
+    if (resume) void requestPlayback(media);
   }
 
   function reportProgress(media: HTMLVideoElement, followTimeline = false) {
@@ -247,7 +253,9 @@ function ContentPlayer({
 
   function tick(media: HTMLVideoElement) {
     if (media.seeking || activeRef.current || policy.hasDeferredEnd()) return;
-    if (exhibits.advance(media.currentTime)) nextExhibit();
+    if (exhibits.advance(media.currentTime)) { nextExercise(); return; }
+    const exhibit = videoExhibitAt(nodes.filter(node => node.type !== "exercise"), media.currentTime, false, media.duration);
+    if (exhibit?.id !== promptRef.current?.id) setPrompt(exhibit);
   }
 
   function settleVideoEnd(media: HTMLVideoElement) {
@@ -256,11 +264,13 @@ function ContentPlayer({
       policy.cancelEnd();
       return;
     }
-    if (activeRef.current || promptRef.current || enforceVideoTrial(media)) return;
+    if (activeRef.current || enforceVideoTrial(media)) return;
     policy.completeEnd();
   }
 
   function finishVideo(media: HTMLVideoElement) {
+    // Ignore a stale end event while an exhibit is open.
+    if (activeRef.current && !media.ended) return;
     const progress = { contentId: content.id, currentTime: media.currentTime, duration: media.duration };
     if (!policy.finish(() => {
       if (!Number.isFinite(progress.duration) || progress.duration <= 0) return;
@@ -270,15 +280,17 @@ function ContentPlayer({
     resumeAfterExhibit.current = false;
     reportProgress(media, true);
 
-    const waiting = (media.ended || media.currentTime >= media.duration)
-      && exhibits.finish(media.duration, content.videoSegment?.durationSeconds, promptRef.current);
-    if (activeRef.current || (waiting && promptRef.current)) return;
-    if (waiting) nextExhibit();
-    else policy.completeEnd();
+    setPrompt(null);
+    if (activeRef.current) return;
+    if (exhibits.finish(media.duration, content.videoSegment?.durationSeconds)) {
+      nextExercise();
+      return;
+    }
+    policy.completeEnd();
   }
 
   const activeDialog = active && (["image", "video", "model3d"].includes(active.type)
-    ? <ExhibitDialog key={active.id} node={active} locale={locale} containedFullscreen={videoFullscreen} onClose={() => close(false)}/>
+    ? <ExhibitDialog key={active.id} node={active} locale={locale} containedFullscreen={videoFullscreen} onClose={() => close(true)}/>
     : <LessonModal portal={content.type !== "video"} title={active.title || t.newNode} locale={locale} onClose={() => close(true)}>
       {active.type === "text"
         ? <SafeLessonHtml html={active.html || ""} nodeTitles={titles} onNode={id => { const node = nodes.find(item => item.id === id); if (node) open(node); }}/>
@@ -286,15 +298,24 @@ function ContentPlayer({
         : <CourseMediaPreview key={active.id} type={active.type} url={active.url} title={active.title} locale={locale}/>}
       <div className="la-actions"><button type="button" onClick={() => close(true)}>{t.resume}</button></div>
     </LessonModal>);
-  const prompt = (presentation?: "fullscreen") => exhibitPrompt && <VideoExhibitBar presentation={presentation} node={exhibitPrompt} locale={locale} onDismiss={nextExhibit} onView={() => open(exhibitPrompt)}/>;
+  function openVideoSurface() {
+    const media = video.current;
+    if (!media || media.seeking) return;
+    const node = videoExhibitAt(nodes.filter(node => node.type !== "exercise"), media.currentTime, false, media.duration);
+    if (node) open(node);
+    else if (media.paused || media.ended) void requestPlayback(media);
+    else player.current?.pause();
+  }
 
+  if (content.mediaUnavailable) return <p role="status">{t.mediaFailed}</p>;
   return <section className="la-content-player"><h3>{content.title}</h3>
     {content.type === "text" && <TextExhibitContent html={content.html || ""} locale={locale} exhibitMode={content.exhibitMode} nodes={content.nodes}/>}
     {content.type === "pdf" && <CourseMediaPreview type="pdf" url={content.url} title={content.title} locale={locale}/>}
     {mediaKey && <div className="la-video-stage">
       <VideoPlayer labels={videoPlayerLabels(locale)} ref={player} mediaRef={video} sourceKey={mediaKey} onFullscreenChange={setVideoFullscreen}
         fullscreenExitRequest={fullscreenExitRequest} dialogOverlay={activeDialog}
-        fullscreenOverlay={prompt("fullscreen")} className="la-lesson-video" data-bookmark-content-id={content.id}
+        surfaceActionOverride={exhibitPrompt ? { label: t.videoExplore, onClick: openVideoSurface } : undefined}
+        surfaceOverlay={exhibitPrompt ? <span className="la-video-explore-hint" aria-hidden="true">{t.videoExplore}</span> : undefined} className="la-lesson-video" data-bookmark-content-id={content.id}
         src={sourceUrl} poster={videoPresentation?.poster ? safeMediaUrl(videoPresentation.poster) : undefined}
         preload={trialLimit === undefined ? "auto" : trialLimit > 0 ? "metadata" : "none"}
         allowPlayback={allowPlayback}
@@ -315,7 +336,7 @@ function ContentPlayer({
           tick(media);
         }}
         onCanPlay={event => { enforceVideoTrial(event.currentTarget); }}
-        onSeeking={() => policy.cancelEnd()}
+        onSeeking={() => { policy.cancelEnd(); setPrompt(null); }}
         onSeeked={event => {
           const media = event.currentTarget;
           if (enforceVideoTrial(media)) return;
@@ -333,7 +354,7 @@ function ContentPlayer({
       {videoPresentation?.badge && <span className="la-video-badge">{videoPresentation.badge}</span>}
       {videoPresentation && !started && <span className="la-video-play" aria-hidden="true"><span>▶</span></span>}
     </div>}
-    {mediaKey && !videoFullscreen && exhibitPrompt && (exhibitContainer ? createPortal(prompt(), exhibitContainer) : prompt())}
+
     {content.type !== "video" && linkedNodes.length > 0 && <div className="la-node-links" aria-label={t.nodes}>{linkedNodes.map(node => <button type="button" key={node.id} onClick={() => open(node)}>{node.title || t.newNode}</button>)}</div>}
     {!mediaKey && activeDialog}
     {trialGate && trialOpen && <TrialLimitModal gate={trialGate} locale={locale} onClose={() => setTrialOpen(false)}/>}

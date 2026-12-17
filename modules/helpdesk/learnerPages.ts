@@ -1,7 +1,7 @@
 // Server-side helpers shared by the learner Helpdesk pages
 // (app/[locale]/account/my-learning/support/**). Same identity mapping as the
 // learner Route Handlers (modules/helpdesk/http.ts requireLearner).
-import { parseOrderIdParam } from "@/contracts/helpdesk";
+import { parseOrderIdParam, type AssistantSessionResponse, type SituationChip } from "@/contracts/helpdesk";
 import type { LearnerIdentity } from "./service";
 
 export function learnerIdentity(user: { id: string; email?: string | null; nickname?: string | null }): LearnerIdentity {
@@ -43,4 +43,22 @@ export async function supportOrder(raw: string | string[] | undefined, lookup: (
   } catch {
     return { order: null, orderUnavailable: true };
   }
+}
+
+export type SupportAssistant = { session: AssistantSessionResponse | null; chips: SituationChip[] };
+
+/** Start once per visit. A failed feature check is form-only. After an enabled
+ * check, a failed session can still show the popular starters, without any
+ * learner signals or fields from the FAQ answers. */
+export async function supportAssistant(load: {
+  enabled(): Promise<boolean>;
+  startSession(): Promise<AssistantSessionResponse>;
+  popular(): Promise<{ id: string; question: string }[] | null>;
+}): Promise<SupportAssistant | null> {
+  if (!(await load.enabled().catch(() => false))) return null;
+  const started = await load.startSession().catch(() => null);
+  if (started?.chips.length) return { session: started, chips: started.chips };
+  const faqs = await load.popular().catch(() => null);
+  const chips = (faqs ?? []).slice(0, 3).map(({ id, question }) => ({ id, question, reason: "popular" as const }));
+  return { session: started ? { ...started, chips, situational: false } : null, chips };
 }

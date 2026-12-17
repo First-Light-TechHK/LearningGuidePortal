@@ -45,7 +45,10 @@ async function fixture(t: TestContext, ...rows: Projection[]) {
     assert.equal(url.hostname, "mirror.invalid");
     const key = url.pathname.split("/").at(-1)!;
     const data = key === "courses" ? state.rows : await state.detail(key);
-    return data ? Response.json({ success: true, data }) : new Response("{}", { status: 404 });
+    return data ? Response.json({
+      success: true,
+      data: Array.isArray(data) ? { courses: data, completeness: "complete", unavailableIds: [], nextAfterId: null } : data,
+    }) : new Response("{}", { status: 404 });
   };
   return state;
 }
@@ -144,7 +147,8 @@ test("a detail response for another UUID cannot replace the last valid course", 
   const state = await fixture(t, projection("A", "first"));
   await store.getProductCourse("first");
   state.detail = async () => projection("B", "second");
-  const a = await store.getProductCourse("first");
+  assert.equal(await store.getProductCourse("first"), null);
+  const a = (await store.readProductData()).courses.find(row => row.adminCourseId === "A");
   assert.equal(a?.adminCourseId, "A");
   assert.equal(a?.sections[0].lessons[0].id, "lesson-A");
   assert.equal((await store.readProductData()).courses.some(row => row.adminCourseId === "B"), false);
@@ -189,7 +193,8 @@ test("a stale detail for the previous slug cannot roll back a rename", async t =
   await store.getProductCourse("old");
   state.rows = [projection("A", "new")];
   state.detail = async () => projection("A", "old");
-  const a = await store.getProductCourse("new");
+  assert.equal(await store.getProductCourse("new"), null);
+  const a = (await store.readProductData()).courses.find(row => row.adminCourseId === "A");
   assert.equal(a?.slug, "new");
   assert.equal(a?.id, "old");
   assert.equal(a?.sections[0].lessons[0].id, "lesson-A");

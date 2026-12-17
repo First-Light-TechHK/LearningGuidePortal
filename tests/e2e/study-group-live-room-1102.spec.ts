@@ -36,6 +36,47 @@ async function expectNoEnglishInterface(page: Page) {
   expect(text.match(/[A-Za-z]{2,}/g), text).toBeNull();
 }
 
+// BUG-0257: measure the actual tiles relative to the stage, excluding the chat sidebar.
+async function expectThreePersonLayout(page: Page, width: number, height: number, stacked: boolean) {
+  await page.setViewportSize({ width, height });
+  const grid = page.locator('section[data-focus="false"] [data-count="3"]');
+  await expect(grid.locator(":scope > [data-video]")).toHaveCount(3);
+  const { stage, tiles, overflow } = await grid.evaluate(node => {
+    function bounds(element: Element) {
+      const { x, y, width, bottom } = element.getBoundingClientRect();
+      return { x, y, width, bottom, center: x + width / 2 };
+    }
+    // A single mobile column fills the content area, inside the stage's padding and border.
+    const stage = node.parentElement!;
+    const style = getComputedStyle(stage);
+    const x = stage.getBoundingClientRect().left + stage.clientLeft + parseFloat(style.paddingLeft);
+    const width = stage.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    return {
+      stage: { x, width, center: x + width / 2 },
+      tiles: Array.from(node.children, bounds),
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  });
+  const [first, second, last] = tiles;
+  expect(overflow, "room must fit the viewport").toBeLessThanOrEqual(1);
+  expect(Math.abs(last.center - stage.center), "last person is centred").toBeLessThanOrEqual(1);
+  for (const tile of tiles) {
+    expect(tile.width).toBeGreaterThan(0);
+    expect(Math.abs(tile.width - first.width)).toBeLessThanOrEqual(1);
+    expect(tile.x).toBeGreaterThanOrEqual(stage.x - 1);
+    expect(tile.x + tile.width).toBeLessThanOrEqual(stage.x + stage.width + 1);
+  }
+  if (stacked) {
+    expect(Math.abs(first.width - stage.width)).toBeLessThanOrEqual(1);
+    expect(second.y).toBeGreaterThanOrEqual(first.bottom);
+  } else {
+    expect(Math.abs(first.y - second.y)).toBeLessThanOrEqual(1);
+    expect(second.x).toBeGreaterThanOrEqual(first.x + first.width);
+    expect(Math.abs((first.center + second.center) / 2 - stage.center)).toBeLessThanOrEqual(1);
+  }
+  expect(last.y).toBeGreaterThanOrEqual(second.bottom);
+}
+
 test("1102-1 (BUG-0284): the chat input wraps long text, grows to a limit, and Enter still sends", async ({ browser, baseURL }) => {
   test.setTimeout(240_000);
   const room = await openLiveRoom(browser, appOrigin(baseURL), "1102-wrap");
@@ -139,6 +180,9 @@ test("1102-3 (BUG-0285): the join page of a Chinese link has no English interfac
     await expect(page.getByRole("button", { name: "离开本节" })).toBeVisible({ timeout: 30_000 });
     await page.getByRole("tab", { name: /聊天/ }).click();
     await expectNoEnglishInterface(page);
+    await expect(page.getByRole("textbox", { name: "聊天" })).toHaveAttribute("placeholder", "输入消息…");
+    await expectThreePersonLayout(room.pageA, 1920, 1080, false);
+    await expectThreePersonLayout(page, 390, 844, true);
   } finally {
     await visitor.context.close();
     await room.close();
@@ -156,6 +200,8 @@ test("1106-1: an @AI Tutor entry that cannot be used looks disabled and the room
     const { pageB } = room;
     await pageB.getByRole("tab", { name: /Chat/ }).click();
     const entry = pageB.getByRole("button", { name: "@AI Tutor", exact: true });
+    const chat = pageB.getByRole("textbox", { name: "Chat" });
+    await expect(chat).toHaveAttribute("placeholder", "Type your message…");
     await expect(entry).toBeEnabled();
     const look = () => entry.evaluate((element) => { const style = getComputedStyle(element); return [style.backgroundColor, style.color, style.borderTopColor, style.opacity]; });
     expect(await look()).toEqual(["rgb(255, 255, 255)", "rgb(0, 92, 255)", "rgb(209, 220, 255)", "1"]);
@@ -164,6 +210,8 @@ test("1106-1: an @AI Tutor entry that cannot be used looks disabled and the room
     expect((await setKsOnline(false)).status()).toBe(200);
     await expect(pageB.getByTestId("tutor-offline")).toHaveText("AI Tutor is offline for this course.", { timeout: 30_000 });
     await expect(entry).toBeDisabled();
+    await expect(chat).toBeEnabled();
+    await expect(chat).toHaveAttribute("placeholder", "Type your message…");
     // The entry eases into grey over .15 s (.tutorEntry transition); read it
     // once that is over, not part-way (red in a full run 2026-11-07).
     await entry.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));

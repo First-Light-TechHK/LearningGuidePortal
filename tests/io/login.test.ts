@@ -135,6 +135,22 @@ async function useActivationLink(mail: VerificationMail) {
   return response.status;
 }
 
+test("email verification does not record a login device until the password sign-in", async () => withMockVerificationMail(async mails => {
+  const { email, userId } = await registerPending("device-after-verification", mails);
+  const store = await import("../../services/productStore");
+  assert.equal((await store.readProductData()).sessions.some(session => session.userId === userId), false);
+  assert.equal(await useActivationLink(mails[0]), 200);
+  assert.equal((await store.readProductData()).sessions.some(session => session.userId === userId), false);
+  const loginResponse = await login.POST(jsonRequest("POST", "http://localhost/api/auth/login", {
+    email, password: PASSWORD, browserDevice: { type: "pc", system: "Mac", browser: "Chrome" },
+  }, { "user-agent": "Amazon CloudFront", "cloudfront-viewer-country": "CN" }));
+  assert.equal(loginResponse.status, 200);
+  const token = loginResponse.cookies.get(SESSION_COOKIE)?.value;
+  assert.ok(token);
+  assert.deepEqual((await store.getSettingsAccountBySessionToken(token))?.devices,
+    [{ type: "pc", system: "Mac", browser: "Chrome", countryCode: null }]);
+}));
+
 function resendActivation(email: string) {
   return resend.POST(jsonRequest("POST", "http://localhost/api/auth/resend-verification", { email }));
 }
@@ -916,3 +932,92 @@ test("AUTH-02 edge: a pending account receives a reset mail and becomes active",
   const signIn = await login.POST(jsonRequest("POST", "http://localhost/api/auth/sign-in", { email, password: newPassword }));
   assert.equal(signIn.status, 200, "the reset proves mailbox ownership and activates the account");
 }));
+
+test("A01 registration and login preserve each accepted password including its suffix", async () => {
+  for (const size of [8, 30, 31, 38, 72]) {
+    const password = " " + "中".repeat(size - 4) + "🌱 ";
+    const { email, response } = await registerAccount("password-size-" + size, password);
+    assert.equal(response.status, 200);
+    clearCookies();
+    const signIn = (value: string) => login.POST(jsonRequest("POST", "http://localhost/api/auth/login", { email, password: value }));
+    assert.equal((await signIn(password.slice(0, -1))).status, 401);
+    assert.equal((await signIn(password)).status, 200);
+  }
+});
+
+test("A01 invalid passwords cannot create an account, change a profile or consume a reset link", async () => {
+  const store = await import("../../services/productStore");
+  const settings = await import("../../app/api/my-learning/settings/route");
+  const rejected = [
+    ["x".repeat(73), "PASSWORD_TOO_LONG"],
+    ["x".repeat(7), "PASSWORD_TOO_SHORT"],
+    [null, "PASSWORD_INVALID"],
+    [false, "PASSWORD_INVALID"],
+    [{ length: 38 }, "PASSWORD_INVALID"]
+  ] as const;
+  for (const [password, code] of rejected) {
+    const email = uniqueEmail("password-rejected");
+    const response = await register.POST(jsonRequest("POST", "http://localhost/api/auth/register", {
+      email, password, nickname: "IO Learner", termsAccepted: true
+    }));
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).code, code);
+    assert.equal((await store.ensureProductData()).users.some(user => user.email === email), false);
+  }
+
+  const { email } = await registerAccount("password-change");
+  const user = await store.authenticateUser(email, PASSWORD);
+  const token = await store.issuePasswordResetToken(user.id);
+  const reset = (newPassword: unknown) => resetConfirm.POST(jsonRequest("POST",
+    "http://localhost/api/auth/password-reset/confirm", { token, newPassword }));
+  for (const [newPassword, code] of rejected) {
+    for (const [route, url] of [[profile, "/api/me/profile"], [settings, "/api/my-learning/settings"]] as const) {
+      const change = await route.PATCH(jsonRequest("PATCH", "http://localhost" + url, {
+        currentPassword: PASSWORD, newPassword, nickname: "Do not persist", locale: "zh-CN"
+      }));
+      assert.equal(change.status, 400);
+      assert.equal((await change.json()).code, "NEW_" + code);
+    }
+    const response = await reset(newPassword);
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).code, code);
+    assert.equal((await store.authenticateUser(email, PASSWORD)).nickname, user.nickname);
+  }
+  const session = getCookie(SESSION_COOKIE)!;
+  assert.equal((await store.getUserBySessionToken(session))?.id, user.id);
+  const next = " " + "a".repeat(70) + " ";
+  assert.equal((await reset(next)).status, 200);
+  assert.equal(await store.getUserBySessionToken(session), null);
+  assert.equal((await reset(PASSWORD)).status, 400);
+  await assert.rejects(store.authenticateUser(email, PASSWORD), /incorrect/);
+  assert.equal((await store.authenticateUser(email, next)).id, user.id);
+});
+
+for (const size of [7, 86]) {
+  test(`A01 a pre-upgrade ${size}-unit password still works for login and change, with no truncated match`, async () => {
+    const store = await import("../../services/productStore");
+    const { scryptSync } = await import("node:crypto");
+    const { email } = await registerAccount("password-legacy-" + size);
+    const legacy = " " + "旧".repeat(size - 2) + " ";
+    const truncated = legacy.slice(0, Math.min(72, size - 1));
+    // Seed the pre-policy persisted format directly, independent of today's password writer.
+    const salt = "a".repeat(32);
+    await store.editProductData(data => {
+      data.users.find(user => user.email === email)!.passwordHash = "scrypt$" + salt + "$" + scryptSync(legacy, salt, 64).toString("hex");
+    });
+    clearCookies();
+    const signIn = (password: string) => login.POST(jsonRequest("POST", "http://localhost/api/auth/login", { email, password }));
+    assert.equal((await signIn(truncated)).status, 401);
+    const response = await signIn(legacy);
+    assert.equal(response.status, 200);
+    takeSetCookie(response);
+    const change = (currentPassword: string, newPassword: string) => profile.PATCH(jsonRequest("PATCH",
+      "http://localhost/api/me/profile", { nickname: "IO Learner", locale: "en-GB", currentPassword, newPassword }));
+    assert.equal((await change("", "")).status, 200); // legacy profile-only form
+    const next = "x".repeat(38);
+    assert.equal((await change(truncated, next)).status, 400);
+    assert.equal((await change(legacy, next)).status, 200);
+    assert.equal((await signIn(legacy)).status, 401);
+    assert.equal((await signIn(next)).status, 200);
+  });
+}

@@ -30,5 +30,5 @@ export function stableCourseId(course: { id: string; adminCourseId?: string }): 
 
 export function validCourseReference(event: ReportingEvent, course: { id: string; slug?: string; status: string; sections: Array<{ lessons: Array<{ id: string }> }> } | null): boolean {
   if (!event.courseId) return event.type === "visit";
-  return Boolean(course && course.status === "published" && (course.id === event.courseId || course.slug === event.courseId) && (!event.lessonId || course.sections.some(section => section.lessons.some(lesson => lesson.id === event.lessonId))));
+  return Boolean(course && course.status === "published" && (course.id === event.courseId || course.slug === event.courseId) && (!event.lessonId || Array.isArray(course.sections) && course.sections.some(section => Array.isArray(section?.lessons) && section.lessons.some(lesson => lesson?.id === event.lessonId))));
 }

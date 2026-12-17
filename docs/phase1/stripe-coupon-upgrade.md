@@ -17,6 +17,12 @@ STRIPE_COUPON_UPGRADE_ONE_YEAR=Off_Upgrade-78
 
 值为实际 Coupon ID，不是名称或 Promotion Code。每个环境独立配置，应用读取前校验 USD、金额、Once、valid、Everything Product 限制；必须展开 applies_to。已有 STRIPE_PRICE_UPGRADE_* 仅兼容旧的一次性升级订单，不用于新升级。
 
+## Stripe 托管账单的抵扣名称
+
+Stripe 托管账单读取优惠券的 `name`。6 个月和 12 个月的升级优惠券统一使用 `All Courses Upgrade Credit / 全部课程升级抵扣`，中英文账单共享这个名称。需要修正文案时，在对应 Stripe 环境更新原优惠券的 `name`，保留 Coupon ID 和抵扣规则。[Stripe 优惠券更新文档](https://docs.stripe.com/api/coupons/update)
+
+2026-12-14 已在 Stripe Sandbox 更新两张优惠券，并重新打开同一张已付账单的中英文详情验证。原账单小计 US$99.00，抵扣 US$39.00，实付 US$60.00。
+
 ## 开发及调用流程
 
 1. contracts/stripe-upgrade.ts 定义不可变 upgradeCredit 报价快照；保留 upgradeProration 历史格式。

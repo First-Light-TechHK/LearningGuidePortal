@@ -2,10 +2,9 @@
 
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { PortalDialog } from "./PortalDialog";
-import { TutorAnswer } from "./TutorAnswer";
-import { tutorAnswerPlainText } from "@/lib/tutorAnswer";
+import { TutorMessage, TutorComposer } from "./TutorConversation";
 import { getMessages } from "@/lib/i18n/messages";
-import { Copy as CopyIcon, MessageSquarePlus, RotateCw, Undo2 } from "lucide-react";
+import { MessageSquarePlus } from "lucide-react";
 import { TutorRequestError, tutorErrorMessage } from "./tutorChatError";
 import { TutorFeedbackDialog, feedbackCopy } from "./TutorFeedbackDialog";
 import { feedbackCommand } from "@/modules/tutor-feedback/feedback";
@@ -28,13 +27,6 @@ type Copy = {
   askTutorPlaceholder: string;
 };
 
-function formatTime(value: string | undefined, locale: "en-GB" | "zh-CN") {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(date);
-}
-
 function SparkleIcon() {
   return <svg width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true"><path d="M14 3.5L16.9167 11.0833L24.5 14L16.9167 16.9167L14 24.5L11.0833 16.9167L3.5 14L11.0833 11.0833L14 3.5ZM23.3333 18.6667L24.5 22.1667L28 23.3333L24.5 24.5L23.3333 28L22.1667 24.5L18.6667 23.3333L22.1667 22.1667L23.3333 18.6667Z" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" stroke="#005CFF"/></svg>;
 }
@@ -43,8 +35,6 @@ function CloseIcon() {
   return <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M5 5L15 15M15 5L5 15" stroke="#667085" strokeWidth="1.6" strokeLinecap="round"/></svg>;
 }
 
-/** 与 CSS `.tutor-composer textarea` 的 max-height 同步；10 行后出现滚动条。 */
-const MAX_TEXTAREA_HEIGHT = 196;
 
 export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLessonCourseware }: { locale: "en-GB" | "zh-CN"; courseId: string; lessonId: string; copy: Copy; onClose?: () => void; getLessonCourseware?: () => CoursewareQuestion | null }) {
   const actions = getMessages(locale).learning;
@@ -81,13 +71,6 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
   const [appliedSuggestion, setAppliedSuggestion] = useState<CoursewareSuggestion>();
   const selectedCard = messages.find((item) => item.courseware?.instanceId === selectedExperiment)?.courseware;
 
-  /** textarea 自动增高，超过 10 行（max-height 196px）受 CSS 约束出现滚动条。 */
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT) + "px";
-  }, [input]);
 
   useEffect(() => {
     const generation = ++generationRef.current;
@@ -382,25 +365,26 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
       {onClose ? <button type="button" className="tutor-close" aria-label={copy.closeTutor} onClick={onClose}>{CloseIcon()}</button> : null}
     </header>
     <div className="tutor-messages" ref={listRef}>
-      {welcome ? <div className="tutor-message-row assistant">
-        <div className="tutor-message-line">
-          <div className="tutor-message-bubble-wrap">
-            <span className="tutor-avatar tutor-avatar-ai" aria-hidden="true">AI</span>
-            <div className="tutor-message assistant">{welcome ? <TutorAnswer text={welcome} courseId={courseId} sourcesLabel={actions.tutorSources} locale={locale} /> : null}</div>
-            <time className="tutor-message-time" dateTime={openedAt}>{formatTime(openedAt, locale)}</time>
-          </div>
-        </div>
-      </div> : null}
-      {messages.map((message, index) => <div className={`tutor-message-row ${message.role}`} key={message.id ?? `${index}-${message.role}`}>
-        <div className="tutor-message-line">
-          <div className="tutor-message-bubble-wrap">
-            <span className={`tutor-avatar ${message.role === "assistant" ? "tutor-avatar-ai" : "tutor-avatar-user"}`} aria-hidden="true">
-              {message.role === "assistant" ? "AI" : Array.from(copy.you)[0]}
-            </span>
-            <div className={`tutor-message ${message.role}`}>{message.content ? <TutorAnswer text={message.content} courseId={courseId} sourcesLabel={actions.tutorSources} locale={locale} /> : (busy ? <p>...</p> : null)}</div>
-            <time className="tutor-message-time" dateTime={message.createdAt}>{formatTime(message.createdAt, locale)}</time>
-          </div>
-        </div>
+      {welcome && <TutorMessage role="assistant" locale={locale} courseId={courseId} content={welcome} createdAt={openedAt} you={copy.you}/>}
+      {messages.map((message, index) => <TutorMessage key={message.id ?? `${index}-${message.role}`}
+        locale={locale} courseId={courseId} role={message.role} content={message.content} createdAt={message.createdAt}
+        busy={busy} you={copy.you} copyText={copyText}
+        disabled={resetting || index !== messages.findLastIndex(item => item.role === "user")}
+        onRetry={() => void sendMessage(message.content, message)} onUndo={() => void undo(message)}
+        extraActions={<>
+          {message.coursewareSuggestion && messages.some((row) => row.courseware?.instanceId === message.coursewareSuggestion?.instanceId) &&
+            <button type="button" onClick={() => {
+              const suggestion = message.coursewareSuggestion!;
+              setSelectedExperiment(suggestion.instanceId);
+              setAppliedSuggestion({ ...suggestion });
+            }}>{coursewareCopy.apply}</button>}
+          {message.role === "assistant" && <>
+            {feedbackEnabled && message.id && message.content && !busy &&
+              <button type="button" className="tutor-feedback-action" aria-label={feedbackText.open} title={feedbackText.open} onClick={() => setFeedbackTarget({ id: message.id!, messages })}>
+                <MessageSquarePlus size={15} aria-hidden="true" />
+              </button>}
+          </>}
+        </>}>
         {message.courseware && <CoursewarePlayer
           locale={locale} courseId={courseId} lessonId={lessonId}
           reference={message.courseware.reference} card={message.courseware}
@@ -413,36 +397,13 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
             textareaRef.current?.focus();
           }}
         />}
-        <div className="tutor-message-actions">
-          {message.coursewareSuggestion && messages.some((row) => row.courseware?.instanceId === message.coursewareSuggestion?.instanceId) &&
-            <button type="button" onClick={() => {
-              const suggestion = message.coursewareSuggestion!;
-              setSelectedExperiment(suggestion.instanceId);
-              setAppliedSuggestion({ ...suggestion });
-            }}>{coursewareCopy.apply}</button>}
-          {message.role === "assistant" ? <>
-            <details><summary aria-label={actions.tutorCopy} title={actions.tutorCopy}><CopyIcon size={15} /></summary><div className="tutor-copy-menu">
-              <button type="button" disabled={!message.content} onClick={() => void copyText(tutorAnswerPlainText(message.content, actions.tutorSources))}>{actions.tutorCopyPlain}</button>
-              <button type="button" disabled={!message.content} onClick={() => void copyText(message.content)}>{actions.tutorCopyMarkdown}</button>
-            </div></details>
-            {feedbackEnabled && message.id && message.content && !busy &&
-              <button type="button" className="tutor-feedback-action" aria-label={feedbackText.open} title={feedbackText.open} onClick={() => setFeedbackTarget({ id: message.id!, messages })}>
-                <MessageSquarePlus size={15} aria-hidden="true" />
-              </button>}
-          </> : <>
-            <button type="button" aria-label={actions.tutorCopy} title={actions.tutorCopy} onClick={() => void copyText(message.content)}><CopyIcon size={15} /></button>
-            <button type="button" aria-label={actions.tutorRetry} title={actions.tutorRetry} disabled={busy || resetting || index !== messages.findLastIndex((item) => item.role === "user")} onClick={() => void sendMessage(message.content, message)}><RotateCw size={15} /></button>
-            <button type="button" aria-label={actions.tutorUndo} title={actions.tutorUndo} disabled={busy || resetting || index !== messages.findLastIndex((item) => item.role === "user")} onClick={() => void undo(message)}><Undo2 size={15} /></button>
-          </>}
-        </div>
-      </div>)}
+      </TutorMessage>)}
       {!messages.length && !welcome ? <p className="tutor-empty">{copy.askTutor}</p> : null}
     </div>
-    <form className="tutor-composer" onSubmit={send}>
+    <TutorComposer textareaRef={textareaRef} input={input} onChange={setInput} disabled={resetting}
+      busy={loadingHistory || busy} onSubmit={send} placeholder={copy.askTutorPlaceholder} send={copy.send}>
       {selectedCard && <p className="tutor-courseware-focus">{coursewareCopy.asking} {selectedCard.reference.manifest.title} <button type="button" onClick={() => setSelectedExperiment("none")}>{coursewareCopy.clear}</button></p>}
-      <textarea ref={textareaRef} value={input} disabled={resetting} onChange={(event) => setInput(event.target.value)} placeholder={copy.askTutorPlaceholder} maxLength={4000} rows={2} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!resetRef.current) event.currentTarget.form?.requestSubmit(); } }}/>
-      <button className="portal-button portal-button-primary" disabled={loadingHistory || busy || resetting || !input.trim()}>{copy.send}</button>
-    </form>
+    </TutorComposer>
     {feedbackTarget && <TutorFeedbackDialog locale={locale} courseId={courseId} lessonId={lessonId} conversationId={conversationId}
       messages={feedbackTarget.messages} endId={feedbackTarget.id} onClose={() => setFeedbackTarget(null)} />}
     {notice ? <PortalDialog labelledBy="tutor-notice-title" describedBy="tutor-notice-message" onClose={closeNotice}>

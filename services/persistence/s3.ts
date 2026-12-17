@@ -88,6 +88,9 @@ export async function s3OpenMediaRange(
   signal?: AbortSignal,
 ): Promise<Readable> {
   signal?.throwIfAborted();
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end >= source.size) {
+    throw new RangeError("Invalid S3 media range.");
+  }
   const response = await getClient().send(new GetObjectCommand({
     Bucket: source.bucket,
     Key: source.key,
@@ -96,7 +99,11 @@ export async function s3OpenMediaRange(
   }), { abortSignal: signal });
   const body = response.Body;
   if (!(body instanceof Readable)) throw new Error("Missing S3 media stream.");
-  if (signal?.aborted || response.ContentLength !== end - start + 1 || response.ContentRange !== `bytes ${start}-${end}/${source.size}`) {
+  // A partial body is safe to expose only if it belongs to the object we inspected.
+  if (signal?.aborted || response.$metadata.httpStatusCode !== 206 ||
+      (source.etag !== undefined && response.ETag !== source.etag) ||
+      response.ContentLength !== end - start + 1 ||
+      response.ContentRange !== `bytes ${start}-${end}/${source.size}`) {
     body.destroy();
     signal?.throwIfAborted();
     throw new Error("S3 media response does not match the requested bytes.");
@@ -123,7 +130,10 @@ export async function signCourseMediaUrl(value: string, expiresIn?: number) {
   // URL.pathname retains percent escapes. Decode them once so the S3 SDK signs
   // the actual UTF-8 object key instead of double-encoding "%" as "%25".
   let key: string;
-  try { key = decodeURIComponent(parsed.pathname.slice(1)); } catch { return value; }
+  try { key = decodeURIComponent(parsed.pathname.slice(1)); } catch {
+    // Already matched a managed media path. Never return it unsigned.
+    throw new Error("Invalid course media key");
+  }
   const bucket = COURSE_MEDIA_HOST.split(".")[0];
   const lifetime = expiresIn ?? (/\.(mp4|webm|mov)$/i.test(key) ? 30 * 60 : 300);
   return getSignedUrl(getClient(), new GetObjectCommand({ Bucket: bucket, Key: key, VersionId: courseMediaVersion(bucket, key) }), { expiresIn: lifetime });

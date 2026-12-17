@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useLessonResource } from "./useLessonResource";
 import { useReportingPageView } from "./reportingClient";
 import type { LessonBookmarkRestore, LessonBookmarkSnapshot } from "@/contracts/lesson-bookmark";
 import { useLessonBookmarks } from "./useLessonBookmarks";
@@ -13,7 +14,7 @@ import { CoursewarePlayer } from "./CoursewarePlayer";
 import type { CoursewareQuestion, CoursewareReference, CoursewareState } from "@/contracts/courseware";
 import { TutorDrawer } from "./TutorDrawer";
 import { ExplorationDialog } from "./ExplorationDialog";
-import { useEffect, useLayoutEffect, useId, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useId, useRef, useState, useTransition, type MouseEvent } from "react";
 import type { LessonContent } from "@/contracts/lesson-content";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
@@ -25,7 +26,8 @@ import { useLessonVideoTimeline } from "./useLessonVideoTimeline";
 import { PreviewProgress } from "./PreviewProgress";
 import styles from "./preview-lesson.module.css";
 import { ReadingNavigation } from "./ReadingNavigation";
-import type { CourseLearningMode, CourseLearningModeResult } from "@/contracts/course-learning-mode";
+import type { CourseLearningMode } from "@/contracts/course-learning-mode";
+import { useLearningModeRequest } from "./useLearningModeRequest";
 import { resolveLessonPresentation, modeLessonDestination } from "@/lib/courseLearningMode";
 import { TextLessonReader } from "./TextLessonReader";
 import { TextLessonCompletion } from "./TextLessonCompletion";
@@ -38,13 +40,15 @@ type PreviewLessonProps = {
   autoPlayVideo?: boolean; bookmarkRestore?: LessonBookmarkRestore; bookmarkSnapshot?: LessonBookmarkSnapshot; bookmarkOwnerId?: string;
   locale: Locale; courseId: string; courseTitle: string; category: string; description: string;
   lesson: { id: string; title: string; body: string; durationMinutes: number; contents?: LessonContent[]; preview?: LessonPreviewConfiguration };
-  explorationData?: ExplorationDisplay; assessmentAvailability?: AssessmentAvailability;
-  courseware?: CoursewareReference[];
+  explorationData?: ExplorationDisplay | Promise<ExplorationDisplay | undefined>; assessmentAvailability?: AssessmentAvailability;
+  mediaContents?: Promise<LessonContent[]>;
+  posterResource?: Promise<string>;
+  courseware?: CoursewareReference[] | Promise<CoursewareReference[]>;
   outline: ReturnType<typeof previewLessonOutline>; poster: string; trialGate?: TrialGate;
   textPreview?: TextLessonPreview;
   initialCompleted: boolean; completedContentIds?: string[]; nextHref: string | null; entitled: boolean;
   /** KS 课程级 Online 状态；false 时隐藏「询问 AI 导师」入口（2026-10-22）；页面必须显式传入 */
-  tutorOnline?: boolean;
+  tutorOnline?: boolean | Promise<boolean>;
   preferredMode?: CourseLearningMode | null;
   preferredCourseMode?: CourseLearningMode | null;
   initialContentId?: string | null;
@@ -64,7 +68,12 @@ export function PreviewLessonView(props: PreviewLessonProps) {
   return <LessonSession key={key} {...props} />;
 }
 
-function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapshot, bookmarkOwnerId, locale, courseId, courseTitle, category, description, lesson, outline, poster, trialGate, textPreview, initialCompleted, completedContentIds, nextHref, entitled, tutorOnline = true, preferredMode = null, preferredCourseMode = null, initialContentId = null, studyEndpoint = "/api/study/preview", explorationData, assessmentAvailability, courseware = [] }: PreviewLessonProps) {
+function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapshot, bookmarkOwnerId, locale, courseId, courseTitle, category, description, lesson, outline, poster: fallbackPoster, posterResource, mediaContents, trialGate, textPreview, initialCompleted, completedContentIds, nextHref, entitled, tutorOnline: tutorStatus = true, preferredMode = null, preferredCourseMode = null, initialContentId = null, studyEndpoint = "/api/study/preview", explorationData: explorationResource, assessmentAvailability, courseware: references }: PreviewLessonProps) {
+  const tutorOnline = useLessonResource(tutorStatus) === true;
+  const courseware = useLessonResource(references) ?? [];
+  const enrichedContents = useLessonResource(mediaContents, undefined, false);
+  const explorationData = useLessonResource(explorationResource, undefined, false);
+  const poster = useLessonResource(posterResource, undefined, false) ?? fallbackPoster;
   const [lessonCompleted, setLessonCompleted] = useState(initialCompleted);
   const pageRef = useRef<HTMLDivElement>(null);
   const toolId = useId();
@@ -77,11 +86,11 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
   const [exhibitContainer, setExhibitContainer] = useState<HTMLDivElement | null>(null);
   function openExploration() { playback.pauseAll(); setExploreOpen(true); }
   const messages = getMessages(locale), copy = messages.previewVideoDesign;
-  const contents = (lesson.contents || []).filter(content => content.active !== false);
+  const contents = (enrichedContents || lesson.contents || []).filter(content => content.active !== false);
   const previewPolicy = !entitled ? textPreview || textLessonPreviewPolicy(contents, lesson.preview) : undefined;
   const firstReadable = contents.find(content => previewPolicy?.points[content.id] === "full");
   const requestLocked = initialContentId && contents.some(content =>
-    content.id === initialContentId && !entitled && content.type === "video" && !content.url);
+    content.id === initialContentId && !entitled && content.type === "video" && !content.mediaUnavailable && !content.url);
   const initialPoint = requestLocked ? null : initialContentId && previewPolicy?.points[initialContentId] === "locked"
     ? firstReadable?.id || initialContentId : initialContentId;
   const presentation = resolveLessonPresentation(contents, preferredMode, initialPoint);
@@ -90,16 +99,20 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
   const [textNavigation, setTextNavigation] = useState<{ id: string; request: number }>();
   const [videoNavigation, setVideoNavigation] = useState<{ id: string; request: number }>();
   const [playingId, setPlayingId] = useState<string | null>(null);
-  const [modeSaving, setModeSaving] = useState(false), [modeError, setModeError] = useState("");
+  const [savingPreference, setModeSaving] = useState(false);
+  const [changingRoute, startModeTransition] = useTransition();
+  const modeSaving = savingPreference || changingRoute;
+  const [modeError, setModeError] = useState("");
   const [coursePreference, setCoursePreference] = useState(preferredCourseMode);
   useEffect(() => { setCoursePreference(preferredCourseMode); }, [preferredCourseMode]);
   const playback = useLessonPlaybackBoundary(pageRef, exploreOpen || accessPlanOpen || modeSaving);
+  const saveMode = useLearningModeRequest(courseId, locale, lesson.id);
   const modeSaveLock = useRef(false);
   const modeMounted = useRef(true);
   useEffect(() => { modeMounted.current = true;return () => { modeMounted.current = false; }; }, []);
   const selected = contents.find(content => content.id === contentId);
   const timeline = useLessonVideoTimeline(contents, selected, next => {
-    if (!entitled && !next.url) {
+    if (!entitled && !next.mediaUnavailable && !next.url) {
       void chooseAccessPlan();
       return false;
     }
@@ -163,7 +176,7 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
     } finally { modeSaveLock.current = false;if (modeMounted.current) setModeSaving(false); }
   }
   async function switchMode(nextMode: CourseLearningMode) {
-    if (modeSaveLock.current || (nextMode === mode && nextMode === coursePreference)) return;
+    if (modeSaveLock.current || changingRoute || (nextMode === mode && nextMode === coursePreference)) return;
     const content = nextMode === "video" ? videoContent : textContent;
     const currentHasMode=Boolean(content) || (nextMode==="text" && !contents.length && Boolean(lesson.body?.trim()));
     if(!modeLessonDestination(outline,lesson.id,nextMode,currentHasMode,content?.id))return;
@@ -172,28 +185,37 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
     try {
       await resume.flush();
       if (!modeMounted.current) return;
-      const response = await fetch(`/api/courses/${encodeURIComponent(courseId)}/learning-mode`, { method: "PUT", keepalive: true, headers: { "Content-Type": "application/json", "Content-Language": locale }, body: JSON.stringify({ mode: nextMode, lessonId: lesson.id, accessContext: entitled ? "entitled" : "preview" }) });
-      const result = await response.json() as { ok: boolean; data?: CourseLearningModeResult };
+      const savedMode = await saveMode({ mode: nextMode, lessonId: lesson.id, accessContext: entitled ? "entitled" : "preview" });
+      if (!savedMode) return;
+      const { response, result } = savedMode;
       if (!response.ok || !result.ok) throw new Error("mode-save");
       if (!modeMounted.current) return;
-      setCoursePreference(nextMode);
-      if (nextMode === mode) return;
+      if (nextMode === mode) {
+        setCoursePreference(nextMode);
+        return;
+      }
       const saved = resume.bookmarks[lesson.id]?.[nextMode];
       const localPosition = bookmarkSnapshot && currentHasMode ? { lessonId: lesson.id, contentId: saved && saved.contentVersion === bookmarkSnapshot.versions[lesson.id]?.[nextMode] ? saved.contentId : content?.id || null } : result.data?.position;
       const destination = modeLessonDestination(outline,lesson.id,nextMode,currentHasMode,content?.id,localPosition);
       if (!destination) throw new Error("mode-destination");
-      setNodeRequest(undefined);
-      timeline.reset();
-      if(destination.lessonId===lesson.id) {
-        const targetId = localPosition?.lessonId === lesson.id ? localPosition.contentId || "" : content?.id || "";
-        setContentId(targetId);
-        setTextNavigation(nextMode === "text" && targetId ? { id: targetId, request: Date.now() } : undefined);
-      }
-      setVideoNavigation(undefined);
-      setPlayingId(null);
+      // A mode change can replace the lesson session. Commit the route and
+      // the selected content together so a late route cannot dismiss a newly
+      // opened exhibit or interrupt playback in a temporary session.
       const switchHref = new URL(destination.href, window.location.origin);
       switchHref.searchParams.set("modeSwitch", "1");
-      router.push(switchHref.pathname + switchHref.search + switchHref.hash);
+      timeline.reset();
+      startModeTransition(() => {
+        setCoursePreference(nextMode);
+        setNodeRequest(undefined);
+        if (destination.lessonId === lesson.id) {
+          const targetId = localPosition?.lessonId === lesson.id ? localPosition.contentId || "" : content?.id || "";
+          setContentId(targetId);
+          setTextNavigation(nextMode === "text" && targetId ? { id: targetId, request: Date.now() } : undefined);
+        }
+        setVideoNavigation(undefined);
+        setPlayingId(null);
+        router.push(switchHref.pathname + switchHref.search + switchHref.hash);
+      });
     } catch { if (modeMounted.current) setModeError(messages.courseLearningMode.saveError); }
     finally { modeSaveLock.current = false;if (modeMounted.current) setModeSaving(false); }
   }
@@ -277,7 +299,7 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
               if (bookmarkSnapshot || destination.mode !== mode) { event.preventDefault();void openLesson(destination); }
             }}><span>{item.number}</span>{item.title}</Link> : <span className={styles.lessonLink} aria-disabled="true" title={item.modes?.length === 0 ? copy.lessonUnavailable : undefined}><span>{item.number}</span>{item.title}</span>}
             {item.id === lesson.id && contents.length > 0 && <div className={styles.contentLinks}>{contents.filter(content => mode === "video" ? content.type === "video" : content.type === "text" || content.type === "pdf").map((content, modeIndex) => {
-              const locked = textPolicy?.points[content.id] === "locked" || Boolean(!entitled && content.type === "video" && !content.url);
+              const locked = textPolicy?.points[content.id] === "locked" || Boolean(!entitled && content.type === "video" && !content.mediaUnavailable && !content.url);
               const segmentLabel = content.videoSegment && content.startSeconds === undefined
                 ? copy.videoSegment.replace("{number}", String(content.videoSegment.index + 1))
                 : content.title;

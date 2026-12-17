@@ -4,6 +4,7 @@
 // only the database can arbitrate; the parent process seeds state and verifies
 // the committed rows.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, before, beforeEach, test } from "node:test";
 import { getPool } from "../../../services/persistence/db";
 import {
@@ -593,4 +594,22 @@ test("H2 (review 2026-11-03): with 10,000 rows of history a session-scoped read 
   // The prune bound holds under volume: one tick removes at most `limit` rows per table.
   assert.deepEqual(await repository.pruneHistory({ olderThanDays: 30, limit: 1000 }), { outbox: 1000, tutorRequests: 1000, webhookReceipts: 0 });
   assert.equal(await countScalar("SELECT count(*) FROM study_group_outbox"), 9000);
+});
+
+test("032 upgrades pre-existing schedules with no keys and preserves them on a second run", async () => {
+  const client = await getPool().connect();
+  const sql = readFileSync("db/migrations/032_live_session_schedule_aliases.sql", "utf8");
+  try {
+    await client.query("BEGIN");
+    await client.query("CREATE TEMP TABLE live_sessions (id TEXT PRIMARY KEY) ON COMMIT DROP");
+    await client.query("INSERT INTO live_sessions (id) VALUES ('existing')");
+    await client.query(sql);
+    assert.deepEqual((await client.query("SELECT * FROM live_sessions")).rows, [{ id: "existing", schedule_aliases: [] }]);
+    await client.query("UPDATE live_sessions SET schedule_aliases = ARRAY['second-attempt']");
+    await client.query(sql);
+    assert.deepEqual((await client.query("SELECT * FROM live_sessions")).rows, [{ id: "existing", schedule_aliases: ["second-attempt"] }]);
+  } finally {
+    await client.query("ROLLBACK");
+    client.release();
+  }
 });

@@ -3,11 +3,22 @@ import { ADMIN_COURSE_CATEGORIES } from "@/lib/adminCourseAdapter";
 import { stripeOrderReceipt } from "@/services/paymentService";
 import { confirmBackofficeOrderRefund, readProductData, type ProductOrder, type ProductPlan } from "@/services/productStore";
 
+function paymentSynchronising(order: ProductOrder) {
+  const attempt = order.checkoutPaymentAttempt;
+  return attempt?.state === "synchronising" || (order.paymentReview?.state === "synchronising"
+    && (!attempt || order.paymentReview.checkedAt > attempt.attemptedAt));
+}
+
 function paymentStatus(order: ProductOrder): BackofficeOrder["status"] | undefined {
   if (order.paymentMode !== "stripe" || order.kind === "trial_activation" || order.amountMinor <= 0) return undefined;
   if (order.status === "paid" || order.status === "refunded" || order.status === "failed") return order.status;
-  if (order.status === "pending" && (order.lastStripeStatus === "processing" ||
-    order.paymentReview?.state === "processing" || order.paymentReview?.state === "synchronising")) return "processing";
+  if (order.status === "canceled" && order.checkoutPaymentAttempt?.state === "failed") return "failed";
+  if (order.status === "pending") {
+    if (paymentSynchronising(order)) return "processing";
+    if (order.checkoutPaymentAttempt?.state === "failed") return "failed";
+    if (order.checkoutPaymentAttempt?.state === "processing" || order.lastStripeStatus === "processing" ||
+      order.paymentReview?.state === "processing") return "processing";
+  }
 }
 
 function project(order: ProductOrder, status: BackofficeOrder["status"], email: string | null, plan?: ProductPlan): BackofficeOrder {
@@ -16,10 +27,16 @@ function project(order: ProductOrder, status: BackofficeOrder["status"], email: 
     id: order.id, studentEmail: email, product: plan?.name || order.planId,
     productScope: plan?.scope === "category" ? plan.scopeId || plan.category || null : null,
     paymentDate: paid ? order.paidAt || null : null,
+    paymentAttemptAt: paid ? order.paidAt || null : order.checkoutPaymentAttempt?.attemptedAt || order.lastSyncedAt ||
+      (status === "failed" ? order.createdAt : null),
     amountMinor: order.amountMinor, currency: order.currency, status,
     validFrom: paid ? order.servicePeriodStart || null : null,
     validTo: paid ? order.servicePeriodEnd || null : null,
   };
+}
+
+function filterDate(order: BackofficeOrder, dateBasis: BackofficeOrderQuery["dateBasis"]) {
+  return (dateBasis === "attempt" ? order.paymentAttemptAt : order.paymentDate) || "";
 }
 
 function purchaseScope(plan: ProductPlan | undefined, courseCategories: ReadonlyMap<string, string | undefined>): BackofficeOrder["purchaseScope"] {
@@ -56,11 +73,11 @@ export async function listBackofficeOrderRecords(query: BackofficeOrderQuery): P
       ? row.purchaseScope?.kind === "everything"
       : !query.product || order.planId === query.product || categoryId === query.product || purchaseCategoryId === query.product;
     if ((query.status && status !== query.status) || !matchesProduct) continue;
-    const day = row.paymentDate?.slice(0, 10);
+    const day = filterDate(row, query.dateBasis).slice(0, 10);
     if ((query.from || query.to) && (!day || query.from && day < query.from || query.to && day > query.to)) continue;
     matches.push(row);
   }
-  matches.sort((left, right) => (right.paymentDate || "").localeCompare(left.paymentDate || "") || right.id.localeCompare(left.id));
+  matches.sort((left, right) => filterDate(right, query.dateBasis).localeCompare(filterDate(left, query.dateBasis)) || right.id.localeCompare(left.id));
   const page = Math.min(query.page, Math.max(1, Math.ceil(matches.length / query.pageSize)));
   const start = (page - 1) * query.pageSize;
   return {
@@ -81,8 +98,15 @@ export async function backofficeOrderDetail(id: string): Promise<BackofficeOrder
   const { data, order, status } = await findOrder(id);
   const row = project(order, status, data.users.find(user => user.id === order.userId)?.email || null,
     order.planSnapshot ?? data.plans.find(plan => plan.id === order.planId));
+  const attempt = order.checkoutPaymentAttempt;
   return {
-    ...row, stripeInvoiceId: order.stripeInvoiceId || null, stripePaymentIntentId: order.stripePaymentIntentId || null,
+    ...row, stripeInvoiceId: order.stripeInvoiceId || null,
+    stripePaymentIntentId: order.stripePaymentIntentId || (status === "failed" || status === "processing" ? attempt?.paymentIntentId : null) || null,
+    ...(status === "failed" || status === "processing" ? { paymentAttempt: {
+      reason: status === "failed" ? attempt?.failureReason || null : null,
+      canRetry: status === "processing" ? false : attempt ? order.status === "pending" && attempt.canRetry : null,
+      processingStage: status === "processing" ? paymentSynchronising(order) ? "synchronising" : "provider" : null,
+    } as const } : {}),
     receiptAvailable: (status === "paid" || status === "refunded")
       && Boolean(order.stripeInvoiceId || order.stripePaymentIntentId || order.stripeCheckoutSessionId),
   };

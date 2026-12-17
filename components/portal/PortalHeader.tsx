@@ -4,6 +4,7 @@ import { AuthNavigationLink } from "@/components/portal/AuthNavigationLink";
 import Link from "next/link";
 import { Suspense, useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import { classifyLoginDevice, mergeLoginDeviceLabels, sameLoginDeviceLabels } from "@/lib/loginDeviceLabels";
 import type { PortalSessionResponse } from "@/contracts/portal-session";
 import { Globe } from "lucide-react";
 import Image from "next/image";
@@ -34,6 +35,20 @@ export function PortalHeader({ locale, active, signedIn: initialSignedIn = false
         if (!response.ok) return;
         const data = await response.json() as PortalSessionResponse;
         if (!data.ok || request.signal.aborted) return;
+        const completion = data.deviceCompletion;
+        if (completion) {
+          const reported = classifyLoginDevice(navigator.userAgent);
+          const merged = mergeLoginDeviceLabels(completion.labels, reported);
+          if (!sameLoginDeviceLabels(completion.labels, merged)) {
+            void fetch("/api/auth/me", {
+              method: "PATCH",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ proof: completion.proof, browserDevice: reported }),
+              signal: request.signal,
+            }).catch(() => {});
+          }
+        }
         setIdentity({ signedIn: Boolean(data.user), displayName: data.user?.nickname, avatarUrl: data.user?.avatarUrl || undefined });
         // Course access belongs to the server render, not just the refreshed header.
         if (serverUserId !== undefined && (data.user === null || typeof data.user?.id === "string") && serverUserId !== (data.user?.id ?? null) && !refreshRequested) {

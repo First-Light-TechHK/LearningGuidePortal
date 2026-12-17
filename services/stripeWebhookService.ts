@@ -4,7 +4,7 @@ import { applyVerifiedStripeEvent, isLegacyStripeSubscription, isSnapshotStripeC
 import { getStripe } from "./stripeClient";
 import { reconcileStripeUpgradeInvoice } from "./stripeUpgradePayment";
 import { backofficeOrderIntegrationEnabled } from "./runtimeConfig";
-import { reconcileStripeCheckout } from "./stripeCheckoutPayment";
+import { reconcileStripeCheckout, reconcileStripeCheckoutAttempt } from "./stripeCheckoutPayment";
 import { reconcileStripeRefund } from "./stripeRefundPayment";
 import { closeUpgradesAfterSecondCategory } from "./orderPaymentService";
 
@@ -45,6 +45,7 @@ export async function processStripeWebhook(rawBody: string, signature: string) {
     }
   }
   const object = event.data.object as unknown as { metadata?: Record<string, string> };
+  if (event.type === "payment_intent.processing" || event.type === "payment_intent.payment_failed") return reconcileStripeCheckoutAttempt(event);
   if (["charge.refunded", "charge.refund.updated", "refund.created", "refund.updated", "refund.failed"].includes(event.type)) {
     // In the manual workflow the Dashboard is the refund authority.
     if (backofficeOrderIntegrationEnabled()) return { ignored: true, manualRefundConfirmation: true };

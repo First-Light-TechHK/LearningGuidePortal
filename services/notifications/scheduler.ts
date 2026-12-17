@@ -377,7 +377,7 @@ export async function runNotificationJobsOnce(options: {
 } = {}): Promise<NotificationJobsSummary> {
   const renewal = await runRenewalReminderJob(options);
   const expiry = await runSubscriptionExpiryNotificationJob({ now: options.now });
-  const emails = await dispatchPendingNotificationEmails({ now: options.now, appUrl: options.appUrl, send: options.send });
+  const emails = await dispatchPendingNotificationEmails({ scope: "other", now: options.now, appUrl: options.appUrl, send: options.send });
   const retention = await runNotificationRetentionJob({ now: options.now, force: options.force });
   return { renewal, emails, expiry, retention };
 }

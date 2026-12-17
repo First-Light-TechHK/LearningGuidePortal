@@ -33,11 +33,13 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Bot, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Star, ThumbsDown, ThumbsUp, X } from "lucide-react";
-import { useEffect, useId, useRef, useState, type FocusEvent, type FormEvent, type KeyboardEvent } from "react";
-import type { AssistantSessionResponse, HelpdeskAlternative, HelpdeskSuggestion, SuggestionOutcome, TicketCategory, TicketDetail } from "@/contracts/helpdesk";
+import { Suspense, use, useEffect, useId, useRef, useState, type ComponentProps, type FocusEvent, type FormEvent, type KeyboardEvent } from "react";
+import { useHydrated } from "@/components/portal/ui/useHydrated";
+import type { SupportAssistant } from "@/modules/helpdesk/learnerPages";
+import type { HelpdeskAlternative, HelpdeskSuggestion, SuggestionOutcome, TicketCategory, TicketDetail } from "@/contracts/helpdesk";
 import { fillTemplate, firstName, initials, inputMaxLength, isValidEmail, isValidText, linkedAssistIds, nextFocusIndex, problemMessageKey, readSeenAnswers, rememberSeenAnswer, RetryableSubmit, seenStorageKey, submissionSignature, SubmissionKeys, type HelpdeskUiConfig, type SeenAnswer } from "@/modules/helpdesk/learnerUi";
 import { alternativesIn, askAssistant, createTicket, newIdempotencyKey, rateAnswer, reportSuggestionOutcome, requestSuggestion, sendAssistantFeedback } from "./helpdeskApi";
-import { AssistantChat, type ChatChip } from "./AssistantChat";
+import { AssistantChat } from "./AssistantChat";
 import { AttachmentZone, FileSummaryChip, useAttachments, type HelpdeskCopy } from "./HelpdeskParts";
 import { Markdown } from "./Markdown";
 import "./helpdesk.css";
@@ -51,7 +53,36 @@ export type Picked = { status: "pending"; faqId: string } | { status: "answer"; 
 
 const THANKS_REDIRECT_MS = 2_000;
 
-export function ContactSupport({ locale, copy, config, account, chips, order = null, orderUnavailable = false, session = null, assistant = true }: { locale: Locale; copy: HelpdeskCopy; config: HelpdeskUiConfig; account: { id: string; name: string; email: string }; chips: ChatChip[]; order?: { id: string } | null; /** v4: opened for an order that could not be attached (not the learner's, unknown, or the order store failed). */ orderUnavailable?: boolean; /** v5 Part A: the chat session the page started, with its situation chips (none: the starter chips). */ session?: AssistantSessionResponse | null; /** Student Management: false when the AI Support Assistant is switched off for this learner (form only). */ assistant?: boolean }) {
+type AssistantProps = { assistant: Promise<SupportAssistant | null> };
+
+function AssistantPanel({ assistant, ...props }: AssistantProps & Omit<ComponentProps<typeof AssistantChat>, "session" | "chips">) {
+  const panel = use(assistant);
+  if (!panel) return null;
+  return <>
+    <div className="helpdesk-divider" aria-hidden="true" />
+    <AssistantChat {...props} chips={panel.chips} session={panel.session} />
+  </>;
+}
+
+type ContactSupportProps = AssistantProps & {
+  locale: Locale;
+  copy: HelpdeskCopy;
+  config: HelpdeskUiConfig;
+  account: { id: string; name: string; email: string };
+  order?: { id: string } | null;
+  /** Opened for an order that could not be attached (not the learner's, unknown, or the order store failed). */
+  orderUnavailable?: boolean;
+};
+
+export function ContactSupport(props: ContactSupportProps) {
+  // Never carry a draft or linked order across learner contexts. A late
+  // assistant response for this same form must leave its state intact.
+  const key = JSON.stringify([props.account.id, props.locale, props.order?.id ?? null, props.orderUnavailable ?? false]);
+  return <EnquiryForm key={key} {...props} />;
+}
+
+function EnquiryForm({ locale, copy, config, account, order = null, orderUnavailable = false, assistant }: ContactSupportProps) {
+  const hydrated = useHydrated();
   const router = useRouter();
   const ids = useId();
   // Figma 1.2 Help Page: defaults to Technical Support; v4: Payments & Subscriptions when opened from a payment record.
@@ -75,7 +106,8 @@ export function ContactSupport({ locale, copy, config, account, chips, order = n
   const [rating, setRating] = useState<"idle" | "saving" | "error" | "rated">("idle");
   const [askedAt, setAskedAt] = useState<Date | null>(null);
   const [created, setCreated] = useState<TicketDetail | null>(null);
-  const attachments = useAttachments(config, copy, busy !== "");
+  const disabled = !hydrated || busy !== "";
+  const attachments = useAttachments(config, copy, disabled);
   const keys = useRef(new SubmissionKeys(newIdempotencyKey));
   const retry = useRef(new RetryableSubmit());
   const inFlight = useRef(false);
@@ -362,7 +394,6 @@ export function ContactSupport({ locale, copy, config, account, chips, order = n
   const fieldProps = (field: Field) => ({ id: `${ids}-${field}`, "aria-required": true, "aria-invalid": errors[field] ? true : undefined, "aria-describedby": errors[field] ? `${ids}-${field}-error` : undefined });
   const fieldError = (field: Field) => errors[field] ? <p id={`${ids}-${field}-error`} className="helpdesk-field-error">{errors[field]}</p> : null;
   const label = (field: Field, text: string) => <label className="helpdesk-label" id={`${ids}-${field}-label`} htmlFor={`${ids}-${field}`}>{text}<span aria-hidden="true">*</span></label>;
-  const disabled = busy !== "";
 
   return <div className="helpdesk-card" onInputCapture={markInput} onKeyDownCapture={markInput} onPointerDownCapture={markInput}>
     <div className="helpdesk-card-content">
@@ -393,12 +424,14 @@ export function ContactSupport({ locale, copy, config, account, chips, order = n
           <div className="helpdesk-field">{label("email", copy.email)}<input {...fieldProps("email")} className="helpdesk-input" type="email" autoComplete="email" maxLength={config.limits.emailMax} value={email} disabled={disabled} onChange={(event) => setEmail(event.target.value)} />{fieldError("email")}<p className="helpdesk-email-note">{copy.emailNote}</p></div>
           {formError ? <p role="alert" className="helpdesk-inline-error">{formError}</p> : null}
           <div className="helpdesk-form-actions">
-            <button type="button" className="helpdesk-cancel-button" onClick={cancel} disabled={busy === "submitting"}>{copy.cancel}</button>
+            <button type="button" className="helpdesk-cancel-button" onClick={cancel} disabled={!hydrated || busy === "submitting"}>{copy.cancel}</button>
             <button ref={submitButton} type="submit" className="helpdesk-submit-button" disabled={disabled}>{busy === "checking" ? copy.assistant.checking : busy === "submitting" ? copy.submitting : copy.submit}</button>
           </div>
         </form>}
-      {assistant ? <><div className="helpdesk-divider" aria-hidden="true" />
-      <AssistantChat locale={locale} copy={copy} questionMax={config.limits.questionMax} accountId={account.id} chips={chips} onIdeas={shareIdeas} onAssistIds={(ids) => { assistIds.current = ids; }} onHandover={openFormFromChat} pageInput={pageInput} session={session} orderId={order?.id ?? null} /></> : null}
+      <Suspense fallback={<div className="helpdesk-assistant-space" aria-hidden="true" />}>
+        <AssistantPanel assistant={assistant} locale={locale} copy={copy} questionMax={config.limits.questionMax} accountId={account.id}
+          onIdeas={shareIdeas} onAssistIds={(ids) => { assistIds.current = ids; }} onHandover={openFormFromChat} pageInput={pageInput} orderId={order?.id ?? null} />
+      </Suspense>
     </div>
     {phase === "suggestion" || phase === "alternatives" || phase === "rating" || phase === "thanks" ? <AssistantModal copy={copy} locale={locale} stage={phase} suggestion={suggestion} busy={busy === "submitting"} accountHome={accountHome}
       enquiry={{ name: account.name, email: email.trim(), subject: subject.trim(), category: category as TicketCategory, message: message.trim(), askedAt: askedAt ?? new Date(), files: attachments.files }}

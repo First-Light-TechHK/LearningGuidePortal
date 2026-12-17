@@ -1,4 +1,4 @@
-import type { ApplicationAssessmentResult, ApplicationResponseBand, LegacyApplicationResponseBand } from "./application-assessment";
+import type { ApplicationFeedback, ApplicationReferenceAnswer, ApplicationAssessmentResult, ApplicationResponseBand, LegacyApplicationResponseBand } from "./application-assessment";
 import { APPLICATION_TEST_ANSWER_LIMIT } from "./application-test";
 import type { KnowledgeResponse } from "./knowledge-test";
 
@@ -8,11 +8,27 @@ export type AssessmentKind = "knowledge" | "application";
 export type KnowledgeAttempt = { kind: "knowledge"; responses: KnowledgeResponse[]; index: number; phase: "question" | "answer" | "result" };
 export type ApplicationAttempt = { kind: "application"; answer: string; phase: "answer" | "evaluating" | "submitted" };
 export type AssessmentAttempt = KnowledgeAttempt | ApplicationAttempt;
-export type SavedAssessment = { contentLanguage?: string; submissions?: { id: string; answer: string; submittedAt: string; result?: ApplicationAssessmentResult }[]; evaluation?: { id: string; eventId: string; locale?: "en-GB" | "zh-CN"; requestHash: string; status: "pending" | "failed" | "done"; startedAt: string; questionParagraphs?: string[]; releaseId?: string; result?: ApplicationAssessmentResult }; lessonId: string; kind: AssessmentKind; version: number; attempt: AssessmentAttempt; completedAt: string | null; updatedAt: string; evaluationStartedAt?: string | null; latestResult?: { completedAt: string; score: number | null; band?: ApplicationResponseBand | LegacyApplicationResponseBand } };
+export type AssessmentFailureReason = "courseMappingUnavailable" | "releaseUnavailable" | "tutorOffline" | "serviceUnavailable" | "serviceAccessDenied" | "timedOut" | "rateLimited" | "knowledgeUnavailable" | "modelConnectionFailed" | "modelUnavailable" | "invalidFeedback" | "resultSaveFailed";
+export type AssessmentProgress = {
+  stage: "queued" | "evaluating" | "repairing" | "retrying" | "unavailable";
+  dimensions: { key: string; name: string }[];
+  rows: NonNullable<ApplicationFeedback["dimensions"]>;
+  referenceAnswer?: ApplicationReferenceAnswer;
+  bindingId?: string;
+};
+export type AssessmentCourseSource = {
+  applicationQuestionId?: string;
+  courseId: string;
+  courseVersionId: string;
+  lessonId: string;
+  contentLanguage: string;
+  discipline?: import("./application-assessment").ApplicationAssessmentRequest["discipline"];
+};
+export type SavedAssessment = { applicationQuestionId?: string; contentLanguage?: string; submissions?: { id: string; answer: string; submittedAt: string; result?: ApplicationAssessmentResult }[]; evaluation?: { progress?: AssessmentProgress; id: string; eventId: string; locale?: "en-GB" | "zh-CN"; requestHash: string; status: "pending" | "failed" | "done"; startedAt: string; questionParagraphs?: string[]; courseSource?: AssessmentCourseSource; releaseId?: string | null; result?: ApplicationAssessmentResult; failureReason?: AssessmentFailureReason }; lessonId: string; kind: AssessmentKind; version: number; attempt: AssessmentAttempt; completedAt: string | null; updatedAt: string; evaluationStartedAt?: string | null; latestResult?: { completedAt: string; score: number | null; band?: ApplicationResponseBand | LegacyApplicationResponseBand } };
 export type AssessmentWrite = { clientEventId: string; expectedVersion: number; attempt: AssessmentAttempt };
 export type AssessmentSummary = { status: "not_started" | "in_progress" | "completed" | "submitted"; answered: number; total: number; percent: number; score: number | null; latestResult: number | ApplicationResponseBand | null };
 export class AssessmentError extends Error {
-  constructor(public code: "ASSESSMENT_INVALID" | "ASSESSMENT_UNAUTHORISED" | "ASSESSMENT_FORBIDDEN" | "ASSESSMENT_NOT_FOUND" | "ASSESSMENT_CONFLICT" | "ASSESSMENT_UNAVAILABLE" | "ASSESSMENT_EVALUATION_LIMIT", public status = 400) { super(code); }
+  constructor(public code: "ASSESSMENT_INVALID" | "ASSESSMENT_UNAUTHORISED" | "ASSESSMENT_FORBIDDEN" | "ASSESSMENT_NOT_FOUND" | "ASSESSMENT_SOURCE_CHANGED" | "ASSESSMENT_CONFLICT" | "ASSESSMENT_UNAVAILABLE" | "ASSESSMENT_EVALUATION_LIMIT", public status = 400, public reason?: AssessmentFailureReason) { super(code); }
 }
 
 export function parseAssessmentWrite(value: unknown): AssessmentWrite {

@@ -147,14 +147,36 @@ export type SendNotificationEmailInput = {
 export async function sendNotificationEmailForUser(input: SendNotificationEmailInput): Promise<SendNotificationEmailResult> {
   const data = await readProductData();
   const { claim } = input;
+  let staleReminder = false;
   if (claim) {
     const notification = data.notifications.find((item) => item.id === claim.notificationId);
     if (!notification || notification.withdrawnAt || notification.userId !== input.userId
       || notification.templateId !== input.templateId || notificationEmailRow(notification).emailClaimedAt !== claim.claimedAt
       || hasLegacyEmailResult(data, claim.notificationId)) return { ok: false, reason: "duplicate" };
+    if (notification.templateId === "LIVE_SESSION_REMINDER") {
+      try {
+        const { currentStudyGroupReminder } = await import("@/modules/group-study/runtime");
+        staleReminder = !notification.sessionId || !await currentStudyGroupReminder(input.userId, notification.sessionId, input.params.session_time);
+      } catch {
+        // Leave the frozen row for lease recovery. A failed Study Group read
+        // must not stop unrelated notification jobs in this batch.
+        return { ok: false, reason: "provider_error" };
+      }
+      // A slow earlier send may have used most of this batch's lease. Leave
+      // enough time for SMTP before another instance can take over.
+      if (Date.now() - Date.parse(claim.claimedAt) > REMINDER_EMAIL_LEASE_MS - 45_000) return { ok: false, reason: "duplicate" };
+    }
   }
 
-  const result = await deliverEmail(data, input);
+  let result: SendNotificationEmailResult;
+  try {
+    result = staleReminder ? { ok: false, reason: "duplicate" } : await deliverEmail(data, input);
+  } catch (error) {
+    // Keep the lease and frozen variables only for a known pre-DATA failure.
+    // On expiry, recheck the schedule and audience before another attempt.
+    if (error instanceof EmailDeliveryError && error.failedBeforeData) return { ok: false, reason: "provider_error" };
+    throw error;
+  }
   // A completed attempt consumes the payload. No outcome, recipient, provider
   // ID or timestamps are needed for deduplication. An interrupted job can
   // still be reclaimed after the lease expires, as can a missing address.
@@ -209,6 +231,7 @@ async function deliverEmail(data: ProductData, input: SendNotificationEmailInput
     const info = await send({ to: user.email, subject: rendered.subject, text: rendered.text, html: rendered.html });
     return { ok: true, messageId: info?.messageId || null, language: rendered.language, subject: rendered.subject };
   } catch (error) {
+    if (input.claim && input.templateId === "LIVE_SESSION_REMINDER" && error instanceof EmailDeliveryError && error.failedBeforeData) throw error;
     const notConfigured = error instanceof EmailDeliveryError && error.code === "not_configured";
     return { ok: false, reason: notConfigured ? "email_not_configured" : "provider_error" };
   }
@@ -222,12 +245,12 @@ export type DispatchEmailSummary = {
 };
 
 const EMAIL_CLAIM_LEASE_MS = 10 * 60_000;
+const REMINDER_EMAIL_LEASE_MS = 90_000;
 const DISPATCH_WINDOW_DAYS = 7;
 
 /**
- * Deferred email dispatch for the two email events whose write points live
- * outside the notification service (the subscription webhook writes the
- * in-app row inside its own transaction). The frozen params are the queue:
+ * Deferred email dispatch for subscription events and moved T-10 reminders.
+ * The frozen params are the queue:
  * a lease protects work in progress, and completion consumes the params.
  */
 export async function dispatchPendingNotificationEmails(options: {
@@ -235,6 +258,7 @@ export async function dispatchPendingNotificationEmails(options: {
   appUrl?: string;
   send?: SendEmail;
   limit?: number;
+  scope?: "live-reminders" | "other";
 } = {}): Promise<DispatchEmailSummary> {
   const now = options.now ? new Date(options.now) : new Date();
   const nowIso = now.toISOString();
@@ -242,6 +266,7 @@ export async function dispatchPendingNotificationEmails(options: {
   const limit = Math.max(1, Math.min(100, options.limit || 25));
   const isCandidate = (data: ProductData, notification: ProductData["notifications"][number]) => {
     const row = notificationEmailRow(notification);
+    if (options.scope && (notification.templateId === "LIVE_SESSION_REMINDER") !== (options.scope === "live-reminders")) return false;
     if (!notification.templateId || !isEmailTemplateId(notification.templateId)) return false;
     if (notification.isTest || notification.withdrawnAt) return false;
     if (!row.params || typeof row.params !== "object") return false;
@@ -249,7 +274,9 @@ export async function dispatchPendingNotificationEmails(options: {
     const template = (data.notificationTemplates || []).find((item) => item.id === notification.templateId);
     if (!template || !template.enabled || !template.channels.includes("email")) return false;
     if (hasLegacyEmailResult(data, notification.id)) return false;
-    if (row.emailClaimedAt && now.getTime() - Date.parse(row.emailClaimedAt) < EMAIL_CLAIM_LEASE_MS) return false;
+    // A full ten-minute lease would outlive every interrupted T-10 reminder.
+    const lease = notification.templateId === "LIVE_SESSION_REMINDER" ? REMINDER_EMAIL_LEASE_MS : EMAIL_CLAIM_LEASE_MS;
+    if (row.emailClaimedAt && now.getTime() - Date.parse(row.emailClaimedAt) < lease) return false;
     return true;
   };
   // Read-only pre-check: the common empty tick must not open a write transaction.

@@ -1,8 +1,9 @@
 export type LoginDeviceType = "pc" | "mobile";
 
-export type LoginDevice = {
+export type LoginDeviceLabels = {
   type: LoginDeviceType | null;
   system: string | null;
   browser: string | null;
-  countryCode: string | null;
 };
+
+export type LoginDevice = LoginDeviceLabels & { countryCode: string | null };

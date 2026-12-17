@@ -1,5 +1,6 @@
 export type CourseLearningMode = "video" | "text";
 export type CourseLearningModeContext = "preview" | "entitled";
+export type CourseLearningModeRevisions = Partial<Record<CourseLearningModeContext, number>>;
 export type CourseLearningModePreferences = Partial<Record<CourseLearningModeContext, CourseLearningMode>>;
 export type CourseLearningModeInput = { mode: CourseLearningMode; lessonId?: string; accessContext?: CourseLearningModeContext; intent?: "entry" };
 export type CourseModePosition = { lessonId: string; contentId: string | null };
@@ -23,5 +24,5 @@ export function isCourseLearningModeContext(value: unknown): value is CourseLear
 }
 
 export class CourseLearningModeError extends Error {
-  constructor(public code: "invalid" | "notFound" | "unauthorised" | "access_changed") { super(code); }
+  constructor(public code: "invalid" | "notFound" | "unauthorised" | "access_changed" | "request_expired" | "stale_mode") { super(code); }
 }

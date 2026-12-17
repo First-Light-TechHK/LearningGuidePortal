@@ -2,6 +2,7 @@
 // authorise, this file reads and changes the product aggregate through productStore's queue, and featureAccess.ts
 // decides access. Every change records who made it (StaffActor from the Backoffice) in studentAdminEvents.
 import { createHash, randomBytes } from "node:crypto";
+import { countryRegionLabel } from "@/lib/settingsCountries";
 import {
   FEATURE_KEYS,
   StudentProblem,
@@ -210,7 +211,7 @@ function details(data: ProductData, user: ProductUser, at = Date.now()): Student
     emailExemption: user.emailVerifiedAt && user.emailExemption ? { at: user.emailExemption.at, byName: user.emailExemption.byName, reference: user.emailExemption.reference } : null,
     emailChange: user.emailChange ? { at: user.emailChange.at, byName: user.emailChange.byName, reference: user.emailChange.reference } : null,
     registeredAt: user.createdAt,
-    profile: { country: user.country || null, ageRange: user.ageRange || null, education: user.education || null, interests: user.areasOfInterest || [], language: user.locale === "zh-CN" ? "zh-CN" : "en-GB" },
+    profile: { country: user.country ? countryRegionLabel(user.country, "en-GB") : null, ageRange: user.ageRange || null, education: user.education || null, interests: user.areasOfInterest || [], language: user.locale === "zh-CN" ? "zh-CN" : "en-GB" },
     signInMethods: signInMethods(data, user),
     hasPassword: Boolean(user.passwordHash),
     subscriptions: subscriptionsOf(data, user.id, plans, at),
