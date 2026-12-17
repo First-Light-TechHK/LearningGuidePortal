@@ -63,13 +63,14 @@ for (const [locale, keepSignedIn] of [["en-GB", false], ["zh-CN", true]] as cons
       && response.request().method() === "POST");
     await page.getByRole("menuitem", { name: copy.learning.signOut, exact: true }).click();
     expect((await loggedOut).ok()).toBe(true);
+    await page.clock.setFixedTime(new Date(Date.now() + 31 * 24 * 60 * 60 * 1000));
     await page.locator(".portal-header-link").first().click();
     await expect(page).toHaveURL(url => url.pathname === signIn && !url.searchParams.has("step"));
     expect((await (await page.request.get("/api/auth/me")).json()).user).toBeNull();
     await expect(emailInput).toHaveValue(email);
     await expect(passwordInput).toHaveCount(0);
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("learning-guide.remembered-credentials") ?? "null"));
-    expect(saved).toEqual({ email, expiresAt: expect.any(Number) });
+    expect(saved).toEqual({ email });
 
     await continueToPassword.click();
     await expect(emailInput).toHaveValue(email);
@@ -99,17 +100,19 @@ test("a remembered row from before the fix that still holds a password is remove
   await expect.poll(() => page.evaluate(() => window.localStorage.getItem("learning-guide.remembered-credentials"))).toBeNull();
 });
 
-test("the remembered email expires after 30 minutes", async ({ page }) => {
-  await page.goto("/en-GB/portal/sign-in?step=password");
-  await page.evaluate(() => window.localStorage.setItem("learning-guide.remembered-credentials", JSON.stringify({
-    email: "expired-remember@example.test",
+test("an email saved with the previous expiry still prefills the sign-in form", async ({ page }) => {
+  const email = "legacy-email@example.test";
+  await page.goto("/en-GB/portal/sign-in");
+  await page.evaluate(email => window.localStorage.setItem("learning-guide.remembered-credentials", JSON.stringify({
+    email,
     expiresAt: Date.now() - 1
-  })));
+  })), email);
   await page.reload();
-  await expect(page.locator('input[type="email"]')).toHaveValue("");
+  await expect(page.locator('input[type="email"]')).toHaveValue(email);
+  await page.goto("/en-GB/portal/sign-in?step=password");
+  await expect(page.locator('input[type="email"]')).toHaveValue(email);
   await expect(page.locator('input[autocomplete="current-password"]')).toHaveValue("");
   await expect(page.getByRole("checkbox", { name: "Keep me signed in" })).not.toBeChecked();
-  await expect.poll(() => page.evaluate(() => window.localStorage.getItem("learning-guide.remembered-credentials"))).toBeNull();
 });
 
 test("check-email redirects to the activation success page after the address is verified", async ({ page }) => {

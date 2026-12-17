@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { readFile } from "node:fs/promises";
 import type { EducationalBackground } from "../../contracts/profile";
 import { build } from "esbuild";
-import { chromium } from "playwright";
+import { chromium, type Locator } from "playwright";
 import { getMessages } from "../../lib/i18n/messages";
 
 /** Personal settings edits profile fields and offers no password change. */
@@ -55,42 +55,44 @@ test("personal settings edits profile fields and offers no password change", asy
     const background = page.getByRole("group", { name: "Educational background", exact: true });
     const category = background.getByRole("combobox", { name: "Educational background", exact: true });
     const field = background.getByRole("combobox", { name: "Educational field", exact: true });
-    const visibleMenus = page.locator(".lg-ant-select-dropdown:visible");
-    const option = (label: string) => visibleMenus.getByText(label, { exact: true });
-    const optionsFor = (label: string) => visibleMenus.filter({ has: page.getByText(label, { exact: true }) })
-      .locator(".lg-ant-select-item-option");
+    const openOptions = async (select: Locator) => {
+      await select.click();
+      await select.and(page.locator('[aria-expanded="true"]')).waitFor();
+      const listboxId = await select.getAttribute("aria-controls");
+      assert.ok(listboxId);
+      const listbox = page.locator(`[id="${listboxId}"]`);
+      await listbox.getByRole("option").first().waitFor();
+      return listbox;
+    };
     await background.getByText("Please select", { exact: true }).waitFor();
     assert.equal(await field.count(), 0);
 
     const startingWidth = (await background.boundingBox())!.width;
-    await category.click();
+    const categoryOptions = await openOptions(category);
     assert.equal(await category.isEditable(), false);
     assert.equal(await background.locator(".lg-ant-select").evaluate(element => getComputedStyle(element).boxShadow), "none");
-    await option("Science").waitFor();
-    assert.deepEqual(await optionsFor("Science").allTextContents(), ["Science", "Humanities"]);
-    await option("Science").click();
+    assert.deepEqual(await categoryOptions.getByRole("option").allTextContents(), ["Science", "Humanities"]);
+    await categoryOptions.getByRole("option", { name: "Science", exact: true }).click();
     await field.waitFor();
     assert.equal((await background.boundingBox())!.width, startingWidth);
 
-    await field.click();
-    await option("Mathematics").waitFor();
-    assert.deepEqual(await optionsFor("Mathematics").allTextContents(),
+    const scienceOptions = await openOptions(field);
+    assert.deepEqual(await scienceOptions.getByRole("option").allTextContents(),
       ["Mathematics", "Physics", "Chemistry", "Engineering", "Economics", "ComputerScience", "Business", "Other"]);
-    await option("ComputerScience").click();
+    await scienceOptions.getByRole("option", { name: "ComputerScience", exact: true }).click();
     await background.getByTitle("ComputerScience", { exact: true }).waitFor();
 
-    await category.click();
-    await option("Humanities").click();
+    const categoryOptionsAgain = await openOptions(category);
+    await categoryOptionsAgain.getByRole("option", { name: "Humanities", exact: true }).click();
     assert.equal(await background.getByTitle("ComputerScience", { exact: true }).count(), 0);
     const savesBeforeValidation = requests.length;
     await page.locator(".settings-save-row button").click();
     await page.getByRole("alert").filter({ hasText: "Please select a field for your educational background." }).waitFor();
     assert.equal(requests.length, savesBeforeValidation);
 
-    await field.click();
-    await option("History").waitFor();
-    assert.deepEqual(await optionsFor("History").allTextContents(), ["Philosophy", "History", "Sociology", "Literature", "Other"]);
-    await option("History").click();
+    const humanitiesOptions = await openOptions(field);
+    assert.deepEqual(await humanitiesOptions.getByRole("option").allTextContents(), ["Philosophy", "History", "Sociology", "Literature", "Other"]);
+    await humanitiesOptions.getByRole("option", { name: "History", exact: true }).click();
     await name.fill("test001");
     await save();
     assert.equal(requests.at(-1)?.nickname, "test001");
