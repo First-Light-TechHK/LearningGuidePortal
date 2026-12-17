@@ -1,5 +1,20 @@
 # Phase 1：发布和上线运行手册
 
+## Stripe 付款凭据与报表切换
+
+1. 沿用 Portal 已有的 APP_ENV、PAYMENT_MODE、STRIPE_SANDBOX、Stripe API 密钥和回调端点密钥，无需新增报表密钥。Stripe 的测试与正式回调端点分别配对。仅核对模式和是否配置，不打印凭据。
+2. PROD、PPE/PROD、PRODUCTION 只接受正式交易。DEV、SIT、UAT、SANDBOX 只统计测试交易。正式环境开启沙箱开关或使用测试凭据时应阻止收款，不能切换报表为测试金额。SIT、UAT、SANDBOX 维持现有 STRIPE_SANDBOX=1。后台、浏览器和用户级权限都不能改变交易模式。
+3. 核对 PostgreSQL 迁移 009、031、034，限制导入和报表角色对 stripe_payment_receipts 的写权限。先部署 Portal，确认新版本与支付存储就绪后，再部署要求核验凭据的 Admin。切换期间旧客户端无法解释未核验金额时应明确提示不可用，禁止退回旧金额。核实同环境的测试付款、待核验、历史缺日期、模拟和其他模式计数。订单查询失败应提示暂不可用，不能显示为 0。部署前先对照下方方法预览历史覆盖。
+4. 历史核对由有权限的操作者按单执行。需显式设置 APP_ENV、STORAGE_BACKEND=postgres、对应数据库与存储配置、同模式 Stripe 服务端配置。先在项目根目录运行以下只读命令。该过程不发起付款或退款。
+
+```sh
+node --import tsx --require ./scripts/register-tsconfig-paths.cjs scripts/reconcile-reporting-payment.ts <订单号>
+```
+
+5. 默认预览。只有输出 verified、确认订单归属和环境且获批写入后，才在同一命令末尾添加 `--apply`。执行时会重新回查，写入前在产品事务内重检关联。保留执行时间、环境、结果和脱敏编号，核对付款日期和笔数增量。已核验单重复执行返回 not_eligible。不得执行 SQL 手工造凭据，也不得用订单创建时间填付款日。
+6. missing_link 缺少可确认的账单链路，ownership_conflict 表示关联或模式不一致，time_conflict 表示原付款时间与 Stripe 冲突，unverified 表示收款证据仍不足，provider_error 表示读取失败。先保留记录并人工核对。旧版一次性付款无发票、分笔收款及退款成功时间不在本次补验范围。
+7. 回退时保留订单、独立付款凭据表、Stripe 去重键与原事件。回退到旧统计版本时停用旧金额展示，不把未经核验的历史数当作正式收款。重新发布前在隔离环境跑 [QA 复测单](订单与浏览报表-QA复测.md)。
+
 ## Bilingual course delivery and reporting (2026-12-13)
 
 1. Build and test Portal first. Pin the reviewed Portal commit in Admin's `scripts/production-integration/portal.sha`. The paired job checks both language projections, publication limits and historical reads.
@@ -872,3 +887,10 @@ Verify Admin and Portal together before enabling publication of multi-video cont
 1. Check the additive migration 033 or equivalent bootstrap and the partial due index. Confirm the Node server starts its reschedule worker. Existing sessions need no backfill.
 2. In an isolated environment, plan attendance, move a future session, drop its acknowledgement and retry. Check the time from a second member and restart the server before the next sweep. Verify exactly one current move notice per eligible planner and no stale reminder. Use an isolated mail sink only.
 3. Check `study_group.reschedule_failed`, `study_group.reschedule_retry` and notification job outcomes separately. A saved change and an email delivery have separate outcomes. If rolling back to a build without the worker, drain or record pending changes first, retain the column and index, and verify delivery after recovery.
+
+## Verify billing and entitlement recovery
+
+1. Use Node 22, installed dependencies, Chromium and disposable test data. Verify migrations 009 and 034 or their bootstrap equivalents. Run `npm run test:payment:ordering`. The named cases cover delayed callbacks, duplicates, out-of-order settlement and old records.
+2. Run `env -u DATABASE_URL npm run test:payment:pg` on a Docker runner. It provisions PostgreSQL 16. Only supply DATABASE_URL for a separate disposable database. The tests truncate their own aggregate tables. Check the rollback and multi-process results, including the nested late-evidence case. Require at least eight passes and no failures, skips, cancellations or todos.
+3. Run `npm run test:payment -- --forbid-only --retries=0` and the normal Verify jobs. Match the tested commit to the deployment. Use [the settlement QA checklist](支付订单与权益-乱序回调QA复测.md) for a separate test-mode acceptance run.
+4. For old unverified records, `scripts/reconcile-reporting-payment.ts` takes one order ID and defaults to a read-only check. Review any conflicts before an authorised single-order `--apply`. The operation binds provider evidence only. Do not grant access, synthesize payment dates or alter refund history to balance a report. There is no additional reporting signing secret.

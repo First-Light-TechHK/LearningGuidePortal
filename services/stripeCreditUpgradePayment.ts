@@ -1,3 +1,5 @@
+import { assertStripeMode, assertStripeReconciliationMode } from "./stripeMode";
+import { readStripeInvoiceFact, stripePaidAt } from "./stripeInvoicePayment";
 import type Stripe from "stripe";
 import { isDeepStrictEqual } from "node:util";
 import { PaymentError } from "@/contracts/payment";
@@ -32,12 +34,14 @@ export async function createCreditUpgradeCheckout(order: ProductOrder) {
     metadata, subscription_data: { metadata }, success_url: `${order.checkoutOrigin}/${order.checkoutLocale}/account/my-learning/subscription?orderId=${encodeURIComponent(order.id)}`,
     cancel_url: `${order.checkoutOrigin}/${order.checkoutLocale}/portal/subscription/confirmation?quoteId=${encodeURIComponent(order.quoteId)}`,
   }, { idempotencyKey: `learning-guide-credit-upgrade-${order.id}` });
+  assertStripeMode(session);
   if (!session.url) throw new PaymentError("payment_unavailable", 502);
-  await attachStripeCheckoutSession(userId, order.id, session.id);
+  await attachStripeCheckoutSession(userId, order.id, session.id, session.livemode);
   return { order: { ...order, stripeCheckoutSessionId: session.id }, checkoutUrl: session.url };
 }
 
 export function validateCreditCheckoutIdentity(order: ProductOrder, session: Stripe.Checkout.Session) {
+  assertStripeMode(session);
   const credit = order.upgradeCredit, meta = session.metadata;
   if (!credit || session.mode !== "subscription" || stripeIdentity(session.customer) !== credit.customerId
     || meta?.app !== "learning_guide" || meta.kind !== "upgrade_credit" || meta.orderId !== order.id || meta.userId !== order.userId
@@ -51,16 +55,20 @@ export function validateCreditCheckoutIdentity(order: ProductOrder, session: Str
     || !session.discounts || session.discounts.length !== 1 || stripeIdentity(session.discounts[0].coupon) !== credit.couponId
     || session.discounts[0].promotion_code
     || !session.line_items || session.line_items.has_more || session.line_items.data.length !== 1
-    || session.line_items.data[0].quantity !== 1 || session.line_items.data[0].price?.id !== order.price?.stripePriceId
-    || process.env.STRIPE_SANDBOX === "1" && session.livemode) throw new Error("Upgrade Checkout mismatch.");
+    || session.line_items.data[0].quantity !== 1 || session.line_items.data[0].price?.id !== order.price?.stripePriceId) throw new Error("Upgrade Checkout mismatch.");
 }
 
-export async function reconcileCreditUpgradeCheckout(event: { id: string; type: string }, sessionId: string) {
+export async function reconcileCreditUpgradeCheckout(event: { id: string; type: string; livemode?: boolean }, sessionId: string,
+  loaded?: { session: Stripe.Response<Stripe.Checkout.Session>; order: ProductOrder }) {
   const stripe = getStripe();
-  const session = await stripe.checkout.sessions.retrieve(sessionId, { expand: ["line_items", "subscription"] });
-  const context = await stripeOrderContext(session.metadata?.orderId || "");
-  if (!context?.order.upgradeCredit) throw new Error("Upgrade order not available yet.");
-  const order = context.order, credit = order.upgradeCredit!;
+  // The shared Checkout adapter already retrieved these server-side. Keep its
+  // subscription identity check and the transition on the same observation.
+  const session = loaded?.session ?? await stripe.checkout.sessions.retrieve(sessionId, { expand: ["line_items", "subscription"] });
+  assertStripeReconciliationMode(event, session);
+  if (session.id !== sessionId) throw new Error("Upgrade Checkout mismatch.");
+  const order = loaded?.order ?? (await stripeOrderContext(session.metadata?.orderId || ""))?.order;
+  if (!order?.upgradeCredit) throw new Error("Upgrade order not available yet.");
+  const credit = order.upgradeCredit;
   validateCreditCheckoutIdentity(order, session);
   if (session.status === "expired" || event.type === "checkout.session.async_payment_failed" && session.payment_status !== "paid") {
     return applyVerifiedStripeEvent({ ...event, action: "failed_checkout", orderId: order.id, status: session.status === "expired" ? "expired" : "failed" });
@@ -70,11 +78,15 @@ export async function reconcileCreditUpgradeCheckout(event: { id: string; type: 
   if (!subscriptionId || subscriptionId === credit.sourceStripeSubscriptionId || !invoiceId) throw new Error("Upgrade subscription mismatch.");
   const subscription = await stripe.subscriptions.retrieve(subscriptionId);
   const invoice = await stripe.invoices.retrieve(invoiceId, { expand: ["discounts"] });
+  assertStripeMode(subscription, invoice);
+  const settled = order.status === "paid" || order.status === "refunded";
   const line = invoice.lines.data[0], discounts = invoice.discounts;
   const exclusiveTax = (invoice.total_taxes || []).filter(tax => tax.tax_behavior === "exclusive").reduce((sum, tax) => sum + tax.amount, 0);
-  if (stripeIdentity(subscription.customer) !== credit.customerId || subscription.metadata.orderId !== order.id
-    || subscription.items.data.length !== 1 || subscription.items.data[0].price.id !== order.price?.stripePriceId
-    || subscription.status !== "active" && order.status !== "paid"
+  if (subscription.id !== subscriptionId || invoice.id !== invoiceId || stripeIdentity(subscription.customer) !== credit.customerId
+    || subscription.metadata.orderId !== order.id || subscription.metadata.userId && subscription.metadata.userId !== order.userId
+    || subscription.metadata.app && subscription.metadata.app !== "learning_guide"
+    || !settled && (subscription.items.data.length !== 1 || subscription.items.data[0].price.id !== order.price?.stripePriceId
+      || subscription.status !== "active")
     || invoiceSubscription(invoice) !== subscriptionId || stripeIdentity(invoice.customer) !== credit.customerId
     || invoice.status !== "paid" || invoice.billing_reason !== "subscription_create" || invoice.currency !== "usd"
     || invoice.subtotal !== credit.listAmountMinor || invoice.total !== session.amount_total || invoice.amount_paid !== invoice.total
@@ -84,13 +96,19 @@ export async function reconcileCreditUpgradeCheckout(event: { id: string; type: 
     || discounts.length !== 1 || typeof discounts[0] === "string" || stripeIdentity(discounts[0].source.coupon) !== credit.couponId
     || !line || invoice.lines.has_more || invoice.lines.data.length !== 1 || line.pricing?.price_details?.price !== order.price?.stripePriceId
     || !line.period.start || line.period.end <= line.period.start) throw new Error("Upgrade invoice mismatch.");
-  const paymentIntentId = (await stripe.invoicePayments.list({ invoice: invoice.id, status: "paid", limit: 10 })).data
-    .map(item => stripeIdentity(item.payment.payment_intent)).find(Boolean);
-  const result = order.status === "paid" ? { duplicate: true } : await applyVerifiedStripeEvent({ ...event, action: "credit_upgrade", orderId: order.id,
+  // The Checkout can settle before its InvoicePayment is visible. Re-read
+  // the unique receipt on replay without repeating access or cancellation.
+  const paymentFact = subscription.metadata.userId === order.userId
+    ? await readStripeInvoiceFact(stripe, invoice, { invoiceId, subscriptionId, customerId: credit.customerId,
+      amountMinor: invoice.amount_paid, currency: invoice.currency, live: session.livemode,
+      paymentIntentId: stripeIdentity(session.payment_intent), orderId: order.id, userId: order.userId }) : undefined;
+  const result = await applyVerifiedStripeEvent({ ...event, action: "credit_upgrade", livemode: session.livemode, orderId: order.id,
     sessionId, subscriptionId, invoiceId, customerId: credit.customerId, amountMinor: invoice.amount_paid, currency: invoice.currency,
-    paidAt: invoice.status_transitions?.paid_at ? new Date(invoice.status_transitions.paid_at * 1000).toISOString() : undefined,
+    paidAt: stripePaidAt(invoice.status_transitions?.paid_at),
+    paymentFact, paymentUserId: subscription.metadata?.userId,
     taxAmountMinor: exclusiveTax, subscriptionStatus: subscription.status,
-    paymentIntentId, periodStart: new Date(line.period.start * 1000).toISOString(), periodEnd: new Date(line.period.end * 1000).toISOString() });
+    paymentIntentId: paymentFact?.paymentIntentId, periodStart: new Date(line.period.start * 1000).toISOString(), periodEnd: new Date(line.period.end * 1000).toISOString() });
+  if (settled || result.duplicate) return result;
   const latest = await stripeOrderContext(order.id);
   if (latest?.order.upgradeCancellation?.state === "pending") await cancelSupersededSubscription(latest.order);
   return result;
@@ -101,10 +119,11 @@ async function cancelSupersededSubscription(order: ProductOrder) {
   if (!credit || !["paid", "refunded"].includes(order.status) || !order.stripeSubscriptionId || order.stripeSubscriptionId === credit.sourceStripeSubscriptionId) return;
   try {
     const stripe = getStripe(), source = await stripe.subscriptions.retrieve(credit.sourceStripeSubscriptionId);
-    if (source.id !== credit.sourceStripeSubscriptionId || stripeIdentity(source.customer) !== credit.customerId
-      || process.env.STRIPE_SANDBOX === "1" && source.livemode) throw new Error("Source mismatch.");
+    assertStripeMode(source);
+    if (source.id !== credit.sourceStripeSubscriptionId || stripeIdentity(source.customer) !== credit.customerId) throw new Error("Source mismatch.");
     if (source.status !== "canceled") {
       const canceled = await stripe.subscriptions.cancel(source.id, { invoice_now: false, prorate: false });
+      assertStripeMode(canceled);
       if (canceled.id !== source.id || canceled.status !== "canceled") throw new Error("Cancellation not confirmed.");
     }
     await recordUpgradeCancellation(order.id, true);

@@ -5,7 +5,7 @@ export function appEnvironment() {
 }
 
 export function isProductionEnvironment() {
-  return ["PROD", "PPE/PROD"].includes(appEnvironment());
+  return ["PROD", "PPE/PROD", "PRODUCTION"].includes(appEnvironment());
 }
 
 export function isManagedEnvironment() {
@@ -43,6 +43,22 @@ export function emailVerificationRequired() {
 
 export function paymentMode() {
   return (process.env.PAYMENT_MODE || "demo").trim().toLowerCase();
+}
+
+// A build's NODE_ENV=production does not identify a live deployment. Select
+// live only from the deployment's explicit APP_ENV, never a Stripe payload.
+export function stripePaymentMode(): "live" | "test" | null {
+  const env = appEnvironment();
+  if (["DEV", "SIT", "UAT", "SANDBOX"].includes(env)) return "test";
+  if (process.env.APP_ENV?.trim() && isProductionEnvironment()) return "live";
+  if (!process.env.APP_ENV && (env === "DEVELOPMENT" || env === "TEST")) return "test";
+  return null;
+}
+
+export function stripeKeyMatchesMode(key: string) {
+  const mode = stripePaymentMode();
+  if (mode === "live") return process.env.STRIPE_SANDBOX !== "1" && /^(sk|rk)_live_.+/.test(key);
+  return mode === "test" && key.startsWith("sk_test_");
 }
 
 export function backofficeOrderIntegrationEnabled() {
@@ -116,6 +132,8 @@ export function runtimeConfiguration() {
   if (production && !persistentStorage) required.push("DATABASE_URL + DATA_S3_BUCKET (and STORAGE_BACKEND must not be local)");
   if (production && payment !== "stripe") required.push("PAYMENT_MODE=stripe");
   if (production && payment === "stripe" && !stripeSecret) required.push("STRIPE_SECRET_KEY");
+  if (stripePaymentMode() === "live" && payment === "stripe" && stripeSecret &&
+      !stripeKeyMatchesMode(process.env.STRIPE_SECRET_KEY!.trim())) required.push("Stripe live credentials");
   if (production && payment === "stripe" && !stripeWebhook) required.push("STRIPE_WEBHOOK_SECRET");
   if (payment === "stripe") for (const price of subscriptionPrices) if (!hasEnv(price.env)) required.push(price.env);
   if (production && !google) required.push("GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET");
@@ -136,7 +154,7 @@ export function runtimeConfiguration() {
     storage: persistentStorage ? "postgresql+s3" : "local",
     payment: {
       mode: payment,
-      configured: payment === "demo" ? !production : stripeSecret && stripeWebhook && publicUrl,
+      configured: payment === "demo" ? !production : stripeKeyMatchesMode(process.env.STRIPE_SECRET_KEY?.trim() || "") && stripeWebhook && publicUrl,
       stripeSecret: stripeSecret ? "configured" : "missing",
       stripeWebhook: stripeWebhook ? "configured" : "missing",
       lookupKeys: Object.fromEntries(subscriptionPrices.map(price => [price.id, hasEnv(price.env) ? "configured" : "missing"]))

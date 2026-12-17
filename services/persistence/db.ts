@@ -80,6 +80,7 @@ const SCHEMA_PROBE = `
     AND to_regclass('app_files') IS NOT NULL
     AND to_regclass('data_migrations') IS NOT NULL
     AND to_regclass('orm_rows') IS NOT NULL
+    AND to_regclass('stripe_payment_receipts') IS NOT NULL
     AND to_regclass('reporting_page_events') IS NOT NULL
     AND to_regclass('reporting_page_events_time_idx') IS NOT NULL
     AND to_regclass('reporting_daily_visitors') IS NOT NULL
@@ -215,6 +216,21 @@ async function runSchemaBatchOnce(): Promise<void> {
 -- for support history. Drop only after an approved export/retention decision.
 -- User-owned assessment participation, independent of Study/Entitlement.
 -- Independent append-only learner interaction events, isolated from product snapshot writes.
+-- No backfill from product.json or ORM. Only verified Stripe observations qualify.
+CREATE TABLE IF NOT EXISTS stripe_payment_receipts (
+  environment TEXT NOT NULL,
+  order_id TEXT NOT NULL,
+  payment_intent_id TEXT NOT NULL,
+  live BOOLEAN NOT NULL,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
+  currency TEXT NOT NULL CHECK (currency ~ '^[a-z]{3}$'),
+  paid_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (environment, order_id),
+  UNIQUE (environment, payment_intent_id)
+);
+
 CREATE TABLE IF NOT EXISTS reporting_page_events (
   event_id UUID PRIMARY KEY,
   visitor_id UUID NOT NULL,

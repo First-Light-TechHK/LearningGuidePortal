@@ -1,6 +1,10 @@
+import type { PaymentReceipt } from "@/contracts/paymentEvidence";
+import { appEnvironment } from "@/services/runtimeConfig";
+import { receiptProjection } from "./paymentReceiptRepository";
 import { persistenceEnabled } from "@/services/persistence/config";
-import { query } from "@/services/persistence/db";
+import { ensureSchema, getPool, query } from "@/services/persistence/db";
 import { s3Get } from "@/services/persistence/s3";
+import { projectReceipt } from "@/services/reportOrderProjection";
 import { fields, legacyFacts, mergeReportFacts, type Fact, type Table } from "@/modules/reporting/projection";
 
 // One MVCC statement per report. An empty result means no valid snapshot;
@@ -22,7 +26,7 @@ const projection = `
       AND json_typeof(doc.users) = 'array' AND json_typeof(doc.courses) = 'array'
       AND json_typeof(doc.sessions) = 'array'))
   )
-  SELECT source.storage, source.s3_key, item.overlay,
+  SELECT source.storage, source.s3_key, item.overlay, item.ordinality,
          (SELECT json_object_agg(key, value) FROM json_each(item.payload)
           WHERE key = ANY($3::text[])) AS fact
   FROM source
@@ -37,7 +41,19 @@ const projection = `
   WHERE source.storage = 's3' OR source.items IS NOT NULL OR item.overlay
   ORDER BY item.overlay, item.ordinality`;
 
+// Read receipts in the same statement as both order sources. Match only AFTER
+// the ORM overlay is applied, including when the legacy source is in S3.
+// Other reports have no dependency on the payment table.
+const orderProjection = `
+  WITH projected AS MATERIALIZED (${projection})
+  SELECT *, NULL::json AS receipt FROM projected
+  UNION ALL
+  SELECT NULL, NULL, NULL, NULL, NULL, ${receiptProjection}
+  FROM stripe_payment_receipts WHERE environment = $4 AND EXISTS (SELECT 1 FROM projected)
+  ORDER BY overlay, ordinality`;
+
 type Projected<K extends Table> = {
+  receipt?: PaymentReceipt | null;
   storage: string; s3_key: string | null;
   overlay: boolean | null; fact: Fact<K> | null;
 };
@@ -50,11 +66,40 @@ async function legacyRows<K extends Table>(table: K, source: Projected<K>, read:
   return legacyFacts(table, JSON.parse(bytes.toString("utf8")), source.overlay === true);
 }
 
-export async function readReportFacts<K extends Table>(table: K, readLegacy = s3Get): Promise<Fact<K>[]> {
+async function projectedRows<K extends Table>(table: K, signal?: AbortSignal) {
+  const sql = table === "orders" ? orderProjection : projection;
+  const params = ["learning_guide/product.json", table, fields[table]];
+  if (table === "orders") params.push(appEnvironment());
+  if (!signal) return query<Projected<K>>(sql, params);
+  await ensureSchema();
+  signal.throwIfAborted();
+  const client = await getPool().connect();
+  // Never return a still-running query to another request or continue a
+  // queued projection after its caller has already fallen back to IDs.
+  let discarded = false;
+  const discard = () => { discarded = true; client.release(true); };
+  try {
+    signal.throwIfAborted();
+    signal.addEventListener("abort", discard, { once: true });
+    return await client.query<Projected<K>>(sql, params);
+  } finally {
+    signal.removeEventListener("abort", discard);
+    if (!discarded) client.release();
+  }
+}
+
+export function readReportFacts(table: "orders", readLegacy?: typeof s3Get, signal?: AbortSignal): Promise<ReturnType<typeof projectReceipt>[]>;
+export function readReportFacts<K extends "users" | "courses">(table: K, readLegacy?: typeof s3Get, signal?: AbortSignal): Promise<Fact<K>[]>;
+export async function readReportFacts<K extends Table>(table: K, readLegacy = s3Get, signal?: AbortSignal) {
   if (!persistenceEnabled()) throw new Error("Product persistence unavailable");
-  const { rows } = await query<Projected<K>>(projection, ["learning_guide/product.json", table, fields[table]]);
-  const source = rows[0];
+  const { rows } = await projectedRows(table, signal);
+  signal?.throwIfAborted();
+  const source = rows.find(row => !row.receipt);
   if (!source) throw new Error("Report source unavailable");
-  const facts: Fact<K>[] = source.storage === "s3" ? await legacyRows(table, source, readLegacy) : [];
-  return mergeReportFacts<Fact<K>>(facts, rows);
+  const facts: Fact<K>[] = source.storage === "s3" ? await legacyRows(table, source, key => readLegacy(key, signal)) : [];
+  const merged = mergeReportFacts<Fact<K>>(facts, rows);
+  if (table !== "orders") return merged;
+  const receipts = new Map<string, PaymentReceipt>();
+  for (const { receipt } of rows) if (receipt) receipts.set(receipt.orderId, receipt);
+  return (merged as Fact<"orders">[]).map(row => projectReceipt(row, receipts.get(row.id)));
 }

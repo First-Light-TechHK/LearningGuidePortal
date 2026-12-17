@@ -41,7 +41,8 @@ after(async () => {
   }
 });
 
-test("a paid legacy renewal keeps the entitlement alive alongside the revived subscription", async () => {
+test("a paid legacy renewal keeps the entitlement alive alongside the revived subscription", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const now = new Date().toISOString();
   const initialPeriodStart = iso(-200 * DAY), initialPeriodEnd = iso(-10 * DAY);
   const data = await store.ensureProductData();
@@ -102,6 +103,8 @@ test("a paid legacy renewal keeps the entitlement alive alongside the revived su
     currentPeriodStart: periodEnd, currentPeriodEnd: nextPeriodEnd, billingReason: "subscription_cycle" });
   assert.equal((await store.readProductData()).notifications.filter((item) => item.userId === USER_ID && item.templateId === "SUB_RENEWAL_SUCCESS").length, 2);
 
+  assert.equal((await store.checkEntitlement(USER_ID, COURSE_ID)).validTo, periodEnd);
+  t.mock.timers.setTime(Date.parse(periodEnd));
   await store.applyStripePaidInvoice({ subscriptionId: STRIPE_SUBSCRIPTION_ID, invoiceId: "in_legacy_initial_late", amountMinor: 4900,
     currentPeriodStart: initialPeriodStart, currentPeriodEnd: initialPeriodEnd, billingReason: "subscription_create" });
   const afterLateInitial = await store.readProductData();

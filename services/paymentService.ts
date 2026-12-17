@@ -1,6 +1,7 @@
 import type { ProductUser, ProductOrder } from "./productStore";
 import { attachStripeCheckoutSession, createPendingDemoOrder, createPendingDemoTrialOrder, createPendingDemoTrialOrderFromQuote, createPendingStripeOrder, createPendingStripeTrialOrderFromQuote, createPendingStripeUpgradeOrderFromQuote, createQuote, getQuoteForUser, prepareStripeCheckout } from "./productStore";
 import { createHostedCheckout, createHostedTrialCheckout, getStripe } from "./stripeClient";
+import { assertStripeMode } from "./stripeMode";
 import { validateSubscriptionPrice } from "./stripePriceService";
 import { PaymentError, type StripePriceSnapshot } from "@/contracts/payment";
 import { appEnvironment, isProductionEnvironment, paymentMode, publicAppOrigin, runtimeConfiguration } from "./runtimeConfig";
@@ -158,13 +159,14 @@ export async function startPayment(user: ProductUser, body: CheckoutRequest, req
       throw new PaymentError("quote_expired");
     }
     const session = await getStripe().checkout.sessions.retrieve(order.stripeCheckoutSessionId);
+    assertStripeMode(session);
     if (session.status === "expired") throw new PaymentError("quote_expired");
     if (session.status === "complete") return { order, checkoutUrl: `/${locale}/account/my-learning/subscription?orderId=${encodeURIComponent(order.id)}` };
     if (session.url) return { order, checkoutUrl: session.url };
   }
   const input = { origin: order.checkoutOrigin!, locale: order.checkoutLocale!, userEmail: user.email, orderId: order.id, userId: user.id, quoteId: order.quoteId, planId: pending.plan.id, courseId: pending.plan.courseId, scopeType: pending.plan.scope, scopeId: pending.plan.scopeId || pending.plan.category, planName: pending.plan.name, amountMinor: price.amountMinor, currency: price.currency, termMonths: price.termMonths, price };
   const session = trial ? await createHostedTrialCheckout(input) : await createHostedCheckout(input);
-  await attachStripeCheckoutSession(user.id, order.id, session.id);
+  await attachStripeCheckoutSession(user.id, order.id, session.id, session.livemode);
   return { order: { ...order, stripeCheckoutSessionId: session.id }, checkoutUrl: session.url };
 }
 

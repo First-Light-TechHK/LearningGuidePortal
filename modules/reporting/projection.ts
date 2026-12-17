@@ -3,7 +3,7 @@ import type { ProductCourse, ProductOrder, ProductUser } from "@/contracts/produ
 export const fields = {
   users: ["id", "role", "status", "createdAt", "mergedIntoUserId"],
   courses: ["id", "adminCourseId", "title"],
-  orders: ["id", "status", "paymentMode", "kind", "amountMinor", "paidAt", "currency"],
+  orders: ["id", "userId", "status", "paymentMode", "kind", "amountMinor", "paidAt", "currency", "stripePaymentIntentId", "stripeLivemode"],
 } as const;
 type Facts = {
   users: Pick<ProductUser, (typeof fields.users)[number]>;

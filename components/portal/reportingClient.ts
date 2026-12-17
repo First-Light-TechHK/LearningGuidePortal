@@ -28,15 +28,19 @@ export async function sendReportingEvent(id: string, kind: "visit" | "course" | 
   const optedIn = () => !controller.signal.aborted && day === localDay() && localStorage.getItem(preference) === "optional";
   if (!optedIn()) return;
   pending.set(id, controller);
-  let visitorId = localStorage.getItem(visitor);
   let body: string | undefined;
   let context: string | null = null;
   try {
+    let visitorId = localStorage.getItem(visitor);
     document.cookie = `lg_analytics_consent=optional; Path=/; SameSite=Lax; Max-Age=31536000${location.protocol === "https:" ? "; Secure" : ""}`;
     for (const delay of [0, 300, 1200]) {
       if (delay) await new Promise(resolve => setTimeout(resolve, delay));
       if (!optedIn() || (isReportingUuid(visitorId) && visitorId !== localStorage.getItem(visitor))) return;
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+      const attempt = new AbortController();
+      const signal = attempt.signal;
+      const cancel = () => attempt.abort();
+      controller.signal.addEventListener("abort", cancel, { once: true });
+      const deadline = setTimeout(cancel, 5000);
       try {
         if (!body) {
           const approval = await fetch(endpoint, { cache: "no-store", headers: { "x-reporting-event": id }, signal });
@@ -56,6 +60,9 @@ export async function sendReportingEvent(id: string, kind: "visit" | "course" | 
         if (!transient(response.status)) return;
       } catch {
         if (controller.signal.aborted) return;
+      } finally {
+        clearTimeout(deadline);
+        controller.signal.removeEventListener("abort", cancel);
       }
       // Older servers support a single delivery but cannot bind a retry to an account and day.
       if (body && !context) return;

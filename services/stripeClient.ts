@@ -1,8 +1,10 @@
 import { PaymentError, type StripePriceSnapshot } from "@/contracts/payment";
 import Stripe from "stripe";
 import { configuredStripePrice, validateStripePrice } from "./stripePrices";
+import { assertStripeMode } from "./stripeMode";
+import { stripeKeyMatchesMode } from "./runtimeConfig";
 
-let stripe: Stripe | null = null;
+let client: { key: string; stripe: Stripe } | undefined;
 
 function sandboxCheckoutOptions(): Pick<Stripe.Checkout.SessionCreateParams, "managed_payments" | "adaptive_pricing"> {
   return process.env.STRIPE_SANDBOX === "1" ? { managed_payments: { enabled: false }, adaptive_pricing: { enabled: false } } : {};
@@ -11,9 +13,9 @@ function sandboxCheckoutOptions(): Pick<Stripe.Checkout.SessionCreateParams, "ma
 export function getStripe() {
   const secret = process.env.STRIPE_SECRET_KEY?.trim();
   if (!secret) throw new Error("STRIPE_SECRET_KEY is not configured.");
-  if (process.env.STRIPE_SANDBOX === "1" && !secret.startsWith("sk_test_")) throw new Error("This sandbox requires a Stripe test key.");
-  if (!stripe) stripe = new Stripe(secret, { maxNetworkRetries: 2, timeout: 20000 });
-  return stripe;
+  if (!stripeKeyMatchesMode(secret)) throw new Error("Stripe API key mode mismatch.");
+  if (client?.key !== secret) client = { key: secret, stripe: new Stripe(secret, { maxNetworkRetries: 2, timeout: 20000 }) };
+  return client.stripe;
 }
 
 export async function resolveStripePrice(planId: string, months: number, amountMinor?: number, currency = "usd") {
@@ -28,6 +30,7 @@ export async function resolveStripePrice(planId: string, months: number, amountM
 
 export async function getSubscriptionPaymentUrl(subscriptionId: string, customerId: string) {
   const subscription = await getStripe().subscriptions.retrieve(subscriptionId, { expand: ["latest_invoice"] });
+  assertStripeMode(subscription);
   const owner = typeof subscription.customer === "string" ? subscription.customer : subscription.customer.id;
   if (owner !== customerId) throw new Error("The billing account does not match this subscription.");
   const invoice = typeof subscription.latest_invoice === "string"
@@ -36,6 +39,7 @@ export async function getSubscriptionPaymentUrl(subscriptionId: string, customer
   if (!invoice || invoice.status !== "open" || !invoice.hosted_invoice_url) {
     throw new Error("There is no unpaid invoice available for this subscription. Refresh the page to check its current status.");
   }
+  assertStripeMode(invoice);
   return invoice.hosted_invoice_url;
 }
 
@@ -69,8 +73,9 @@ async function subscriptionCheckout(input: SubscriptionCheckoutInput, trial: boo
     success_url: input.origin + "/" + input.locale + "/account/my-learning/subscription?orderId=" + encodeURIComponent(input.orderId),
     cancel_url: input.origin + "/" + input.locale + "/portal/subscription/confirmation?quoteId=" + encodeURIComponent(input.quoteId),
   }, { idempotencyKey: "learning-guide-checkout-" + input.orderId });
+  assertStripeMode(session);
   if (!session.url) throw new PaymentError("payment_unavailable", 502);
-  return { id: session.id, url: session.url };
+  return { id: session.id, url: session.url, livemode: session.livemode };
 }
 export const createHostedCheckout = (input: SubscriptionCheckoutInput) => subscriptionCheckout(input, false);
 export const createHostedTrialCheckout = (input: SubscriptionCheckoutInput) => subscriptionCheckout(input, true);
@@ -100,18 +105,21 @@ export async function createHostedUpgradeCheckout(input: {
     success_url: `${input.origin}/${input.locale}/account/my-learning/subscription?orderId=${encodeURIComponent(input.orderId)}`,
     cancel_url: `${input.origin}/${input.locale}/portal/subscription/confirmation?quoteId=${encodeURIComponent(input.quoteId)}`
   }, { idempotencyKey: "learning-guide-upgrade-" + input.orderId });
+  assertStripeMode(session);
   if (!session.url) throw new Error("Stripe did not return a checkout URL.");
   return { id: session.id, url: session.url };
 }
 
 export async function createCustomerPortalSession(input: { customerId: string; returnUrl: string; locale: "en-GB" | "zh-CN" }) {
   const session = await getStripe().billingPortal.sessions.create({ customer: input.customerId, return_url: input.returnUrl, locale: input.locale === "en-GB" ? "en-GB" : "zh-CN" });
+  assertStripeMode(session);
   if (!session.url) throw new Error("Stripe did not return a customer portal URL.");
   return session.url;
 }
 
 export async function retrieveCheckoutState(sessionId: string) {
   const session = await getStripe().checkout.sessions.retrieve(sessionId, { expand: ["subscription", "payment_intent"] });
+  assertStripeMode(session);
   const subscription = typeof session.subscription === "string" ? session.subscription : session.subscription?.id || null;
   const customer = typeof session.customer === "string" ? session.customer : session.customer?.id || null;
   const paymentIntent = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id || null;
@@ -120,6 +128,11 @@ export async function retrieveCheckoutState(sessionId: string) {
 }
 
 export async function createFullRefund(paymentIntentId: string) {
-  const refund = await getStripe().refunds.create({ payment_intent: paymentIntentId });
+  // Check the original payment before issuing the refund, even for old orders.
+  const stripe = getStripe();
+  const intent = await stripe.paymentIntents.retrieve(paymentIntentId);
+  assertStripeMode(intent);
+  if (intent.id !== paymentIntentId) throw new Error("Refund payment mismatch.");
+  const refund = await stripe.refunds.create({ payment_intent: paymentIntentId });
   return { id: refund.id, status: refund.status || "unknown" };
 }

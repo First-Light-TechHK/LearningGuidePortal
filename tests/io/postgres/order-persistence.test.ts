@@ -8,6 +8,7 @@
 // own process through the payment-refund worker (the same refundOrder callable
 // the spike used); every race uses per-worker cwds so the LOCAL
 // product.json.lock cannot mask the database.
+import { pendingStripePurchase, purchaseTimeline } from "../../fixtures/stripePurchase";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -106,9 +107,7 @@ type CheckoutResult = { role: string; duplicate: boolean; subscriptionId: string
 type RenewalResult = { role: string; duplicate: boolean; renewalOrderId: string | null; subscriptionState: string | null; entitlementState: string | null };
 type RefundResult = { role: string; orderId: string; orderStatus: string };
 
-const CHECKOUT_START = "2026-10-11T02:00:00.000Z";
-const CHECKOUT_END = "2027-04-11T02:00:00.000Z";
-const RENEWAL_END = "2027-05-11T02:00:00.000Z";
+const { start: CHECKOUT_START, end: CHECKOUT_END, renewalEnd: RENEWAL_END, followingEnd } = purchaseTimeline();
 
 let sandboxDir = "";
 let originalCwd = "";
@@ -145,7 +144,7 @@ beforeEach(async () => {
 /** Seed a paid purchase through the checkout worker, exactly like the payment proof. */
 async function seedPaidPurchase(store: ProductStore) {
   const user = await seedUser(store);
-  const order = await store.createPendingStripeTrialOrder(user.id, PLAN_ID);
+  const order = await pendingStripePurchase(store, user.id, PLAN_ID);
   const sessionId = uniqueId("cs");
   const subscriptionRef = uniqueId("sub");
   await store.attachStripeCheckoutSession(user.id, order.order.id, sessionId);
@@ -227,7 +226,7 @@ test("operator refund then a renewal invoice.paid records the money but never re
   // A genuine SECOND renewal (new invoice id) is still recorded without revival.
   const secondInvoiceId = uniqueId("in");
   const secondOutcomes = await runWorkers([
-    { mode: "payment-webhook-event", env: renewalEnv({ eventId: uniqueId("evt"), subscriptionRef: seeded.subscriptionRef, invoiceId: secondInvoiceId, periodStart: RENEWAL_END, periodEnd: "2027-06-11T02:00:00.000Z" }) }
+    { mode: "payment-webhook-event", env: renewalEnv({ eventId: uniqueId("evt"), subscriptionRef: seeded.subscriptionRef, invoiceId: secondInvoiceId, periodStart: RENEWAL_END, periodEnd: followingEnd }) }
   ], { workerFile: PAYMENT_WORKER_FILE, perWorkerCwd: true });
   const second = workerResult<RenewalResult>(secondOutcomes[0]);
   assert.equal(second.duplicate, false);
@@ -264,7 +263,7 @@ test("a refund racing a renewal invoice.paid converges on the same no-revival co
   // A FOLLOW-UP renewal delivery after the race still does not revive.
   const followUpInvoiceId = uniqueId("in");
   const followUpOutcomes = await runWorkers([
-    { mode: "payment-webhook-event", env: renewalEnv({ eventId: uniqueId("evt"), subscriptionRef: seeded.subscriptionRef, invoiceId: followUpInvoiceId, periodStart: RENEWAL_END, periodEnd: "2027-06-11T02:00:00.000Z" }) }
+    { mode: "payment-webhook-event", env: renewalEnv({ eventId: uniqueId("evt"), subscriptionRef: seeded.subscriptionRef, invoiceId: followUpInvoiceId, periodStart: RENEWAL_END, periodEnd: followingEnd }) }
   ], { workerFile: PAYMENT_WORKER_FILE, perWorkerCwd: true });
   const followUp = workerResult<RenewalResult>(followUpOutcomes[0]);
   assert.equal(followUp.duplicate, false);

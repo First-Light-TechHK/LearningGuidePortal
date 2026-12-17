@@ -8,6 +8,7 @@
 // product.json.lock cannot mask the database; the parent process seeds state
 // (its own cwd is a sandbox tmpdir for the same reason) and verifies the
 // committed rows.
+import { pendingStripePurchase, purchaseTimeline } from "../../fixtures/stripePurchase";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -135,12 +136,11 @@ beforeEach(async () => {
 test("two processes delivering the same Stripe webhook event apply it once", async () => {
   const store = await loadProductStore();
   const user = await seedUser(store);
-  const order = await store.createPendingStripeTrialOrder(user.id, PLAN_ID);
+  const order = await pendingStripePurchase(store, user.id, PLAN_ID);
   const sessionId = uniqueId("cs");
   const eventId = uniqueId("evt");
   const subscriptionRef = uniqueId("sub");
-  const periodStart = "2026-10-11T02:00:00.000Z";
-  const periodEnd = "2027-04-11T02:00:00.000Z";
+  const { start: periodStart, end: periodEnd } = purchaseTimeline();
   await store.attachStripeCheckoutSession(user.id, order.order.id, sessionId);
 
   const outcomes = await runWorkers([

@@ -4,6 +4,7 @@
 // the refunded checkout came from, with a period extending beyond the
 // refunded one. The store deliberately keeps recording the renewal invoice as
 // a paid order (the money fact); only the ACCESS revival must be blocked.
+import { pendingStripePurchase, purchaseTimeline } from "../fixtures/stripePurchase";
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -13,12 +14,7 @@ import path from "node:path";
 const COURSE_ID = "epicureanism";
 const PLAN_ID = "epicureanism-pc-6";
 const STRIPE_SUBSCRIPTION_ID = "sub_order02_refund";
-const CHECKOUT_PERIOD_START = "2026-10-11T02:00:00.000Z";
-const CHECKOUT_PERIOD_END = "2027-04-11T02:00:00.000Z";
-// The renewal period extends ~1 month beyond the checked-out period, so
-// "the invoice cannot move the paid period backwards" is NOT the reason
-// access must stay off.
-const RENEWAL_PERIOD_END = "2027-05-11T02:00:00.000Z";
+const { start: CHECKOUT_PERIOD_START, end: CHECKOUT_PERIOD_END, renewalEnd: RENEWAL_PERIOD_END } = purchaseTimeline();
 
 const originalCwd = process.cwd();
 const originalStorageBackend = process.env.STORAGE_BACKEND;
@@ -47,7 +43,7 @@ test("ORDER-02: a refunded purchase stays revoked when a later renewal invoice.p
   // Pending Stripe checkout order, then the verified checkout event completes
   // it — the same seeding the spike used to verify the defect and the same
   // shape the PostgreSQL proof seeds.
-  const pending = await store.createPendingStripeTrialOrder(user.id, PLAN_ID);
+  const pending = await pendingStripePurchase(store, user.id, PLAN_ID);
   await store.attachStripeCheckoutSession(user.id, pending.order.id, "cs_order02_refund");
   const checkout = await store.applyVerifiedStripeEvent({
     id: "evt_order02_checkout",
@@ -114,4 +110,18 @@ test("ORDER-02: a refunded purchase stays revoked when a later renewal invoice.p
   assert.equal(renewalOrders[0].status, "paid", "the renewal order keeps the paid money fact");
   assert.equal(renewalOrders[0].kind, "purchase");
   assert.equal(renewalOrders[0].amountMinor, 4900);
+});
+
+test("a purchase delivery cannot turn a pending trial into a paid term", async () => {
+  const user = await store.registerUser({ email: "trial-mismatch@example.test", password: "password1" });
+  const { order } = await store.createPendingStripeTrialOrder(user.id, PLAN_ID);
+  await assert.rejects(store.applyVerifiedStripeEvent({
+    id: "evt_wrong_kind", type: "checkout.session.completed", action: "checkout", trial: false,
+    orderId: order.id, subscriptionId: "sub_wrong", sessionId: "cs_wrong",
+    periodStart: CHECKOUT_PERIOD_START, periodEnd: CHECKOUT_PERIOD_END,
+  }), /kind mismatch/);
+  const rows = await store.readProductData();
+  assert.equal(rows.orders.find(row => row.id === order.id)?.status, "pending");
+  assert.ok(!rows.entitlements.some(row => row.userId === user.id));
+  assert.ok(!rows.stripeEvents.some(row => row.id === "evt_wrong_kind"));
 });

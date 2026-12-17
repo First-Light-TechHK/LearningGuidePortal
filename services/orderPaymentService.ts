@@ -1,6 +1,7 @@
 import type Stripe from "stripe";
 import { OrderManagementError, type ManagedOrder, type OrderAction, type OrderActionResult, type PaymentReview } from "@/contracts/order-management";
 import { PaymentError } from "@/contracts/payment";
+import { stripeModeMatches } from "./stripeMode";
 import { getStripe } from "./stripeClient";
 import { validateCreditCheckoutIdentity } from "./stripeCreditUpgradePayment";
 import { reconcileStripeCheckout } from "./stripeCheckoutPayment";
@@ -43,7 +44,7 @@ function hostedUrl(value: string | null | undefined, kind: "checkout" | "invoice
 function validateCheckout(order: OwnedOrder, session: Stripe.Checkout.Session) {
   if (order.upgradeCredit) return validateCreditCheckoutIdentity(order, session);
   const metadata = session.metadata;
-  if (session.id !== order.stripeCheckoutSessionId || metadata?.app !== "learning_guide"
+  if (!stripeModeMatches(session.livemode) || session.id !== order.stripeCheckoutSessionId || metadata?.app !== "learning_guide"
     || metadata.orderId !== order.id || metadata.userId !== order.userId || metadata.planId !== order.planId || metadata.quoteId !== order.quoteId
     || session.currency !== order.currency || session.amount_total !== order.amountMinor
     || session.mode !== (order.kind === "upgrade" ? "payment" : "subscription")) throw new IdentityMismatch();
@@ -55,20 +56,22 @@ function validateCheckout(order: OwnedOrder, session: Stripe.Checkout.Session) {
 async function invoiceProcessing(invoiceId: string) {
   const stripe = getStripe();
   const payments = await stripe.invoicePayments.list({ invoice: invoiceId, limit: 10 });
-  if (payments.has_more) throw new IdentityMismatch();
+  if (payments.has_more || payments.data.some(row => !stripeModeMatches(row.livemode))) throw new IdentityMismatch();
   const intents = payments.data.filter(payment => payment.status !== "canceled").map(payment => identity(payment.payment.payment_intent)).filter((id): id is string => Boolean(id));
   const states = await Promise.all(intents.map(id => stripe.paymentIntents.retrieve(id)));
+  if (states.some(row => !stripeModeMatches(row.livemode))) throw new IdentityMismatch();
   return states.some(payment => ["processing", "succeeded", "requires_capture"].includes(payment.status));
 }
 
 async function checkoutProcessing(session: Stripe.Checkout.Session) {
   const stripe = getStripe();
   const payment = typeof session.payment_intent === "string" ? await stripe.paymentIntents.retrieve(session.payment_intent) : session.payment_intent;
+  if (payment && !stripeModeMatches(payment.livemode)) throw new IdentityMismatch();
   if (payment && ["processing", "succeeded", "requires_capture"].includes(payment.status)) return true;
   if (!session.subscription || session.mode !== "subscription") return false;
   const subscription = typeof session.subscription === "string" ? await stripe.subscriptions.retrieve(session.subscription) : session.subscription;
   const invoice = typeof subscription.latest_invoice === "string" ? await stripe.invoices.retrieve(subscription.latest_invoice) : subscription.latest_invoice;
-  if (!invoice) throw new IdentityMismatch();
+  if (!invoice || !stripeModeMatches(subscription.livemode) || !stripeModeMatches(invoice.livemode)) throw new IdentityMismatch();
   return invoice.status === "paid" || await invoiceProcessing(invoice.id);
 }
 
@@ -96,7 +99,7 @@ export async function manageOrderPayment(userId: string, orderId: string, action
     } else if (order.upgradeProration) {
       const stripe = getStripe(), snapshot = order.upgradeProration;
       const subscription = await stripe.subscriptions.retrieve(snapshot.subscriptionId);
-      if (!subscription || subscription.id !== snapshot.subscriptionId || identity(subscription.customer) !== snapshot.customerId) throw new IdentityMismatch();
+      if (!subscription || !stripeModeMatches(subscription.livemode) || subscription.id !== snapshot.subscriptionId || identity(subscription.customer) !== snapshot.customerId) throw new IdentityMismatch();
       let invoiceId = order.stripeInvoiceId;
       // Recover a response lost after Stripe created the upgrade Invoice. Never create another one.
       if (!invoiceId) {
@@ -124,6 +127,7 @@ export async function manageOrderPayment(userId: string, orderId: string, action
             try { await stripe.invoices.voidInvoice(invoice.id, {}, { idempotencyKey: `learning-guide-order-cancel-${order.id}` }); }
             catch { /* A concurrent payment may have won; retrieve before deciding. */ }
             invoice = await stripe.invoices.retrieve(invoice.id);
+            if (!stripeModeMatches(invoice.livemode)) throw new IdentityMismatch();
             if (invoice.status === "open" && await invoiceProcessing(invoice.id)) review.state = "processing";
           } else if (!processing && action === "resume") checkoutUrl = hostedUrl(invoice.hosted_invoice_url, "invoice");
         } else review.state = invoice.status === "paid" ? "synchronising" : "processing";

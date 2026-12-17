@@ -1,3 +1,6 @@
+import { assertStripeEventMode, assertStripeMode } from "./stripeMode";
+import { subscriptionForInvoice } from "@/modules/payment/subscriptionSettlement";
+import { invoiceServicePeriod, readStripeInvoiceFact } from "./stripeInvoicePayment";
 import { processLegacyStripeEvent } from "./stripeLegacyWebhookService";
 import type Stripe from "stripe";
 import { applyVerifiedStripeEvent, isLegacyStripeSubscription, isSnapshotStripeCheckout, readProductData, stripeCategoryOwner } from "./productStore";
@@ -15,8 +18,8 @@ async function closeStaleUpgrades(categoryBuyerId: string | undefined) {
   if (categoryBuyerId && !await closeUpgradesAfterSecondCategory(categoryBuyerId)) throw new Error("Pending upgrade payment could not be closed yet.");
 }
 
-async function reconcileCheckout(event: { id: string; type: string; created?: number }, sessionId: string) {
-  const result = await reconcileStripeCheckout(event, sessionId);
+async function reconcileCheckout(event: { id: string; type: string; created?: number; livemode?: boolean }, sessionId: string, expectedSubscriptionId?: string) {
+  const result = await reconcileStripeCheckout(event, sessionId, expectedSubscriptionId);
   if (!("categoryBuyerId" in result)) return result;
   const { categoryBuyerId, ...response } = result;
   await closeStaleUpgrades(categoryBuyerId);
@@ -34,7 +37,7 @@ export async function processStripeWebhook(rawBody: string, signature: string) {
   if (!secret) throw new Error("Webhook unavailable.");
   const stripe = getStripe();
   const event = stripe.webhooks.constructEvent(rawBody, signature, secret);
-  if (process.env.STRIPE_SANDBOX === "1" && event.livemode) throw new Error("Live events are not allowed in this sandbox.");
+  assertStripeEventMode(event);
   // Reset Sandbox objects remain quarantined when old events are delivered after local cleanup.
   if (!event.livemode && process.env.APP_ENV === "DEV" && process.env.STORAGE_BACKEND === "local" && process.env.STRIPE_SANDBOX === "1") {
     const references = (await readProductData()).stripeResetReferences;
@@ -73,33 +76,59 @@ export async function processStripeWebhook(rawBody: string, signature: string) {
       }
       throw new Error("Invoice is not available yet.");
     }
+    assertStripeMode(invoice);
+    if (invoice.id !== incoming.id) throw new Error("Invoice identity mismatch.");
     const upgraded = await reconcileStripeUpgradeInvoice(event, invoice);
     if (upgraded) return upgraded;
     if (event.type === "invoice.voided") return { ignored: true };
     const legacy = invoice as unknown as { subscription?: string | { id: string }; payment_intent?: string | { id: string } };
     const subscriptionId = identifier(invoice.parent?.subscription_details?.subscription) || identifier(legacy.subscription);
+    if (incomingSubscription && incomingSubscription !== subscriptionId) throw new Error("Invoice subscription mismatch.");
     if (!subscriptionId) return { ignored: true };
     const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+    assertStripeMode(subscription);
+    const customerId = identifier(subscription.customer);
+    if (subscription.id !== subscriptionId || (invoice.customer && identifier(invoice.customer) !== customerId)) {
+      throw new Error("Invoice customer mismatch.");
+    }
     if (subscription.metadata.app !== "learning_guide") return processLegacyPayment(event, invoice.status === "paid" ? subscriptionId : undefined);
-    // An invoice can arrive before Checkout: reconcile the trusted Checkout first.
-    const sessions = await stripe.checkout.sessions.list({ subscription: subscriptionId, limit: 1 });
-    if (!sessions.data[0]) throw new Error("Checkout not available yet.");
-    await reconcileCheckout({ id: "checkout:" + sessions.data[0].id, type: "checkout.session.completed" }, sessions.data[0].id);
     if (invoice.currency !== "usd") throw new Error("Invoice currency mismatch.");
-    const line = invoice.lines.data.find(item => item.pricing?.price_details?.price === subscription.items.data[0]?.price.id) || invoice.lines.data[0];
-    if (!line || invoice.lines.has_more) throw new Error("Invoice period unavailable.");
-    const paymentIntentId = identifier(legacy.payment_intent) || (invoice.status === "paid" ? (await stripe.invoicePayments.list({ invoice: invoice.id, status: "paid", limit: 10 })).data
-      .map(item => identifier(item.payment.payment_intent)).find(Boolean) : undefined);
-    const result = await applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "invoice", subscriptionId, invoiceId: invoice.id,
+    const period = invoiceServicePeriod(invoice, subscriptionId, subscription.items.data[0]?.price?.id);
+    if (!period) throw new Error("Invoice period unavailable.");
+    // Checkout bootstraps a missing contract only. Once linked, renewal does not
+    // depend on the first Checkout remaining available, paid or unrefunded.
+    const data = await readProductData();
+    if (!subscriptionForInvoice(data, subscriptionId, customerId)) {
+      if (data.orders.some(row => row.stripeSubscriptionId === subscriptionId && ["paid", "refunded"].includes(row.status))) {
+        throw new Error("Settled subscription is not available yet.");
+      }
+      const sessions = await stripe.checkout.sessions.list({ subscription: subscriptionId, limit: 1 });
+      const first = sessions.data[0];
+      if (!first || sessions.has_more) throw new Error("Checkout not available yet.");
+      await reconcileCheckout({ id: "checkout:" + first.id, type: "checkout.session.completed", livemode: event.livemode },
+        first.id, subscriptionId);
+    }
+
+    const legacyIntent = identifier(legacy.payment_intent);
+    const paymentFact = customerId && subscription.metadata.userId
+      ? await readStripeInvoiceFact(stripe, invoice, {
+        invoiceId: invoice.id, subscriptionId, customerId, amountMinor: invoice.amount_paid,
+        currency: invoice.currency, live: event.livemode, paymentIntentId: legacyIntent, userId: subscription.metadata.userId,
+      }) : undefined;
+    const paymentIntentId = paymentFact?.paymentIntentId ?? legacyIntent;
+    const trialStart = iso(subscription.trial_start), trialEnd = iso(subscription.trial_end);
+    const result = await applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "invoice", livemode: invoice.livemode, subscriptionId, invoiceId: invoice.id,
       amountMinor: invoice.amount_paid, amountDueMinor: invoice.amount_due, currency: invoice.currency, status: invoice.status || undefined, billingReason: invoice.billing_reason,
-      paidAt: iso(invoice.status_transitions?.paid_at ?? undefined),
+      paidAt: iso(invoice.status_transitions?.paid_at ?? undefined), customerId, paymentFact, paymentUserId: subscription.metadata.userId,
       subscriptionStatus: subscription.status, cancelAtPeriodEnd: subscription.cancel_at_period_end,
-      paymentIntentId, periodStart: iso(line.period.start), periodEnd: iso(line.period.end) });
+      trialPeriod: trialStart && trialEnd ? { start: trialStart, end: trialEnd } : undefined,
+      paymentIntentId, periodStart: iso(period.start), periodEnd: iso(period.end) });
     if (invoice.status === "paid") await closeStaleUpgrades(await stripeCategoryOwner(subscriptionId));
     return result;
   }
   if (["customer.subscription.pending_update_applied", "customer.subscription.pending_update_expired"].includes(event.type)) {
     const subscription = await stripe.subscriptions.retrieve((event.data.object as Stripe.Subscription).id);
+    assertStripeMode(subscription);
     const invoiceId = identifier(subscription.latest_invoice);
     if (!invoiceId) return { ignored: true };
     const invoice = await stripe.invoices.retrieve(invoiceId);
@@ -107,6 +136,7 @@ export async function processStripeWebhook(rawBody: string, signature: string) {
   }
   if (["customer.subscription.updated", "customer.subscription.deleted"].includes(event.type)) {
     const subscription = await stripe.subscriptions.retrieve((event.data.object as Stripe.Subscription).id);
+    assertStripeMode(subscription);
     if (subscription.metadata.app !== "learning_guide") return processLegacyStripeEvent(event);
     return applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "subscription", subscriptionId: subscription.id, status: subscription.status, cancelAtPeriodEnd: subscription.cancel_at_period_end });
   }

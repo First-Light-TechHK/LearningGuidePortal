@@ -111,15 +111,16 @@ test("only the orders token can list payments; composed filters use actual payme
   assert.equal(all.items[0].status, "processing");
 });
 
-test("signed Checkout attempts appear in BackOffice and allow a same-order retry", async () => {
+test("signed Checkout attempts appear in BackOffice and allow a same-order retry", async t => {
   const seconds = 1796983200;
+  t.mock.timers.enable({ apis: ["Date"], now: (seconds + 5) * 1000 });
   const day = new Date(seconds * 1000).toISOString().slice(0, 10);
   const pending: ProductOrder = { ...order("same-checkout"), status: "pending", paidAt: undefined, stripeSubscriptionId: null,
     stripeInvoiceId: null, stripePaymentIntentId: null, stripeCheckoutSessionId: "cs_attempt",
     price: { stripePriceId: "price_attempt", lookupKey: "price_attempt", amountMinor: 7800, currency: "usd", termMonths: 6 } };
   await seed([pending]);
   const metadata = { app: "learning_guide", orderId: pending.id, userId: pending.userId, quoteId: pending.quoteId, planId: pending.planId };
-  const paidSubscription = { id: "sub_attempt", status: "active", items: { data: [{ current_period_start: seconds, current_period_end: seconds + 86400 }] } };
+  const paidSubscription = { livemode: false, id: "sub_attempt", status: "active", items: { data: [{ current_period_start: seconds, current_period_end: seconds + 86400 }] } };
   const session = { id: pending.stripeCheckoutSessionId, livemode: false, status: "open", payment_status: "unpaid", mode: "subscription",
     amount_total: pending.amountMinor, currency: "usd", metadata, payment_intent: null as string | null,
     line_items: { has_more: false, data: [{ quantity: 1, price: { id: pending.price!.stripePriceId } }] },
@@ -178,6 +179,7 @@ test("signed Checkout attempts appear in BackOffice and allow a same-order retry
     const saved = await store.readProductData();
     assert.deepEqual(saved.orders.map(item => [item.id, item.status]), [[pending.id, "paid"]]);
     assert.equal(saved.entitlements.length, 1);
+    assert.equal(Date.parse(saved.subscriptions[0].validTo), (seconds + 86400) * 1000);
 
     await seed([pending]);
     session.status = "open";
@@ -352,12 +354,12 @@ test("legacy Stripe renewals reuse a failed order and ignore a late failure", as
   const initial = order("legacy-initial", "sub_legacy");
   const active = subscription("legacy-subscription", initial);
   await seed([initial], [active], [grant("legacy-access", active, initial.id)]);
-  const invoice = { id: "in_legacy_renewal", billing_reason: "subscription_cycle", subscription: "sub_legacy", status: "open",
+  const invoice = { livemode: false, id: "in_legacy_renewal", billing_reason: "subscription_cycle", subscription: "sub_legacy", status: "open",
     currency: "usd", amount_due: 7900, amount_paid: 0, payment_intent: "pi_failed" };
   const originalInvoice = stripe.invoices.retrieve;
   const originalSubscription = stripe.subscriptions.retrieve;
   stripe.invoices.retrieve = (async () => invoice) as unknown as typeof originalInvoice;
-  stripe.subscriptions.retrieve = (async () => ({ status: "active", items: { data: [{ current_period_start: Math.floor(Date.now() / 1000),
+  stripe.subscriptions.retrieve = (async () => ({ livemode: false, status: "active", items: { data: [{ current_period_start: Math.floor(Date.now() / 1000),
     current_period_end: Math.floor(Date.now() / 1000) + 180 * 86_400 }] } })) as unknown as typeof originalSubscription;
   const deliver = (type: string, id: string) => {
     const payload = JSON.stringify({ id, type, livemode: false, data: { object: invoice } });
@@ -373,6 +375,14 @@ test("legacy Stripe renewals reuse a failed order and ignore a late failure", as
     assert.equal(failed[0].paymentDate, null);
     const paidSeconds = Math.floor(Date.now() / 1000);
     Object.assign(invoice, { status: "paid", amount_paid: 7700, payment_intent: "pi_recovered", status_transitions: { paid_at: paidSeconds } });
+    assert.equal((await deliver("invoice.paid", "evt_legacy_recovered")).status, 500);
+    const unresolved = await store.readProductData();
+    assert.equal(unresolved.orders.find(item => item.id === failed[0].id)?.status, "failed");
+    assert.ok(!unresolved.stripeEvents.some(item => item.id === "evt_legacy_recovered"));
+    // The original webhook stays thin. Only the provider read has a period.
+    stripe.invoices.retrieve = (async () => ({ ...invoice, lines: { has_more: false,
+      data: [{ period: { start: paidSeconds, end: paidSeconds + 180 * 86_400 } }] },
+    })) as unknown as typeof originalInvoice;
     assert.equal((await deliver("invoice.paid", "evt_legacy_recovered")).status, 200);
     assert.equal((await deliver("invoice.payment_failed", "evt_legacy_late_failure")).status, 200);
     const data = await store.readProductData();
