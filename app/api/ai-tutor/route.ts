@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { currentProductUserFromRequest } from "@/services/productAuth";
 import {
   checkEntitlement,
@@ -21,8 +21,9 @@ import type { CoursewareCard, CoursewareSuggestion, TutorCoursewareEvent } from 
 
 export const dynamic = "force-dynamic";
 
-function jsonError(message: string, status: number, code?: string) {
-  return NextResponse.json({ ok: false, code, error: message }, { status });
+function jsonError(message: string, status: number, code?: string, retryAfterMs?: number) {
+  const headers = retryAfterMs ? { "Retry-After": String(Math.ceil(retryAfterMs / 1000)) } : undefined;
+  return NextResponse.json({ ok: false, code, error: message, retryAfterMs }, { status, headers });
 }
 
 export async function GET(request: Request) {
@@ -107,6 +108,7 @@ export async function POST(request: Request) {
       message?: string;
       conversationId?: string;
       locale?: "en-GB" | "zh-CN";
+      eventId?: string;
       action?: "retry";
       lastUserAt?: string;
       courseware?: unknown;
@@ -159,6 +161,22 @@ export async function POST(request: Request) {
       : structured && body.lessonId === lesson.id ? validatedCoursewareQuestion(body.courseware, refs, conversation) : null;
     const coursewareContext = structured ? tutorCoursewareContext(candidates, question ?? null) : undefined;
 
+    if (body.eventId !== undefined && (typeof body.eventId !== "string" || !/^[a-f0-9-]{36}$/i.test(body.eventId))) {
+      return jsonError("Invalid event.", 400);
+    }
+    const operation = body.eventId ? { id: body.eventId, hash: createHash("sha256")
+      .update(JSON.stringify([mode, message, locale, body.action, body.lastUserAt, question])).digest("hex") } : undefined;
+    const replay = operation && conversation.messages.find(item => item.operation?.id === operation.id);
+    if (replay && operation) {
+      if (replay.operation?.hash !== operation.hash || replay !== conversation.messages.at(-1) || lastUser < 0) {
+        return jsonError("Conversation changed.", 409, "AI_TUTOR_CONVERSATION_CHANGED");
+      }
+      const chunks: TutorCoursewareEvent[] = [{ delta: replay.content }];
+      chunks.push({ done: true, userCreatedAt: conversation.messages[lastUser].createdAt });
+      return new Response(structured ? chunks.map(chunk => JSON.stringify(chunk) + "\n").join("") : replay.content, {
+        headers: replyHeaders(replay.id!),
+      });
+    }
     const answerId = randomUUID();
     let runtime: TutorRunMetadata | undefined;
     const generator = streamTutorText({
@@ -177,6 +195,7 @@ export async function POST(request: Request) {
       })),
       signal: request.signal,
       userId: user.id,
+      regenerate: body.action === "retry",
       ...(mode === "socratic" ? { conversationId: conversation.id } : {}),
       requireCompletion: true,
       ...(coursewareContext ? { coursewareContext } : {}),
@@ -222,7 +241,7 @@ export async function POST(request: Request) {
           const messages: ProductConversation["messages"] = [
             ...history,
             userMessage,
-            { id: answerId, mode, runtime, role: "assistant", content: answer, createdAt: new Date().toISOString(), ...(courseware ? { courseware } : {}), ...(coursewareSuggestion ? { coursewareSuggestion } : {}) },
+            { id: answerId, ...(operation && { operation }), mode, runtime, role: "assistant", content: answer, createdAt: new Date().toISOString(), ...(courseware ? { courseware } : {}), ...(coursewareSuggestion ? { coursewareSuggestion } : {}) },
           ];
           const saved = await saveTutorReplyIfUnchanged({ ...conversation, mode, messages }, conversation.messages, conversation.messages.length > 0);
           if (!saved) throw new Error("AI Tutor conversation changed.");
@@ -241,22 +260,23 @@ export async function POST(request: Request) {
       },
     });
 
-    return new Response(stream, {
-      headers: {
+    function replyHeaders(answerId: string) {
+      return {
         "Content-Type": structured ? "application/x-ndjson; charset=utf-8" : "text/plain; charset=utf-8",
         "Cache-Control": "no-store",
         "X-Conversation-Id": conversation.id,
         "X-Tutor-Answer-Id": answerId,
         "X-Tutor-Provider": "ks",
-      },
-    });
+      };
+    }
+    return new Response(stream, { headers: replyHeaders(answerId) });
   } catch (error) {
     if (error instanceof KsTutorError) {
       if (error.status === 504 && error.code === "AI_TUTOR_UPSTREAM_TIMEOUT") {
         return jsonError(error.message, 504, error.code);
       }
       const status = error.status === 403 ? 403 : error.status === 404 ? 404 : error.status === 409 ? 409 : error.status === 429 ? 429 : 502;
-      return jsonError(error.message, status, error.code);
+      return jsonError(error.message, status, error.code, error.retryAfterMs);
     }
     return new Response(error instanceof Error ? error.message : "AI Tutor request failed.", {
       status: 502,

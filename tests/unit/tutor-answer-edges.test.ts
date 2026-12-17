@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import React, { createElement } from "react";
-import { tutorAnswerParts, tutorAnswerPlainText, tutorAnswerSegments } from "../../lib/tutorAnswer";
+import { tutorAnswerParts, tutorAnswerPreview, tutorAnswerPlainText, tutorAnswerSegments } from "../../lib/tutorAnswer";
 
 // Edge cases of the AI Tutor answer layer (docs/phase1/ai-tutor-answer-layer.md,
 // 2026-11-08): what is code, what is a formula and where a paragraph ends are
@@ -141,4 +141,44 @@ test("the lesson drawer's plain-text copy uses the shared reading, not its own r
   assert.match(chat, /<TutorMessage\b[^>]*copyText=\{copyText\}/);
   assert.match(conversation, /copyText\(tutorAnswerPlainText\(content, actions\.tutorSources\)\)/);
   assert.doesNotMatch(chat + conversation, /replace\(\/\[\*_`\]\/g, ""\)/);
+});
+
+// 11:41 Assessment reply, preserved with its original TeX escapes.
+const savedAnswer = "答对了。\n\n随机选择时，每只鸟机会相同。鹰占 $30/100=30\\%$，所以遇到鹰的概率也是 $30\\%$。\n\n如果鹰占整个种群的比例是 $x$，遇到鸽子的概率怎样表示？";
+
+test("RENDER-01 B01–B09 parses the saved reply at every stream boundary and after reopening", async () => {
+  const expected = ["30/100=30\\%", "30\\%", "x"];
+  const formulas = (text: string) => tutorAnswerSegments(text).segments.flatMap(s => s.kind === "math" ? [s.tex] : []);
+  assert.deepEqual(formulas(savedAnswer), expected);
+  const ranges = [...savedAnswer.matchAll(/\$[^$]+\$/g)];
+  for (let size = 1; size <= savedAnswer.length; size++) {
+    const active = ranges.find(m => m.index! < size && size < m.index! + m[0].length);
+    const preview = tutorAnswerPreview(savedAnswer.slice(0, size));
+    assert.equal(preview, savedAnswer.slice(0, active?.index ?? size));
+    assert.equal(formulas(preview).length, ranges.filter(m => m.index! + m[0].length <= size).length);
+  }
+  const html = await render(savedAnswer);
+  assert.equal(katexCount(html), 3);
+  assert.doesNotMatch(html, /katex-error|\$/);
+  assert.equal(await render(tutorAnswerPreview(savedAnswer)), html);
+  assert.equal(await render(JSON.parse(JSON.stringify(savedAnswer)) as string), html);
+  assert.match(html, /遇到鸽子的概率怎样表示？/);
+});
+
+test("B02–B11 normalises percentages only in math, preserves currency, text and code", async () => {
+  const value = "30% is $30%$$30\\%$. $\\frac{1}{3}$ and $f_H(x)^2$";
+  const html = await render(value);
+  assert.equal(katexCount(html), 4);
+  assert.doesNotMatch(html, /katex-error/);
+  assert.match(html, /30% is/);
+  const literal = "Price $5 and $10. `$30%$`";
+  assert.equal(tutorAnswerPreview(literal), literal);
+  assert.equal(katexCount(await render(literal)), 0);
+  for (const formula of ["$0.75$", "$30\\%$", "$$30%$$", "$$\n30\\%\n$$", "\\(x^2\\)", "\\[x_1\\]"]) {
+    for (let i = 1; i < formula.length; i++) {
+      assert.equal(tutorAnswerPreview("Text\n" + formula.slice(0, i)), "Text\n");
+    }
+    assert.equal(tutorAnswerPreview("Text\n" + formula), "Text\n" + formula);
+    assert.equal(katexCount(await render("Text\n" + formula)), 1);
+  }
 });
