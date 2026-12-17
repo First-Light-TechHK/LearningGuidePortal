@@ -139,7 +139,13 @@ test("Tutor keeps a legacy turn on interrupted Retry and saves only complete rep
     body: JSON.stringify({ courseId: course.id, lessonId: PRIVATE_LP, conversationId: conversation.id, ...body }),
   }));
   const read = async () => (await store.getConversation(owner.id, conversation.id, course.id, PRIVATE_LP, "lecture")).messages;
-  const retry = { action: "retry", lastUserAt: createdAt };
+  const retry = { action: "retry", lastUserAt: createdAt, eventId: "531afaf6-c24c-4467-9551-92f793fc1325" };
+  failedResponse = () => Response.json({ error: { code: "AI_REGENERATE_RATE_LIMITED", details: { retryAfterMs: 7100 } } }, { status: 429 });
+  const limited = await send(retry);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("Retry-After"), "8");
+  assert.equal((await limited.json()).retryAfterMs, 7100);
+  assert.deepEqual(await read(), conversation.messages);
 
   const stale = await send({ ...retry, lastUserAt: "2026-11-06T10:00:01.000Z" });
   assert.equal(stale.status, 409);
@@ -177,6 +183,9 @@ test("Tutor keeps a legacy turn on interrupted Retry and saves only complete rep
   assert.equal(messages[1].id, response.headers.get("X-Tutor-Answer-Id"));
   assert.ok(messages[1].id);
   assert.notEqual(messages[0].id, messages[1].id);
+  const replay = await send(retry);
+  assert.equal(await replay.text(), "New answer");
+  assert.equal(replay.headers.get("X-Tutor-Answer-Id"), messages[1].id);
   assert.deepEqual(histories, [[], []]);
 
   const longerHistory = Array.from({ length: 40 }, (_, index) => ({

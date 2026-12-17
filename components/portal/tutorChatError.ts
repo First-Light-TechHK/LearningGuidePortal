@@ -34,6 +34,15 @@ export function tutorErrorKey(status: number | null, body: string): TutorErrorKe
 }
 
 export function tutorErrorMessage(locale: "en-GB" | "zh-CN", status: number | null, body: string): string {
+  if (status === 429) {
+    try {
+      const wait = JSON.parse(body)?.retryAfterMs;
+      if (typeof wait === "number" && Number.isFinite(wait) && wait > 0) {
+        const seconds = Math.ceil(wait / 1000);
+        return locale === "zh-CN" ? `请等待约 ${seconds} 秒后重试。` : `Please try again in about ${seconds} ${seconds === 1 ? "second" : "seconds"}.`;
+      }
+    } catch { /* Older endpoints may return plain text. */ }
+  }
   return getMessages(locale).learning.tutorErrors[tutorErrorKey(status, body)];
 }
 

@@ -2,6 +2,8 @@
 
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { PortalDialog } from "./PortalDialog";
+import { createClientEventId } from "@/lib/clientEventId";
+import { tutorAnswerPreview } from "@/lib/tutorAnswer";
 import { TutorMessage, TutorComposer } from "./TutorConversation";
 import { getMessages } from "@/lib/i18n/messages";
 import { MessageSquarePlus } from "lucide-react";
@@ -12,7 +14,7 @@ import { CoursewarePlayer } from "./CoursewarePlayer";
 import type { CoursewareCard, CoursewareQuestion, CoursewareState, CoursewareSuggestion, TutorCoursewareEvent } from "@/contracts/courseware";
 
 type TutorMode = "lecture" | "socratic";
-type Message = { id?: string; role: "user" | "assistant"; content: string; createdAt?: string; courseware?: CoursewareCard; coursewareSuggestion?: CoursewareSuggestion; pendingRetry?: { mode: TutorMode; courseware?: CoursewareQuestion | null; answerId?: string } };
+type Message = { id?: string; role: "user" | "assistant"; content: string; createdAt?: string; courseware?: CoursewareCard; coursewareSuggestion?: CoursewareSuggestion; retryEventId?: string; pendingRetry?: { eventId: string; mode: TutorMode; courseware?: CoursewareQuestion | null; answerId?: string } };
 type History = { id: string; mode?: TutorMode; messages: Message[]; coursewareStates?: Record<string, CoursewareState> };
 
 type Copy = {
@@ -145,6 +147,7 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
   async function sendMessage(message: string, retry?: Message) {
     if (!message.trim() || busy || initialHistoryRef.current || requestRef.current || resetRef.current) return;
     const pendingRetry = retry?.pendingRetry;
+    const eventId = pendingRetry?.eventId ?? retry?.retryEventId ?? createClientEventId();
     const requestMode = pendingRetry?.mode ?? mode;
     const retryAt = pendingRetry ? undefined : retry?.createdAt;
     const generation = generationRef.current;
@@ -186,7 +189,7 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
           ? { referenceId: active.reference.id, instanceId: active.instanceId, state }
           : active || selectedExperiment === "none" ? undefined : lessonExperiment;
       }
-      const response = await fetch("/api/ai-tutor", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/x-ndjson" }, body: JSON.stringify({ courseId, lessonId, mode: requestMode, message, conversationId, locale, ...(retryAt ? { action: "retry", lastUserAt: retryAt } : { courseware }) }), signal: controller.signal });
+      const response = await fetch("/api/ai-tutor", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/x-ndjson" }, body: JSON.stringify({ eventId, courseId, lessonId, mode: requestMode, message, conversationId, locale, ...(retryAt ? { action: "retry", lastUserAt: retryAt } : { courseware }) }), signal: controller.signal });
       if (generationRef.current !== generation) return;
       if (!response.ok) throw new TutorRequestError(response.status, await response.text().catch(() => ""));
       setConversationId(response.headers.get("X-Conversation-Id") || conversationId);
@@ -220,12 +223,12 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
             }
           }
         } else answer += text;
-        setMessages([...next.slice(0, -1), { role: "assistant", content: answer, createdAt }]);
+        setMessages([...next.slice(0, -1), { role: "assistant", content: tutorAnswerPreview(answer), createdAt }]);
       }
       if (structured && !complete) throw new TutorRequestError(null, "");
       if (!structured) answer += decoder.decode();
       if (generationRef.current === generation) {
-        const savedQuestion = userCreatedAt ? { ...question, createdAt: userCreatedAt } : question;
+        const savedQuestion = { ...question, createdAt: userCreatedAt ?? question.createdAt, retryEventId: undefined };
         beforeSendRef.current = null;
         setMessages([...prior, savedQuestion, { id: answerId ?? undefined, role: "assistant", content: answer, createdAt, courseware: card, coursewareSuggestion: suggestion }]);
         if (card) setSelectedExperiment(card.instanceId);
@@ -243,7 +246,9 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
       if (generationRef.current !== generation) return;
       // REQ-0140: never show the API body (JSON) to the learner, only a fixed localised line.
       setError(requestError instanceof TutorRequestError ? tutorErrorMessage(locale, requestError.status, requestError.body) : tutorErrorMessage(locale, null, ""));
-      setMessages(retryAt ? messages : [...prior, { ...question, pendingRetry: { mode: requestMode, courseware, answerId } }]);
+      setMessages(retryAt
+        ? messages.map((item, i) => i === retryIndex ? { ...item, retryEventId: eventId } : item)
+        : [...prior, { ...question, pendingRetry: { eventId, mode: requestMode, courseware, answerId } }]);
     } finally {
       if (generationRef.current === generation && requestRef.current === controller) {
         setBusy(false);
