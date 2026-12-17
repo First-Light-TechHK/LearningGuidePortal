@@ -216,22 +216,30 @@ test("paid, trial and upgrade Checkout omit absent email and retain user identit
   const sessions = stripe.getStripe().checkout.sessions;
   const original = sessions.create;
   const captured: Array<Record<string, unknown>> = [];
+  let livemode: boolean | undefined = false;
   sessions.create = (async (params: Record<string, unknown>) => {
     captured.push(params);
-    return { id: "cs_test", url: "https://checkout.example.test" };
+    return { id: "cs_test", url: "https://checkout.example.test", livemode };
   }) as typeof sessions.create;
   try {
     const input = { origin: "https://login.example.test", locale: "en-GB" as const, userEmail: null, price: { stripePriceId: "price_test", lookupKey: "test", amountMinor: 100, currency: "usd" as const, termMonths: 6 as const },
       userId: "wechat-user", orderId: "order", quoteId: "quote", planId: "plan", courseId: "course",
       planName: "Plan", amountMinor: 100, currency: "usd", termMonths: 6 };
-    await stripe.createHostedCheckout(input);
-    await stripe.createHostedTrialCheckout(input);
-    await stripe.createHostedUpgradeCheckout({ ...input, sourceSubscriptionId: "source-subscription", upgradePriceId: "price_upgrade_test" });
+    const checkouts = [
+      () => stripe.createHostedCheckout(input),
+      () => stripe.createHostedTrialCheckout(input),
+      () => stripe.createHostedUpgradeCheckout({ ...input, sourceSubscriptionId: "source-subscription", upgradePriceId: "price_upgrade_test" }),
+    ];
+    for (const checkout of checkouts) await checkout();
     for (const params of captured) {
       expect(params.customer_email).toBeUndefined();
       expect(params.metadata).toMatchObject({ userId: "wechat-user" });
     }
     expect(captured).toHaveLength(3);
+    for (const invalidMode of [undefined, true]) {
+      livemode = invalidMode;
+      for (const checkout of checkouts) await expect(checkout()).rejects.toThrow("Stripe mode mismatch");
+    }
   } finally { sessions.create = original; }
 });
 
