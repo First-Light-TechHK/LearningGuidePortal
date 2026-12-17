@@ -447,7 +447,7 @@ export function studyGroupService() {
     operationalLog: (event) => console.info(JSON.stringify(event)),
     // KS Lecture proxy (2026-10-23): the room Tutor uses KnowledgeSystem's
     // course AI Tutor (Lecture prompt/model/key); the welcome is not used.
-    tutorKs: async ({ courseId, message, locale, history, deadline, onProgress }) => {
+    tutorKs: async ({ sessionId, courseId, message, locale, history, deadline, onProgress }) => {
       const course = await groupCourseById(courseId);
       if (!course || course.status !== "published") throw new Error("Course is not available.");
       let text = "";
@@ -464,7 +464,7 @@ export function studyGroupService() {
         signal,
         requireCompletion: true,
         // The room is its own KS quota bucket, apart from the 1:1 Tutor's.
-        channel: "study-group"
+        channel: "study-group", groupSessionId: sessionId
       })) {
         text += delta;
         if (onProgress && !progressPublishing && Date.now() - lastProgressAt >= 150 && Buffer.byteLength(text, "utf8") <= 16_384) {

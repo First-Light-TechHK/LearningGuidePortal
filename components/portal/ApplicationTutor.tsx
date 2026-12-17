@@ -6,6 +6,8 @@ import { readTutorResponse, tutorStreamType } from "@/lib/applicationTutorStream
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import { TutorComposer, TutorMessage } from "./TutorConversation";
+import { tutorAnswerPreview } from "@/lib/tutorAnswer";
+import { tutorErrorMessage } from "./tutorChatError";
 import styles from "./application-test-dialog.module.css";
 
 type Chat = { version: number; finished: boolean; status?: "active" | "unavailable" | "completed";
@@ -24,6 +26,7 @@ export function ApplicationTutor({ endpoint, evaluationId, locale }: {
   const [preview, setPreview] = useState("");
   const busy = !!pending;
   const [retry, setRetry] = useState<Operation>();
+  const [limitMessage, setLimitMessage] = useState<string>();
   const [copyError, setCopyError] = useState(false);
   const history = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -36,6 +39,7 @@ export function ApplicationTutor({ endpoint, evaluationId, locale }: {
     setPending(op);
     setPreview("");
     setRetry(undefined);
+    setLimitMessage(undefined);
     try {
       const request = async (operation: Operation) => fetch(endpoint, {
         method: "POST", headers: { "Content-Type": "application/json", Accept: tutorStreamType }, signal: controller.signal,
@@ -44,6 +48,10 @@ export function ApplicationTutor({ endpoint, evaluationId, locale }: {
       let response = await request(op);
       const conflict = response.status === 409;
       if (conflict && op.action !== "start") response = await request({ action: "start", message: "", version: 0, eventId: createClientEventId() });
+      if (response.status === 429) {
+        const message = tutorErrorMessage(locale, 429, await response.text());
+        if (!controller.signal.aborted) setLimitMessage(message);
+      }
       if (!response.ok) throw new Error();
       const data = await readTutorResponse<Chat>(response, delta => {
         if (!conflict && !controller.signal.aborted) setPreview(text => text + delta);
@@ -103,11 +111,11 @@ export function ApplicationTutor({ endpoint, evaluationId, locale }: {
           setRetry(undefined);
         } : undefined}/>}
       {pending && pending.action !== "undo" && <TutorMessage locale={locale} role="assistant" you={learning.you}
-        content={preview} busy/>}
+        content={tutorAnswerPreview(preview)} busy/>}
+      {chat?.finished && <p role="status">{labels.complete}</p>}
       {copyError && <p role="alert">{learning.tutorActionFailed}</p>}
-      {retry && <p role="alert">{labels.unavailable} <button type="button" onClick={() => void run(retry)}>{labels.retry}</button></p>}
+      {retry && <p role="alert">{limitMessage ?? labels.unavailable} <button type="button" onClick={() => void run(retry)}>{labels.retry}</button></p>}
     </div>
-    {chat?.finished ? <p>{labels.complete}</p> :
       <TutorComposer textareaRef={textarea} input={draft} onChange={setDraft} disabled={!chat || pending?.action === "undo"}
         busy={busy} send={learning.send} placeholder={labels.compose}
         onSubmit={event => {
@@ -116,6 +124,6 @@ export function ApplicationTutor({ endpoint, evaluationId, locale }: {
           following.current = true;
           act("send", draft.trim());
           setDraft("");
-        }}/>}
+        }}/>
   </section>;
 }

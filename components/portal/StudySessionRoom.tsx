@@ -11,6 +11,7 @@ import { createSeatIntents, createSessionReadOrder, deadlineSignal } from "@/mod
 import { participantStatus, raisedHands, roomPageRestoreAction, seatRefusalOffer, sessionControls } from "@/modules/group-study/uiState";
 import styles from "./study-groups.module.css";
 import { PortalDialog } from "./PortalDialog";
+import { tutorAnswerPreview } from "@/lib/tutorAnswer";
 import { TutorAnswer, TutorCopyButton } from "./TutorAnswer";
 import { useFloatDrag } from "./useFloatDrag";
 import { studyGroupCourseHref, FINAL_ENTRY_CODES, fill, tutorOfflineReason, tutorPendingState, tutorWithdrawState, plannedMinutes, reconnectDelayMs, roomGateAction, roomSignInHref, screenShareCancelled, screenShareSupported, SEAT_HEARTBEAT_MS, seatReentryAction, sessionNotStarted, sessionScheduleLabel, studyGroupRequest, tutorAskAgain, tutorChatLines, tutorProgressLines, tutorClientEventId, tutorQueueBody, tutorRefusalReason, tutorStillWaiting, type StudyGroupDetail, type StudySession } from "./studyGroupClient";
@@ -1477,7 +1478,7 @@ export function StudySessionRoom({ locale, sessionId, onNotLive }: { locale: Loc
                   {line.mode === "unavailable"
                     ? roomCopy.tutorUnavailable
                     : line.pending && line.text
-                    ? <><span className={styles.tutorRow} role="status">{roomCopy.tutorAnswering}</span><TutorAnswer text={line.text} courseId={group?.courseId} sourcesLabel={roomCopy.tutorSources} locale={locale} /></>
+                    ? <><span className={styles.tutorRow} role="status">{roomCopy.tutorAnswering}</span><TutorAnswer text={tutorAnswerPreview(line.text)} courseId={group?.courseId} sourcesLabel={roomCopy.tutorSources} locale={locale} /></>
                     : line.pending
                     ? (() => {
                         const pending = tutorWithdrawState(tutorPendingState(session, line.id, line.queuedPosition), line.withdrawError);

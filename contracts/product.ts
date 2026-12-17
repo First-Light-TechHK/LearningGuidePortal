@@ -275,7 +275,7 @@ export type ProductStudyEvent = {
   createdAt: string;
 };
 export type TutorRunMetadata = { releaseId?: string; requestId?: string; model?: string; promptHash?: string; lectureTrace?: string; socraticTrace?: string };
-export type ProductConversationMessage = { id?: string; mode?: "lecture" | "socratic"; runtime?: TutorRunMetadata; role: "user" | "assistant"; content: string; createdAt: string; courseware?: CoursewareCard; coursewareSuggestion?: CoursewareSuggestion; coursewareQuestion?: { reference: CoursewareReference; state: CoursewareState; instanceId?: string } };
+export type ProductConversationMessage = { id?: string; operation?: { id: string; hash: string }; mode?: "lecture" | "socratic"; runtime?: TutorRunMetadata; role: "user" | "assistant"; content: string; createdAt: string; courseware?: CoursewareCard; coursewareSuggestion?: CoursewareSuggestion; coursewareQuestion?: { reference: CoursewareReference; state: CoursewareState; instanceId?: string } };
 export type ProductConversation = {
   id: string;
   userId: string;
