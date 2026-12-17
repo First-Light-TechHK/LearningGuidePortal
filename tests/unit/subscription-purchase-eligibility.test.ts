@@ -131,3 +131,18 @@ test("duplicate purchase API error is a localised client failure", async () => {
     assert.ok(body.message.includes(locale === "en-GB" ? "active subscription" : "有效订阅"));
   }
 });
+
+test("an existing demo checkout cannot be completed in any live environment", async () => {
+  const user = "production-isolation";
+  const { quote } = await store.createQuote(user, "epicureanism-pc-6");
+  const { order } = await store.createPendingDemoOrder(user, quote.id);
+  try {
+    for (const app of ["PROD", "PRODUCTION", "PPE/PROD"]) {
+      process.env.APP_ENV = app;
+      await assert.rejects(store.completeDemoOrder(user, order.id),
+        (error: unknown) => error instanceof PaymentError && error.code === "payment_unavailable");
+    }
+  } finally { process.env.APP_ENV = "DEV"; }
+  assert.equal((await store.getOrderForUser(user, order.id))?.status, "pending");
+  assert.equal((await store.checkEntitlement(user, "epicureanism")).allowed, false);
+});

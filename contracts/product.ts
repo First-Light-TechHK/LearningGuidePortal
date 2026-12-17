@@ -166,6 +166,10 @@ export type ProductQuote = {
   createdAt: string;
 };
 export type ProductOrder = {
+  /** Mode observed on the Stripe object, even when settlement is unverified.
+   * Absent on legacy orders with no provider observation. Never a receipt. */
+  stripeLivemode?: boolean;
+  paymentEvidence?: import("./paymentEvidence").PaymentEvidence;
   paidAt?: string;
   refundConfirmedAt?: string;
   refundedAmountMinor?: number;
@@ -208,6 +212,7 @@ export type ProductOrder = {
 };
 export type ProductOrderActivity = { id: string; orderId: string; operatorId: string; actorRole?: "learner" | "operator"; deduplicationKey?: string; action: "refund" | "confirm_refund" | "resynchronise" | "check_payment" | "resume_payment" | "cancel_payment"; result: "succeeded" | "failed" | "processing"; reason: string | null; providerReference: string | null; createdAt: string; previousStatus?: "paid"; newStatus?: "paid" | "refunded"; accessResult?: "revoked" | "failed" };
 export type ProductSubscription = {
+  prepaidPeriods?: { orderId: string; invoiceId: string; start: string; end: string; grantId: string }[];
   supersededBy?: string;
   id: string;
   userId: string;

@@ -15,6 +15,9 @@ test("delivery retries only transient failures for the same opening and stops on
     t.after(() => { if (before) Object.defineProperty(globalThis, key, before); else Reflect.deleteProperty(globalThis, key); });
   };
   stub("window", new EventTarget());
+  // Exercise the same consent, cancellation and retry path in browsers with
+  // AbortController but without AbortSignal.any or AbortSignal.timeout.
+  stub("AbortSignal", {});
   stub("location", new URL("https://site.example/lesson"));
   stub("document", { cookie: "" });
   stub("localStorage", { getItem: (k: string) => storage.get(k) ?? null,

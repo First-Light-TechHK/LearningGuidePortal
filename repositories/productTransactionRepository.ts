@@ -1,3 +1,6 @@
+import type { ProductOrder } from "@/contracts/product";
+import { checkedPayment } from "@/services/paymentEvidence";
+import { insertPaymentReceipt } from "./paymentReceiptRepository";
 import { ensureSchema, getPool } from "@/services/persistence/db";
 import { persistenceEnabled } from "@/services/persistence/config";
 import { persistProductSnapshot } from "@/services/ormRuntime";
@@ -6,7 +9,7 @@ type PaymentData = {
   users?: Array<{ email: string | null }>;
   accounts?: Array<{ provider: string; providerSubject: string }>;
   emailBindingTokens?: Array<{ tokenHash: string }>;
-  orders: Array<{ id: string; paymentMode: string; quoteId: string; stripeCheckoutSessionId?: string | null; stripeInvoiceId?: string | null }>;
+  orders: ProductOrder[];
   stripeEvents: Array<{ id: string }>;
 };
 
@@ -33,6 +36,10 @@ export async function productTransaction<T, D extends PaymentData>(operation: ()
         ON CONFLICT (kind, external_id) DO UPDATE SET owner_id = product_payment_keys.owner_id
         WHERE product_payment_keys.owner_id = EXCLUDED.owner_id RETURNING owner_id`, [kind, externalId, ownerId]);
       if (!saved.rowCount) throw new Error("Duplicate payment identity.");
+    }
+    for (const order of data.orders) {
+      const receipt = checkedPayment(order);
+      if (receipt) await insertPaymentReceipt(client, receipt);
     }
     const content = JSON.stringify(data);
     await client.query(`INSERT INTO app_files(path, storage, content, byte_size, content_type) VALUES ($1, 'db', $2, $3, 'application/json')

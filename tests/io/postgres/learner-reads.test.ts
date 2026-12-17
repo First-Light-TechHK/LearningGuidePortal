@@ -55,6 +55,25 @@ test("profile and bookmark entry points preserve ORM precedence and isolate othe
     assert.equal(view.studyRecords[0].totalSeconds, 50);
     assert.equal("conversations" in view, false);
     assert.ok(JSON.stringify(view).length < 100_000);
+    // A prepaid cycle must resolve identically in scoped SQL reads and
+    // aggregate reads. The bookmark shortcut lacks the order, so falls back.
+    const startAt = new Date(Date.now() - 60_000).toISOString();
+    const endAt = new Date(Date.now() + 86400_000).toISOString();
+    const prepaid = { ...expired, id: "prepaid", userId: "prepaid-user", state: "expired", source: "purchase",
+      courseId, scope: "course", scopeId: courseId, stripeSubscriptionId: "sub_scheduled",
+      prepaidPeriods: [{ start: startAt, end: endAt, grantId: "g_due", orderId: "o_due", invoiceId: "in_due" }] };
+    const sale = { id: "o_due", userId: prepaid.userId, planId: prepaid.planId, kind: "purchase",
+      status: "paid", paymentMode: "stripe", amountMinor: 4900, stripeInvoiceId: "in_due", stripeSubscriptionId: "sub_scheduled",
+      servicePeriodStart: startAt, servicePeriodEnd: endAt };
+    await overlay("subscriptions", prepaid);
+    await overlay("orders", sale);
+    assert.equal(await readBookmarkView(prepaid.userId, courseId), undefined);
+    assert.equal((await readSubscriptionView(prepaid.userId)).subscriptions[0].state, "active");
+    assert.equal((await readLearningView(prepaid.userId)).entitlements[0].sourceOrderId, sale.id);
+    assert.equal((await ensureProductData()).entitlements.find(g => g.id === "g_due")?.sourceOrderId, sale.id);
+    await overlay("orders", { ...sale, status: "refunded" });
+    assert.equal((await readLearningView(prepaid.userId)).entitlements.length, 0);
+    assert.equal((await readSubscriptionView(prepaid.userId)).subscriptions[0].state, "expired");
     // Hold the same lock as a real progress writer on another connection.
     // Read-only requests must finish while the writer is still in flight.
     const revision = async () => (await query("SELECT xmin::text, md5(content) AS hash FROM app_files WHERE path='learning_guide/product.json'")).rows;

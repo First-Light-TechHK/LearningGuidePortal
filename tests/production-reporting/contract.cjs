@@ -97,8 +97,56 @@ module.exports = async function reportingContract({ portal, token, today, sql, o
     return body
   }
 
+  // A correctly shaped order, even with provider-looking fields, is not a checked payment.
+  stage('order-provenance')
+  const raw = { id: 'manual', userId: 'qa', paymentMode: 'stripe', kind: 'purchase', status: 'paid',
+    amountMinor: 3900, currency: 'usd', paidAt: date(0), livemode: true, stripePaymentIntentId: 'pi_local',
+    receipt: { live: false, key: 'untrusted' },
+    paymentEvidence: { version: 1, paymentIntentId: 'pi_local', live: false, mac: '0'.repeat(64) } }
+  saveSnapshot(JSON.stringify({ ...JSON.parse(snapshot([...historic, ...current], true)),
+    orders: [raw, { ...raw, id: 'old', paidAt: null }, { ...raw, id: 'demo', paymentMode: 'demo' }] }))
+  const orders = await fetch(portal + '/api/integration/reporting/orders?period=1&evidence=verified&window=through-today', {
+    headers: { Authorization: 'Bearer ' + token }, redirect: 'error',
+  })
+  assert.equal(orders.status, 200)
+  const orderReport = await orders.json()
+  assert.equal(orderReport.endDate, today)
+  assert.equal(orderReport.evidence.mode, 'test')
+  assert.equal(orderReport.evidence.unverifiedOrders, 1)
+  assert.equal(orderReport.evidence.demoOrders, 1)
+  assert.equal(orderReport.undatedOrders, 1)
+  assert.equal(orderReport.recordedAmountMinor, 0)
+  assert.equal(orderReport.recordedOrders, 0)
+  if (observe) await observe.report('orders', 1, 200, orderReport)
+  assert.doesNotMatch(JSON.stringify(orderReport), /pi_local|paymentEvidence|userId|untrusted/)
+  saveSnapshot(snapshot([...historic, ...current], true))
+
   stage('positive-report')
-  if (observe) await observe.ui('1')
+  if (observe) await observe.ui('1', 'through-today')
+  // Exercise the live contract separately so old clients remain covered.
+  for (const [period, expectedViews, expectedRegistrations] of [[1, 1, 1], [7, 5, 3], [30, 6, 3]]) {
+    for (const tab of ['students', 'course-views']) {
+      const url = portal + path(tab, period) + '&window=through-today'
+      const response = await fetch(url, { headers: { Authorization: 'Bearer ' + token }, redirect: 'error' })
+      assert.equal(response.status, 200)
+      const data = await response.json()
+      assert.equal(data.window, 'through-today')
+      assert.equal(data.endDate, today)
+      assert.equal(data.daily.at(-1).date, today)
+      assert.equal(data.coverageStatus, 'unverified')
+      if (tab === 'students') {
+        assert.equal(data.newRegistrations, expectedRegistrations)
+        assert.equal(data.totalRegisteredStudents, 4)
+        assert.equal(data.daily.at(-1).registrations, 1)
+        assert.equal(data.daily.length, period)
+      } else {
+        assert.equal(data.totalViews, expectedViews)
+        assert.equal(data.daily.at(-1).views, 1)
+        assert.equal(data.daily.length, Math.min(period, 11))
+        assert.equal(data.startDate, isoDay(hkDay - Math.min(period - 1, 10)))
+      }
+    }
+  }
   const windows = []
   for (const [period, visitors, courseViews] of [[1,1,3],[7,3,4],[30,4,5]]) {
     const students = await report('students', period)
@@ -133,7 +181,7 @@ module.exports = async function reportingContract({ portal, token, today, sql, o
   stage('verified-zero')
   saveSnapshot(snapshot(historic))
   sql('TRUNCATE reporting_page_events')
-  if (observe) await observe.ui('0')
+  if (observe) await observe.ui('0', 'through-today')
   const verified = await report('students', 1)
   assert.equal(verified.uniqueVisitors, 0)
   assert.equal(verified.todayRegistrations, 0)
@@ -144,13 +192,15 @@ module.exports = async function reportingContract({ portal, token, today, sql, o
   assert.equal((await report('course-views', 30)).daily[0].views, null)
   stage('source-failure')
   saveSnapshot('{...')
-  if (observe) await observe.ui('Data unavailable')
+  if (observe) await observe.ui('Data unavailable', 'through-today')
   const mixed = await report('students', 1)
   assert.equal(mixed.todayRegistrations, null)
+  assert.equal(mixed.registrationReason, 'REGISTRATION_SOURCE_FAILED')
   assert.equal(mixed.newRegistrations, null)
   assert.equal(mixed.uniqueVisitors, 0)
   sql('DROP TABLE reporting_page_events')
-  await report('students', 1, 503)
+  assert.equal((await report('students', 1, 503)).code, 'reporting_sources_failed')
+  assert.equal((await report('course-views', 1, 503)).code, 'analytics_query_failed')
   return { windows, verifiedZero: [verified.uniqueVisitors, zero.totalViews, zero.uniqueViewers],
     unknown: mixed.todayRegistrations, fullSourceFailure: 503 }
 }

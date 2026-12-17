@@ -1,3 +1,4 @@
+import { projectPrepaidPeriods } from "@/modules/payment/prepaidPeriods";
 import type { ProductData } from "@/contracts/product";
 import { productTransaction } from "@/repositories/productTransactionRepository";
 import { constants as fsConstants } from "fs";
@@ -5,6 +6,7 @@ import { open as openFile, unlink } from "fs/promises";
 import { atomicWriteJson, ensureDir, readText, systemRoot } from "@/services/fileStore";
 import { persistenceEnabled } from "@/services/persistence/config";
 import { query } from "@/services/persistence/db";
+import { vfsReadText } from "@/services/persistence/vfs";
 import { hydrateOrmFromSql } from "@/services/ormRuntime";
 import { applyDataMigrations } from "@/services/dataMigrations";
 import { ensureNotificationTemplatesInData } from "@/services/notifications/core";
@@ -38,10 +40,10 @@ function parseSnapshot(raw: string): ProductData {
 }
 
 /** Read the existing store without running seed or repair writes. */
-export async function readPersistedProductSnapshot(): Promise<ProductData> {
+export async function readPersistedProductSnapshot(execute = query): Promise<ProductData> {
   if (!persistenceEnabled()) throw new Error("Product persistence unavailable");
-  const data = parseSnapshot(await readText(productFile()));
-  await hydrateOrmFromSql(data as unknown as Record<string, unknown>, { query });
+  const data = parseSnapshot(await vfsReadText(systemRoot(), productFile(), execute));
+  await hydrateOrmFromSql(data as unknown as Record<string, unknown>, { query: execute });
   return data;
 }
 
@@ -115,6 +117,7 @@ export async function ensureProductData(options?: ProductReadOptions) {
   await applyDataMigrations(current);
   ensureNotificationTemplatesInData(current);
   bindLegacyEntitlements(current);
+  projectPrepaidPeriods(current);
   return current;
 }
 

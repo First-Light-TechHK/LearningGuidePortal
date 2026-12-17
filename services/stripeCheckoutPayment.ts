@@ -1,4 +1,7 @@
+import { assertStripeMode, assertStripeReconciliationMode } from "./stripeMode";
 import type Stripe from "stripe";
+import { checkedPayment } from "./paymentEvidence";
+import { readStripeInvoiceFact } from "./stripeInvoicePayment";
 import type { CheckoutPaymentAttempt } from "@/contracts/payment";
 import { applyVerifiedStripeEvent, stripeOrderContext, assertStripeUpgradeAllowed, listPendingStripeCategoryCheckouts } from "./productStore";
 import { getStripe } from "./stripeClient";
@@ -25,6 +28,7 @@ export async function reconcileStripeCheckoutAttempt(event: Stripe.PaymentIntent
     stripe.checkout.sessions.retrieve(candidate.id, { expand: ["line_items"] }),
     stripe.paymentIntents.retrieve(incoming.id),
   ]);
+  assertStripeMode(event, session, intent);
   const metadata = session.metadata;
   const line = session.line_items?.data[0];
   const sessionIntent = identifier(session.payment_intent);
@@ -40,6 +44,7 @@ export async function reconcileStripeCheckoutAttempt(event: Stripe.PaymentIntent
   const previousIntentId = order.checkoutPaymentAttempt?.paymentIntentId;
   if (!sessionIntent && previousIntentId && previousIntentId !== intent.id) {
     const previous = await stripe.paymentIntents.retrieve(previousIntentId);
+    assertStripeMode(previous);
     if (intent.created <= previous.created) return { ignored: true };
   }
 
@@ -61,20 +66,29 @@ export async function reconcileStripeCheckoutAttempt(event: Stripe.PaymentIntent
     checkoutAttempt: attempt, previousCheckoutAttemptId: order.checkoutPaymentAttempt?.eventId });
 }
 
-export async function reconcileStripeCheckout(event: { id: string; type: string; created?: number }, sessionId: string) {
+export async function reconcileStripeCheckout(event: { id: string; type: string; created?: number; livemode?: boolean }, sessionId: string, expectedSubscriptionId?: string) {
   const stripe = getStripe();
   const session = await stripe.checkout.sessions.retrieve(sessionId, { expand: ["line_items", "subscription"] });
+  assertStripeReconciliationMode(event, session);
+  if (session.id !== sessionId || (expectedSubscriptionId && identifier(session.subscription) !== expectedSubscriptionId)) {
+    throw new Error("Checkout subscription mismatch.");
+  }
   if (session.metadata?.app !== "learning_guide") return { ignored: true };
   const context = await stripeOrderContext(session.metadata.orderId);
   if (!context) throw new Error("Order is not available yet.");
-  if (context.order.upgradeCredit) return reconcileCreditUpgradeCheckout(event, sessionId);
+  if (context.order.upgradeCredit) return reconcileCreditUpgradeCheckout(event, sessionId, { session, order: context.order });
   const { order } = context;
   if (session.metadata.userId !== order.userId || session.metadata.quoteId !== order.quoteId || session.metadata.planId !== order.planId
     || (order.stripeCheckoutSessionId && order.stripeCheckoutSessionId !== session.id)) throw new Error("Checkout identity mismatch.");
+  if ((order.status === "refunded" || order.status === "paid" && (order.kind === "upgrade" || order.kind === "trial_activation")) && order.stripeCheckoutSessionId === session.id) {
+    return applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "checkout", livemode: session.livemode,
+      orderId: order.id, sessionId: session.id, subscriptionId: identifier(session.subscription) });
+  }
   if (session.status === "expired" || event.type === "checkout.session.async_payment_failed" && session.payment_status !== "paid") {
     const paymentIntentId = identifier(session.payment_intent) || order.checkoutPaymentAttempt?.paymentIntentId;
     if (session.status !== "expired" && paymentIntentId) {
       const intent = await stripe.paymentIntents.retrieve(paymentIntentId);
+      assertStripeMode(intent);
       if (["processing", "succeeded", "requires_capture"].includes(intent.status)) return { pending: true };
     }
     return applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "failed_checkout", orderId: order.id, sessionId: session.id,
@@ -96,6 +110,7 @@ export async function reconcileStripeCheckout(event: { id: string; type: string;
     if (session.mode !== "payment" || session.payment_status !== "paid" || !context.source?.stripeSubscriptionId) throw new Error("Invalid upgrade payment.");
     await assertStripeUpgradeAllowed(order.id);
     subscription = await stripe.subscriptions.retrieve(context.source.stripeSubscriptionId);
+    assertStripeMode(subscription);
     if (identifier(subscription.customer) !== context.source.stripeCustomerId || subscription.items.data.length !== 1) throw new Error("Upgrade subscription mismatch.");
     // Keep the existing renewal anchor; Checkout collects only the price difference.
     if (subscription.items.data[0].price.id !== order.price.stripePriceId) {
@@ -106,24 +121,47 @@ export async function reconcileStripeCheckout(event: { id: string; type: string;
     const subscriptionId = identifier(session.subscription);
     if (!subscriptionId) throw new Error("Checkout subscription missing.");
     subscription = typeof session.subscription === "object" && session.subscription ? session.subscription : await stripe.subscriptions.retrieve(subscriptionId);
+    if (subscription.id !== subscriptionId || (session.customer && identifier(subscription.customer) !== identifier(session.customer))) {
+      throw new Error("Checkout subscription owner mismatch.");
+    }
   }
+  assertStripeMode(subscription);
   if (subscription.items.data.length !== 1) throw new Error("Unexpected subscription items.");
   const item = subscription.items.data[0];
-  let periodStart = iso(item.current_period_start);
+  // A delayed trial checkout may already show a paid or renewed current period.
+  let periodStart = iso(order.kind === "trial_activation" ? subscription.trial_start ?? item.current_period_start : item.current_period_start);
   let periodEnd = iso(order.kind === "trial_activation" ? subscription.trial_end : item.current_period_end);
+  if (order.kind === "trial_activation" && (!periodStart || !periodEnd || Date.parse(periodStart) >= Date.parse(periodEnd))) {
+    throw new Error("Trial period unavailable.");
+  }
+  // Preserve the existing operational order date. Evidence eligibility below
+  // exclusively uses the invoice's own paid_at, never this event fallback.
   let paidAt = iso(event.created);
+  let paymentFact;
+  const invoiceId = identifier(session.invoice);
   if (!upgrade && order.kind !== "trial_activation" && session.invoice) {
     const initialInvoice = typeof session.invoice === "string" ? await stripe.invoices.retrieve(session.invoice) : session.invoice;
+    assertStripeMode(initialInvoice);
     const line = initialInvoice.lines.data.find(item => item.pricing?.price_details?.price === order.price!.stripePriceId);
     if (!line || initialInvoice.lines.has_more) throw new Error("Initial invoice period unavailable.");
     periodStart = iso(line.period.start);
     periodEnd = iso(line.period.end);
     paidAt = iso(initialInvoice.status_transitions?.paid_at) ?? paidAt;
+    if (!checkedPayment(order) && invoiceId && session.payment_status === "paid"
+      && session.id === sessionId && subscription.id === identifier(session.subscription)
+      && subscription.metadata?.userId === order.userId && subscription.metadata.orderId === order.id
+      && identifier(subscription.customer) === identifier(session.customer)) {
+      paymentFact = await readStripeInvoiceFact(stripe, initialInvoice, {
+        invoiceId, subscriptionId: subscription.id, customerId: identifier(subscription.customer) || "",
+        amountMinor: order.amountMinor, currency: order.currency, live: session.livemode,
+        paymentIntentId: identifier(session.payment_intent) || order.stripePaymentIntentId, orderId: order.id, userId: order.userId,
+      });
+    }
   }
-  const result = await applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "checkout", orderId: order.id, sessionId: session.id,
+  const result = await applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "checkout", livemode: session.livemode, orderId: order.id, sessionId: session.id,
     subscriptionId: subscription.id, customerId: identifier(subscription.customer), paymentIntentId: identifier(session.payment_intent),
     trial: order.kind === "trial_activation", subscriptionStatus: subscription.status, cancelAtPeriodEnd: subscription.cancel_at_period_end,
-    periodStart, periodEnd, paidAt });
+    periodStart, periodEnd, paidAt, invoiceId, paymentFact, paymentUserId: subscription.metadata?.userId });
   return context.plan?.scope === "category" && order.kind === "purchase"
     ? { ...result, categoryBuyerId: order.userId } : result;
 }

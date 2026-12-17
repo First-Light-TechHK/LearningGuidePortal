@@ -41,7 +41,7 @@ test('receipt resolution verifies original payment references even for identical
 test('one-time upgrade requests its receipt for the account email and lets Checkout collect missing addresses', async (t) => {
   const { createHostedUpgradeCheckout } = await import('../../services/stripeClient');
   const stripe = getStripeForCheckout();
-  const calls = t.mock.method(stripe.checkout.sessions, 'create', async () => ({ id: 'cs_test', url: 'https://checkout.stripe.com/test' }));
+  const calls = t.mock.method(stripe.checkout.sessions, 'create', async () => ({ livemode: false, id: 'cs_test', url: 'https://checkout.stripe.com/test' }));
   const input = { upgradePriceId: 'price_test', origin: 'https://example.test', locale: 'en-GB' as const, userEmail: 'learner@example.test', orderId: 'order_test', userId: 'user_test', quoteId: 'quote_test', planId: 'plan_test', sourceSubscriptionId: 'sub_test', planName: 'Paid upgrade', amountMinor: 1500, currency: 'usd' };
   await createHostedUpgradeCheckout(input);
   await createHostedUpgradeCheckout({ ...input, userEmail: null });
@@ -69,7 +69,7 @@ test('subscription Checkout supplies the billing email or lets Stripe collect it
     else process.env.STRIPE_SECRET_KEY = previous;
   });
   const { createHostedCheckout, createHostedTrialCheckout } = await import('../../services/stripeClient');
-  const calls = t.mock.method(getStripe().checkout.sessions, 'create', async () => ({ id: 'cs_test', url: 'https://checkout.stripe.com/test' }));
+  const calls = t.mock.method(getStripe().checkout.sessions, 'create', async () => ({ livemode: false, id: 'cs_test', url: 'https://checkout.stripe.com/test' }));
   const input = {
     origin: 'https://example.test', locale: 'en-GB' as const,
     orderId: 'order_test', userId: 'user_test', quoteId: 'quote_test', planId: 'plan_test', courseId: 'course_test',

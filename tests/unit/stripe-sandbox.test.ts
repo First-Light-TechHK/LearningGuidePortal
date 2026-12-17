@@ -90,17 +90,22 @@ test("amount mismatch, bad signatures and live events cannot grant access", asyn
   assert.equal((await event("checkout.session.completed", f.object, retryId)).status, 200);
 });
 
-test("invoice processing retries after a provider failure and accepts current Stripe subscription fields", async () => {
+test("invoice processing retries after a provider failure and resolves the original period by invoice id", async t => {
   const f = await fixture();
   await event("checkout.session.completed", f.object);
   const stripe = client.getStripe();
   const retrieve = stripe.subscriptions.retrieve;
   const id = `evt_invoice_${count}`;
   const invoice = { id: `in_fixture_${count}`, amount_paid: 9900, billing_reason: "subscription_create", parent: { subscription_details: { subscription: f.object.subscription } } };
+  t.mock.method(stripe.invoices, "retrieve", async (id: string) => {
+    assert.equal(id, invoice.id);
+    return { ...invoice, status: "paid", livemode: false,
+      lines: { has_more: false, data: [{ period: { start: 1800000000, end: 1815552000 } }] } };
+  });
   try {
     stripe.subscriptions.retrieve = (async () => { throw new Error("Temporary provider failure"); }) as typeof retrieve;
     assert.equal((await event("invoice.paid", invoice, id)).status, 500);
-    stripe.subscriptions.retrieve = (async () => ({ status: "active", items: { data: [{ current_period_start: 1800000000, current_period_end: 1815552000 }] } })) as unknown as typeof retrieve;
+    stripe.subscriptions.retrieve = (async () => ({ livemode: false, status: "active", items: { data: [{ current_period_start: 1815552000, current_period_end: 1831104000 }] } })) as unknown as typeof retrieve;
     assert.equal((await event("invoice.paid", invoice, id)).status, 200);
     assert.equal((await event("invoice.paid", invoice, id)).status, 200);
     const order = await store.getOrderForUser(f.user.id, f.order.id);
@@ -109,13 +114,18 @@ test("invoice processing retries after a provider failure and accepts current St
   } finally { stripe.subscriptions.retrieve = retrieve; }
 });
 
-test("an invoice without an explicit subscription_create reason cannot claim the initial order", async () => {
+test("an invoice without an explicit subscription_create reason cannot claim the initial order", async t => {
   const f = await fixture();
   await event("checkout.session.completed", f.object);
   const stripe = client.getStripe(), retrieve = stripe.subscriptions.retrieve;
   const invoice = { id: `in_unknown_reason_${count}`, amount_paid: 9900, parent: { subscription_details: { subscription: f.object.subscription } } };
+  t.mock.method(stripe.invoices, "retrieve", async (id: string) => {
+    assert.equal(id, invoice.id);
+    return { ...invoice, status: "paid", livemode: false,
+      lines: { has_more: false, data: [{ period: { start: 1800000000, end: 1815552000 } }] } };
+  });
   try {
-    stripe.subscriptions.retrieve = (async () => ({ status: "active", items: { data: [{ current_period_start: 1800000000, current_period_end: 1815552000 }] } })) as unknown as typeof retrieve;
+    stripe.subscriptions.retrieve = (async () => ({ livemode: false, status: "active", items: { data: [{ current_period_start: 1815552000, current_period_end: 1831104000 }] } })) as unknown as typeof retrieve;
     assert.equal((await event("invoice.paid", invoice)).status, 200);
     const file = path.join(directory, "data", "knowledge_system", "learning_guide", "product.json");
     const data = JSON.parse(await readFile(file, "utf8"));

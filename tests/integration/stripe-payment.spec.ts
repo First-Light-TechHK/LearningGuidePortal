@@ -4,6 +4,7 @@ import type Stripe from "stripe";
 import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
+import { mock } from "node:test";
 import { createRequire } from "node:module";
 import { build, stop } from "esbuild";
 import { paymentFailure } from "../../services/paymentHttp";
@@ -48,7 +49,7 @@ test.beforeAll(async () => {
   Object.assign(process.env, { STORAGE_BACKEND: "local", APP_ENV: "DEV", PAYMENT_MODE: "stripe", STRIPE_SANDBOX: "1", STRIPE_SECRET_KEY: "sk_test_fake_only", STRIPE_WEBHOOK_SECRET: secret, NEXT_PUBLIC_APP_URL: "https://payment.example.test" });
   for (const mapping of subscriptionPrices) {
     process.env[mapping.env] = mapping.id;
-    catalog.set(mapping.id, { id: "price_" + mapping.id, active: true, lookup_key: mapping.id, type: "recurring", currency: "usd", unit_amount: mapping.scope === "everything" ? mapping.termMonths === 6 ? 9900 : 19800 : mapping.termMonths === 6 ? 3900 : 7800,
+    catalog.set(mapping.id, { id: "price_" + mapping.id, active: true, livemode: false, lookup_key: mapping.id, type: "recurring", currency: "usd", unit_amount: mapping.scope === "everything" ? mapping.termMonths === 6 ? 9900 : 19800 : mapping.termMonths === 6 ? 3900 : 7800,
       billing_scheme: "per_unit", transform_quantity: null, recurring: { interval: mapping.termMonths === 6 ? "month" : "year", interval_count: mapping.termMonths === 6 ? 6 : 1, usage_type: "licensed" } } as Stripe.Price);
   }
   // These fixtures continue exercising already-issued proration upgrades. New credit upgrades are tested separately below.
@@ -72,7 +73,7 @@ test.beforeAll(async () => {
     const coupon = input.discounts?.[0]?.coupon;
     const discount = coupon === "coupon39" ? 3900 : coupon === "coupon78" ? 7800 : 0;
     const amount = input.metadata?.kind === "trial_activation" ? 0 : line?.unit_amount ?? 0;
-    if (!sessions.has(id)) sessions.set(id, { id, url: "https://checkout.stripe.com/" + id, status: "open", payment_status: "unpaid", mode: input.mode, metadata: input.metadata, currency: "usd",
+    if (!sessions.has(id)) sessions.set(id, { livemode: false, id, url: "https://checkout.stripe.com/" + id, status: "open", payment_status: "unpaid", mode: input.mode, metadata: input.metadata, currency: "usd",
       customer: input.customer, amount_subtotal: amount, amount_total: amount - discount, total_details: { amount_discount: discount, amount_tax: 0, amount_shipping: 0 },
       discounts: coupon ? [{ coupon, promotion_code: null }] : [], line_items: { has_more: false, data: [{ quantity: 1, price: line }] }
     } as unknown as Stripe.Checkout.Session);
@@ -89,7 +90,7 @@ test.beforeAll(async () => {
   stripe.invoices.createPreview = (async (input: Stripe.InvoiceCreatePreviewParams) => {
     previews.push(input);
     const sub = subscriptions.get(input.subscription!)!, item = sub.items.data[0], start = input.subscription_details!.proration_date!;
-    return { id: "upcoming", currency: "usd", amount_due: upgradePreviewAmount, total: upgradePreviewAmount, lines: { has_more: false, data: [-1200, upgradePreviewAmount + 1200].map(amount => ({ amount, parent: { subscription_item_details: { proration: true, subscription_item: item.id } }, period: { start, end: item.current_period_end } })) } };
+    return { livemode: false, id: "upcoming", currency: "usd", amount_due: upgradePreviewAmount, total: upgradePreviewAmount, lines: { has_more: false, data: [-1200, upgradePreviewAmount + 1200].map(amount => ({ amount, parent: { subscription_item_details: { proration: true, subscription_item: item.id } }, period: { start, end: item.current_period_end } })) } };
   }) as typeof stripe.invoices.createPreview;
   stripe.subscriptions.update = (async (id: string, input: Stripe.SubscriptionUpdateParams, options?: Stripe.RequestOptions) => {
     const subscription = subscriptions.get(id)!;
@@ -147,7 +148,7 @@ function paidSession(order: Awaited<ReturnType<typeof checkout>>["order"], trial
   const termEnd = new Date(start * 1000);
   termEnd.setUTCMonth(termEnd.getUTCMonth() + order.price!.termMonths);
   const end = trial ? start + 3 * 86400 : Math.floor(termEnd.getTime() / 1000);
-  const subscription = { id: "sub_" + order.id, metadata: { app: "learning_guide", orderId: order.id }, customer: "cus_" + order.userId, status: trial ? "trialing" : "active", cancel_at_period_end: false, trial_end: trial ? end : null, billing_cycle_anchor: start, collection_method: "charge_automatically", latest_invoice: { id: "in_source_" + order.id, status: "paid" },
+  const subscription = { livemode: false, id: "sub_" + order.id, metadata: { app: "learning_guide", orderId: order.id }, customer: "cus_" + order.userId, status: trial ? "trialing" : "active", cancel_at_period_end: false, trial_end: trial ? end : null, billing_cycle_anchor: start, collection_method: "charge_automatically", latest_invoice: { id: "in_source_" + order.id, status: "paid" },
     items: { data: [{ id: "si_" + order.id, quantity: 1, current_period_start: start, current_period_end: end, price: [...catalog.values()].find(item => item.id === order.price!.stripePriceId) }] } } as unknown as Stripe.Subscription;
   subscriptions.set(subscription.id, subscription);
   const session = sessions.get(order.stripeCheckoutSessionId!)!;
@@ -156,7 +157,7 @@ function paidSession(order: Awaited<ReturnType<typeof checkout>>["order"], trial
   return { session, subscription, start, end };
 }
 async function send(type: string, id: string, objectId: string, signature?: string) {
-  const payload = JSON.stringify({ id, type, data: { object: { id: objectId } } });
+  const payload = JSON.stringify({ livemode: false, id, type, data: { object: { id: objectId } } });
   const header = signature || stripe.webhooks.generateTestHeaderString({ payload, secret });
   return webhook.POST(new Request("https://payment.example.test/api/payment/webhook", { method: "POST", headers: { "stripe-signature": header }, body: payload }));
 }
@@ -166,6 +167,7 @@ test("signed refund callbacks synchronise only successful full refunds and retry
   const { session } = paidSession(result.order);
   session.payment_intent = "pi_refund_regression";
   expect((await send("checkout.session.completed", "evt_refund_paid", session.id)).status).toBe(200);
+  const previousIntent = stripe.paymentIntents.retrieve;
   const previousCharge = stripe.charges.retrieve, previousList = stripe.refunds.list, previousRefund = stripe.refunds.retrieve, previousCreate = stripe.refunds.create;
   const charge = { id: "ch_refund_regression", amount: result.order.amountMinor, currency: "usd", payment_intent: session.payment_intent, livemode: false };
   let refunds = [{ id: "re_partial", charge: charge.id, amount: 100, currency: "usd", status: "succeeded" },
@@ -174,6 +176,7 @@ test("signed refund callbacks synchronise only successful full refunds and retry
   stripe.refunds.list = (async (input: { starting_after?: string }) => ({ data: input.starting_after ? refunds.slice(1) : refunds.slice(0, 1), has_more: !input.starting_after && refunds.length > 1 })) as unknown as typeof stripe.refunds.list;
   stripe.refunds.retrieve = (async () => refunds[1]) as unknown as typeof stripe.refunds.retrieve;
   try {
+    stripe.paymentIntents.retrieve = (async (id: string) => ({ id, livemode: false })) as unknown as typeof previousIntent;
     stripe.refunds.create = (async () => ({ id: "re_pending_operator", status: "pending" })) as unknown as typeof stripe.refunds.create;
     const pending = await actOnOperatorOrder({ ...result.buyer, role: "operator", status: "active" }, { orderId: result.order.id, action: "refund" });
     expect(pending.order?.status).toBe("paid");
@@ -206,7 +209,7 @@ test("signed refund callbacks synchronise only successful full refunds and retry
     expect((await send("charge.refunded", "evt_refund_stale", charge.id)).status).toBe(200);
     expect((await store.getOrderForUser(result.buyer.id, result.order.id))?.refundedAmountMinor).toBe(result.order.amountMinor);
     expect((await store.checkEntitlement(result.buyer.id, "epicureanism")).allowed).toBe(false);
-  } finally { stripe.charges.retrieve = previousCharge; stripe.refunds.list = previousList; stripe.refunds.retrieve = previousRefund; stripe.refunds.create = previousCreate; }
+  } finally { stripe.paymentIntents.retrieve = previousIntent; stripe.charges.retrieve = previousCharge; stripe.refunds.list = previousList; stripe.refunds.retrieve = previousRefund; stripe.refunds.create = previousCreate; }
 });
 
 test("signed old-subscription cancellation preserves the replacement purchase", async () => {
@@ -274,7 +277,7 @@ test("subscription records use purchased product imagery and term, including leg
 
 test("wrong yearly interval, inactive, metered and missing prices fail closed", async () => {
   const entry = catalog.get("science-pc-12")!;
-  for (const override of [{ active: false }, { recurring: { interval: "month", interval_count: 1, usage_type: "licensed" } }, { type: "one_time" }, { currency: "eur" }, { unit_amount: 0 }]) {
+  for (const override of [{ livemode: true }, { livemode: undefined }, { active: false }, { recurring: { interval: "month", interval_count: 1, usage_type: "licensed" } }, { type: "one_time" }, { currency: "eur" }, { unit_amount: 0 }]) {
     catalog.set("science-pc-12", { ...entry, ...override } as Stripe.Price);
     await expect(prices.resolveSubscriptionPrice("science-pc-12")).rejects.toMatchObject({ code: "price_unavailable" });
     expect((await store.listPlans()).find(item => item.id === "science-pc-12")?.available).toBe(false);
@@ -288,6 +291,9 @@ test("duplicate clicks reuse one Checkout and quotes cannot be used by another a
   const repeated = await payment.startPayment(result.buyer, { quoteId: result.quote.id, consents: consent }, request());
   expect(repeated.order.id).toBe(result.order.id);
   expect(repeated.checkoutUrl).toBe(result.checkoutUrl);
+  const pending = (await store.readProductData()).orders.find(row => row.id === result.order.id);
+  expect(pending?.stripeLivemode).toBe(false);
+  expect(pending?.paymentEvidence).toBeUndefined();
   await expect(payment.startPayment(await user(), { quoteId: result.quote.id, consents: consent }, request())).rejects.toMatchObject({ code: "quote_expired" });
   await expect(payment.startPayment(result.buyer, { quoteId: result.quote.id }, request())).rejects.toMatchObject({ code: "consent_required" });
   await expect(payment.startPayment(result.buyer, { quoteId: result.quote.id, consents: consent }, new Request("https://payment.example.test"))).rejects.toMatchObject({ code: "origin_mismatch" });
@@ -366,7 +372,7 @@ test("verified payment fulfils once; wrong amount and price retry without consum
 test("invoice before checkout, renewals and cancellation reconcile using current Stripe state", async () => {
   const result = await checkout();
   const { session, subscription, start, end } = paidSession(result.order);
-  const invoice = { id: "in_first", parent: { subscription_details: { subscription: subscription.id } }, currency: "usd", amount_paid: result.order.amountMinor, status: "paid", billing_reason: "subscription_create", lines: { has_more: false, data: [{ period: { start, end }, pricing: { price_details: { price: result.order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice;
+  const invoice = { livemode: false, id: "in_first", parent: { subscription_details: { subscription: subscription.id } }, currency: "usd", amount_paid: result.order.amountMinor, status: "paid", billing_reason: "subscription_create", lines: { has_more: false, data: [{ period: { start, end }, pricing: { price_details: { price: result.order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice;
   invoices.set(invoice.id, invoice);
   expect((await send("invoice.paid", "evt_invoice_first", invoice.id)).status).toBe(200);
   expect((await send("checkout.session.completed", "evt_checkout_late", session.id)).status).toBe(200);
@@ -387,7 +393,7 @@ test("free trial invoice does not convert trial into paid subscription", async (
   const result = await checkout("everything-pc-6", true);
   const { session, subscription, start, end } = paidSession(result.order, true);
   expect((await send("checkout.session.completed", "evt_trial", session.id)).status).toBe(200);
-  invoices.set("in_trial", { id: "in_trial", parent: { subscription_details: { subscription: subscription.id } }, currency: "usd", amount_paid: 0, status: "paid", billing_reason: "subscription_create", lines: { has_more: false, data: [{ period: { start, end } }] } } as unknown as Stripe.Invoice);
+  invoices.set("in_trial", { livemode: false, id: "in_trial", parent: { subscription_details: { subscription: subscription.id } }, currency: "usd", amount_paid: 0, status: "paid", billing_reason: "subscription_create", lines: { has_more: false, data: [{ period: { start, end } }] } } as unknown as Stripe.Invoice);
   expect((await send("invoice.paid", "evt_trial_invoice", "in_trial")).status).toBe(200);
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions[0].source).toBe("trial");
 });
@@ -397,7 +403,7 @@ test("failed renewal retains one order through retries and recovery restores acc
   const { session, subscription, start, end } = paidSession(result.order);
   await send("checkout.session.completed", "evt_grace_start", session.id);
   subscription.status = "past_due";
-  invoices.set("in_failed", { id: "in_failed", parent: { subscription_details: { subscription: subscription.id } }, currency: "usd", amount_paid: 0, amount_due: result.order.amountMinor, status: "open", billing_reason: "subscription_cycle", lines: { has_more: false, data: [{ period: { start: end, end: end + 180 * 86400 } }] } } as unknown as Stripe.Invoice);
+  invoices.set("in_failed", { livemode: false, id: "in_failed", parent: { subscription_details: { subscription: subscription.id } }, currency: "usd", amount_paid: 0, amount_due: result.order.amountMinor, status: "open", billing_reason: "subscription_cycle", lines: { has_more: false, data: [{ period: { start: end, end: end + 180 * 86400 } }] } } as unknown as Stripe.Invoice);
   expect((await send("invoice.payment_failed", "evt_grace", "in_failed")).status).toBe(200);
   const first = (await store.getLearningOverview(result.buyer.id)).subscriptions[0];
   expect(first.state).toBe("grace");
@@ -423,15 +429,27 @@ test("failed renewal retains one order through retries and recovery restores acc
   const recovered = await renewalOrders();
   expect(recovered).toHaveLength(1);
   expect(recovered[0]).toMatchObject({ id: failed.id, status: "paid", paidAt: new Date(end * 1000).toISOString() });
-  expect((await store.readProductData()).entitlements.some(item => item.sourceOrderId === failed.id && item.state === "active")).toBe(true);
-  expect((await store.getLearningOverview(result.buyer.id)).subscriptions[0].state).toBe("active");
-  expect(start).toBeLessThan(end);
+  // A paid recovery settles the invoice immediately, but its grant belongs to
+  // the next period. Check both sides of the boundary without another webhook.
+  const activeRenewal = async () => (await store.readProductData()).entitlements.some(
+    item => item.sourceOrderId === failed.id && item.state === "active",
+  );
+  mock.timers.enable({ apis: ["Date"], now: end * 1000 - 1 });
+  try {
+    expect(await activeRenewal()).toBe(false);
+    mock.timers.setTime(end * 1000);
+    expect(await activeRenewal()).toBe(true);
+    expect((await store.getLearningOverview(result.buyer.id)).subscriptions[0].state).toBe("active");
+    expect(start).toBeLessThan(end);
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 test("each paid renewal keeps its own order and notice when the initial invoice arrives late", async () => {
   const result = await checkout();
   const { session, subscription, start, end } = paidSession(result.order);
-  const initial = { id: "in_late_initial", customer: subscription.customer, parent: { subscription_details: { subscription: subscription.id } }, currency: "usd", amount_paid: result.order.amountMinor, amount_due: result.order.amountMinor, status: "paid", billing_reason: "subscription_create", lines: { has_more: false, data: [{ period: { start, end }, pricing: { price_details: { price: result.order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice;
+  const initial = { livemode: false, id: "in_late_initial", customer: subscription.customer, parent: { subscription_details: { subscription: subscription.id } }, currency: "usd", amount_paid: result.order.amountMinor, amount_due: result.order.amountMinor, status: "paid", billing_reason: "subscription_create", lines: { has_more: false, data: [{ period: { start, end }, pricing: { price_details: { price: result.order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice;
   invoices.set(initial.id, initial);
   session.invoice = initial.id;
   expect((await send("checkout.session.completed", "evt_late_initial_checkout", session.id)).status).toBe(200);
@@ -440,7 +458,7 @@ test("each paid renewal keeps its own order and notice when the initial invoice 
     const object = legacyShape
       ? { id: invoice.id, subscription: subscription.id }
       : { id: invoice.id, parent: { subscription_details: { subscription: subscription.id } } };
-    const payload = JSON.stringify({ id: eventId, type: "invoice.paid", data: { object } });
+    const payload = JSON.stringify({ livemode: false, id: eventId, type: "invoice.paid", data: { object } });
     const signature = stripe.webhooks.generateTestHeaderString({ payload, secret });
     return webhook.POST(new Request("https://payment.example.test/api/payment/webhook", { method: "POST", headers: { "stripe-signature": signature }, body: payload }));
   }
@@ -604,7 +622,7 @@ test("processing, unknown and concurrently paid Checkouts block replacement with
   const before = requests.length, quote = (await store.createQuote(buyer.id, "everything-pc-6")).quote;
   const session = sessions.get(first.order.stripeCheckoutSessionId!)!;
   const otherSession = sessions.get(other.order.stripeCheckoutSessionId!)!;
-  session.payment_intent = { id: "pi_processing_replacement", status: "processing" } as Stripe.PaymentIntent;
+  session.payment_intent = { livemode: false, id: "pi_processing_replacement", status: "processing" } as Stripe.PaymentIntent;
   await expect(start(quote.id)).rejects.toMatchObject({ code: "payment_pending", blockingOrderId: first.order.id });
   session.payment_intent = null;
   sessions.delete(session.id);
@@ -688,7 +706,7 @@ for (const months of [6, 12] as const) test(`Stripe previews and upgrades the or
   expect((await payment.startPayment(result.buyer, { quoteId: quote.id, consents: consent }, request())).order.id).toBe(upgraded.order.id);
   expect(updates).toHaveLength(before);
   // A later recurring invoice renews Everything, rather than restoring Category.
-  const renewal = { id: "in_after_upgrade_" + months, parent: { subscription_details: { subscription: result.subscription.id } }, currency: "usd", amount_paid: months === 6 ? 9900 : 19800, status: "paid", billing_reason: "subscription_cycle", lines: { has_more: false, data: [{ period: { start: result.end, end: result.end + 180 * 86400 }, pricing: { price_details: { price: `price_everything-pc-${months}` } } }] } } as unknown as Stripe.Invoice;
+  const renewal = { livemode: false, id: "in_after_upgrade_" + months, parent: { subscription_details: { subscription: result.subscription.id } }, currency: "usd", amount_paid: months === 6 ? 9900 : 19800, status: "paid", billing_reason: "subscription_cycle", lines: { has_more: false, data: [{ period: { start: result.end, end: result.end + 180 * 86400 }, pricing: { price_details: { price: `price_everything-pc-${months}` } } }] } } as unknown as Stripe.Invoice;
   invoices.set(renewal.id, renewal);
   result.subscription.items.data[0].current_period_start = result.end;
   result.subscription.items.data[0].current_period_end = result.end + 180 * 86400;
@@ -842,7 +860,7 @@ test("upgrade checkout API recovers expired Category reservations in both locale
 
 test("a Category with historical renewal orders still previews against its verified original recurring Price", async () => {
   const result = await upgradeSource();
-  const renewal = { id: "in_category_before_upgrade", parent: { subscription_details: { subscription: result.subscription.id } }, currency: "usd", amount_paid: result.order.amountMinor, status: "paid", billing_reason: "subscription_cycle", lines: { has_more: false, data: [{ period: { start: result.start, end: result.end }, pricing: { price_details: { price: result.order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice;
+  const renewal = { livemode: false, id: "in_category_before_upgrade", parent: { subscription_details: { subscription: result.subscription.id } }, currency: "usd", amount_paid: result.order.amountMinor, status: "paid", billing_reason: "subscription_cycle", lines: { has_more: false, data: [{ period: { start: result.start, end: result.end }, pricing: { price_details: { price: result.order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice;
   invoices.set(renewal.id, renewal);
   expect((await send("invoice.paid", "evt_category_before_upgrade", renewal.id)).status).toBe(200);
   const latest = (await store.getLearningOverview(result.buyer.id)).orders[0];
@@ -1029,7 +1047,7 @@ test("new fixed-fee checkouts are rejected while already-issued legacy Checkout 
   await expect(payment.startPayment(result.buyer, { quoteId: quote.id, consents: consent }, request())).rejects.toMatchObject({ code: "quote_expired" });
   const { order } = await store.createPendingStripeUpgradeOrderFromQuote(result.buyer.id, quote.id), sessionId = "cs_legacy_upgrade";
   await store.attachStripeCheckoutSession(result.buyer.id, order.id, sessionId);
-  sessions.set(sessionId, { id: sessionId, mode: "payment", status: "complete", payment_status: "paid", currency: "usd", amount_total: 6000, metadata: { app: "learning_guide", orderId: order.id, userId: result.buyer.id, quoteId: quote.id, planId: "everything-pc-6" }, line_items: { has_more: false, data: [{ quantity: 1, price: { id: "price_lg_upgrade_60" } }] } } as unknown as Stripe.Checkout.Session);
+  sessions.set(sessionId, { livemode: false, id: sessionId, mode: "payment", status: "complete", payment_status: "paid", currency: "usd", amount_total: 6000, metadata: { app: "learning_guide", orderId: order.id, userId: result.buyer.id, quoteId: quote.id, planId: "everything-pc-6" }, line_items: { has_more: false, data: [{ quantity: 1, price: { id: "price_lg_upgrade_60" } }] } } as unknown as Stripe.Checkout.Session);
   expect((await send("checkout.session.completed", "evt_legacy_upgrade_paid", sessionId)).status).toBe(200);
   expect((await send("checkout.session.completed", "evt_legacy_upgrade_paid", sessionId)).status).toBe(200);
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions.find(item => item.scope === "everything")?.validTo).toBe(result.source.validTo);
@@ -1126,6 +1144,11 @@ test("order cancel versus Checkout payment race returns paid and never cancels e
 test("processing, unverifiable and foreign orders retain reservations and never return payment URLs or cancel", async () => {
   const result = await checkout("science-pc-6"), session = recoverySession(result);
   await expect(orderPayments.manageOrderPayment((await user()).id, result.order.id, "cancel")).rejects.toMatchObject({ code: "not_found" });
+  session.livemode = true;
+  expect((await orderPayments.manageOrderPayment(result.buyer.id, result.order.id, "cancel")).order)
+    .toMatchObject({ status: "pending", state: "unavailable", reason: "identity_mismatch" });
+  expect(session.status).toBe("open");
+  session.livemode = false;
   const original = stripe.checkout.sessions.retrieve;
   stripe.checkout.sessions.retrieve = (async () => { throw new Error("Provider offline"); }) as typeof original;
   try { expect((await orderPayments.manageOrderPayment(result.buyer.id, result.order.id, "cancel")).order).toMatchObject({ status: "pending", state: "unavailable", reason: "provider_unavailable" }); }
@@ -1303,7 +1326,7 @@ test("canceling an upgrade after local access expiry cannot restore expired Enti
 
 test("Checkout and upgrade payment intents processing during cancellation retain their reservations", async () => {
   const result = await checkout("science-pc-6"), session = recoverySession(result);
-  session.payment_intent = { id: "pi_processing_checkout", status: "processing" } as Stripe.PaymentIntent;
+  session.payment_intent = { livemode: false, id: "pi_processing_checkout", status: "processing" } as Stripe.PaymentIntent;
   expect((await orderPayments.manageOrderPayment(result.buyer.id, result.order.id, "cancel")).order).toMatchObject({ state: "processing", status: "pending", canCancel: false, canResume: false });
   session.payment_intent = null;
   const expire = stripe.checkout.sessions.expire;
@@ -1313,8 +1336,8 @@ test("Checkout and upgrade payment intents processing during cancellation retain
   const upgrade = await pendingUpgradeForRecovery();
   const list = stripe.invoicePayments.list, retrieve = stripe.paymentIntents.retrieve, voidInvoice = stripe.invoices.voidInvoice;
   let processing = false, voidCalls = 0;
-  stripe.invoicePayments.list = (async () => ({ has_more: false, data: [{ status: "open", payment: { payment_intent: "pi_processing_upgrade" } }] })) as unknown as typeof list;
-  stripe.paymentIntents.retrieve = (async () => ({ id: "pi_processing_upgrade", status: processing ? "processing" : "requires_action" })) as unknown as typeof retrieve;
+  stripe.invoicePayments.list = (async () => ({ has_more: false, data: [{ livemode: false, status: "open", payment: { payment_intent: "pi_processing_upgrade" } }] })) as unknown as typeof list;
+  stripe.paymentIntents.retrieve = (async () => ({ livemode: false, id: "pi_processing_upgrade", status: processing ? "processing" : "requires_action" })) as unknown as typeof retrieve;
   stripe.invoices.voidInvoice = (async () => { voidCalls++; processing = true; throw new Error("payment processing began"); }) as typeof voidInvoice;
   try {
     const canceled = await orderPayments.manageOrderPayment(upgrade.buyer.id, upgrade.upgraded.order.id, "cancel");
@@ -1374,7 +1397,7 @@ function paidCredit(order: Awaited<ReturnType<typeof checkout>>["order"]) {
   creditSession(order);
   const session = remote.session;
   remote.subscription.metadata = { ...session.metadata! };
-  const invoice = { id: "in_credit_" + order.id, status: "paid", billing_reason: "subscription_create", currency: "usd", customer: credit.customerId,
+  const invoice = { livemode: false, id: "in_credit_" + order.id, status: "paid", billing_reason: "subscription_create", currency: "usd", customer: credit.customerId,
     parent: { subscription_details: { subscription: remote.subscription.id } }, subtotal: credit.listAmountMinor, total: credit.amountDueMinor,
     amount_paid: credit.amountDueMinor, amount_due: credit.amountDueMinor, total_discount_amounts: [{ amount: credit.creditMinor }],
     discounts: [{ source: { coupon: credit.couponId } }], lines: { has_more: false, data: [{ period: { start: remote.start, end: remote.end }, pricing: { price_details: { price: order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice;
@@ -1539,7 +1562,7 @@ test("a second paid Category closes a historical parallel upgrade and retries fa
   let attemptedClose = 0;
   stripe.checkout.sessions.expire = (async () => { attemptedClose++; throw new Error("temporary Stripe failure"); }) as typeof expire;
   try {
-    session.payment_intent = { id: "pi_processing_upgrade", status: "processing" } as Stripe.PaymentIntent;
+    session.payment_intent = { livemode: false, id: "pi_processing_upgrade", status: "processing" } as Stripe.PaymentIntent;
     expect((await send("checkout.session.completed", "evt_second_category", paid.session.id)).status).toBe(500);
     expect(attemptedClose).toBe(0);
     expect((await send("checkout.session.completed", "evt_second_category", paid.session.id)).status).toBe(500);

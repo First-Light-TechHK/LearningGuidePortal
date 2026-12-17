@@ -1,3 +1,4 @@
+import { projectPrepaidPeriods } from "@/modules/payment/prepaidPeriods";
 import type { ProductData } from "@/contracts/product";
 import { bindLegacyEntitlements } from "@/modules/subscription-management/legacyEntitlements";
 import { ensureProductData, prepareStoredPlans } from "./productRepository";
@@ -46,6 +47,7 @@ const progress = `${source} SELECT
   ${collection("courses", "item->>'id' = $4")},
   ${collection("studyRecords", "item->>'userId' = $3 AND item->>'courseId' = $4")},
   ${collection("entitlements", "item->>'userId' = $3")},
+  ${collection("subscriptions", "item->>'userId' = $3 AND item->'prepaidPeriods' IS NOT NULL", "item->'id'")},
   "adminCatalogueSnapshot"
   FROM snapshot WHERE json_typeof("studyRecords") = 'array' AND json_typeof(entitlements) = 'array'`;
 
@@ -81,10 +83,12 @@ export async function readUserDisplayNames(userIds: readonly string[]) {
 export type BookmarkView = Pick<ProductData, "courses" | "entitlements" | "studyRecords" | "adminCatalogueSnapshot">;
 export async function readBookmarkView(userId: string, courseId: string) {
   if (!persistenceEnabled()) return undefined;
-  const { rows } = await query<BookmarkView>(progress, [
-    required, ["courses", "studyRecords", "entitlements", "doc:adminCatalogueSnapshot"], userId, courseId,
+  const { rows } = await query<BookmarkView & { subscriptions: string[] }>(progress, [
+    required, ["subscriptions", "doc:subscriptions", "courses", "studyRecords", "entitlements", "doc:adminCatalogueSnapshot"], userId, courseId,
   ]);
   const view = rows[0];
+  // Scheduled access needs the full order check, including refunds.
+  if (view?.subscriptions?.length) return undefined;
   const course = view?.courses[0];
   // Hidden access depends on historical enrolment. Preserve the original policy
   // and all of its evidence. Ambiguous and shadowed aliases need the full list.
@@ -147,7 +151,9 @@ function owned(data: SubscriptionView, id: string): SubscriptionView {
 }
 
 export async function readSubscriptionView(userId: string): Promise<SubscriptionView> {
-  return owned(await selectAccount<SubscriptionView>(billing, userId, []) ?? await ensureProductData(), userId);
+  const view = await selectAccount<SubscriptionView>(billing, userId, []);
+  if (view) projectPrepaidPeriods(view);
+  return owned(view ?? await ensureProductData(), userId);
 }
 
 export async function readLearningView(userId: string): Promise<LearningView> {
@@ -162,6 +168,7 @@ export async function readLearningView(userId: string): Promise<LearningView> {
   if (view) {
     for (const course of result.courses) course.category ||= "European Humanities";
     bindLegacyEntitlements(result);
+    projectPrepaidPeriods(result);
   }
   return result;
 }

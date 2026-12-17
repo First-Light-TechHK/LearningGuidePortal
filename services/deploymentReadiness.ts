@@ -1,5 +1,5 @@
 import { HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { getPool } from "./persistence/db";
+import { databaseReadiness, usesDeploymentDatabase } from "./deploymentDatabase";
 import { awsRegion, dataS3Bucket, dataS3Prefix } from "./persistence/config";
 import { isManagedEnvironment, runtimeConfiguration } from "./runtimeConfig";
 
@@ -62,25 +62,23 @@ async function studyGroupReadiness(): Promise<{
 }
 
 async function checkDependencies() {
-  const checks = { database: false, paymentMigration: false, storage: false };
-  try {
-    const result = await getPool().query("SELECT to_regclass('public.app_files') IS NOT NULL AS files, to_regclass('public.product_payment_keys') IS NOT NULL AS payment");
-    checks.database = result.rows[0].files;
-    checks.paymentMigration = result.rows[0].payment;
-  } catch { /* Return no connection details to the public health endpoint. */ }
+  const checks = await databaseReadiness();
+  // DEV has no managed S3 deployment marker. Only report checks actually run.
+  if (!isManagedEnvironment()) return checks;
+  let storage = false;
   try {
     await new S3Client({ region: awsRegion() }).send(new HeadObjectCommand({
       Bucket: dataS3Bucket(), Key: `${dataS3Prefix()}/.deployment-ready`
     }), { abortSignal: AbortSignal.timeout(5000) });
-    checks.storage = true;
+    storage = true;
   } catch { /* Missing IAM permissions or marker must fail readiness. */ }
-  return checks;
+  return { ...checks, storage };
 }
 
 export async function deploymentReadiness() {
   const config = runtimeConfiguration();
   const studyGroup = await studyGroupReadiness();
-  if (!isManagedEnvironment() || !config.ready) return { ready: config.ready, checks: null, studyGroup };
+  if (!config.ready || (!config.managed && !usesDeploymentDatabase())) return { ready: config.ready, checks: null, studyGroup };
   if (!cached || cached.expires < Date.now()) {
     pending ??= checkDependencies();
     try { cached = { result: await pending, expires: Date.now() + 15000 }; }

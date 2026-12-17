@@ -23,7 +23,7 @@
     "test:e2e:helpdesk": "bash tests/e2e/run-helpdesk-regression.sh",
     "test:io": "node --import tsx --require ./scripts/register-tsconfig-paths.cjs --test --test-concurrency=1 tests/io/*.test.ts",
     "test:io:pg": "node --import tsx --require ./scripts/register-tsconfig-paths.cjs --test --test-concurrency=1 tests/io/postgres/*.test.ts",
-    "test:ci": "npx tsc --noEmit && npm run test:unit && npm run test:unit:heavy && npm run test:integration",
+    "test:ci": "env -u DATABASE_URL npm run test:payment:contracts && npx tsc --noEmit && npm run test:unit && npm run test:unit:heavy && npm run test:integration",
     "test:local": "npm run test:e2e && npm run smoke:product",
     "test:smoke:ci": "node scripts/smoke-product.mjs",
     "setup:local": "node scripts/setup-local.mjs",
@@ -43,7 +43,10 @@
     "test:live": "NODE_OPTIONS=\"--require ./scripts/register-tsconfig-paths.cjs\" playwright test --config=playwright.live.config.ts",
     "test:livekit:staging": "node --import tsx scripts/livekit-staging-smoke.ts",
     "after-deploy": "node scripts/after-deploy.mjs",
-    "test:payment": "NODE_OPTIONS=\"--require ./scripts/register-tsconfig-paths.cjs\" playwright test --config=playwright.payment.config.ts",
+    "test:payment:contracts": "bash scripts/payment-tests.sh contracts",
+    "test:payment:ordering": "node --import tsx --require ./scripts/register-tsconfig-paths.cjs --test --test-reporter=tap --test-concurrency=1 tests/payment/webhook-ordering.test.ts",
+    "test:payment:pg": "bash scripts/pg-io-postgres.sh --test-reporter=tap tests/io/postgres/payment-persistence.test.ts tests/io/postgres/order-persistence.test.ts tests/io/postgres/reporting-receipt-webhook.test.ts tests/io/postgres/deployment-readiness.test.ts",
+    "test:payment": "bash scripts/payment-tests.sh integration",
     "test:unit:heavy": "node --import tsx --require ./scripts/register-tsconfig-paths.cjs --test --test-concurrency=1 tests/unit/exhibit-dialog-page.test.ts"
   },
   "dependencies": {

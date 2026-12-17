@@ -1,3 +1,4 @@
+import { assertStripeMode } from "./stripeMode";
 import type Stripe from "stripe";
 
 import { subscriptionPrices } from "@/contracts/payment";
@@ -13,7 +14,7 @@ export function configuredStripePrice(planId: string) {
 }
 
 export function validateStripePrice(price: Stripe.Price, expected: { months: number; amountMinor?: number; currency?: string }) {
-  if (process.env.STRIPE_SANDBOX === "1" && price.livemode) throw new Error("Live prices are not allowed in this sandbox.");
+  assertStripeMode(price);
   const months = price.recurring?.interval === "year" ? price.recurring.interval_count * 12
     : price.recurring?.interval === "month" ? price.recurring.interval_count : 0;
   if (!price.active || price.type !== "recurring" || price.recurring?.usage_type !== "licensed" || months !== expected.months) {

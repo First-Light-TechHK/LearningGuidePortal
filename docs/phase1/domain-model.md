@@ -285,3 +285,15 @@ The session owns an optional `pendingReschedule` value (PostgreSQL `live_session
 After commit, coalesced wake-ups start the move worker and, when needed, the separate reminder mail dispatcher. A periodic scan and startup recovery cover restarts. The notification store tracks the current move per session so a delayed writer cannot supersede a later withdrawal. Only confirmed pre-delivery connection failures qualify for another mail attempt.
 
 The worker claims a generation with an expiring lease, releases the database transaction before external work and checks ownership again before settling. The catalogue event key identifies a move per recipient or a reminder per recipient and start. Successful work leaves the queue. The next move supersedes outstanding work. An expired, cancelled or superseded session cannot authorize a new delivery. SMTP delivery runs through the existing notification scheduler and rechecks the current booking.
+
+## Stripe payment receipts
+
+Payment Management records the observed mode, PaymentIntent, owner, order, purchase kind, positive amount, currency and Stripe payment time in `stripe_payment_receipts` in the order transaction. Each environment has one receipt per order and per intent. A later refund leaves the original gross payment unchanged. JSON imports cannot issue receipts. Missing historical evidence requires provider reconciliation. A valid webhook signature attests to the event bytes, including test events. Deployment policy checks mode separately.
+
+## Payment delivery, billing periods and access
+
+A Stripe event identifies a delivery. An invoice and PaymentIntent identify the settlement. The local order links that settlement to one buyer and product. A subscription can contain multiple service periods. Its ID alone cannot identify a payment or a refund.
+
+Provider reads happen before the product transaction. Inside the transaction, recheck ownership, conflicting IDs and the stored order state. Save the processed event, order, receipt when available, subscription and grant changes atomically. Retrying a settled event may supply missing evidence without repeating fulfilment, changing an existing payment date or moving the payment to another order. The cumulative refunded amount never decreases.
+
+Service periods use inclusive start and exclusive end. A BackOffice confirmation with known boundaries blocks overlapping periods. A contract revocation or an unbounded old refund remains conservative. A late failure cannot restart a grace period. A canceled or superseded trial cannot convert. A free initial trial invoice cannot issue a purchase. For a thin historical invoice, retrieve its own lines. Never borrow the current subscription dates. The legacy purchase path without a period snapshot uses its original time and plan term. Only verified receipts qualify for payment reporting.

@@ -1,3 +1,4 @@
+import { stripeModeMatches } from "./stripeMode";
 import type Stripe from "stripe";
 import { PaymentError, subscriptionPrices, type StripePriceSnapshot } from "@/contracts/payment";
 import { validateStripePrice } from "./stripePrices";
@@ -15,7 +16,7 @@ export function validateSubscriptionPrice(price: Stripe.Price, termMonths: 6 | 1
 export function validateUpgradePrice(price: Stripe.Price, termMonths: 6 | 12): void {
   if (!price.active || price.type !== "one_time" || price.recurring || price.currency !== "usd"
     || price.unit_amount !== (termMonths === 6 ? 6000 : 12000) || price.billing_scheme !== "per_unit" || price.transform_quantity
-    || process.env.STRIPE_SANDBOX === "1" && price.livemode) throw new PaymentError("price_unavailable", 503);
+    || !stripeModeMatches(price.livemode)) throw new PaymentError("price_unavailable", 503);
 }
 
 export async function resolveUpgradePrice(termMonths: 6 | 12): Promise<StripePriceSnapshot> {

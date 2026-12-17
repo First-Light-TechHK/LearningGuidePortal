@@ -15,7 +15,7 @@ test("Stripe cancellation retains access/end date and recovers a lost response w
     Object.assign(source, { stripeSubscriptionId: "sub_cancel", stripeCustomerId: "cus_cancel" }); await writeProductData(data);
     process.env.PAYMENT_MODE = "stripe"; process.env.STRIPE_SECRET_KEY = "sk_test_cancel_fixture";
     const { getStripe } = await import("../../services/stripeClient"), stripe = getStripe();
-    const remote = { id: "sub_cancel", customer: "cus_cancel", status: "active", cancel_at_period_end: false };
+    const remote = { livemode: false, id: "sub_cancel", customer: "cus_cancel", status: "active", cancel_at_period_end: false };
     let lost = true; const calls: { input: unknown; key?: string }[] = [];
     stripe.subscriptions.retrieve = (async () => remote) as unknown as typeof stripe.subscriptions.retrieve;
     stripe.subscriptions.update = (async (_id: string, input: { cancel_at_period_end?: boolean }, options?: { idempotencyKey?: string }) => {
@@ -25,6 +25,10 @@ test("Stripe cancellation retains access/end date and recovers a lost response w
     }) as unknown as typeof stripe.subscriptions.update;
     const { changeUserSubscription } = await import("../../services/subscriptionManagementService");
     const input = { subscriptionId: source.id, action: "cancel" as const, reasonCode: "other" as const, reasonText: "Optional feedback" };
+    remote.livemode = true;
+    await assert.rejects(() => changeUserSubscription(buyer.id, input), { code: "provider_unavailable" });
+    assert.equal(calls.length, 0);
+    remote.livemode = false;
     await assert.rejects(() => changeUserSubscription(buyer.id, input), { code: "provider_unavailable" });
     data = await readProductData(); let saved = data.subscriptions.find((s: { id: string }) => s.id === source.id);
     assert.equal(saved.state, "active"); assert.equal(saved.validTo, source.validTo); assert.equal(saved.renewalChange.completed, false);
@@ -88,7 +92,7 @@ test("wrong Stripe customer cannot be cancelled and the API localises failure wi
     Object.assign(data.subscriptions.find((s: { id: string }) => s.id === purchased.subscription.id), { stripeSubscriptionId: "sub_owner", stripeCustomerId: "cus_owner" }); await writeProductData(data);
     process.env.PAYMENT_MODE = "stripe"; process.env.STRIPE_SECRET_KEY = "sk_test_cancel_fixture";
     const { getStripe } = await import("../../services/stripeClient"), stripe = getStripe(); let calls = 0;
-    stripe.subscriptions.retrieve = (async () => ({ id: "sub_owner", customer: "cus_other", status: "active", cancel_at_period_end: false })) as unknown as typeof stripe.subscriptions.retrieve;
+    stripe.subscriptions.retrieve = (async () => ({ livemode: false, id: "sub_owner", customer: "cus_other", status: "active", cancel_at_period_end: false })) as unknown as typeof stripe.subscriptions.retrieve;
     stripe.subscriptions.update = (async () => { calls++; throw new Error("Must not mutate another customer"); }) as unknown as typeof stripe.subscriptions.update;
     const session = await store.createSession(buyer.id); setCookie(SESSION_COOKIE, session.token);
     const route = await import("../../app/api/subscription/route");

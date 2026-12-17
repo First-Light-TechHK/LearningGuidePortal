@@ -1,10 +1,59 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { paymentFixture } from "../fixtures/reportingPayment";
 import { courseSummary, reportSelection, visitorSummary } from "@/modules/reporting/analytics";
-import { recordedOrderSummary } from "@/modules/reporting/orders";
+import { recordedOrderSummary } from "../fixtures/reportingPayment";
 import { GET as orders } from "@/app/api/integration/reporting/orders/route";
 
 const now = new Date("2026-12-08T01:00:00Z");
+
+test("observed reports explain skipped queries without inventing a zero or a database failure", async t => {
+  const previous = { ...process.env };
+  t.after(() => { process.env = previous; });
+  const selection = { period: 30, coverage: "observed" } as const;
+  const unused = async () => { throw new Error("should not query"); };
+  for (const [approved, start, reason] of [
+    ["false", "2026-12-01", "ANALYTICS_DISABLED"],
+    ["true", "2026-11-31", "ANALYTICS_START_INVALID"],
+    ["true", "2026-12-08", "ANALYTICS_OUTSIDE_WINDOW"],
+  ]) {
+    process.env.REPORTING_ANALYTICS_APPROVED = approved;
+    process.env.REPORTING_ANALYTICS_START_DATE = start;
+    const courses = await courseSummary(selection, unused, now);
+    const visitors = await visitorSummary(selection, unused, now);
+    assert.equal(courses.coverageReason, reason);
+    assert.equal(visitors.coverageReason, reason);
+    assert.equal(courses.totalViews, null);
+    assert.equal(visitors.uniqueVisitors, null);
+    assert.equal(courses.endDate, "2026-12-07");
+    assert.equal(courses.daily.length, 30);
+  }
+});
+
+test("unconfirmed absence, verified zero, query failure and broken aggregates remain distinct", async t => {
+  const previous = { ...process.env };
+  t.after(() => { process.env = previous; });
+  process.env.REPORTING_ANALYTICS_APPROVED = "true";
+  process.env.REPORTING_ANALYTICS_START_DATE = "2026-12-01";
+  delete process.env.REPORTING_ANALYTICS_VERIFIED_THROUGH;
+  const selection = { period: 7, coverage: "observed" } as const;
+  const noViews = async () => ({ rows: [{ grouping: 3, views: "0", viewers: "0", courses: "0" }] });
+  const empty = await courseSummary(selection, noViews, now, []);
+  assert.equal(empty.coverageReason, "ANALYTICS_NO_VERIFIED_DATA");
+  assert.equal(empty.totalViews, null);
+  await assert.rejects(courseSummary(7, noViews, now, []), { code: "ANALYTICS_COVERAGE_INCOMPLETE" });
+  process.env.REPORTING_ANALYTICS_VERIFIED_THROUGH = "2026-12-07";
+  const verified = await courseSummary(selection, noViews, now, []);
+  assert.equal(verified.totalViews, 0);
+  assert.equal(verified.coverageReason, undefined);
+  const offline = async () => { throw new Error("private DB detail"); };
+  await assert.rejects(courseSummary(selection, offline, now, []), { code: "ANALYTICS_QUERY_FAILED" });
+  await assert.rejects(visitorSummary(selection, offline, now), { code: "ANALYTICS_QUERY_FAILED" });
+  for (const views of [null, "", -1, "abc", 1]) {
+    const broken = async () => ({ rows: [{ grouping: 3, views, viewers: 0, courses: 0 }] });
+    await assert.rejects(courseSummary(selection, broken, now, []), { code: "ANALYTICS_INVALID_RESULT" });
+  }
+});
 
 test("incomplete periods show observations, confirmed zeros and gaps only to coverage-aware clients", async t => {
   const previous = { ...process.env };
@@ -37,11 +86,13 @@ test("incomplete periods show observations, confirmed zeros and gaps only to cov
   assert.deepEqual(partial.daily.map(d => d.views), [null, null, null, null, 0, 0, 0]);
 });
 
-test("paid order records use the Hong Kong payment day and never stand in for live receipts", () => {
-  const order = { id: "sale", paymentMode: "stripe", amountMinor: 9900, status: "paid", currency: "usd",
-    paidAt: "2026-12-07T15:59:59.999Z" } as const;
+test("paid order records use the Hong Kong payment day and never stand in for live receipts", t => {
+  const previous = { ...process.env };
+  t.after(() => { process.env = previous; });
+  process.env.APP_ENV = "DEV";
+  const order = paymentFixture("sale", 9900, "2026-12-07T15:59:59.999Z");
   const report = recordedOrderSummary([
-    order, order, { ...order, id: "refunded", status: "refunded", amountMinor: 3900, paidAt: "2026-12-06T16:00:00Z" },
+    order, order, { ...paymentFixture("refunded", 3900, "2026-12-06T16:00:00Z"), status: "refunded" },
     { ...order, id: "today", paidAt: "2026-12-07T16:00:00Z" },
     { ...order, id: "unknown", paidAt: undefined }, { ...order, id: "demo", paymentMode: "demo" },
     { ...order, id: "failed", status: "failed" }, { ...order, id: "zero", amountMinor: 0 },
@@ -51,18 +102,18 @@ test("paid order records use the Hong Kong payment day and never stand in for li
   assert.equal(report.recordedAmountMinor, 13800);
   assert.equal(report.undatedOrders, 1);
   assert.equal(recordedOrderSummary([], 1, now).recordedAmountMinor, 0);
-  assert.throws(() => recordedOrderSummary([order, { ...order, id: "overflow", amountMinor: Number.MAX_SAFE_INTEGER }], 1, now), /unsafe/i);
+  assert.throws(() => recordedOrderSummary([order, paymentFixture("overflow", Number.MAX_SAFE_INTEGER, order.paidAt!)], 1, now), /unsafe/i);
   assert.deepEqual(report.daily, [{ date: "2026-12-07", recordedOrders: 2, paidOrders: null, netCollectedMinor: null }]);
   assert.equal(report.netCollectedMinor, null);
   assert.equal(report.paidOrders, null);
-  assert.throws(() => recordedOrderSummary([order, { ...order, amountMinor: 200 }], 1, now), /Conflicting/);
+  assert.equal(recordedOrderSummary([order, { ...order, amountMinor: 200 }], 1, now).evidence.invalidOrders, 1);
 });
 
-test("USD order reports exclude other currencies and reject missing currencies or bad USD amounts", () => {
-  const usd = {
-    id: "usd", paymentMode: "stripe", amountMinor: 1935, status: "paid", currency: "usd",
-    paidAt: "2026-12-07T01:00:00Z",
-  } as const;
+test("USD reports ignore foreign currencies and isolate invalid records", t => {
+  const previous = { ...process.env };
+  t.after(() => { process.env = previous; });
+  process.env.APP_ENV = "DEV";
+  const usd = paymentFixture("usd", 1935, "2026-12-07T01:00:00Z");
   const hkd = { ...usd, id: "hkd", currency: "HKD", amountMinor: 15250 };
   const mixed = recordedOrderSummary([usd, hkd, { ...hkd, id: "unknown-hkd", paidAt: undefined }], 1, now);
   assert.equal(mixed.recordedOrders, 1);
@@ -75,10 +126,10 @@ test("USD order reports exclude other currencies and reject missing currencies o
   assert.equal(foreignOnly.currency, "USD");
 
   for (const invalid of ["", "US1", "ZZZ"]) {
-    assert.throws(() => recordedOrderSummary([{ ...usd, currency: invalid }], 1, now), /Invalid order/);
+    assert.equal(recordedOrderSummary([{ ...usd, currency: invalid }], 1, now).evidence.invalidOrders, 1);
   }
-  assert.throws(() => recordedOrderSummary([hkd, { ...usd, amountMinor: -1 }], 1, now), /Invalid order/);
-  assert.throws(() => recordedOrderSummary([hkd, usd, { ...usd, amountMinor: 100 }], 1, now), /Conflicting/);
+  assert.equal(recordedOrderSummary([hkd, { ...usd, amountMinor: -1 }], 1, now).evidence.invalidOrders, 1);
+  assert.equal(recordedOrderSummary([hkd, usd, { ...usd, amountMinor: 100 }], 1, now).recordedOrders, 0);
 });
 
 test("order records require integration auth, a valid period, USD and an explicit test environment", async t => {
@@ -89,7 +140,7 @@ test("order records require integration auth, a valid period, USD and an explici
   const request = (query: string, token = true) => new Request("https://portal.test/?" + query,
     { headers: token ? { authorization: "Bearer reporting-unit-test" } : {} });
   assert.equal((await orders(request("", false))).status, 401);
-  for (const query of ["period=2", "period=1&period=7", "currency=EUR", "currency=USD&currency=USD"]) {
+  for (const query of ["period=2", "period=1&period=7", "currency=EUR", "currency=USD&currency=USD", "evidence=raw", "evidence=verified&evidence=verified", "window=last", "window=completed&window=through-today"]) {
     assert.equal((await orders(request(query))).status, 400);
   }
   assert.equal((await orders(request("period=7"))).status, 503);

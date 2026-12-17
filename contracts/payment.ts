@@ -45,6 +45,13 @@ export type CheckoutPaymentAttempt = {
 };
 
 export type VerifiedStripeEvent = {
+  livemode?: boolean;
+  paymentFact?: import("./paymentEvidence").StripePaymentFact;
+  /** Legacy invoices can lack line periods. Never infer a trial charge from the current subscription. */
+  invoicePeriodVerified?: boolean;
+  /** Original trial window from the provider, distinct from the current billed period. */
+  trialPeriod?: { start: string; end: string };
+  paymentUserId?: string;
   id: string;
   type: string;
   action: "checkout" | "invoice" | "subscription" | "processing_checkout" | "failed_checkout" | "checkout_attempt" | "upgrade_invoice" | "credit_upgrade" | "refund";

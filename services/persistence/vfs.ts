@@ -115,12 +115,12 @@ export async function vfsWriteBuffer(systemRoot: string, absolutePath: string, b
   );
 }
 
-export async function vfsReadText(systemRoot: string, absolutePath: string) {
+export async function vfsReadText(systemRoot: string, absolutePath: string, execute = query) {
   if (!persistenceEnabled()) {
     return readFile(absolutePath, "utf8");
   }
   const relativePath = toRelativeDataPath(systemRoot, absolutePath);
-  const result = await query<{ storage: string; content: string | null; s3_key: string | null }>(
+  const result = await execute<{ storage: string; content: string | null; s3_key: string | null }>(
     `SELECT storage, content, s3_key FROM app_files WHERE path = $1`,
     [relativePath]
   );
