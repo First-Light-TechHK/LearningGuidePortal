@@ -1,10 +1,10 @@
 import { lessonSlots } from "@/lib/courseSyllabus";
 import { normaliseApplicationResponseBand } from "@/contracts/application-assessment";
 import { createHash } from "node:crypto";
-import { APPLICATION_EVALUATION_LEASE_MS, AssessmentError, parseAssessmentWrite, type AssessmentKind, type AssessmentSummary, type SavedAssessment } from "@/contracts/lesson-assessment";
+import { APPLICATION_EVALUATION_LEASE_MS, AssessmentError, parseAssessmentWrite, type AssessmentKind, type AssessmentStatus, type AssessmentSummary, type SavedAssessment } from "@/contracts/lesson-assessment";
 import { lessonForLanguage } from "@/lib/adminCourseAdapter";
 import { checkEntitlement, getEnrolledCourse, type ProductCourse, type ProductLesson } from "@/services/productStore";
-import { listLessonAssessments, saveLessonAssessment } from "@/repositories/lessonAssessmentRepository";
+import { listLessonAssessments, readTutorSession, saveLessonAssessment } from "@/repositories/lessonAssessmentRepository";
 import { getKnowledgeTestSamples } from "@/lib/knowledgeTestSamples";
 import { reviewKnowledgeResponses } from "@/lib/knowledgeTest";
 import { lessonAssessmentAvailability } from "@/lib/lessonResources";
@@ -66,6 +66,31 @@ function assessmentLesson(course: ProductCourse, lessonId: string, kind: Assessm
 
 export async function readAssessment(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, locale?: string, questionId?: string) {
   return (await readAssessmentBundle(userId, courseId, lessonId, kind, locale, questionId)).data;
+}
+
+// The worker also increments version on claims and retries. Only publish a
+// snapshot when the learner-visible data changes, even if row count is stable.
+export async function readApplicationStatus(userId: string, courseId: string, lessonId: string, locale: string | undefined, params: URLSearchParams, questionId?: string): Promise<AssessmentStatus> {
+  const id = params.get("evaluationId");
+  if (!id || id.length > 100) throw new AssessmentError("ASSESSMENT_INVALID");
+  const { course } = await assessmentContext(userId, courseId);
+  const { lesson, contentLanguage: selected } = assessmentLesson(course, lessonId, "application", locale);
+  if (questionId) validateApplicationQuestion(lesson, questionId);
+  const language = assessmentStorageLanguage(course, lessonId, "application", selected, [], questionId);
+  let record = await readTutorSession(userId, course.id, lessonId, language, questionId);
+  if (!record && language && (!questionId || questionId === "legacy") && course.origin === "admin") {
+    const legacy = await readTutorSession(userId, course.id, lessonId);
+    if (legacy && !assessmentStorageLanguage(course, lessonId, "application", selected, [legacy], questionId)) record = legacy;
+  }
+  const evaluation = record?.evaluation;
+  if (!record || !evaluation || evaluation.id !== id) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
+  const result: AssessmentStatus = { evaluationId: id, status: evaluation.status, version: record.version };
+  const progress = evaluation.progress;
+  if (evaluation.status !== "pending" || !progress) return result;
+  const { dimensions, rows, referenceAnswer, bindingId, stage } = progress;
+  const progressToken = createHash("sha256").update(JSON.stringify([dimensions, rows, referenceAnswer, bindingId])).digest("hex");
+  const unchanged = params.get("knownVersion") === String(record.version) || params.get("progressToken") === progressToken;
+  return { ...result, stage, progressToken, ...(!unchanged && { progress: { dimensions, rows, referenceAnswer, bindingId, stage } }) };
 }
 
 export function validateApplicationQuestion(lesson: ProductLesson, questionId?: string) {
