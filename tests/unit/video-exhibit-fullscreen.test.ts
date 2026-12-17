@@ -89,10 +89,17 @@ test("native/fallback fullscreen retains the lesson while real image/video/model
         };
       });
       assert.deepEqual(await fullscreenControls(), { opacity: "1", pointer: "auto", hit: true, inViewport: true, separate: true, fillsFrame: true });
+      assert.equal(await owner.locator(".la-video-markers > span").count(), nodes.length);
       await lesson.evaluate(element => (element as HTMLVideoElement).play());
       for (const node of nodes) {
         await lesson.evaluate((element, time) => { const media = element as HTMLVideoElement; media.currentTime = time; media.dispatchEvent(new Event("seeked")); media.dispatchEvent(new Event("timeupdate")); }, node.triggerTime);
         await owner.locator(".la-video-explore-hint").waitFor();
+        if (node.id === "image") {
+          await surface.hover();
+          const hint = await owner.locator(".la-video-explore-hint").boundingBox();
+          const toolbar = await owner.locator(":scope > .la-video-controls").boundingBox();
+          assert.ok(hint && toolbar && hint.y >= 0 && hint.y + hint.height <= toolbar.y);
+        }
         await owner.locator(".la-video-surface").click({ position: { x: 100, y: 30 } });
         const dialog = page.getByRole("dialog"); await dialog.waitFor();
         assert.equal(await retained(), true, `opening ${node.type} retains the fullscreen owner`);

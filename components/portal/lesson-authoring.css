@@ -131,7 +131,7 @@ span.lesson-exhibit-link { color: #2458c6; text-decoration: underline; }
 .la-video-explore-hint {
   position: absolute;
   left: 16px;
-  bottom: 64px;
+  bottom: var(--video-hint-bottom, 64px);
   z-index: 1;
   pointer-events: none;
   display: inline-flex;
@@ -159,5 +159,5 @@ span.lesson-exhibit-link { color: #2458c6; text-decoration: underline; }
   border-bottom: 0;
 }
 @media (max-width: 480px) {
-  .la-video-explore-hint { bottom: 104px; left: 8px; }
+  .la-video-explore-hint { bottom: var(--video-hint-bottom, 104px); left: 8px; }
 }

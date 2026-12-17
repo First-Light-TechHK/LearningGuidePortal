@@ -118,6 +118,10 @@ function ContentPlayer({
   const sourceUrl = content.type === "video" ? safeMediaUrl(content.url) : "";
   const mediaKey = sourceUrl ? JSON.stringify([content.videoSegment?.id, sourceKey(sourceUrl)]) : "";
   const trialLimit = content.type === "video" && trialGate ? segmentTrialLimit(content, trialGate.videoLimitSeconds ?? 60) : undefined;
+  const markerTimes = useMemo(() => [...new Set(nodes
+    .filter(node => node.type !== "exercise" && node.triggerTime < (trialLimit ?? Infinity)
+      && (node.triggerEndTime === undefined || node.triggerEndTime > node.triggerTime))
+    .map(node => node.triggerTime))], [nodes, trialLimit]);
 
   useLayoutEffect(() => {
     exhibits.configure(nodes, content.mode === "interactive", trialLimit);
@@ -313,6 +317,7 @@ function ContentPlayer({
     {content.type === "pdf" && <CourseMediaPreview type="pdf" url={content.url} title={content.title} locale={locale}/>}
     {mediaKey && <div className="la-video-stage">
       <VideoPlayer labels={videoPlayerLabels(locale)} ref={player} mediaRef={video} sourceKey={mediaKey} onFullscreenChange={setVideoFullscreen}
+        markerTimes={markerTimes}
         fullscreenExitRequest={fullscreenExitRequest} dialogOverlay={activeDialog}
         surfaceActionOverride={exhibitPrompt ? { label: t.videoExplore, onClick: openVideoSurface } : undefined}
         surfaceOverlay={exhibitPrompt ? <span className="la-video-explore-hint" aria-hidden="true">{t.videoExplore}</span> : undefined} className="la-lesson-video" data-bookmark-content-id={content.id}

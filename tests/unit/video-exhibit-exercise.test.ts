@@ -75,6 +75,12 @@ test("interactive exercises retain ordered playback and preview boundaries", { t
     await time(2);
     await page.locator(".la-video-explore-hint").waitFor();
     assert.equal(await dialog.count(),0,"exhibits remain opt-in");
+    await page.addStyleTag({path:"components/video-player/video-player.css"});
+    const marker = page.locator(".la-video-markers > span");
+    assert.equal(await marker.count(), 1, "only the image exhibit is marked");
+    const duration = await page.locator("video").first().evaluate(el => (el as HTMLVideoElement).duration);
+    assert.ok(Math.abs(await marker.evaluate(el => parseFloat((el as HTMLElement).style.left)) - 200 / duration) < .01);
+    assert.equal(await marker.evaluate(el => getComputedStyle(el).pointerEvents), "none");
     await mount(true);
     await page.waitForFunction(()=>document.querySelector<HTMLVideoElement>("video")!.readyState>=2);
     await controlClock();
