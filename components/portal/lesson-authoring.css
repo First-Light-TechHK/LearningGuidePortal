@@ -108,7 +108,24 @@
 span.lesson-exhibit-link { color: #2458c6; text-decoration: underline; }
 .lesson-exhibit-image { position: relative; display: inline-block; max-width: 100%; cursor: pointer; vertical-align: middle; }
 .lesson-exhibit-image img { display: block; max-width: 100%; height: auto; }
-.lesson-exhibit-badge { position: absolute; right: 6px; bottom: 6px; padding: 4px 8px; border-radius: 5px; background: #183c83; color: white; font-size: 12px; pointer-events: none; }
+.lesson-exhibit-badge {
+  position: absolute;
+  right: 8px;
+  bottom: clamp(4px, 2.5%, 8px);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: clamp(4px, 1%, 7px) 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .94);
+  color: #101828;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px #10182830;
+  pointer-events: none;
+}
 
 /* The surface remains underneath the separate, interactive player toolbar. */
 .la-video-explore-hint {

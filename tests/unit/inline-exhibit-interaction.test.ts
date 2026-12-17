@@ -63,20 +63,26 @@ test("isolated inline exhibit links preserve reading position and scope", async 
   const log: string[] = [];
   try {
     const page = await browser.newPage({viewport:{width:900,height:650}});
+    const hand = await readFile("public/portal/course-detail/hand-tap.svg");
+    const diagram = await readFile("public/courses/modeling-life/lesson1-exhibit-1.png");
     await page.route("**/*", route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/portal/course-detail/hand-tap.svg") return route.fulfill({contentType:"image/svg+xml", body:hand});
+      if (path === "/diagram.png") return route.fulfill({contentType:"image/png", body:diagram});
       if (new URL(route.request().url()).pathname.endsWith(".png")) return route.fulfill({
         contentType:"image/png", body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR6kAAAAASUVORK5CYII=","base64")
       });
       return route.fulfill({contentType:"text/html",body:'<div id="root"></div>'});
     });
     await page.goto("http://inline-exhibit.test");
+    await page.addStyleTag({content:await readFile("app/portal-design.css","utf8")});
     await page.addStyleTag({content:await readFile("components/portal/lesson-authoring.css","utf8")});
     await page.addStyleTag({content:bundle.outputFiles.find(file=>file.path.endsWith("css"))!.text});
     await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith("js"))!.text});
     const nodes = [{id:"node-1",title:"Diagram",type:"image",url:"/diagram.png",triggerTime:0}];
     const mount = async (locale: string) => page.evaluate(p => (window as unknown as {mount:(p:unknown)=>void}).mount(p), {
       locale, exhibitMode:"authored", nodes,
-      html:'<p>Introduction</p>'.repeat(35)+'<p><a href="https://outside.test/article"><span data-exhibit-card="node-1">'+(locale==="zh-CN"?"图文":"Read diagram")+'</span></a> <img alt="Picture" src="/diagram.png" data-exhibit-card="node-1"> <img alt="Ordinary" src="/ordinary.png"> <span data-exhibit-card="missing">Missing</span></p><div data-exhibit-card="node-1"></div>'
+      html:'<p>Introduction</p>'.repeat(35)+'<p><a href="https://outside.test/article"><span data-exhibit-card="node-1">'+(locale==="zh-CN"?"图文":"Read diagram")+'</span></a> <img alt="Picture" width="480" src="/diagram.png" data-exhibit-card="node-1"> <img alt="Ordinary" src="/ordinary.png"> <span data-exhibit-card="missing">Missing</span></p><div data-exhibit-card="node-1"></div>'
     });
     for (const locale of ["en-GB","zh-CN"]) {
       await mount(locale);
@@ -92,7 +98,23 @@ test("isolated inline exhibit links preserve reading position and scope", async 
       assert.ok(Math.abs(after-before)<5, `scroll changed ${before} to ${after}`);
       log.push(locale+" text opens and closes at original scroll position");
       const image = page.getByRole("button",{name:/Picture/});
-      await image.click();
+      const badge = page.locator(".lesson-exhibit-badge");
+      assert.equal(await badge.count(), 1);
+      assert.equal(await badge.textContent(), locale === "zh-CN" ? "探索更多" : "Explore more");
+      const style = await badge.evaluate(el => {
+        const css = getComputedStyle(el);
+        return { radius: css.borderRadius, shadow: css.boxShadow, icon: getComputedStyle(el, "::before").backgroundImage };
+      });
+      assert.equal(style.radius, "999px");
+      assert.notEqual(style.shadow, "none");
+      assert.match(style.icon, /hand-tap\.svg/);
+      await page.locator(".lesson-exhibit-image").screenshot({path:`test-results/inline-exhibit/${locale}.png`});
+      await image.click({position:{x:10,y:10}});
+      await page.getByRole("dialog").waitFor();
+      await page.keyboard.press("Escape");
+      const box = await badge.boundingBox();
+      assert.ok(box);
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
       await page.getByRole("dialog").waitFor();
       await page.getByRole("dialog").getByRole("button",{name:locale==="zh-CN"?"关闭":"Close"}).click();
       assert.equal(await page.getByRole("dialog").count(),0);

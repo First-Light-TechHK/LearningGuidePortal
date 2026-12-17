@@ -19,8 +19,8 @@ All Courses subscription display (2026-12-14). `messages/en-GB.json` and `messag
 
 ## Study video visibility (2026-12-14)
 
-- The regular player and the Demo both keep playback controls disabled until handlers are attached. If the browser already loaded the metadata, show the duration immediately and accept the first enabled activation. Both implementations run the same delayed-script checks in `tests/unit/video-player-hydration.test.ts`.
-- The full-frame play/pause button must remain transparent in regular and Demo lessons. See [interaction contract](video-controls-integration.md), `components/portal/lesson-authoring.css`, `components/video-player/video-player.css`, `npm run lint:player` and the browser checks in `video-exhibit-page.test.ts`, `modeling-life-demo.test.ts` and `video-seek-page.test.ts`.
+- The lesson player keeps playback controls disabled until handlers are attached. If the browser already loaded the metadata, show the duration immediately and accept the first enabled activation. See the delayed-script checks in `tests/unit/video-player-hydration.test.ts`.
+- The full-frame play/pause button must remain transparent in lessons. See [interaction contract](video-controls-integration.md), `components/portal/lesson-authoring.css`, `components/video-player/video-player.css`, `npm run lint:player` and the browser checks in `video-exhibit-page.test.ts` and `video-seek-page.test.ts`.
 
 ## Course delivery and failure isolation
 
@@ -787,8 +787,6 @@ Portal 的 TutorChat 在测试环境通过输入指令开启反馈入口，Tutor
 
 `[feedback:on]` 和 `[feedback:off]` 按 Portal 用户持久化。默认关闭，重新登录或换浏览器会恢复该账号的偏好。开启后，支持反馈的 Tutor 回答在复制图标右侧显示可键盘操作的反馈图标。
 
-Temporary Modeling life exhibit demonstration (local development, ilovelearningguide.com and www.ilovelearningguide.com only). Its catalogue card opens the dedicated course detail and study routes under `app/[locale]/portal/courses/modeling-life-demo` in the current tab. Demo views live in `components/portal/modeling-life-demo` and reuse the portal styles. The temporary course comes from `services/modelingLifeDemo.ts`. Regression coverage lives in `tests/unit/modeling-life-demo.test.ts`.
-
 ## Independent loading on learner paths (2026-12-16)
 
 - A signed-in learner may read and use a Lesson as soon as identity, access, the allowed content, media and progress are ready. Tutor status and published courseware can arrive in either order. A missing helper cannot hide the Lesson, restart its video or close an open exploration. Preview uses the existing cut and offers the plan action even while suggested courses load.
@@ -798,9 +796,9 @@ Temporary Modeling life exhibit demonstration (local development, ilovelearningg
 
 ## Course authoring and learner interactions (SIT BUG-0461 to BUG-0464)
 
-These rules supersede the old timed exhibit bubble and the removal of inline exhibit links described above. The first two changes apply to the ordinary lesson player and the Modeling life player.
+These rules supersede the old timed exhibit bubble and the removal of inline exhibit links described above.
 
 - **0461**. A video exhibit is available from its start time up to, but excluding, its end time. Without an explicit end, the window lasts at most 15 seconds and stops at the end of the current clip. The hint and surface action follow media time, including pauses and seeks. Selecting the surface pauses the lesson and opens the exhibit. Closing it restores the position. Playback controls, trial limits and required interactive questions remain independent.
-- **0462**. Operators may link text or a picture to one exhibit in the same lesson. Readers can open that exhibit and return to their reading position. Unlinked pictures retain their ordinary behaviour. Preview access includes only references in the rendered excerpt. Older block cards remain readable.
+- **0462**. Operators may link text or a picture to one exhibit in the same lesson. Readers can open that exhibit and return to their reading position. Linked pictures show a white Explore more pill with a hand icon in the lower right. The entire picture opens the exhibit. Unlinked pictures retain their ordinary behaviour. Preview access includes only references in the rendered excerpt. Older block cards remain readable.
 - **0463**. Course details show the licensor as the first provided item only when the matching locale contains a nonblank value. Neither the professor nor an alternate language supplies a missing licensor. The hero omits the old collaboration credit.
 - **0464**. A lesson can have multiple application questions in each content language. Learners can resume questions independently. Disabling the test hides the entry while preserving authored questions. Reordering preserves their IDs. Removing a question removes its contribution to current progress without deleting past records.

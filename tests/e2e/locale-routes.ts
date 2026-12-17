@@ -35,8 +35,6 @@ export const redirects: Record<string, string> = {
 export const unavailable: Record<string, string> = {
   ...Object.fromEntries(["", "/courses", "/orders", "/payment", "/portal", "/sign-in"].map(path =>
     ["/backoffice" + path, "Portal host rejects backoffice routes with 404. Requires a separate admin host."])),
-  "/portal/courses/modeling-life-demo": "Demo host gate rejects production loopback with 404.",
-  "/portal/courses/modeling-life-demo/study": "Demo host gate rejects production loopback with 404.",
 };
 
 export const switches = ["/portal", "/portal/courses", "/portal/courses/[slug]", "/account/learn/[courseId]",

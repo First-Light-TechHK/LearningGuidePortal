@@ -683,6 +683,7 @@ dialog.upgrade-confirmation .subscription-consents label { color:rgba(51,71,99,.
 .contact-form,.contact-form label,.contact-name-fields,.contact-information-grid article,.contact-information-grid article > div { min-width:0; }
 .contact-information-grid a { overflow-wrap:anywhere; }
 
+.lesson-exhibit-badge::before,
 .la-video-explore-hint::before {
   content: "";
   flex: none;
