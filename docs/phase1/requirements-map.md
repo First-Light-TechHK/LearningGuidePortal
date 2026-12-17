@@ -763,7 +763,7 @@ Understanding assessment resume (2026-11-30): opening a Knowledge or Application
 
 Application Test submission and recovery: `PersistedAssessmentDialog` and `applicationAssessmentService` support 4,000 UTF-16 code units, saved-draft conflict recovery and retry with a fixed Course Release. If the evaluator lacks the release lookup route, Portal uses its existing evaluation API for answers up to 2,000 UTF-16 code units and saves longer answers as drafts with a localized message. `UnderstandingOverview` restores an open assessment after reload. Covered by `tests/unit/application-assessment-api.test.ts`, `tests/unit/application-assessment-page.test.ts` and `tests/unit/understanding-overview-page.test.ts`.
 
-Application Test chat uses `ApplicationTutor` to show the learner's message immediately, clear the composer and display the tutor's response as each part arrives. `application-assessment-page.test.ts` covers draft preservation and interrupted replies. `application-assessment-api.test.ts` covers the saved version, private state and replay.
+Application Test chat uses `ApplicationTutor` to show the learner's message immediately, clear the composer and display the tutor's response as each part arrives. The tutor heading and accessible region name use the locale's shared AI Tutor label. `application-assessment-page.test.ts` covers both labels in en-GB and zh-CN, draft preservation and interrupted replies. `application-assessment-api.test.ts` covers the saved version, private state and replay.
 
 ### Lesson video buffering (BUG-0387 retest)
 
