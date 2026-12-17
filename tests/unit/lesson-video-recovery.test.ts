@@ -91,7 +91,7 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
       finishFilm = () => res.end(bytes.subarray(split, end + 1));
     } else res.end(bytes.subarray(start, end + 1));
   });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ["--mute-audio"] });
   try {
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -152,15 +152,31 @@ test("lesson playback respects exhibit pauses and recovers a stalled connection"
     });
     await t.test("playback continues after an exhibit and automatically recovers a silent open socket", async () => {
       await clickControl("Play");
-      await page.waitForFunction(() => document.querySelector("video")!.currentTime >= .45);
-      const beforeContinue = await video.evaluate(v => (v as HTMLVideoElement).currentTime);
+      await page.waitForFunction(() => document.querySelector("video")!.currentTime >= .55);
+      // A click can observe a slightly older frame than the native pause. Expose
+      // that skew without sleeping, changing the native seek or stubbing playback.
+      await video.evaluate(el => {
+        const media = el as HTMLVideoElement;
+        const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime")!;
+        Object.defineProperty(media, "currentTime", {
+          configurable: true, set: clock.set,
+          get: () => clock.get!.call(media) - (media.paused ? 0 : .06),
+        });
+        media.addEventListener("pause", () => Reflect.deleteProperty(media, "currentTime"), { once: true });
+      });
       await page.locator('.la-video-surface[aria-label="Click to explore more"]').click({ position: { x: 120, y: 80 } });
       const exhibit = page.getByRole("dialog");
       await exhibit.waitFor();
       assert.equal(await video.evaluate(v => (v as HTMLVideoElement).paused), true);
       assert.equal(await spinner.count(), 0);
+      const pausedAt = await video.evaluate(el => {
+        const media = el as HTMLVideoElement;
+        media.addEventListener("seeking", () => { media.dataset.exhibitSeek = "yes"; }, { once: true });
+        return media.currentTime;
+      });
       await exhibit.getByRole("button", { name: "Close exhibit", exact: true }).click();
-      await page.waitForFunction(position => document.querySelector("video")!.currentTime > position + 0.05, beforeContinue);
+      await page.waitForFunction(position => document.querySelector("video")!.currentTime > position + 0.05, pausedAt);
+      assert.equal(await video.getAttribute("data-exhibit-seek"), null, "resuming an exhibit must not seek a partial response");
       await page.waitForFunction(() => {
         const v = document.querySelector("video")!;
         return v.currentTime > 0.5 && v.readyState < 3 && !v.paused;

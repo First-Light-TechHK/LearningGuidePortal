@@ -67,11 +67,14 @@ test("interactive exercises retain ordered playback and preview boundaries in bo
       await time(1);
       const dialog=page.getByRole("dialog");
       await dialog.getByRole("heading",{name:"First question",exact:true}).waitFor();
+      // Freeze the real pause position slightly after the triggering frame.
+      await page.locator("video").first().evaluate(el => { (el as HTMLVideoElement).currentTime = 1.06; });
       assert.equal(await page.locator("video").first().evaluate(el=>(el as HTMLVideoElement).paused),true);
       await dialog.getByRole("button",{name:"Continue",exact:true}).click();
       await dialog.getByRole("heading",{name:"Second question",exact:true}).waitFor();
       await dialog.getByRole("button",{name:"Continue",exact:true}).click();
       await page.waitForFunction(()=>!document.querySelector<HTMLVideoElement>("video")!.paused);
+      assert.equal(await page.locator("video").first().evaluate(el => (el as HTMLVideoElement).currentTime), 1.06);
       await time(2);
       await page.locator(".la-video-explore-hint").waitFor();
       assert.equal(await dialog.count(),0,"exhibits remain opt-in");
