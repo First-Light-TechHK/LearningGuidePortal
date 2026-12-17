@@ -47,6 +47,12 @@ test("application questions isolate drafts, reject unknown IDs and reopen legacy
       attempt: { kind: "application", phase: "answer", answer: "second draft" }
     }), context);
     assert.equal(submitted.status, 202);
+    const evaluationId = (await (await get("second")).json()).data.evaluation.id;
+    const status = (id: string) => route.GET(jsonRequest("GET", "http://localhost/api/test?view=status&evaluationId=" + evaluationId,
+      undefined, { "x-learning-content-language": "en-GB", "x-application-question-id": id }), context);
+    assert.equal((await (await status("second")).json()).status.evaluationId, evaluationId);
+    assert.equal((await status("legacy")).status, 409);
+    assert.equal((await status("unknown")).status, 404);
     assert.equal((await (await get("legacy")).json()).data.attempt.answer, "old draft");
     assert.equal((await put("legacy", "updated first", 1)).status, 200);
     assert.equal((await put("second", "late stale response", 0)).status, 409);

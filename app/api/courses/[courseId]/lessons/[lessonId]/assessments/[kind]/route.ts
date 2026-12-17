@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { AssessmentError } from "@/contracts/lesson-assessment";
 import { currentProductUserFromRequest } from "@/services/productAuth";
-import { readAssessmentBundle, writeAssessment } from "@/services/lessonAssessmentService";
+import { readApplicationStatus, readAssessmentBundle, writeAssessment } from "@/services/lessonAssessmentService";
 type Context = { params: Promise<{ courseId: string; lessonId: string; kind: string }> };
 async function respond(request: Request, context: Context, write: boolean) {
   const requestId = randomUUID(), headers = { "Cache-Control": "private, no-store", Vary: "Cookie" };
@@ -15,6 +15,13 @@ async function respond(request: Request, context: Context, write: boolean) {
     if (write) { try { input = await request.json(); } catch { throw new AssessmentError("ASSESSMENT_INVALID"); } }
     const locale = request.headers.get("x-learning-content-language") ?? undefined;
     const questionId = request.headers.get("x-application-question-id") ?? undefined;
+    if (!write && kind === "application") {
+      const params = new URL(request.url).searchParams;
+      if (params.get("view") === "status") {
+        const status = await readApplicationStatus(user.id, courseId, lessonId, locale, params, questionId);
+        return NextResponse.json({ ok: true, status, requestId }, { headers });
+      }
+    }
     const result = write ? { data: await writeAssessment(user.id, courseId, lessonId, kind, input, locale, questionId) } : await readAssessmentBundle(user.id, courseId, lessonId, kind, locale, questionId);
     if (!write && request.headers.get("x-assessment-record-only") === "1")
       return NextResponse.json({ ok: true, data: result.data, requestId }, { headers });

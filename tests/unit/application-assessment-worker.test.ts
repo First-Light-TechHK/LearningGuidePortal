@@ -50,6 +50,7 @@ test("submission survives disconnects, competing workers, a deferred tutor and s
       reason: "No steps",
       evidence: "Not shown",
     }));
+    let limited = false;
     let fail = false,
       releaseReads = 0;
     let suspend = false;
@@ -64,6 +65,7 @@ test("submission survives disconnects, competing workers, a deferred tutor and s
       const input = JSON.parse(String(init.body));
       assert.equal(input.teachingVersion, "teaching.v1");
       if (String(url).includes("/tutor?")) {
+        if (limited) return Response.json({ error: { code: "AI_USER_RATE_LIMITED", details: { retryAfterMs: 3456 } } }, { status: 429 });
         assert.equal(input.teaching.scope, "private-scope");
         assert.equal(input.assessment.dimensions.length, 2);
         return Response.json({
@@ -138,6 +140,18 @@ test("submission survives disconnects, competing workers, a deferred tutor and s
     const partial = await read();
     assert.equal(partial?.evaluation?.progress?.rows.length, 1);
     assert.ok(!partial?.latestResult && !partial?.evaluation?.result);
+    const statusRoute = await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/[kind]/route");
+    const status = (query = "", evaluation = id) => statusRoute.GET(
+      jsonRequest("GET", "http://localhost/api/application?view=status&evaluationId=" + evaluation + query, undefined,
+        { "x-learning-content-language": "zh-CN" }),
+      { params: Promise.resolve({ courseId, lessonId, kind: "application" }) });
+    const snapshot = await (await status()).json();
+    assert.equal(snapshot.status.progress.rows.length, 1);
+    assert.equal(/50%|assessmentJob|teaching|diagnosis|submissions|definition/.test(JSON.stringify(snapshot)), false);
+    assert.equal((await (await status("&knownVersion=" + partial!.version)).json()).status.progress, undefined);
+    assert.equal((await (await status("&progressToken=" + snapshot.status.progressToken)).json()).status.progress, undefined);
+    assert.equal((await status("", randomUUID())).status, 409);
+    await assert.rejects(chat(), { code: "ASSESSMENT_CONFLICT" });
     const resume = async () => {
       const task = await due();
       task.assessmentJob.dueAt = new Date(0).toISOString();
@@ -152,6 +166,18 @@ test("submission survives disconnects, competing workers, a deferred tutor and s
     assert.equal(await due(), undefined);
     assert.equal(JSON.stringify(done).includes("private-scope"), false);
     assert.equal(JSON.stringify(await (await post()).json()).includes("private-scope"), false);
+    const terminal = (await (await status()).json()).status;
+    assert.equal(terminal.status, "done");
+    assert.equal(terminal.progress, undefined);
+    const tutor = await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/application/tutor/route");
+    limited = true;
+    const rejection = await tutor.POST(jsonRequest("POST", "http://localhost/api/tutor", {
+      evaluationId: id, locale: "zh-CN", action: "start", message: "", eventId: randomUUID(), version: 0,
+    }), context);
+    assert.equal(rejection.status, 429);
+    assert.equal(rejection.headers.get("Retry-After"), "4");
+    assert.equal((await rejection.json()).retryAfterMs, 3456);
+    limited = false;
     const first = await chat();
     assert.equal(first.status, "active");
     assert.deepEqual(await chat(), first);

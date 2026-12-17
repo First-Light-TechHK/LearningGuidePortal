@@ -83,6 +83,9 @@ test("D2: the lesson drawer and the Study Group room both render through TutorAn
   assert.match(chat, /import \{ TutorMessage, TutorComposer \} from "\.\/TutorConversation";/);
   assert.match(chat, /<TutorMessage\b[^>]*content=\{welcome\}/);
   assert.match(chat, /<TutorMessage\b[^>]*content=\{message\.content\}/);
+  assert.match(chat, /content: tutorAnswerPreview\(answer\)/);
+  assert.match(read("components/portal/ApplicationTutor.tsx"), /content=\{tutorAnswerPreview\(preview\)\}/);
+  assert.match(room, /<TutorAnswer text=\{tutorAnswerPreview\(line\.text\)\}/);
   assert.match(conversation, /import \{ TutorAnswer \} from "\.\/TutorAnswer";/);
   assert.match(conversation, /<TutorAnswer text=\{content\}/);
   assert.match(room, /import \{ TutorAnswer, TutorCopyButton \} from "\.\/TutorAnswer";/);
