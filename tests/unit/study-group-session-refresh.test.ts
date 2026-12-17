@@ -98,6 +98,7 @@ async function refreshFixture(): Promise<RefreshFixture> {
         .map((session) => ({ id: session.id, liveKitProjectId: session.liveKitProjectId ?? null }));
     },
     listSessionsWithPendingTutorWork: (input) => base.listSessionsWithPendingTutorWork(input),
+    listPendingReschedules: (input) => base.listPendingReschedules(input),
     studyGroupOperationalMetrics: () => base.studyGroupOperationalMetrics()
   };
 

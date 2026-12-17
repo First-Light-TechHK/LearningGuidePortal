@@ -7,6 +7,7 @@ export type RegistrationRequest = {
   locale?: Locale;
   returnTo?: string;
   termsAccepted?: unknown;
+  browserDevice?: unknown;
 };
 
 export class RegistrationConsentError extends Error {

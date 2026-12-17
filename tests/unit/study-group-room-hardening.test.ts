@@ -121,13 +121,32 @@ test("audit F-7: a rejected load cannot surface as an unhandled rejection", () =
   const loadStart = room.indexOf("async function load()");
   assert.notEqual(loadStart, -1);
   const loadBody = room.slice(loadStart, room.indexOf("async function connect"));
-  // The whole body — the session fetch and the group detail — is guarded: a
+  // The session fetch is guarded: a
   // fetch rejection (offline, a gateway's error page) returns quietly and the
   // 3 s poll retries; the panel keeps its current Loading/error state until
   // the retry heals. The not_found handoff must stay inside the guarded body.
   assert.match(loadBody, /try \{/);
   assert.match(loadBody, /\} catch \{/);
   assert.match(loadBody, /setSession\(null\)/);
+});
+
+test("the core session read does not await group metadata or tutor availability", () => {
+  const room = roomSource();
+  const load = room.slice(room.indexOf("async function load()"), room.indexOf("async function connect"));
+  assert.match(load, /sessions\/\$\{sessionId\}\?view=content/);
+  assert.match(load, /setSession\(current\.data\)/);
+  assert.doesNotMatch(load, /setGroup|tutor-status|study-groups\/\$\{current\.data\.groupId\}/);
+  assert.match(room, /const tutorAvailable = session\.aiTutorEnabled && tutor\?\.available === true/);
+  assert.match(room, /const canSendChat = connected && \(!mentionsTutor \|\| tutorAvailable\)/);
+});
+
+test("late membership metadata adds the Host badge to messages from the verified identity", () => {
+  const room = roomSource();
+  assert.match(room, /senderIdentity: data\.senderIdentity/);
+  assert.match(room, /senderIdentity: roomApi\?\.localParticipant\.identity/);
+  assert.match(room, /const hostIdentity = group\?\.members\?\.find/);
+  assert.match(room, /line\.senderIdentity && line\.senderIdentity === hostIdentity/);
+  assert.doesNotMatch(room, /host: hostIds\.has\(data\.senderIdentity\)/);
 });
 
 test("audit F-8: a failed leave request cannot skip the room's cleanup", () => {

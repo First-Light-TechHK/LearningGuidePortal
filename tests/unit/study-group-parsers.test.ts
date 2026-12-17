@@ -82,7 +82,7 @@ test("parsers: prototype-named keys in the JSON body are plain data and never re
   assert.equal(parseCreateGroupBody(json({ __proto__: { title: "from proto" } })).title, "", "a __proto__ key does not set the prototype");
   assert.equal(({} as Record<string, unknown>).title, undefined, "Object.prototype was not polluted");
   // A body whose fields are missing never reads Object.prototype members as values: no parser field shares a name with one.
-  assert.deepEqual(parseEditGroupBody({}), { title: "", about: "", courseId: undefined });
+  assert.deepEqual(parseEditGroupBody({}), { title: "", about: undefined, courseId: undefined });
   assert.deepEqual(parseEditSessionBody(Object.create(null) as Record<string, unknown>).title, undefined);
 });
 

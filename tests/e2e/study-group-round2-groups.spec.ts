@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, test, type Page } from "playwright/test";
+import { expect, test, type Browser, type Page } from "playwright/test";
 import {
   antPick,
   appAlerts,
@@ -131,13 +131,14 @@ test("r4-N10: a refresh clears the group error, a lost sign-in shows, a failed s
     const mineRoute = "**/api/study-groups?view=mine*";
     await page.route(mineRoute, (route) => route.fulfill(apiFailure("error")));
     await page.goto(groupPath(groupId));
-    await expect(appAlerts(page)).toHaveText(/Something went wrong/);
+    await expect(appAlerts(page)).toContainText("My Study Groups could not be loaded.");
+    await expect(page.getByRole("heading", { level: 2, name: title })).toBeVisible();
     await page.unroute(mineRoute);
     await expect(page.getByRole("heading", { level: 2, name: title })).toBeVisible({ timeout: 10_000 });
     await expect(appAlerts(page)).toHaveCount(0);
 
     // N10-a: opening the group fails, then the 3 s refresh loads it and the panel goes.
-    const groupRoute = `**/api/study-groups/${groupId}`;
+    const groupRoute = `**/api/study-groups/${groupId}?view=content`;
     await page.route(groupRoute, (route) => route.fulfill(apiFailure("error")));
     await page.reload();
     const failed = appAlerts(page).filter({ has: page.getByRole("button", { name: "Try again" }) });
@@ -169,23 +170,33 @@ test("r4-N10: a refresh clears the group error, a lost sign-in shows, a failed s
   }
 });
 
+// One host can have only one active group for a course. Use other hosts
+// to fill the mobile sidebar without violating that product constraint.
+async function otherGroups(browser: Browser, origin: string, label: string) {
+  for (let index = 0; index < 5; index++) {
+    const other = await newMember(browser, origin, `mobile-${index}`, "Other Host");
+    try {
+      await createGroup(other, unique(`${label} other ${index}`));
+    } finally {
+      await other.context.close();
+    }
+  }
+}
+
 test("r4-N12-a: on a phone, the details pane is in view while the group is still loading", async ({ browser, baseURL }) => {
   const host = await newMember(browser, appOrigin(baseURL), "n12a", "Study Host");
   try {
-    const titles = [] as string[];
-    for (let index = 0; index < 6; index += 1) {
-      const title = unique(`E2E N12-a ${index}`);
-      await createGroup(host, title);
-      titles.push(title);
-    }
+    const title = unique("E2E N12-a");
+    await createGroup(host, title);
+    await otherGroups(browser, appOrigin(baseURL), "N12-a");
     const page = await host.context.newPage();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/en-GB/portal/study-groups");
     await page.route("**/api/study-groups/*", async (route) => {
-      if (route.request().method() === "GET" && !route.request().url().includes("view=")) await new Promise((resolve) => setTimeout(resolve, 4_000));
+      if (route.request().method() === "GET" && route.request().url().endsWith("?view=content")) await new Promise((resolve) => setTimeout(resolve, 4_000));
       await route.continue().catch(() => undefined);
     });
-    const card = page.getByRole("button", { name: new RegExp(titles[0]) }).first();
+    const card = page.getByRole("button", { name: new RegExp(title) }).first();
     await card.scrollIntoViewIfNeeded();
     await card.click();
     await expect(page.getByRole("status").filter({ hasText: "Loading Study Groups" })).toBeInViewport({ timeout: 3_000 });
@@ -207,7 +218,7 @@ test("M1: a 50-character unbroken title wraps everywhere on a phone and About ke
     await expect(page.getByRole("heading", { level: 3, name: title })).toBeVisible();
     await expect(page.getByRole("heading", { level: 3, name: "S".repeat(50) })).toBeVisible();
     expect(await noHorizontalScroll(page), "no sideways scroll at 375px").toBe(true);
-    const about = page.getByText("First line");
+    const about = page.locator("section[aria-live]").getByText("First line");
     expect(await about.evaluate((element) => getComputedStyle(element).whiteSpace)).toBe("pre-line");
     expect(await about.evaluate((element) => (element as HTMLElement).innerText)).toBe("First line\nSecond line");
   } finally {
@@ -247,18 +258,23 @@ test("M3: the search waits for typing to stop, asks for Discover only, and says 
     const title = unique("E2E M3");
     await createGroup(host, title);
     const page = await host.context.newPage();
+    // Keep debounce time independent of the 3 s background refresh. A
+    // stalled Mine request no longer stalls the other three list requests.
+    const now = Date.now();
+    await page.clock.install({ time: now });
+    await page.clock.pauseAt(now + 1000);
     await page.goto("/en-GB/portal/study-groups");
     await expect(page.getByRole("heading", { level: 3, name: title })).toBeVisible();
-    // Hold the next 3 s poll in flight: a poll never starts while another
-    // load runs (until the 15 s request timeout, QA3 #1), so every request
-    // from here on comes from the search.
-    let heldPolls = 0;
-    await page.route("**/api/study-groups?view=mine*", () => { heldPolls += 1; });
-    await expect.poll(() => heldPolls, { timeout: 10_000 }).toBeGreaterThan(0);
     const requests: URL[] = [];
     page.on("request", (request) => { if (request.url().includes("/api/study-groups?view=")) requests.push(new URL(request.url())); });
     const needle = `zz${Date.now().toString(36)}`;
-    await page.getByRole("textbox", { name: "Keyword search..." }).pressSequentially(needle, { delay: 60 });
+    const search = page.getByRole("textbox", { name: "Keyword search..." });
+    for (const letter of needle) {
+      await search.pressSequentially(letter);
+      await page.clock.runFor(60);
+    }
+    expect(requests).toHaveLength(0);
+    await page.clock.runFor(300);
     await expect(page.getByText("No Study Groups match your search.")).toBeVisible();
     expect(requests.map((url) => [url.searchParams.get("view"), url.searchParams.get("q")]), "one Discover request, once the typing stopped").toEqual([["discover", needle]]);
   } finally {
@@ -277,6 +293,30 @@ test("M4: without Course access, Create explains it, links to Courses and cannot
     await expect(form.getByRole("link", { name: "View Courses" })).toHaveAttribute("href", "/en-GB/portal/courses");
     await expect(form.getByRole("button", { name: "Create Study Group" })).toBeDisabled();
   } finally {
+    await learner.context.close();
+  }
+});
+
+test("BUG-0409: an eligible learner can join from the first screen and access the group's sessions", async ({ browser, baseURL }) => {
+  const origin = appOrigin(baseURL);
+  const host = await newMember(browser, origin, "0409-host", "Study Host");
+  const learner = await newMember(browser, origin, "0409-learner", "Study Guest");
+  try {
+    const groupId = await createGroup(host, unique("Join group"));
+    const page = await learner.context.newPage();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(groupPath(groupId));
+    const join = page.getByRole("button", { name: "Join Now" });
+    await expect(join).toBeInViewport({ ratio: 1 });
+    const phone = await learner.context.newPage();
+    await phone.setViewportSize({ width: 390, height: 844 });
+    await phone.goto(groupPath(groupId));
+    await expect(phone.getByRole("button", { name: "Join Now" })).toBeInViewport({ ratio: 1 });
+    await phone.close();
+    await join.click();
+    await expect(page.getByText("There are no Live Sessions yet.")).toBeVisible();
+  } finally {
+    await host.context.close();
     await learner.context.close();
   }
 });
@@ -516,10 +556,13 @@ test("M27: the header speaks Chinese on zh-CN, the avatar has a name, the chip i
     await page.getByRole("button", { name: "Study Guest 的账户菜单" }).click();
     await expect(page.locator(".portal-account-dropdown").getByRole("link", { name: "我的学习" })).toBeVisible();
     // The first paint, before any script: the server's HTML.
-    const html = await (await learner.context.request.get("/zh-CN/portal/study-groups")).text();
-    const chip = html.match(/(?:class="[^"]*__lang"|class="portal-language"[^>]*)>(?:<span>)?([^<]+)</);
-    // The chip names the page's language as the header copy does ("中" on zh-CN, "EN" on en-GB).
-    expect(chip?.[1], "the language chip").toBe("中");
+    const documentResponse = await learner.context.request.get("/zh-CN/portal/study-groups");
+    expect(documentResponse.status()).toBe(200);
+    const chip = await page.evaluate((html) => {
+      const document = new DOMParser().parseFromString(html, "text/html");
+      return document.querySelector(".portal-language > span:not([aria-hidden])")?.textContent;
+    }, await documentResponse.text());
+    expect(chip, "the language chip").toBe("中");
   } finally {
     await learner.context.close();
   }
@@ -540,7 +583,7 @@ test("M27: the header speaks Chinese on zh-CN, the avatar has a name, the chip i
 // server sends it for such a group.
 
 async function patchGroupAnswer(page: Page, groupId: string, patch: Record<string, unknown>) {
-  await page.route(`**/api/study-groups/${groupId}`, async (route) => {
+  await page.route(`**/api/study-groups/${groupId}?view=content`, async (route) => {
     if (route.request().method() !== "GET") return route.continue().catch(() => undefined);
     const response = await route.fetch();
     const body = await response.json();
@@ -628,7 +671,7 @@ test("QA3 #3: a group whose Course is gone only says so, with no Join Now", asyn
   }
 });
 
-test("QA3 #4: a group that loads after the lists failed leaves the error pane and its Try again", async ({ browser, baseURL }) => {
+test("QA3 #4: a failed Discover keeps its own Retry without hiding a later group detail", async ({ browser, baseURL }) => {
   const origin = appOrigin(baseURL);
   const host = await newMember(browser, origin, "qa3-4", "Study Host");
   const visitor = await browser.newContext({ baseURL: origin });
@@ -638,7 +681,7 @@ test("QA3 #4: a group that loads after the lists failed leaves the error pane an
     const page = await visitor.newPage();
     await page.route("**/api/study-groups?view=discover*", (route) => route.fulfill(apiFailure("error")));
     let groupAnswered = false;
-    await page.route(`**/api/study-groups/${groupId}`, async (route) => {
+    await page.route(`**/api/study-groups/${groupId}?view=content`, async (route) => {
       await new Promise((resolve) => setTimeout(resolve, 1_500));
       await route.continue().catch(() => undefined);
       groupAnswered = true;
@@ -647,9 +690,8 @@ test("QA3 #4: a group that loads after the lists failed leaves the error pane an
     const failed = appAlerts(page).filter({ has: page.getByRole("button", { name: "Try again" }) });
     await expect(failed).toBeVisible();
     await expect.poll(() => groupAnswered, { timeout: 10_000 }).toBe(true);
-    await page.waitForTimeout(500);
-    await expect(failed).toBeVisible();
-    await expect(page.getByRole("heading", { level: 2, name: title })).toHaveCount(0);
+    await expect(page.getByRole("heading", { level: 2, name: title })).toBeVisible();
+    await expect(failed).toContainText("Study Groups could not be loaded.");
   } finally {
     await visitor.close();
     await host.context.close();
@@ -672,7 +714,7 @@ test("QA3 #5: a refresh sent before Plan to Attend and answered after it does no
     let held = 0;
     let release = () => undefined as void;
     const released = new Promise<void>((resolve) => { release = resolve; });
-    await page.route(`**/api/study-groups/${groupId}`, async (route) => {
+    await page.route(`**/api/study-groups/${groupId}?view=content`, async (route) => {
       if (route.request().method() !== "GET" || !holdNext) return route.continue().catch(() => undefined);
       holdNext = false;
       const response = await route.fetch();
@@ -700,7 +742,7 @@ test("QA3 #6: on a phone, the notice for a session cancelled while waiting is br
   try {
     const groupId = await createGroup(host, unique("E2E QA3-6"));
     // Enough Discover cards that the details start below the first screen.
-    for (let index = 0; index < 5; index += 1) await createGroup(host, unique(`E2E QA3-6 other ${index}`));
+    await otherGroups(browser, origin, "QA3-6");
     await joinGroup(member, groupId);
     const sessionId = await scheduleSession(host, groupId, { title: "Cancelled while waiting", startsInMs: SOON_MS });
     const page = await member.context.newPage();
@@ -785,7 +827,7 @@ test("QA3 N-a / N-b: a search's outcome is announced, and a failed search shows 
     await page.route(discoverRoute, (route) => route.fulfill(apiFailure("error")));
     await search.fill(`yy${Date.now().toString(36)}`);
     const sidebar = page.getByRole("complementary", { name: "Study Groups" });
-    const failed = sidebar.getByRole("alert").filter({ hasText: "Something went wrong" });
+    const failed = sidebar.getByRole("alert").filter({ hasText: "Study Groups could not be loaded." });
     await expect(failed).toBeVisible();
     await expect(page.getByRole("heading", { level: 2, name: title })).toBeVisible();
     await expect(failed.getByRole("button", { name: "Try again" })).toBeVisible();

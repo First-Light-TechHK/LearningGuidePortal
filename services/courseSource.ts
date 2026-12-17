@@ -26,14 +26,14 @@ export function courseSourceDiagnostics(): { courseSource: CourseSourceMode; adm
   return { courseSource: config.mode, adminCatalogue: config.configured ? "configured" : "missing" };
 }
 
-/** Best-effort catalogue refresh; no-op unless the admin source is active. */
-export async function syncCourseSource(): Promise<void> {
-  if (courseSourceMode() !== "admin") return;
-  await syncCatalogueIfStale();
+/** Validate the current catalogue; false means the Admin source could not be verified. */
+export async function syncCourseSource(): Promise<boolean> {
+  if (courseSourceMode() !== "admin") return true;
+  return syncCatalogueIfStale();
 }
 
-/** Best-effort detail refresh for one course; no-op unless the admin source is active. */
-export async function refreshCourseSource(slugOrId: string): Promise<void> {
-  if (courseSourceMode() !== "admin") return;
-  await refreshCourseIfStale(slugOrId);
+/** Validate one course's detail when it comes from the Admin source. */
+export async function refreshCourseSource(slugOrId: string): Promise<boolean> {
+  if (courseSourceMode() !== "admin") return true;
+  return refreshCourseIfStale(slugOrId);
 }

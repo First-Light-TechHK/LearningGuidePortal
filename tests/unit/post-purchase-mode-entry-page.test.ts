@@ -19,7 +19,7 @@ test("after purchase both locales enter the chosen text/video Lesson through the
         : "import React from 'react';export default function Image(p){return <img {...p}/>}" }));
     } }] });
   const { restore } = await isolate("post-purchase-mode-entry-");
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ["--mute-audio"] });
   try {
     const store = await import("../../services/productStore");
     const { PUT } = await import("../../app/api/courses/[courseId]/learning-mode/route");
@@ -46,6 +46,7 @@ test("after purchase both locales enter the chosen text/video Lesson through the
         const url = new URL(route.request().url());
         if (url.pathname.startsWith("/api/courses/")) {
           const input = route.request().postDataJSON(); writes.push(input);
+          if (fail && writes.length === 2) return; // hold the retry until the browser aborts it
           if (fail) return route.fulfill({ status: 503, json: { ok: false } });
           const response = await PUT(new Request(route.request().url(), { method: "PUT", headers: { origin: url.origin, cookie: `learning_guide_session=${token}` }, body: JSON.stringify(input) }), { params: Promise.resolve({ courseId: COURSE_ID }) });
           return route.fulfill({ status: response.status, json: await response.json() });
@@ -62,6 +63,12 @@ test("after purchase both locales enter the chosen text/video Lesson through the
       const proceed = page.getByRole("button", { name: mode === "video" ? copy.continueVideo : copy.continueText, exact: true });
       await proceed.click(); await page.getByRole("alert").waitFor();
       assert.equal(await page.evaluate(() => (window as any).destination), undefined);
+      if (locale === "zh-CN" && mode === "text") {
+        await proceed.click();
+        await page.getByRole("alert").waitFor({ timeout: 8500 });
+        assert.equal(await proceed.isEnabled(), true, "a stalled entry request must release the chooser");
+        assert.equal(new URL(page.url()).pathname, `/${locale}/portal/courses/${COURSE_ID}`);
+      }
       fail = false; await proceed.click(); await page.waitForURL(`**/${locale}/account/learn/**`);
       const destination = new URL(page.url());
       assert.equal(destination.pathname, `/${locale}/account/learn/${COURSE_ID}`);
@@ -72,7 +79,7 @@ test("after purchase both locales enter the chosen text/video Lesson through the
       assert.equal(lesson.id, lessons[mode === "text" ? 0 : 1].id);
       assert.equal(resolveLessonPresentation(lesson.contents, mode, destination.searchParams.get("contentId")).mode, mode);
       assert.equal(await store.getCourseLearningMode(user.id, COURSE_ID), mode);
-      assert.deepEqual(writes[0], writes[1], "retry retains the original entry intent");
+      assert.deepEqual(writes[0], writes.at(-1), "retry retains the original entry intent");
       assert.equal(await page.evaluate(() => (window as any).refreshCount || 0), 0, "success navigates to Study rather than refreshing Course detail");
       await page.close();
     }

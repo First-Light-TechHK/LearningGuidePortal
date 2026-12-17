@@ -29,7 +29,9 @@ test("bookmark Route Handlers derive ownership from session and enforce origin, 
     assert.equal((await route.POST(jsonRequest("POST", url, {}))).status, 401);
     const user = await verifiedUser(store, "bookmark-api@example.test");
     setCookie(SESSION_COOKIE, (await store.createSession(user.id)).token);
-    assert.equal((await route.GET(new Request(`${url}?courseId=${COURSE_ID}`))).status, 403);
+    const denied = await route.GET(new Request(`${url}?courseId=${COURSE_ID}`));
+    assert.equal(denied.status, 403);
+    assert.equal((await denied.json()).error, "forbidden");
     await purchaseCourse(store, user.id);
     const read = await route.GET(new Request(`${url}?courseId=${COURSE_ID}`));
     assert.equal(read.status, 200); assert.match(read.headers.get("Cache-Control")!, /no-store/);
@@ -38,9 +40,26 @@ test("bookmark Route Handlers derive ownership from session and enforce origin, 
     const lesson = course.sections.flatMap(section => section.lessons).find(item => item.id === PREVIEW_LP)!;
     const point = lesson.contents?.find(item => item.type !== "video" && item.active !== false);
     const input = { courseId: COURSE_ID, lessonId: PREVIEW_LP, mode: "text", contentId: point?.id || null, paragraphId: `${point?.id || "body"}:paragraph:0`, contentVersion: snapshot.versions[PREVIEW_LP].text, expectedRevision: 0, expectedLessonRevision: 0, clientEventId: "api-first" };
-    assert.equal((await route.POST(jsonRequest("POST", url, input, { origin: "https://untrusted.test" }))).status, 403);
+    const wrongOrigin = await route.POST(jsonRequest("POST", url, input, { origin: "https://untrusted.test" }));
+    assert.equal(wrongOrigin.status, 403);
+    assert.equal((await wrongOrigin.json()).error, "forbidden_origin");
     assert.equal((await route.POST(jsonRequest("POST", url, { ...input, userId: "someone-else" }))).status, 400);
-    assert.equal((await route.POST(jsonRequest("POST", url, input))).status, 200);
+    const previousUrl = process.env.NEXT_PUBLIC_APP_URL;
+    const upstream = "http://127.0.0.1:42602/api/study/bookmarks";
+    const origin = "http://127.0.0.1:42603";
+    const viaProxy = () => jsonRequest("POST", upstream, input, { origin, host: new URL(origin).host });
+    try {
+      process.env.NEXT_PUBLIC_APP_URL = new URL(upstream).origin;
+      const mismatch = await route.POST(viaProxy());
+      assert.equal(mismatch.status, 403);
+      assert.equal((await mismatch.json()).error, "forbidden_origin");
+      process.env.NEXT_PUBLIC_APP_URL = origin;
+      assert.equal((await route.POST(viaProxy())).status, 200);
+    } finally {
+      if (previousUrl === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
+      else process.env.NEXT_PUBLIC_APP_URL = previousUrl;
+    }
+    assert.equal((await route.POST(jsonRequest("POST", url, input))).status, 200, "same event stays idempotent");
     const courseRoute = await import("../../app/api/portal/courses/[slug]/route");
     const courseResponse = await courseRoute.GET(new Request(`http://localhost/api/portal/courses/${COURSE_ID}`), { params: Promise.resolve({ slug: COURSE_ID }) });
     assert.match(courseResponse.headers.get("Cache-Control")!, /no-store/);

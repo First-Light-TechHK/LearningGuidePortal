@@ -63,3 +63,20 @@ export function createSeatIntents(input: {
 export function deadlineSignal(ms: number): AbortSignal | undefined {
   return typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(ms) : undefined;
 }
+
+/** A poll may finish after a later poll, admission or departure. Do not wait for
+ * all reads to finish: slow requests must not prevent fresh answers committing. */
+export function createSessionReadOrder() {
+  let issued = 0, committed = 0;
+  return {
+    begin() {
+      const ticket = ++issued;
+      return () => {
+        if (ticket <= committed) return false;
+        committed = ticket;
+        return true;
+      };
+    },
+    seatChanged() { committed = ++issued; },
+  };
+}

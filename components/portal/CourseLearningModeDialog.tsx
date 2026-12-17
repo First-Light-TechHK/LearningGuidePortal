@@ -7,7 +7,8 @@ import { PortalButton } from "./ui/PortalButton";
 import Image from "next/image";
 import { useId, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import type { CourseLearningMode, CourseLearningModeContext, CourseLearningModeResult } from "@/contracts/course-learning-mode";
+import type { CourseLearningMode, CourseLearningModeContext } from "@/contracts/course-learning-mode";
+import { useLearningModeRequest } from "./useLearningModeRequest";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import { PortalDialog } from "./PortalDialog";
@@ -23,6 +24,7 @@ function CourseLearningModeDialogContent({ courseId, locale, signedIn, pendingMo
   const copy = getMessages(locale).courseLearningMode;
   const router = useRouter(), pathname = usePathname(), titleId = useId(), descriptionId = useId(), groupName = useId();
   const [open, setOpen] = useState(true), [mode, setMode] = useState<CourseLearningMode | null>(pendingMode);
+  const saveMode = useLearningModeRequest(courseId, locale, destinationHref);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   function removePendingMode() {
     const url = new URL(window.location.href);
@@ -46,8 +48,9 @@ function CourseLearningModeDialogContent({ courseId, locale, signedIn, pendingMo
     try {
       const destination = destinationHref ? new URL(destinationHref, window.location.origin) : null;
       const lessonId = destination?.searchParams.get("lessonId");
-      const response = await fetch(`/api/courses/${encodeURIComponent(courseId)}/learning-mode`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode, accessContext, ...(lessonId ? { lessonId, intent: "entry" } : {}) }) });
-      const result = await response.json() as { ok?: boolean; code?: string; data?: CourseLearningModeResult };
+      const savedMode = await saveMode({ mode, accessContext, ...(lessonId ? { lessonId, intent: "entry" } : {}) });
+      if (!savedMode) return;
+      const { response, result } = savedMode;
       if (response.status === 409 && result.code === "access_changed") { router.refresh(); return; }
       if (!response.ok || !result.ok) throw new Error("save");
       if (lessonId && !result.data?.position) throw new Error("entry-unavailable");

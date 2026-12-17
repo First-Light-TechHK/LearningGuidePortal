@@ -5,8 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import type { ExplorationDisplay, ExplorationLesson } from "@/contracts/exploration";
-import type { LessonNode } from "@/contracts/lesson-content";
-import { explorationCourseSamples, explorationLessonNumber } from "@/services/explorationSamples";
+import { explorationLessonNumber } from "@/services/explorationSamples";
 import { PortalDialog } from "./PortalDialog";
 import { ExhibitDialog } from "./ExhibitDialog";
 import { LessonModal, SafeLessonHtml } from "./CourseMediaPreview";
@@ -22,23 +21,25 @@ function LockedExploration({locale,tab}:{locale:Locale;tab:"reading"|"exhibits"}
   </div>;
 }
 
-export function ExplorationDialog({locale,courseId,lessonNumber="01",lessons,tutorAvailable=true,onClose,onAskTutor,data}: {locale:Locale;courseId:string;lessonNumber?:string;lessons?:ExplorationLesson[];tutorAvailable?:boolean;onClose:()=>void;onAskTutor:()=>void;data?:ExplorationDisplay}) {
+export function ExplorationDialog({locale,lessonNumber="01",lessons,tutorAvailable=true,onClose,onAskTutor,data}: {locale:Locale;courseId:string;lessonNumber?:string;lessons?:ExplorationLesson[];tutorAvailable?:boolean;onClose:()=>void;onAskTutor:()=>void;data?:ExplorationDisplay}) {
   const messages=getMessages(locale),copy=messages.exploration;
   const courseLessons=lessons??[{number:lessonNumber,title:copy.lesson.replace("{number}",String(Number(lessonNumber)||lessonNumber)),unlocked:true}];
   const unlocked=new Set(courseLessons.filter(lesson=>lesson.unlocked).map(lesson=>explorationLessonNumber(lesson.number)));
-  const samples=data||explorationCourseSamples(locale,courseId,courseLessons);
+  const samples: ExplorationDisplay = data ?? {readings:[], exhibits:[]};
   const [tab,setTab]=useState<"reading"|"exhibits">("reading"),[scope,setScope]=useState<"lesson"|"course">("lesson");
-  const [selected,setSelected]=useState<LessonNode|null>(null);
+  const [selection,setSelected]=useState<{id:string;locale:Locale}|null>(null);
   const scroll=useRef<HTMLDivElement>(null),position=useRef(0),selectedId=useRef("");
+  const lesson=(number:string)=>courseLessons.find(item=>explorationLessonNumber(item.number)===number)?.title || copy.lesson.replace("{number}",String(Number(number)||number));
+  const inScope=(item:{lessonNumber:string})=>unlocked.has(explorationLessonNumber(item.lessonNumber))&&(scope==="course"||explorationLessonNumber(item.lessonNumber)===explorationLessonNumber(lessonNumber));
+  const readings=samples.readings.filter(inScope).map(item=>({...item,lessonNumber:explorationLessonNumber(item.lessonNumber)}));
+  const exhibits=samples.exhibits.filter(inScope).map(item=>({...item,lessonNumber:explorationLessonNumber(item.lessonNumber)}));
+  const selected=selection?.locale===locale ? exhibits.find(item=>item.node.id===selection.id)?.node : undefined;
+  useEffect(()=>{if(selection && !selected)setSelected(null);},[selection,selected]);
   useEffect(() => {
     if (selected || !scroll.current) return;
     scroll.current.scrollTop=position.current;
     if(selectedId.current)scroll.current.querySelector<HTMLButtonElement>(`[data-exhibit-id="${CSS.escape(selectedId.current)}"]`)?.focus({preventScroll:true});
   }, [selected]);
-  const lesson=(number:string)=>courseLessons.find(item=>explorationLessonNumber(item.number)===number)?.title || copy.lesson.replace("{number}",String(Number(number)||number));
-  const inScope=(item:{lessonNumber:string})=>unlocked.has(explorationLessonNumber(item.lessonNumber))&&(scope==="course"||explorationLessonNumber(item.lessonNumber)===explorationLessonNumber(lessonNumber));
-  const readings=samples.readings.filter(inScope).map(item=>({...item,lessonNumber:explorationLessonNumber(item.lessonNumber)}));
-  const exhibits=samples.exhibits.filter(inScope).map(item=>({...item,lessonNumber:explorationLessonNumber(item.lessonNumber)}));
   const numbers=[...new Set((tab==="reading"?readings:exhibits).map(item=>item.lessonNumber))];
   function changeTab(next:"reading"|"exhibits") {setTab(next);scroll.current?.scrollTo(0,0);}
   function changeScope(next:"lesson"|"course") {setScope(next);position.current=0;scroll.current?.scrollTo(0,0);}
@@ -56,8 +57,8 @@ export function ExplorationDialog({locale,courseId,lessonNumber="01",lessons,tut
         {tab==="reading"?<div className={styles.readings}>{readings.filter(item=>item.lessonNumber===number).map(item=><article key={item.id}>
           <span className={styles.readingKind}>{copy[item.kind]}</span><div className={styles.readingTitle}><h4>{item.title}</h4><span className={styles.author}>{item.author}</span></div><p>{item.description}</p>
         </article>)}</div>:<div className={styles.grid}>{exhibits.filter(item=>item.lessonNumber===number).map(item=><article key={item.node.id}>
-          <button type="button" className={styles.card} data-exhibit-id={item.node.id} aria-label={`${messages.videoExhibit.view}: ${item.node.title}`} onClick={()=>{position.current=scroll.current?.scrollTop||0;selectedId.current=item.node.id;setSelected(item.node);}}>
-            <Image className={styles.thumbnail} src={item.thumbnail} unoptimized width={56} height={56} alt=""/><span className={styles.cardCopy}><span className={styles.kind}>{messages.videoExhibit.types[item.node.type]}</span><span className={styles.exhibitTitle}>{item.node.title}</span></span><Image src="/portal/exploration/arrow-right.svg" width={16} height={16} alt=""/>
+          <button type="button" className={styles.card} data-exhibit-id={item.node.id} aria-label={`${messages.videoExhibit.view}: ${item.node.title}`} onClick={()=>{position.current=scroll.current?.scrollTop||0;selectedId.current=item.node.id;setSelected({id:item.node.id,locale});}}>
+            {item.thumbnail && <Image className={styles.thumbnail} src={item.thumbnail} unoptimized width={56} height={56} alt=""/>}<span className={styles.cardCopy}><span className={styles.kind}>{messages.videoExhibit.types[item.node.type]}</span><span className={styles.exhibitTitle}>{item.node.title}</span></span><Image src="/portal/exploration/arrow-right.svg" width={16} height={16} alt=""/>
           </button>
         </article>)}</div>}
       </section>)}

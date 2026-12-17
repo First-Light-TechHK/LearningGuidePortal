@@ -66,7 +66,7 @@ test("course detail fixed copy follows Figma with matching locale keys", () => {
   assert.equal(en.courseDetailDesign.overview, "Overview");
   assert.equal(en.courseDetailDesign.curriculum, "Course Curriculum");
   assert.equal(en.courseDetailDesign.outcomes.length, 6);
-  assert.equal(en.courseDetailDesign.features.length, 6);
+  assert.equal(en.courseDetailDesign.features.length, 5);
   assert.equal(en.courseDetailDesign.outcomes[4], "Explore dynamics across disciplines");
   assert.equal(en.courseDetailDesign.outcomes[5], "Build the competencies future physicians and researchers need");
 });

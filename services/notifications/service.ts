@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import {
-  appendNotificationLogInData,
   audienceUsers,
   broadcastDetailInData,
   buildSeenEventKeys,
@@ -30,10 +29,10 @@ import {
   type TemplateUpdateInput,
 } from "./core";
 import { NOTIFICATION_TEMPLATES, sampleTemplateParams, TEMPLATE_CATEGORY_ORDER, TEMPLATE_NAMES } from "./templates";
-import { MissingNotificationDataError, renderTemplate, UnknownTemplateVariableError } from "./render";
+import { FIELD_LABELS, MissingNotificationDataError, renderTemplate, UnknownTemplateVariableError, validateTemplateCopy } from "./render";
 import type { LearnerListOptions, LearnerListResult } from "./core";
 import type { NotificationChannel, NotificationCopy, NotificationLanguage, NotificationLogEntry, NotificationTemplate } from "./types";
-import { EmailDeliveryError, emailDeliveryConfigured, sendHelpdeskUpdateEmail } from "../emailService";
+import { EmailDeliveryError, emailDeliveryConfigured, sendNotificationTestEmail } from "../emailService";
 import { ensureProductData, editProductData, readProductData, type ProductNotification } from "../productStore";
 import { sendNotificationEmailForUser, type SendEmail, type SendNotificationEmailResult } from "./email";
 
@@ -98,8 +97,9 @@ export type TemplateTestInput = {
 };
 
 export type TemplateTestResult =
-  | { ok: true; channel: NotificationChannel; language: NotificationLanguage; sentTo: string; notificationId?: string; logId: string }
-  | { ok: false; code: "not_found" | "invalid_channel" | "validation_failed" | "no_learner" | "email_not_configured" | "email_failed"; message: string; logId?: string };
+  | { ok: true; channel: "in_app"; language: NotificationLanguage; sentTo: string; notificationId: string; logId: string }
+  | { ok: true; channel: "email"; language: NotificationLanguage; sentTo: string }
+  | { ok: false; code: "not_found" | "invalid_channel" | "validation_failed" | "no_learner" | "email_not_configured" | "email_failed"; message: string };
 
 function auditTemplateTestInData(data: Awaited<ReturnType<typeof ensureProductData>>, templateId: string, operator: string, now: string, channel: NotificationChannel) {
   const template = (data.notificationTemplates || []).find((item) => item.id === templateId);
@@ -109,22 +109,24 @@ function auditTemplateTestInData(data: Awaited<ReturnType<typeof ensureProductDa
   template.metadata = { ...(template.metadata || {}), lastOperator: operator, lastAction: "test_sent", lastUpdatedAt: now };
 }
 
-function testLogUserId(data: Awaited<ReturnType<typeof ensureProductData>>, email: string) {
-  const user = data.users.find((item) => (item.email || "").trim().toLowerCase() === email);
-  return { user, userId: user?.id || `operator:${email}` };
-}
-
 /**
  * Send the open channel/language content, saved or not, to the operator.
  * In-app goes to the learner account with that email; email goes to the
- * operator address. Titles/subjects are prefixed [TEST] and the log row is
- * isTest so every statistic ignores it.
+ * operator address. Only the in-app test creates a send-log row.
  */
 export async function sendTemplateTest(input: TemplateTestInput): Promise<TemplateTestResult> {
   const template = await getTemplate(input.templateId);
   if (!template) return { ok: false, code: "not_found", message: "Notification template not found." };
   if (!template.channels.includes(input.channel)) {
     return { ok: false, code: "invalid_channel", message: `This notification does not send ${input.channel === "email" ? "email" : "in-app"} messages.` };
+  }
+  if (input.language === "en" && input.copy?.en) {
+    const required = validateTemplateCopy(template.id, input.channel, input.copy.en, { language: "en" })
+      .find((issue) => issue.code === "missing_required");
+    if (required) {
+      const label = FIELD_LABELS[required.field as keyof NotificationCopy];
+      return { ok: false, code: "validation_failed", message: `English ${label.toLowerCase()} is required.` };
+    }
   }
   const email = input.operatorEmail.trim().toLowerCase();
   const now = input.now || new Date().toISOString();
@@ -184,51 +186,16 @@ export async function sendTemplateTest(input: TemplateTestInput): Promise<Templa
 
   const subject = `[TEST] ${rendered.subject || rendered.title}`;
   const text = rendered.emailBody || rendered.body;
-  let status: "sent" | "failed" = "sent";
-  let failureReason: string | null = null;
-  let providerMessageId: string | null = null;
   if (!emailDeliveryConfigured()) {
-    status = "failed";
-    failureReason = "email not configured";
-  } else {
-    try {
-      providerMessageId = (await sendHelpdeskUpdateEmail({ to: email, subject, text })).messageId;
-    } catch (error) {
-      if (!(error instanceof EmailDeliveryError)) throw error;
-      status = "failed";
-      failureReason = "provider error";
-    }
+    return { ok: false, code: "email_not_configured", message: "Email delivery is not configured on Portal." };
   }
-
-  const log = await editProductData((data) => {
-    const { userId } = testLogUserId(data, email);
-    const entry = appendNotificationLogInData(data, {
-      notificationId: null,
-      userId,
-      templateId: template.id,
-      channel: "email",
-      status,
-      failureReason,
-      occurredAt: now,
-      isTest: true,
-      related: null,
-      recipientEmail: email,
-      recipientName: "",
-      providerMessageId,
-    });
-    auditTemplateTestInData(data, template.id, input.operator, now, "email");
-    return entry;
-  });
-
-  if (status === "failed") {
-    return {
-      ok: false,
-      code: failureReason === "email not configured" ? "email_not_configured" : "email_failed",
-      message: failureReason === "email not configured" ? "Email delivery is not configured on Portal." : "The email provider rejected the test message.",
-      logId: log.id,
-    };
+  try {
+    await sendNotificationTestEmail({ to: email, subject, text });
+  } catch (error) {
+    if (!(error instanceof EmailDeliveryError)) throw error;
+    return { ok: false, code: "email_failed", message: "The email provider rejected the test message." };
   }
-  return { ok: true, channel: "email", language: rendered.language, sentTo: email, logId: log.id };
+  return { ok: true, channel: "email", language: rendered.language, sentTo: email };
 }
 
 function normaliseEmail(value: string | null | undefined) {
@@ -302,6 +269,9 @@ export type CatalogueNotificationInput = {
   /** Defaults to the template's own channels; filtered to those it supports. */
   channels?: NotificationChannel[];
   related?: string | null;
+  /** A move into T-10 hands email off with the reminder row, outside the room worker lease. */
+  deferReminderEmail?: boolean;
+  moveId?: string;
   /** Live Session link carried by the reminders strip. */
   sessionId?: string;
   /** Refresh an unread row of the same template/ticket instead of stacking. */
@@ -347,35 +317,40 @@ export async function emitCatalogueNotification(input: CatalogueNotificationInpu
   // frozen row. A caller asking for email only is a programming error.
   if (!channels.includes("in_app")) return { created: false, reason: "invalid_template", channels };
 
-  const result = await editProductData((data) => createNotificationInData(data, {
-    userId: input.userId,
-    templateId: input.templateId,
-    eventKey: input.eventKey,
-    params: input.params,
-    isTest: input.isTest,
-    related: input.related || input.sessionId || null,
-    sessionId: input.sessionId,
-    replaceUnreadEventKeyPrefix: input.replaceUnreadEventKeyPrefix,
-    // This path owns the email send below; the deferred dispatcher must not
-    // mail the same row again.
-    freezeEmailParams: false,
-    now: input.now,
-  }));
+  const deferEmail = input.templateId === "LIVE_SESSION_REMINDER" && input.deferReminderEmail === true && channels.includes("email");
+  const result = await editProductData((data) => {
+    if (input.moveId) {
+      const move = input.sessionId ? data.studyGroupMoves?.[input.sessionId] : undefined;
+      if (!move || move.id !== input.moveId || move.withdrawnFor?.includes(input.userId) || Date.parse(move.startsAt) <= Date.now()) {
+        return { created: false, reason: "duplicate" } as const;
+      }
+    }
+    return createNotificationInData(data, {
+      userId: input.userId,
+      templateId: input.templateId,
+      eventKey: input.eventKey,
+      params: input.params,
+      isTest: input.isTest,
+      related: input.related || input.sessionId || null,
+      sessionId: input.sessionId,
+      replaceUnreadEventKeyPrefix: input.replaceUnreadEventKeyPrefix,
+      // Exactly one owner: either the deferred dispatcher or the send below.
+      freezeEmailParams: deferEmail,
+      now: input.now,
+    });
+  });
   if (!result.created) return { ...result, channels };
 
   let email: SendNotificationEmailResult | undefined;
-  if (channels.includes("email")) {
+  if (!deferEmail && channels.includes("email")) {
     email = await sendNotificationEmailForUser({
       userId: input.userId,
       templateId: input.templateId,
       params: input.params,
-      notificationId: result.notification.id,
-      related: input.related || input.sessionId || null,
       now: input.now,
       locale: input.locale,
       appUrl: input.appUrl,
       send: input.send,
-      isTest: input.isTest,
     });
   }
   return { ...result, channels, ...(email ? { email } : {}) };

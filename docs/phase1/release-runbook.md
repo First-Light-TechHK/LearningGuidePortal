@@ -1,5 +1,20 @@
 # Phase 1：发布和上线运行手册
 
+## Bilingual course delivery and reporting (2026-12-13)
+
+1. Build and test Portal first. Pin the reviewed Portal commit in Admin's `scripts/production-integration/portal.sha`. The paired job checks both language projections, publication limits and historical reads.
+2. Verify that the target uses PostgreSQL 15 or newer. Migration `031_reporting_daily.sql` uses `NULLS NOT DISTINCT`. The normal schema bootstrap in `services/persistence/db.ts` applies the equivalent DDL in a transaction. Keep old events and their original flags. They remain part of date-range queries. Never backfill the same observations into both sources.
+3. Deploy Portal before Admin. Match each running source digest to its build. In an isolated store, verify both languages after a catalogue refresh and confirm that a Word image survives an export and a new course import. Verify that changing language during a pause keeps playback paused.
+4. Compare report counts for a period spanning the upgrade against the original events in an isolated test database. A visitor on both sides of the change must count once across the period. On application rollback, retain the event rows and additive schema. Restore the compatible Admin publisher first if the Portal reader also needs to roll back.
+
+### DEV 版本核对
+
+使用公司 Portal 的 Deploy DEV，从 dev 分支发布或重试。发布前确认公司 dev 使用仓库根目录、API 托管的 Node 22 和 npm 构建启动命令。在 Next.js 编译前对同一批文件分别计算两份完整 SHA-256。DEV 的 sourceDigest 仅排除平台构建时不同的根 Dockerfile，archiveDigest 仍包含该文件。不得对应用代码、依赖锁、嵌套 Dockerfile 或其他输入放宽校验。编译期间若有输入变化，构建日志会列出对应的文件或目录。DEV 显示 unknown 时可用 sourceParts 比较各组输入，校验仍使用完整 SHA-256。有干净 Git 信息时，健康接口优先显示构建提交。无 Git 时，工作流先核对分支最新提交和已部署源码摘要，再在同一次配置更新中写入 APP_VERSION、DEV_SOURCE_SHA256 以及可用的上次构建编号 DEV_PREVIOUS_BUILD_ID。更新可能触发第二次滚动部署。禁止单独修改 APP_VERSION。旧的 Deploy to App Runner 只负责触发拉取，不能用于版本验收。
+
+验收时检查 /api/health 返回 HTTP 200、ready 为 true、environment 为 DEV、version 等于发布提交且 sourceDigest 和最终 buildId 与工作流一致。源码包中缺少 Git 时 buildCommit 可以为空。切换过程中 unknown 表示版本尚未核实。分支已前移、摘要不符或无法识别构建时停止，检查分支和部署操作后从最新 dev 重试。能确认版本但返回 503 的实例仍须通过现有健康检查和浏览器验收。
+
+首次迁移时旧版本缺少可信摘要，不能作为自动回滚依据，验收失败需人工处理。后续回滚继续采用反向提交，只撤销失败的提交，重新计算并核对实际回滚提交的版本和摘要。自动回滚要求失败提交的唯一父提交是已确认的上一版本，否则停止并交由运维核对。无 Git 的不同提交若运行源码摘要相同，必须确认 Next.js 构建编号已变化，才能重新绑定版本。
+
 Timed Video Exhibit prompt smoke (2026-12-02): play an accessible Lesson with a configured Exhibit. Confirm the prompt disappears 15 seconds after appearing while the Lesson keeps playing. Enter fullscreen with a prompt already visible and confirm its original deadline. Trigger a second Exhibit before the first prompt expires and wait 15 seconds from the second prompt. Open the Exhibit viewer explicitly and verify it stays open until dismissed.
 
 Text 1.1 preview smoke (2026-11-30): on a published Course with at least two text points, sign in without Course access and select Text in the public first Lesson. In both locales and desktop/mobile layouts, read 1.1, use the wheel, touch and keyboard to reach the blurred preview-end card, then verify the page stops there and can scroll back up. Check that 1.2 onward are grey, disabled and skipped by Tab, including after reloading a link with a locked content ID. Open and close Choose access plan explicitly. Check locked text and managed media are withheld and access is restored for a covering live Entitlement. Run text-preview-page/route, text-lesson-preview, course-media and admin-course-media-proxy. No migration is required.
@@ -468,6 +483,7 @@ Copying credentials from SIT does not authorise another hostname with Google or 
 - Google: the owner of the configured OAuth web client must add `https://uat.ilovelearningguide.com/api/auth/google/callback` under **Authorised redirect URIs**, retaining the SIT callback `https://sit.ilovelearningguide.com/api/auth/google/callback`. JavaScript origins and DNS records do not authorise a redirect URI. Changes can take time to propagate. Repeat the provider preflight after saving, then complete a real Google sign-in on UAT.
 - WeChat: separately verify website-application approval and the UAT authorised domain with the application owner; complete the QR flow and required email binding. A valid redirect from our application does not prove WeChat accepts the domain.
 - `scripts/release/oauth-preflight.mjs`, called by the existing live smoke/release checks, validates each exact callback and follows Google's authorisation request without submitting credentials. Google's HTTP 200 error page, including `redirect_uri_mismatch`, fails the release. An unfamiliar page, challenge or transport error is unverified and also fails; it is not silently counted as success. Output excludes state, tokens and raw provider pages.
+- DEV can start OAuth on `www.ilovelearningguide.com` and move to the configured canonical `ilovelearningguide.com` before issuing its host-only transaction cookie. The release preflight follows this one HTTPS hop when the start path and query match exactly, then requires the provider callback to use that origin. The direct provider path continues to require the entry origin as the callback. The DEV alias applies only to its public `www` origin.
 - The result explicitly distinguishes Google's sign-in page being reached from completed OAuth sign-in, and labels WeChat as redirect-only/not verified. A course acceptance receipt is not full authentication acceptance. Registration inbox delivery, verification and password reset still require the separate real-mailbox checks below.
 
 Regression coverage: `tests/unit/oauth-preflight.test.ts` and `tests/unit/live-smoke.test.ts`, including cross-environment callbacks and a Google HTTP 200 error page after a successful application redirect.
@@ -499,6 +515,21 @@ Regression coverage: `tests/unit/oauth-preflight.test.ts` and `tests/unit/live-s
 - **Monitor**：CloudWatch 记录 request error、latency、App Runner instance、database connection、payment webhook failure；不记录密码、卡信息、OAuth code 或完整 prompt/学生隐私内容。
 - **Message Queue**：Phase 1 不单独部署队列；只有确有异步需求的邮件/通知才使用 database outbox，发送失败可重试。
 - **AI Tutor（KS）**：Portal 不直连 LLM。App Runner 服务必须设置 `KS_TUTOR_BASE_URL`，值为 KS 的公网 HTTPS origin（443，不带 `:3000`，不能是 localhost）；`KS_TUTOR_TIMEOUT_MS` 可选。若 KS 开启 `AUTH_ENABLED=true`，Portal 的 `KS_TUTOR_API_KEY` 必须引用与 KS `AUTH_TOKEN` 相同的 Secrets Manager ARN。GitHub 源码部署只重建代码、保留服务配置，因此这些值由仓库变量 `KS_TUTOR_BASE_URL` / `KS_TUTOR_TIMEOUT_MS` / `KS_TUTOR_API_KEY_SECRET_ARN` 在部署前经 `scripts/apprunner-set-env.mjs` 合并进服务；变量为空时该步骤跳过。缺失时 `/api/health/config` 的 `studyGroup.tutorSource` 为 `none`，Portal 会隐藏 AI Tutor 入口。
+
+## Login location by IP (BUG-0428)
+
+CloudFront can resolve the viewer IP to a two-letter country/region code. Verify these conditions for an environment before setting `PORTAL_LOGIN_GEO_EDGE_TOKEN`.
+
+1. Check both `ilovelearningguide.com` and `www.ilovelearningguide.com` in DEV. Forward the CloudFront-generated `CloudFront-Viewer-Country` to the Portal origin for active sign-in, registration and OAuth callbacks. Cover `/en-GB/account/my-learning/settings` and `/zh-CN/account/my-learning/settings` as well, including HTML and React Server Component requests with `_rsc` query strings. Do not cache authenticated settings or sign-in responses. Preserve the existing browser headers, cookies, Next.js routing headers and query strings. Verify CloudFront replaces any viewer-supplied country header. Keep the country/region at this granularity.
+2. Generate an independent random 32-byte token for each environment, encoded as Base64URL. Configure a CloudFront origin custom header named `X-LG-Login-Geo-Edge-Token` with that value for the verified origin and provide the same secret to App Runner as `PORTAL_LOGIN_GEO_EDGE_TOKEN` through Secrets Manager. Restrict access to the origin configuration and redact the custom header in request logging.
+3. Sign in through the edge with a test account. Check that the region is derived from its network. Use isolated local tests to verify that missing or invalid edge proof and unsupported country codes leave the login region unset. To disable incoming location data, remove `PORTAL_LOGIN_GEO_EDGE_TOKEN` from the application environment. This does not clear previously stored login regions.
+4. On each host, use an isolated QA session with no stored country. Refresh Settings and switch languages. Only the current session may display the verified network region. Changing networks and refreshing can change this display until a new sign-in saves a verified country. A stored region must remain stable. Check a second device and a different signed-in user for isolation. If neither source is available, expect Unknown. Report the time, host, login method, release and pass/fail only. Do not record IPs, headers, cookies or secret values.
+
+BUG-0441 smoke: repeat registration, password sign-in and OAuth through SIT, including a pre-existing session. From a second device, open Personal Settings after the first device lands in the Portal. Check that the first device's labels are present, absent device types show None, and a session without a verified login country or a verified current-device fallback shows Unknown. The first device does not have to open Personal Settings to save its own compatible missing labels.
+
+AWS documents original IPv4/IPv6 forwarding for public App Runner via `X-Forwarded-For`. The repository alone cannot establish which edge serves a live DEV request. There is no validated forwarded-IP trust chain or local IP-to-country source in this application. A direct-DEV implementation would require both and verification of forged-header, IPv4 and IPv6 cases. The device page uses only the coarse country/region code from a trusted source.
+
+[AWS CloudFront viewer location headers](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/adding-cloudfront-headers.html#cloudfront-headers-viewer-location), [AWS CloudFront custom origin headers](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/add-origin-custom-headers.html), [AWS App Runner incoming headers](https://docs.aws.amazon.com/apprunner/latest/dg/network-incoming.html#network-incoming.headers).
 
 ## 3. CI/CD
 
@@ -831,3 +862,13 @@ Reading-navigation dev integration (2026-11-19): retain saved Course-mode routin
 发布前流程读取生产和 Sandbox 状态、验证证据，更新前复查两边配置；更新仅替换 Sandbox 的 image digest 和 APP_VERSION，保留其环境变量、密钥引用和身份配置。App Runner 操作成功后复查目标 digest，再检查 Sandbox 健康。Portal 使用现有 live smoke；Admin 仅检查健康及环境，完整业务验收仍需另行执行。健康或部署失败时，若服务已稳定且其完整来源配置与本次目标一致（忽略对象键顺序），恢复原 Sandbox 来源并等待操作结果；若服务仍忙或被他人变更，不覆盖其状态，报错交运维处理。失败始终使 workflow 失败。CLI 请求结果不确定时不能假定未发生写入，应先检查 App Runner 操作与来源，再手工决定恢复。
 
 本地离线验证：Admin `node --test scripts/sandbox-promotion.test.mjs`，Portal `node --test tests/unit/sandbox-release-policy.test.mjs tests/unit/sandbox-pg-ci.test.mjs`。这只验证策略和回退决策，不构成 AWS、签名服务、实时健康或实际回滚演练。启用前应由运维在隔离账户演练正反例、权限及失败恢复。
+
+## Admin multi-video compatibility
+
+Verify Admin and Portal together before enabling publication of multi-video content. Test v2 course-pack round trips, per-language playback, legacy video resume, and direct protected media and Range requests from a learner without course access. Standalone single-video packages remain v1.
+
+## Verifying asynchronous session moves (2026-12-16)
+
+1. Check the additive migration 033 or equivalent bootstrap and the partial due index. Confirm the Node server starts its reschedule worker. Existing sessions need no backfill.
+2. In an isolated environment, plan attendance, move a future session, drop its acknowledgement and retry. Check the time from a second member and restart the server before the next sweep. Verify exactly one current move notice per eligible planner and no stale reminder. Use an isolated mail sink only.
+3. Check `study_group.reschedule_failed`, `study_group.reschedule_retry` and notification job outcomes separately. A saved change and an email delivery have separate outcomes. If rolling back to a build without the worker, drain or record pending changes first, retain the column and index, and verify delivery after recovery.

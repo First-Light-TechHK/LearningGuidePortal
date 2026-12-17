@@ -1,3 +1,4 @@
+import { loginDeviceFromRequest } from "@/services/loginDevice";
 import { NextRequest, NextResponse } from "next/server";
 import { ProductAuthError } from "@/services/productStore";
 import { SESSION_COOKIE, SESSION_MAX_AGE } from "@/services/productAuth";
@@ -28,7 +29,7 @@ export async function GET(request: NextRequest) {
   try {
     const code = url.searchParams.get("code");
     if (!code || url.searchParams.has("error")) throw new WeChatOAuthError("cancelled");
-    const session = await signInWithWeChat(code, locale);
+    const session = await signInWithWeChat(code, locale, loginDeviceFromRequest(request));
     const destination = session.needsEmailBinding ? `/${locale}/portal/bind-email?returnTo=${encodeURIComponent(returnTo)}` : returnTo;
     const response = redirect(new URL(destination, origin));
     response.cookies.set(SESSION_COOKIE, session.token, { httpOnly: true, sameSite: "lax", secure, path: "/", maxAge: SESSION_MAX_AGE });

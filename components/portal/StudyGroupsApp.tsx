@@ -1,19 +1,29 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createClientEventId } from "@/lib/clientEventId";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
-import { discoverEmptyCopy, groupAnswerStep, joinGate, latestOnly, mineEmptyCopy, paneStatusAfterGroup, sessionStateLabel, studyGroupErrorPlace, studyGroupHasError, studyGroupListFailurePlace, studyGroupMutation, studyGroupPane, uniqueReminderBodies, waitingDialogStep, type StudyGroupNotice, type WaitingDialogStep } from "@/modules/group-study/uiState";
+import { discoverEmptyCopy, groupAnswerStep, joinGate, latestOnly, mineEmptyCopy, paneStatusAfterGroup, sessionStateLabel, studyGroupErrorPlace, studyGroupHasError, studyGroupMutation, studyGroupPane, uniqueReminderBodies, waitingDialogStep, type StudyGroupDialogKind, type StudyGroupNotice, type WaitingDialogStep } from "@/modules/group-study/uiState";
 import { PortalDialog } from "./PortalDialog";
 import { CreateStudyGroupForm } from "./CreateStudyGroupForm";
+import { useStudyGroupOptions } from "./useStudyGroupOptions";
 import { AiTutorSwitchRow } from "./AiTutorSwitchRow";
 import { ScheduleStudySessionForm } from "./ScheduleStudySessionForm";
+import { useStudyGroupList } from "./useStudyGroupList";
 import styles from "./study-groups.module.css";
-import { clampGroupAbout, durationOptions, fill, fillCount, GROUP_ABOUT_MAX, groupCourseLabel, hostMayOpenRoom, plannedMinutes, revealOnPhone, roomSignInHref, scheduleSessionFields, SEAT_HEARTBEAT_MS, sessionFullForViewer, SESSION_FOCUS_MAX, SESSION_TITLE_MAX, sessionDateLabel, sessionNotStarted, sessionRefusal, sessionScheduleLabel, sessionTimeLabel, sessionTitleCount, studyGroupFormProblem, sessionToEnterFromQuery, studyGroupIdFromQuery, studyGroupPath, studyGroupRequest, studyGroupSignInHref, studyGroupsPageHref, studySessionHref, type SessionEntry, type StudyGroupDetail, type StudySession } from "./studyGroupClient";
+import { studyGroupCourseHref, clampGroupAbout, durationOptions, fill, fillCount, GROUP_ABOUT_MAX, groupCourseLabel, hostMayOpenRoom, plannedMinutes, prepareStudyGroupPhoneReveal, revealOnPhone, roomSignInHref, scheduleSessionFields, SEAT_HEARTBEAT_MS, sessionFullForViewer, SESSION_FOCUS_MAX, SESSION_TITLE_MAX, sessionDateLabel, sessionNotStarted, sessionRefusal, sessionScheduleLabel, sessionTimeLabel, sessionTitleCount, studyGroupFormProblem, sessionToEnterFromQuery, studyGroupIdFromQuery, studyGroupPath, studyGroupRequest, studyGroupSignInHref, studyGroupsPageHref, studySessionHref, type SessionEntry, type StudyGroupDetail, type StudySession } from "./studyGroupClient";
 
-type CourseOption = { id: string; title: string; slug: string };
+type CourseOption = { id: string; title: string; slug: string; shortDescription?: string };
+type Reminder = { body: string; createdAt: string; sessionId?: string; kind?: "rescheduled" };
+const MINE_URL = "/api/study-groups?view=mine";
+const COURSES_URL = "/api/study-groups?view=courses";
+
+function discoverUrl({ courseFilter, query }: { courseFilter: string; query: string }) {
+  return `/api/study-groups?view=discover&courseId=${encodeURIComponent(courseFilter)}&q=${encodeURIComponent(query)}`;
+}
 
 function todayDate() {
   const date = new Date();
@@ -50,20 +60,6 @@ function HourglassIcon() {
   );
 }
 
-function LockedCard() {
-  return (
-    <div className={styles.locked} aria-hidden="true">
-      <span className={styles.lockedTitle} />
-      <span className={styles.lockedSub} />
-      <span className={styles.lockedFact1} />
-      <span className={styles.lockedFact2} />
-      <span className={styles.lockedFact3} />
-      <span className={styles.lockedFactBox} />
-      <span className={styles.lockedAvatars}><i /><i /><i /><i /><i /></span>
-    </div>
-  );
-}
-
 function localDateTime(startsAt: string) {
   const date = new Date(startsAt);
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -72,7 +68,8 @@ function localDateTime(startsAt: string) {
     time: `${pad(date.getHours())}:${pad(date.getMinutes())}`
   };
 }
-type Card = { id: string; title: string; courseTitle: string; courseAvailable?: boolean; role: "host" | "member" | null; memberCount: number; live: boolean; courseId: string };
+type Card = { id: string; title: string; about: string; courseTitle: string; courseAvailable?: boolean; role: "host" | "member" | null; memberCount: number; live: boolean; courseId: string };
+type MembershipSummary = Card & { courseSlug: string; role: "host" | "member" };
 
 // Keeps the open group in the address (?group=id), so a reload, the language
 // switch and the header's Sign In come back to it (QA M6).
@@ -96,27 +93,37 @@ function dropEnterFromAddress() {
 // The search box asks the server once the typing stops (QA M3).
 const SEARCH_DEBOUNCE_MS = 300;
 
-export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn: boolean }) {
+export function StudyGroupsApp({ locale, signedIn, nickname }: { locale: Locale; signedIn: boolean; nickname?: string }) {
   const copy = getMessages(locale).studyGroupsPage;
   const router = useRouter();
-  const [mine, setMine] = useState<Card[]>([]);
-  const [discover, setDiscover] = useState<Card[]>([]);
-  // null until the server has answered: an empty list then means no Course
-  // access at all (QA M4), not "not loaded yet".
-  const [courses, setCourses] = useState<CourseOption[] | null>(null);
-  const [courseOptions, setCourseOptions] = useState<Array<{ id: string; title: string }>>([]);
+  const [duplicateCourseId, setDuplicateCourseId] = useState("");
+  const mineList = useStudyGroupList<Card>();
+  const discoverList = useStudyGroupList<Card>();
+  const courseList = useStudyGroupList<CourseOption>();
+  const reminderList = useStudyGroupList<Reminder>();
+  const remindersUrl = `/api/study-groups?view=reminders&locale=${locale}`;
+  const listAccessLost = [discoverList.error, ...(signedIn ? [mineList.error, courseList.error, reminderList.error] : [])].includes("unauthenticated");
+  const showPrivateLists = signedIn && !listAccessLost;
+  const mine = showPrivateLists ? mineList.data ?? [] : [];
+  const setMine = mineList.update;
+  const setDiscover = discoverList.update;
+  // null means the server has yet to confirm available Courses. Only an
+  // actual empty response means the learner cannot create a Study Group.
+  const courses = showPrivateLists ? courseList.data : null;
+  const reminders = showPrivateLists ? uniqueReminderBodies(reminderList.data ?? []) : [];
+  const [discoveredCourses, setDiscoveredCourses] = useState<Array<{ id: string; title: string }>>([]);
   const [mineFilter, setMineFilter] = useState<"all" | "host">("all");
   const [courseFilter, setCourseFilter] = useState("");
   const [queryInput, setQueryInput] = useState("");
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selected, setSelected] = useState<StudyGroupDetail | null>(null);
-  const [status, setStatus] = useState<"loading" | "error" | "ready">("loading");
+  const [detailStatus, setStatus] = useState<"loading" | "error" | "ready">("loading");
   const [errorCode, setErrorCode] = useState("idle");
   // What happened to the group or session that just closed under the viewer
   // (QA M9); cleared by the viewer's next choice.
   const [notice, setNotice] = useState<StudyGroupNotice | null>(null);
-  const [dialog, setDialog] = useState<"create" | "edit" | "schedule" | "edit-session" | "waiting" | "attendees" | "cancel-group" | "cancel-session" | "leave-group" | null>(null);
+  const [dialog, setDialog] = useState<StudyGroupDialogKind>(null);
   // The one in-flight write of the shared dialogs, Join and the confirms: its
   // buttons are disabled and the dialog is busy until it settles (QA N8).
   const [submitting, setSubmitting] = useState(false);
@@ -124,14 +131,13 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
   // Opening one group failed: the pane shows the error with a Retry that opens
   // that same group again (QA N10), while the lists stay as they are.
   const [groupError, setGroupError] = useState<string | null>(null);
-  // A search or Course filter the viewer asked for failed: it shows under the
-  // search box and the open group stays (QA3 groups N-b).
-  const [discoverError, setDiscoverError] = useState<string | null>(null);
-  const loadedOnce = useRef(false);
-  const [listsLoaded, setListsLoaded] = useState(false);
-  // The lists are on their error pane: the next good load clears its code (QA N10-d).
-  const listFailed = useRef(false);
+  const mineSettled = mineList.data !== null || mineList.error !== null;
+  const discoverSettled = discoverList.data !== null || discoverList.error !== null;
+  const listsLoaded = (!signedIn || mineSettled) && discoverSettled;
+  const hasGroupListResult = (signedIn && mineSettled) || discoverSettled;
+  const status = listAccessLost ? "error" : hasGroupListResult ? "ready" : detailStatus;
   const mainRef = useRef<HTMLElement>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
   const [createdGroup, setCreatedGroup] = useState<{ id: string; title: string; courseTitle: string } | null>(null);
   const [creating, setCreating] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -152,16 +158,17 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
   const [sessionTime, setSessionTime] = useState("");
   const [sessionDuration, setSessionDuration] = useState("");
   const [sessionMax, setSessionMax] = useState("");
+  const scheduleAttempt = useRef<{ fingerprint: string; id: string } | null>(null);
   const [sessionTutor, setSessionTutor] = useState(true);
   const [sessionLesson, setSessionLesson] = useState("");
   const [editTitle, setEditTitle] = useState("");
   const [editAbout, setEditAbout] = useState("");
-  const [reminders, setReminders] = useState<Array<{ body: string; createdAt: string; sessionId?: string; kind?: "rescheduled" }>>([]);
-  // Only the newest lists load and the newest read of the open group count
-  // (QA M3, QA3 groups #5).
-  const [listRequests] = useState(latestOnly);
   const [groupRequests] = useState(latestOnly);
   const openGroupId = useRef<string | null>(null);
+  const initialGroupToReveal = useRef<{
+    id: string;
+    position: NonNullable<ReturnType<typeof prepareStudyGroupPhoneReveal>>;
+  } | null>(null);
   // The open group has been on screen: a not_found for it now means it was
   // cancelled, not that the link was wrong (QA3 groups #9).
   const shownGroupId = useRef<string | null>(null);
@@ -181,73 +188,14 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
     }
   }
 
-  async function loadLists(options: { poll?: boolean; discoverOnly?: boolean } = {}) {
-    // A poll never supersedes a load still in flight: when the lists take
-    // longer than the poll interval, superseding every answer would leave the
-    // page on "loading" for good. An explicit load (after a change) still does.
-    // A request that never answers ends at the request timeout, so a stalled
-    // load cannot hold the polls back for good (QA3 groups #1).
-    if (options.poll && listRequests.busy) return;
-    // A search or Course filter asks for Discover only (QA M3); before the
-    // first load there is nothing to keep, so it loads everything.
-    const discoverOnly = Boolean(options.discoverOnly) && loadedOnce.current;
-    const ticket = listRequests.start();
-    const showFailure = (code: string) => {
-      const place = studyGroupListFailurePlace({ poll: Boolean(options.poll), loadedOnce: loadedOnce.current, discoverOnly, code });
-      if (place === "discover") setDiscoverError(code);
-      if (place !== "pane") return;
-      listFailed.current = true;
-      setStatus("error");
-      setErrorCode(code);
-    };
-    try {
-      const fetchAll = signedIn && !discoverOnly;
-      const [myResult, discoverResult, courseResult, reminderResult] = await Promise.all([
-        fetchAll ? studyGroupRequest<Card[]>("/api/study-groups?view=mine") : Promise.resolve({ ok: true, code: "ok", message: "", data: [] as Card[] }),
-        studyGroupRequest<Card[]>(`/api/study-groups?view=discover&courseId=${encodeURIComponent(courseFilter)}&q=${encodeURIComponent(query)}`),
-        fetchAll ? studyGroupRequest<CourseOption[]>("/api/study-groups?view=courses") : Promise.resolve({ ok: false, code: "skipped", message: "", data: [] as CourseOption[] }),
-        fetchAll ? studyGroupRequest<Array<{ body: string; createdAt: string; sessionId?: string; kind?: "rescheduled" }>>(`/api/study-groups?view=reminders&locale=${locale}`) : Promise.resolve({ ok: false, code: "skipped", message: "", data: [] as Array<{ body: string; createdAt: string; sessionId?: string; kind?: "rescheduled" }> })
-      ]);
-      if (!listRequests.isLatest(ticket)) return;
-      if (!myResult.ok || !discoverResult.ok) {
-        // Only a list that never loaded, a lost sign-in or a load the viewer
-        // asked for is an error page; a failed 3 s poll keeps what is on
-        // screen and the next poll heals it (QA N10).
-        showFailure(myResult.ok ? discoverResult.code : myResult.code);
-        return;
-      }
-      loadedOnce.current = true;
-      if (!discoverOnly) setMine(myResult.data);
-      setDiscover(discoverResult.data);
-      setDiscoverError(null);
-      if (courseResult.ok) setCourses(courseResult.data);
-      if (reminderResult.ok) setReminders(uniqueReminderBodies(reminderResult.data));
-      const incoming = [
-        ...(courseResult.ok ? courseResult.data : []),
-        ...myResult.data.map((group) => ({ id: group.courseId, title: group.courseTitle })),
-        ...discoverResult.data.map((group) => ({ id: group.courseId, title: group.courseTitle }))
-      ];
-      setCourseOptions((current) => {
-        const next = new Map(current.map((item) => [item.id, item.title]));
-        for (const item of incoming) if (item.id && item.title) next.set(item.id, item.title);
-        return Array.from(next, ([id, title]) => ({ id, title }));
-      });
-      setListsLoaded(true);
-      setStatus("ready");
-      if (listFailed.current) {
-        // From the error pane back to the lists: its code goes too (QA N10-d).
-        listFailed.current = false;
-        setErrorCode("idle");
-      }
-    } catch {
-      // M6: a rejected fetch (offline, a non-JSON gateway page) must land the screen
-      // on the pane error with its Retry button instead of staying on "loading"
-      // forever - the anonymous visitor has no 3s poll to self-heal.
-      if (!listRequests.isLatest(ticket)) return;
-      showFailure("error");
-    } finally {
-      listRequests.settle(ticket);
-    }
+  function loadLists(options: { poll?: boolean; discoverOnly?: boolean; keepVisible?: boolean } = {}) {
+    const discoverLoad = discoverList.load(discoverUrl(appliedFilters.current), options);
+    if (!signedIn || options.discoverOnly) return discoverLoad;
+    void courseList.load(COURSES_URL, options);
+    void reminderList.load(remindersUrl, options);
+    // Explicit membership work may need Mine, independently of Discover and
+    // the supplementary requests. Search and Discover retries only touch Discover.
+    return mineList.load(MINE_URL, options);
   }
 
   async function openGroup(id: string, options: { reveal?: boolean } = {}) {
@@ -286,8 +234,11 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
   // One read of the open group, from opening it (after a change too) or from
   // the 3 s refresh; an answer older than the newest read is dropped (QA3 #5).
   async function readOpenGroup(id: string, poll: boolean) {
+    // A slow detail must be allowed to finish even when it takes more than one
+    // poll interval. Opening a group or refreshing after a write still supersedes it.
+    if (openGroupId.current !== id || (poll && groupRequests.busy)) return;
     const ticket = groupRequests.start();
-    const result = await studyGroupRequest<StudyGroupDetail>(studyGroupPath(id));
+    const result = await studyGroupRequest<StudyGroupDetail>(`${studyGroupPath(id)}?view=content`);
     groupRequests.settle(ticket);
     if (openGroupId.current !== id || !groupRequests.isLatest(ticket)) return;
     const step = groupAnswerStep({ ok: result.ok, code: result.code, shown: shownGroupId.current === id, poll });
@@ -423,6 +374,17 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
     void loadLists();
   }, [signedIn]);
 
+  useEffect(() => {
+    if (discoverList.data === null) return;
+    setDiscoveredCourses((current) => {
+      const next = new Map(current.map(({ id, title }) => [id, title]));
+      for (const group of discoverList.data ?? []) {
+        if (group.courseId && group.courseTitle) next.set(group.courseId, group.courseTitle);
+      }
+      return Array.from(next, ([id, title]) => ({ id, title }));
+    });
+  }, [discoverList.data]);
+
   // QA M3: the search box waits for the typing to stop; a new search or
   // Course filter asks for Discover only.
   useEffect(() => {
@@ -445,8 +407,33 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
       return;
     }
     const id = studyGroupIdFromQuery(window.location.search);
-    if (id) void openGroup(id);
+    if (!id) return;
+    const main = mainRef.current;
+    const sidebar = sidebarRef.current;
+    const position = main && sidebar ? prepareStudyGroupPhoneReveal(main, sidebar, () => openGroupId.current === id) : null;
+    if (position) initialGroupToReveal.current = { id, position };
+    void openGroup(id);
+    return () => position?.stop();
   }, []);
+
+  const aboveDetailSettled = listsLoaded && (!signedIn || reminderList.data !== null || reminderList.error !== null);
+  const loadedGroupId = selected?.id;
+  const loadedGroupRole = selected?.role;
+  useEffect(() => {
+    const initial = initialGroupToReveal.current;
+    if (!initial) return;
+    if (openGroupId.current !== initial.id || listAccessLost || loadedGroupRole) {
+      initial.position.stop();
+      initialGroupToReveal.current = null;
+      return;
+    }
+    if (loadedGroupId !== initial.id) return;
+    initial.position.reveal();
+    if (aboveDetailSettled) {
+      initial.position.finish();
+      initialGroupToReveal.current = null;
+    }
+  }, [selectedId, loadedGroupId, loadedGroupRole, aboveDetailSettled, listAccessLost]);
 
   // A notice says what happened to the group or session that just closed; on a
   // phone it sits above the details, under the whole sidebar (QA3 groups #6).
@@ -464,7 +451,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
     if (!waitingSession || waitingSession.state === "live") return;
     const sessionId = waitingSession.id;
     const timer = window.setInterval(async () => {
-      const result = await studyGroupRequest<StudySession>(`/api/study-groups/sessions/${sessionId}`);
+      const result = await studyGroupRequest<StudySession>(`/api/study-groups/sessions/${sessionId}?view=content`);
       const step = waitingDialogStep(result);
       if (step.kind === "keep" && result.ok) setWaitingSession(result.data);
       else settleWaiting(step, sessionId);
@@ -474,38 +461,87 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
 
   const pane = studyGroupPane({ status, selected: selected ? { role: selected.role, sessions: selected.sessions ?? null } : null });
   const visibleMine = mine.filter((group) => mineFilter === "all" || group.role === "host");
+  // Independent Mine and Discover reads can straddle a membership change.
+  const mineIds = new Set(mine.map((group) => group.id));
+  const discoverError = !listAccessLost ? discoverList.error : null;
+  const currentDiscover = discoverList.source === discoverUrl({ courseFilter, query });
+  const visibleDiscover = discoverError && !currentDiscover ? [] : (discoverList.data ?? []).filter((group) => !mineIds.has(group.id));
+  const canShowDiscoveredCourses = !listAccessLost && discoverList.error !== "forbidden";
+  const listedCourses = new Map((canShowDiscoveredCourses ? discoveredCourses : []).map(({ id, title }) => [id, title]));
+  for (const group of mine) if (group.courseId && group.courseTitle) listedCourses.set(group.courseId, group.courseTitle);
+  for (const course of courses ?? []) listedCourses.set(course.id, course.title);
+  const courseOptions = Array.from(listedCourses, ([id, title]) => ({ id, title }));
   const errorText = copy.errors[errorCode as keyof typeof copy.errors] || copy.errors.error;
   const timeOnly = dialog === "edit-session";
   // Edit Session keeps the shown Start Time valid after it passes (the server
   // accepts an unchanged time), so a late Host can still turn the AI Tutor off.
   const keptStart = timeOnly && editingSession !== null && startUnchanged(editingSession, sessionDate, sessionTime);
-  const tutorOffline = selected?.tutorOnline === false;
+  const { tutor, lessons } = useStudyGroupOptions(listAccessLost ? null : selected, dialog);
   const signInHref = studyGroupSignInHref(locale, studyGroupsPageHref(locale, selectedId));
-  const mineEmpty = mineEmptyCopy({ signedIn, listsLoaded, filter: mineFilter, count: visibleMine.length });
-  const discoverEmpty = discoverEmptyCopy({ listsLoaded, count: discover.length, filtered: Boolean(query || courseFilter) });
+  const mineEmpty = mineEmptyCopy({ signedIn: showPrivateLists, listsLoaded: mineList.data !== null && !mineList.error, filter: mineFilter, count: visibleMine.length });
+  const discoverEmpty = discoverEmptyCopy({ listsLoaded: currentDiscover && discoverList.data !== null, count: visibleDiscover.length, filtered: Boolean(query || courseFilter) });
   // QA M4: no Course to create a group for; the Create dialog says why.
   const gate = selected ? joinGate({ signedIn, canJoin: selected.canJoin, courseAvailable: selected.courseAvailable }) : null;
   const errorPlace = studyGroupErrorPlace({ status, dialog, hasSelected: Boolean(selected), hasError: studyGroupHasError(errorCode) });
+
+  function showMembership(group: MembershipSummary) {
+    setMine((current) => [group, ...current.filter((item) => item.id !== group.id)]);
+    setDiscover((current) => current.filter((item) => item.id !== group.id));
+  }
 
   async function submitCreate(form: FormData) {
     if (creating) return;
     setCreating(true);
     try {
-      const result = await studyGroupRequest<StudyGroupDetail>("/api/study-groups", {
+      const result = await studyGroupRequest<MembershipSummary>("/api/study-groups", {
         method: "POST",
         body: JSON.stringify({ title: form.get("title"), courseId: form.get("courseId"), about: form.get("about") })
       });
       if (!result.ok) {
-        setErrorCode(result.code);
+        if (result.code === "group_already_exists") {
+          const courseId = String(form.get("courseId"));
+          setDuplicateCourseId(courseId);
+          // Another tab may have created the group since the last list refresh.
+          if (!hostedGroup(courseId)) await loadLists();
+          setErrorCode("idle");
+          setDialog("duplicate-group");
+        } else setErrorCode(result.code);
         return;
       }
       setCreatedGroup({ id: result.data.id, title: result.data.title, courseTitle: result.data.courseTitle });
+      showMembership(result.data);
       setDialog(null);
       setErrorCode("idle");
-      await loadLists();
+      void loadLists({ keepVisible: true });
     } finally {
       setCreating(false);
     }
+  }
+
+  function hostedGroup(courseId: string) {
+    return mine.find(group => group.role === "host" && group.courseId === courseId);
+  }
+
+  function confirmDuplicateGroup() {
+    const existing = hostedGroup(duplicateCourseId);
+    if (!existing) return returnToGroupList();
+    closeDialog();
+    void openGroup(existing.id, { reveal: true });
+    requestAnimationFrame(() => {
+      if (window.matchMedia("(min-width: 801px)").matches) {
+        sidebarRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+      }
+    });
+  }
+
+  function returnToGroupList() {
+    closeDialog();
+    forgetOpenGroup();
+    setGroupError(null);
+    setMineFilter("all");
+    sidebarRef.current?.scrollIntoView({ block: "nearest" });
+    sidebarRef.current?.scrollTo(0, 0);
+    void loadLists();
   }
 
   async function submitCancelGroup() {
@@ -536,6 +572,9 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
       // Cancelling a Session is POST …/cancel; the action name is the UI's.
       const route = action === "cancel-session" ? "cancel" : action;
       const result = await studyGroupRequest(`/api/study-groups/sessions/${session.id}/${route}`, { method: "POST", body: "{}" });
+      // Attendance may finish after the learner has opened another group.
+      // Neither its confirmation nor an error belongs on the new screen.
+      if (openGroupId.current !== groupId) return;
       const outcome = studyGroupMutation({ action, result });
       if (!outcome.ok) {
         setErrorCode(outcome.errorCode);
@@ -587,6 +626,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
   }
 
   function openSchedule() {
+    scheduleAttempt.current = null;
     setErrorCode("idle");
     setSessionTitle("");
     setSessionFocus("");
@@ -594,7 +634,6 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
     setSessionTime("");
     setSessionDuration("");
     setSessionMax("");
-    setSessionTutor(selected?.tutorOnline !== false);
     setSessionLesson("");
     setDialog("schedule");
   }
@@ -609,7 +648,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
     setSessionTime(local.time);
     setSessionDuration(String(plannedMinutes(session)));
     setSessionMax(String(session.maxParticipants));
-    setSessionTutor(session.aiTutorEnabled && selected?.tutorOnline !== false);
+    setSessionTutor(session.aiTutorEnabled);
     setSessionLesson(session.relatedLessonId || "");
     setDialog("edit-session");
   }
@@ -636,18 +675,26 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
     if (!selected) return;
     await guarded(async () => {
       const startsAt = new Date(`${form.get("date")}T${form.get("time")}`).toISOString();
+      const fields = scheduleSessionFields({
+        title: form.get("title"),
+        startsAt,
+        durationMinutes: Number(form.get("durationMinutes")),
+        maxParticipants: Number(form.get("maxParticipants")),
+        focus: form.get("focus"),
+        aiTutorEnabled: form.get("aiTutor") === "on",
+        relatedLessonId: form.get("lesson")
+      });
+      // One form, one submission ID across lost acknowledgements. Editing
+      // the submitted values or opening a new form starts a different action.
+      const fingerprint = JSON.stringify([selected.id, fields]);
+      if (scheduleAttempt.current?.fingerprint !== fingerprint) {
+        scheduleAttempt.current = { fingerprint, id: createClientEventId() };
+      }
       const result = await studyGroupRequest<StudySession>(`/api/study-groups/${selected.id}/sessions`, {
         method: "POST",
-        body: JSON.stringify(scheduleSessionFields({
-          title: form.get("title"),
-          startsAt,
-          durationMinutes: Number(form.get("durationMinutes")),
-          maxParticipants: Number(form.get("maxParticipants")),
-          focus: form.get("focus"),
-          aiTutorEnabled: form.get("aiTutor") === "on",
-          relatedLessonId: form.get("lesson")
-        }))
+        body: JSON.stringify({ ...fields, clientEventId: scheduleAttempt.current.id })
       });
+      if (openGroupId.current !== selected.id) return;
       if (!result.ok) {
         setErrorCode(result.code);
         return;
@@ -670,7 +717,10 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
         body: JSON.stringify({
           groupId: selected.id,
           ...(kept ? {} : { startsAt }),
-          aiTutorEnabled: form.get("aiTutor") === "on" && selected.tutorOnline !== false
+          // An unavailable check must not turn a saved preference off. Only
+          // submit a change, so moving a session alone needs no Tutor preflight.
+          ...(sessionTutor !== editingSession.aiTutorEnabled && (!sessionTutor || tutor.status === "online")
+            ? { aiTutorEnabled: sessionTutor } : {})
         })
       });
       if (!result.ok) {
@@ -686,7 +736,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
 
   async function startSession(session: StudySession) {
     await guarded(async () => {
-      const started = await studyGroupRequest(`/api/study-groups/sessions/${session.id}/start`, { method: "POST", body: "{}" });
+      const started = await studyGroupRequest(`/api/study-groups/sessions/${session.id}/start?view=content`, { method: "POST", body: "{}" });
       if (!started.ok) {
         setErrorCode(started.code);
         return;
@@ -706,13 +756,24 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
 
   async function joinGroup(group: StudyGroupDetail) {
     await guarded(async () => {
-      const result = await studyGroupRequest(`/api/study-groups/${group.id}/join`, { method: "POST", body: "{}" });
+      const result = await studyGroupRequest<MembershipSummary>(`${studyGroupPath(group.id)}/join`, { method: "POST", body: "{}" });
       if (!result.ok) {
-        setErrorCode(result.code);
+        if (openGroupId.current === group.id) setErrorCode(result.code);
         return;
       }
-      await loadLists();
-      await openGroup(group.id);
+      showMembership(result.data);
+      if (openGroupId.current === group.id) {
+        // The write confirms membership immediately. Sessions still need the
+        // full detail, and a request started before Join cannot restore its gate.
+        setErrorCode("idle");
+        setGroupError(null);
+        setSelected((current) => {
+          const previous = current?.id === group.id ? current : group;
+          return previous.role ? previous : { ...result.data, members: previous.members, sessions: null };
+        });
+        void readOpenGroup(group.id, false);
+      }
+      void loadLists({ keepVisible: true });
     });
   }
 
@@ -752,7 +813,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
       // On a phone the group opens below the lists: bring it into view.
       await openGroup(group.id, { reveal: true });
       if (entry.data.next !== "wait") return;
-      const current = await studyGroupRequest<StudySession>(`/api/study-groups/sessions/${encodeURIComponent(sessionId)}`);
+      const current = await studyGroupRequest<StudySession>(`/api/study-groups/sessions/${encodeURIComponent(sessionId)}?view=content`);
       const refused = current.ok ? await enter(current.data) : current.code;
       if (!refused) return;
       if (!sessionRefusal(refused)) {
@@ -785,25 +846,28 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
 
   return (
     <div className={styles.layout}>
-      <aside className={styles.sidebar} aria-label={copy.title}>
+      <aside className={styles.sidebar} aria-label={copy.title} ref={sidebarRef}>
         <h1 className={styles.title}>{copy.title}</h1>
         {reminders.length ? <ul className={styles.reminders}>{reminders.map((item, index) => <li role="status" key={item.sessionId ?? `${item.createdAt}-${item.body}`}><span id={`study-group-reminder-${index}`}>{item.body}</span>{item.sessionId ? <button className={styles.reminderLink} type="button" aria-describedby={`study-group-reminder-${index}`} disabled={following !== null} aria-busy={following === item.sessionId} onClick={() => void followEntry(item.sessionId!)}>{item.kind === "rescheduled" ? copy.deepLink.viewSession : copy.deepLink.enterNow}</button> : null}</li>)}</ul> : null}
+        {showPrivateLists && reminderList.error ? <div className={styles.discoverError} role="alert"><p className={styles.alert}>{copy.loadRemindersError}</p><button className={styles.ghost} type="button" onClick={() => void reminderList.load(remindersUrl)}>{copy.retry}</button></div> : null}
         {/* BUG-0130: a signed-out visitor has no "My" Study Groups — the heading, Create
             button and All / Hosted by Me tabs render only for signed-in users. */}
-        {signedIn ? <div className={styles.sectionHead}>
+        {showPrivateLists ? <div className={styles.sectionHead}>
           <h2>{copy.myGroups}</h2>
           <button className={styles.create} type="button" onClick={() => { setCreatedGroup(null); setErrorCode("idle"); setDialog("create"); }}>+ {copy.create}</button>
         </div> : null}
-        {signedIn ? <div className={styles.tabs} role="group" aria-label={copy.myGroups}>
+        {showPrivateLists ? <div className={styles.tabs} role="group" aria-label={copy.myGroups}>
           <button type="button" aria-pressed={mineFilter === "all"} onClick={() => setMineFilter("all")}>{copy.all}</button>
           <button type="button" aria-pressed={mineFilter === "host"} onClick={() => setMineFilter("host")}>{copy.hostedByMe}</button>
         </div> : null}
+        {showPrivateLists && mineList.error ? <div className={styles.discoverError} role="alert"><p className={styles.alert}>{copy.loadMineError}</p><button className={styles.ghost} type="button" onClick={() => void mineList.load(MINE_URL)}>{copy.retry}</button></div> : null}
         {mineEmpty ? <p className={styles.noMine}>{copy[mineEmpty]}</p> : null}
         {visibleMine.map((group) => (
           <button className={styles.card} type="button" key={group.id} aria-current={selectedId === group.id} onClick={() => void openGroup(group.id, { reveal: true })}>
             <h3>{group.title}</h3>
             {group.live ? <span className={styles.live}>{copy.live}</span> : null}
-            <p className={styles.course}>{groupCourseLabel(group, copy.courseUnavailable)}</p>
+            {group.about && <p className={styles.cardAbout}>{group.about}</p>}
+            {group.courseAvailable === false ? <p className={styles.courseUnavailable}>{groupCourseLabel(group, copy.courseUnavailable)}</p> : null}
             {group.role ? <span className={`${styles.role} ${group.role === "host" ? styles.hosted : styles.joined}`}>{group.role === "host" ? copy.hosted : copy.joined}</span> : null}
             <p className={styles.count}>{fillCount(locale, copy.learners, group.memberCount)}</p>
           </button>
@@ -823,12 +887,13 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
         </div>
         {/* QA3 groups N-a: always rendered, so a search's outcome is announced. */}
         <div role="status">{discoverEmpty && !discoverError ? <p className={styles.noMine}>{copy[discoverEmpty]}</p> : null}</div>
-        {discoverError ? <div className={styles.discoverError} role="alert"><p className={styles.alert}>{copy.errors[discoverError as keyof typeof copy.errors] || copy.errors.error}</p><button className={styles.ghost} type="button" onClick={() => void loadLists({ discoverOnly: true })}>{copy.retry}</button></div> : null}
-        {discoverError ? null : discover.map((group) => (
+        {discoverError ? <div className={styles.discoverError} role="alert"><p className={styles.alert}>{copy.loadDiscoverError}</p><button className={styles.ghost} type="button" onClick={() => void loadLists({ discoverOnly: true })}>{copy.retry}</button></div> : null}
+        {visibleDiscover.map((group) => (
           <button className={styles.card} type="button" key={group.id} aria-current={selectedId === group.id} onClick={() => void openGroup(group.id, { reveal: true })}>
             <h3>{group.title}</h3>
             {group.live ? <span className={styles.live}>{copy.live}</span> : null}
-            <p className={styles.course}>{groupCourseLabel(group, copy.courseUnavailable)}</p>
+            {group.about && <p className={styles.cardAbout}>{group.about}</p>}
+            {group.courseAvailable === false ? <p className={styles.courseUnavailable}>{groupCourseLabel(group, copy.courseUnavailable)}</p> : null}
             <p className={styles.openLabel}>{copy.openStudyGroup}</p>
             <p className={styles.count}>{fillCount(locale, copy.learners, group.memberCount)}</p>
           </button>
@@ -838,16 +903,26 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
         {entryError ? <div className={styles.panel} role="alert"><p className={styles.alert}>{copy.errors[entryError.code as keyof typeof copy.errors] || copy.errors.error}</p>{entryError.code === "unauthenticated" ? <a className={styles.primary} href={roomSignInHref(locale, entryError.sessionId)}>{copy.signIn}</a> : <button className={styles.primary} type="button" disabled={following !== null} aria-busy={following === entryError.sessionId} onClick={() => void followEntry(entryError.sessionId)}>{copy.retry}</button>}</div> : null}
         {notice ? <p className={styles.notice} role="status"><span>{copy.notices[notice]}</span><button type="button" onClick={() => setNotice(null)}>{copy.dismiss}</button></p> : null}
         {pane.kind === "loading" ? <p className={styles.panel} role="status">{copy.loading}</p> : null}
-        {pane.kind === "error" ? <div className={styles.panel} role="alert"><p className={styles.alert}>{errorText}</p>{errorCode === "unauthenticated" ? <a className={styles.primary} href={signInHref}>{copy.signIn}</a> : <button className={styles.primary} type="button" onClick={() => { setErrorCode("idle"); void loadLists(); }}>{copy.retry}</button>}</div> : null}
+        {pane.kind === "error" ? <div className={styles.panel} role="alert"><p className={styles.alert}>{listAccessLost ? copy.errors.unauthenticated : errorText}</p>{listAccessLost || errorCode === "unauthenticated" ? <a className={styles.primary} href={signInHref}>{copy.signIn}</a> : <button className={styles.primary} type="button" onClick={() => { setErrorCode("idle"); void loadLists(); }}>{copy.retry}</button>}</div> : null}
         {pane.kind !== "error" && pane.kind !== "loading" && groupError && selectedId ? <div className={styles.panel} role="alert"><p className={styles.alert}>{copy.errors[groupError as keyof typeof copy.errors] || copy.errors.error}</p>{groupError === "unauthenticated" ? <a className={styles.primary} href={signInHref}>{copy.signIn}</a> : <button className={styles.primary} type="button" onClick={() => void openGroup(selectedId)}>{copy.retry}</button>}</div> : null}
         {pane.kind === "empty" && selectedId && !groupError && !createdGroup && dialog !== "create" ? <p className={styles.panel} role="status">{copy.loading}</p> : null}
         {pane.kind === "empty" && !selectedId && dialog !== "create" && !createdGroup ? <div className={styles.empty}><p>{copy.emptyTitle}</p><Image src="/portal/study-groups/empty-illustration.png" width={250} height={150} alt="" /><h2>{copy.emptyLead}</h2><p className={styles.body}>{copy.emptyBody}</p>{signedIn ? null : <p><a href={signInHref}>{copy.signIn}</a> {copy.signInRequired}</p>}</div> : null}
-        {createdGroup ? <div className={`${styles.panel} ${styles.createdPanel}`} role="status"><span className={styles.createdIcon} aria-hidden="true"><Image src="/portal/study-groups/success.svg" width={32} height={32} alt="" /><i>✓</i></span><div><strong>{copy.createdTitle}</strong><span className={styles.createdName}>{createdGroup.title}</span><span className={styles.createdBody}>{createdGroup.courseTitle}</span></div><button className={styles.primary} type="button" onClick={() => { const id = createdGroup.id; setCreatedGroup(null); setErrorCode("idle"); void openGroup(id); }}>{copy.openGroup}</button></div> : null}
-        {dialog === "create" ? (
+        {createdGroup && !listAccessLost ? <div className={`${styles.panel} ${styles.createdPanel}`} role="status"><span className={styles.createdIcon} aria-hidden="true"><Image src="/portal/study-groups/success.svg" width={32} height={32} alt="" /><i>✓</i></span><div><strong>{copy.createdTitle}</strong><span className={styles.createdName}>{createdGroup.title}</span><span className={styles.createdBody}>{createdGroup.courseTitle}</span></div><button className={styles.primary} type="button" onClick={() => { const id = createdGroup.id; setCreatedGroup(null); setErrorCode("idle"); void openGroup(id); }}>{copy.openGroup}</button></div> : null}
+        {dialog === "create" && showPrivateLists ? (
           <PortalDialog className={styles.modal} labelledBy="study-group-dialog-title" onClose={closeDialog} busy={creating}>
-            <CreateStudyGroupForm locale={locale} courses={courses} creating={creating} className={styles.createForm}
+            <CreateStudyGroupForm locale={locale} nickname={nickname} courses={courses} creating={creating} className={styles.createForm}
+              coursesError={courseList.error ? copy.loadCoursesError : undefined} onRetryCourses={() => void courseList.load(COURSES_URL)}
               error={errorPlace === "create" ? errorText : undefined} onCancel={closeDialog}
+              onCourseChange={() => { if (errorCode === "group_already_exists") setErrorCode("idle"); }}
               onInvalid={() => setErrorCode("validation")} onSubmit={submitCreate}/>
+          </PortalDialog>
+        ) : null}
+        {dialog === "duplicate-group" && !listAccessLost ? (
+          <PortalDialog className={styles.modal} labelledBy="study-group-duplicate-title" onClose={returnToGroupList}>
+            <form className={styles.duplicateGroup} method="dialog" onSubmit={(event) => { event.preventDefault(); confirmDuplicateGroup(); }}>
+              <h2 id="study-group-duplicate-title">{copy.errors.group_already_exists}</h2>
+              <button className={styles.primary} type="submit">{copy.confirmDuplicateGroup}</button>
+            </form>
           </PortalDialog>
         ) : null}
         {selected && pane.kind !== "loading" && pane.kind !== "error" && dialog !== "create" && !createdGroup ? (
@@ -858,7 +933,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
               {selected.role === "member" ? <span className={`${styles.hostChip} ${styles.joinedChip}`}>{copy.joined}</span> : null}
               <div className={styles.facts}>
                 <div><h3>{copy.relatedCourse}</h3><p>{groupCourseLabel(selected, copy.courseUnavailable)}</p></div>
-                <div><h3 className={styles.aboutLabel}>{copy.about}</h3><p className={styles.aboutBody}>{selected.about}</p></div>
+                {selected.about && <div><h3 className={styles.aboutLabel}>{copy.about}</h3><p className={styles.aboutBody}>{selected.about}</p></div>}
               </div>
               {/* QA M5: behind the join gate there is no count to show. */}
               <div className={styles.tabRow}><span className={styles.tab}>{copy.liveSessions}</span>{pane.kind === "sessions" ? <span className={styles.countBadge}>{(selected.sessions || []).length}</span> : null}</div>
@@ -867,12 +942,11 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
               {pane.kind === "join-gate" ? (
                 <>
                   <p className={styles.joinBanner}>{copy.joinBanner}</p>
-                  <LockedCard />
-                  <LockedCard />
                   <p className={styles.joinNote}>{gate?.note === "courseAccessRequired" ? fill(copy.courseAccessRequired, { course: selected.courseTitle }) : gate ? copy[gate.note] : null}</p>
-                  {gate?.action ? <div className={styles.joinAction}>{gate.action === "join" ? <button className={styles.primary} type="button" disabled={submitting} onClick={() => void joinGroup(selected)}>{copy.joinGroup}</button> : <a className={styles.primary} href={gate.action === "get-course" ? `/${locale}/portal/courses/${selected.courseSlug}` : signInHref}>{gate.action === "get-course" ? copy.getCourseAccess : copy.signIn}</a>}</div> : null}
+                  {gate?.action ? <div className={styles.joinAction}>{gate.action === "join" ? <button className={styles.primary} type="button" disabled={submitting} onClick={() => void joinGroup(selected)}>{copy.joinGroup}</button> : <a className={styles.primary} href={gate.action === "get-course" ? studyGroupCourseHref(locale, selected) : signInHref}>{gate.action === "get-course" ? copy.getCourseAccess : copy.signIn}</a>}</div> : null}
                 </>
               ) : null}
+              {pane.kind === "sessions-loading" && !groupError ? <p role="status">{copy.loading}</p> : null}
               {pane.kind === "sessions" && (selected.sessions || []).length === 0 ? <div className={styles.emptySessions}><p>{copy.noSessions}</p><Image src="/portal/study-groups/empty-sessions.png" width={150} height={113} alt="" /></div> : null}
               {pane.kind === "sessions" ? (selected.sessions || []).map((session) => (
                 <article className={styles.session} key={session.id}>
@@ -880,7 +954,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
                   <p className={styles.sessionState} data-state={sessionNotStarted(session) ? "missed" : session.state}>{sessionNotStarted(session) ? copy.notStarted : copy[session.state === "live" ? "liveNow" : sessionStateLabel(session.state)]}</p>
                   <h3>{session.title}</h3>
                   {session.focus ? <p>{session.focus}</p> : null}
-                  {session.relatedLessonId ? <p>{(selected.lessons || []).find((lesson) => lesson.id === session.relatedLessonId)?.title}</p> : null}
+                  {session.relatedLessonId ? <p>{lessons.items.find((lesson) => lesson.id === session.relatedLessonId)?.title}</p> : null}
                   <ul className={styles.factList}>
                     <li><FactIcon kind="date" />{sessionDateLabel(locale, session.startsAt)}<span className={styles.divider} aria-hidden="true" />{sessionTimeLabel(locale, session)}</li>
                     <li><FactIcon kind="duration" />{fill(copy.plannedDuration, { count: plannedMinutes(session) })}</li>
@@ -913,14 +987,14 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
           </div>
         ) : null}
       </section>
-      {dialog === "schedule" && selected ? (
+      {dialog === "schedule" && selected && !listAccessLost ? (
         <PortalDialog className={styles.modal} labelledBy="study-group-dialog-title" onClose={closeDialog} busy={submitting}>
-          <ScheduleStudySessionForm locale={locale} group={selected} busy={submitting}
+          <ScheduleStudySessionForm locale={locale} group={selected} tutor={tutor} lessons={lessons} busy={submitting}
             error={errorPlace === "dialog" ? errorText : undefined} onCancel={closeDialog}
             onInvalid={setErrorCode} onSubmit={submitSchedule}/>
         </PortalDialog>
       ) : null}
-      {dialog === "edit" || dialog === "edit-session" || dialog === "waiting" || dialog === "attendees" ? (
+      {!listAccessLost && (dialog === "edit" || dialog === "edit-session" || dialog === "waiting" || dialog === "attendees") ? (
         <PortalDialog className={styles.modal} labelledBy="study-group-dialog-title" onClose={dialog === "waiting" ? closeWaiting : closeDialog} busy={submitting}>
           <form method="dialog" noValidate onSubmit={(event) => { event.preventDefault(); if (dialog === "edit") submitDialogForm(event.currentTarget, submitEdit); if (dialog === "edit-session") submitDialogForm(event.currentTarget, submitEditSession); }}>
             {dialog !== "waiting" ? <h2 id="study-group-dialog-title">{dialog === "attendees" ? copy.viewAttendees : dialog === "edit-session" ? copy.editSession : dialog === "edit" ? copy.editGroup : copy.create}</h2> : null}
@@ -940,7 +1014,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
               <>
                 <label className={styles.field}><span>{copy.groupTitle} <span className={styles.req}>*</span></span><span className={styles.fieldBox}><input name="title" required maxLength={50} placeholder={copy.enterTitle} value={editTitle} onChange={(event) => setEditTitle(event.target.value.slice(0, 50))} /><span className={styles.counter}>{editTitle.length}/50</span></span></label>
                 <div className={styles.field}><span>{copy.relatedCourse}</span><span className={styles.readonlyValue}>{selected ? groupCourseLabel(selected, copy.courseUnavailable) : null}</span></div>
-                <label className={styles.field}><span>{copy.about} <span className={styles.req}>*</span></span><span className={styles.fieldBox}><textarea name="about" required maxLength={GROUP_ABOUT_MAX} placeholder={copy.enterDescription} value={editAbout} onChange={(event) => setEditAbout(clampGroupAbout(event.target.value))} /><span className={styles.counter}>{editAbout.length}/{GROUP_ABOUT_MAX}</span></span></label>
+                <label className={styles.field}><span>{copy.about}</span><span className={styles.fieldBox}><textarea name="about" maxLength={GROUP_ABOUT_MAX} placeholder={copy.enterDescription} value={editAbout} onChange={(event) => setEditAbout(clampGroupAbout(event.target.value))} /><span className={styles.counter}>{editAbout.length}/{GROUP_ABOUT_MAX}</span></span></label>
               </>
             ) : null}
             {dialog === "edit-session" ? (
@@ -948,7 +1022,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
                 <p className={styles.lead}>{copy.editSessionLead}</p>
                 <div className={styles.contextCard}><strong>{selected?.title}</strong><span>{selected?.about}</span></div>
                 <label className={styles.field}><span>{copy.sessionTitle} <span className={styles.req}>*</span></span><span className={styles.fieldBox}><input name="title" required disabled={timeOnly} maxLength={SESSION_TITLE_MAX} value={sessionTitle} onChange={(event) => setSessionTitle(event.target.value.slice(0, SESSION_TITLE_MAX))} /><span className={styles.counter}>{sessionTitleCount(sessionTitle)}</span></span></label>
-                <label className={styles.field}><span>{copy.relatedLesson}</span><select name="lesson" disabled={timeOnly} value={sessionLesson} onChange={(event) => setSessionLesson(event.target.value)}><option value="">{copy.selectLesson}</option>{(selected?.lessons || []).map((lesson) => <option key={lesson.id} value={lesson.id}>{lesson.title}</option>)}</select></label>
+                <label className={styles.field}><span>{copy.relatedLesson}</span><select name="lesson" disabled={timeOnly} value={sessionLesson} onChange={(event) => setSessionLesson(event.target.value)}><option value="">{copy.selectLesson}</option>{lessons.items.map((lesson) => <option key={lesson.id} value={lesson.id}>{lesson.title}</option>)}</select></label>
                 <div className={styles.pair}>
                   <label className={styles.field}><span>{copy.date} <span className={styles.req}>*</span></span><input name="date" type="date" required min={keptStart ? undefined : todayDate()} value={sessionDate} onChange={(event) => setSessionDate(event.target.value)} /></label>
                   <label className={styles.field}><span>{copy.startTime} <span className={styles.req}>*</span></span><input name="time" type="time" required min={keptStart ? undefined : earliestTime(sessionDate) || undefined} value={sessionTime} onChange={(event) => setSessionTime(event.target.value)} /></label>
@@ -956,8 +1030,8 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
                   <label className={styles.field}><span>{copy.maxParticipants} <span className={styles.req}>*</span> <span className={styles.hint}>{copy.maximumSix}</span></span><select name="maxParticipants" required disabled={timeOnly} value={sessionMax} onChange={(event) => setSessionMax(event.target.value)}><option value="">{copy.selectMaximum}</option>{[2, 3, 4, 5, 6].map((count) => <option key={count} value={count}>{count}</option>)}</select></label>
                 </div>
                 <label className={styles.field}>{copy.focus}<span className={`${styles.fieldBox} ${styles.focusBox}`}><textarea name="focus" disabled={timeOnly} maxLength={SESSION_FOCUS_MAX} placeholder={copy.enterFocus} value={sessionFocus} onChange={(event) => setSessionFocus(event.target.value.slice(0, SESSION_FOCUS_MAX))} /><span className={styles.counter}>{sessionFocus.length}/{SESSION_FOCUS_MAX}</span></span></label>
-                <AiTutorSwitchRow offline={tutorOffline} label={copy.aiTutorLabel} enableText={copy.enableAiTutor} offlineHint={copy.aiTutorOfflineHint}>
-                  <input name="aiTutor" type="checkbox" disabled={tutorOffline} checked={sessionTutor} onChange={(event) => setSessionTutor(event.target.checked)} />
+                <AiTutorSwitchRow tutor={tutor} locale={locale} canDisable={sessionTutor}>
+                  <input name="aiTutor" type="checkbox" disabled={submitting || (!sessionTutor && tutor.status !== "online")} checked={sessionTutor} onChange={(event) => setSessionTutor(event.target.checked)} />
                 </AiTutorSwitchRow>
               </>
             ) : null}
@@ -975,7 +1049,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
           </form>
         </PortalDialog>
       ) : null}
-      {dialog === "cancel-group" ? (
+      {dialog === "cancel-group" && !listAccessLost ? (
         <PortalDialog className={styles.modal} labelledBy="study-group-dialog-title" onClose={closeDialog} busy={cancelling}>
           <form method="dialog" onSubmit={(event) => { event.preventDefault(); void submitCancelGroup(); }}>
             <h2 id="study-group-dialog-title">{copy.cancelGroupConfirmTitle}</h2>
@@ -986,7 +1060,7 @@ export function StudyGroupsApp({ locale, signedIn }: { locale: Locale; signedIn:
           </form>
         </PortalDialog>
       ) : null}
-      {dialog === "cancel-session" || dialog === "leave-group" ? (
+      {!listAccessLost && (dialog === "cancel-session" || dialog === "leave-group") ? (
         <PortalDialog className={styles.modal} labelledBy="study-group-dialog-title" onClose={closeDialog} busy={mutating !== null}>
           <form method="dialog" onSubmit={(event) => { event.preventDefault(); if (dialog === "leave-group") void runLeaveGroup(); else if (confirmSession) void runSessionMutation("cancel-session", confirmSession); }}>
             <h2 id="study-group-dialog-title">{dialog === "leave-group" ? copy.leaveGroupConfirmTitle : copy.cancelSessionConfirmTitle}</h2>

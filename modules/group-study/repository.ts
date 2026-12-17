@@ -53,6 +53,7 @@ export type StudyGroupRepository = {
   read(scope?: StudyGroupScope): Promise<StudyGroupStore>;
   appendTokenLog(line: string): Promise<void>;
   update<T>(mutate: (store: StudyGroupStore) => T | Promise<T>, scope?: StudyGroupScope): Promise<T>;
+  listPendingReschedules(input: { now: string; limit: number }): Promise<string[]>;
   // Bounded removal of settled operational history older than the cutoff:
   // delivered or dead outbox rows, answered or dead-lettered tutor requests,
   // settled webhook receipts. The only deletion path; update() still refuses
@@ -430,6 +431,13 @@ export function createStudyGroupRepository(directory: string): StudyGroupReposit
   return {
     read,
     appendTokenLog,
+    async listPendingReschedules({ now, limit }) {
+      return (await readWhole()).sessions
+        .filter((session) => session.pendingReschedule && session.pendingReschedule.availableAt <= now)
+        .sort((left, right) => left.pendingReschedule!.availableAt.localeCompare(right.pendingReschedule!.availableAt))
+        .slice(0, limit)
+        .map((session) => session.id);
+    },
     update,
     pruneHistory,
     renewSeat,

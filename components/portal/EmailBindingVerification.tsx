@@ -15,10 +15,13 @@ export function EmailBindingVerification({ token, locale, returnTo }: { token: s
     try {
       const response = await fetch("/api/auth/email-binding/confirm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, confirmed: true, locale, returnTo }) });
       const data = await response.json();
-      if (!response.ok || !data.ok) throw new Error(data.code === "email_in_use" ? copy.bindingEmailInUse : data.code === "source_has_history" ? copy.bindingHasHistory : data.code === "account_unavailable" || data.code === "account_conflict" ? copy.bindingAccountUnavailable : copy.bindingInvalid);
+      if (!response.ok || !data.ok) {
+        setError(data.code === "email_in_use" ? copy.bindingEmailInUse : data.code === "source_has_history" ? copy.bindingHasHistory : data.code === "account_unavailable" || data.code === "account_conflict" ? copy.bindingAccountUnavailable : copy.bindingInvalid);
+        return;
+      }
       setResult(data);
       window.history.replaceState({}, "", window.location.pathname + "?returnTo=" + encodeURIComponent(returnTo));
-    } catch (error) { setError(error instanceof Error ? error.message : copy.bindingInvalid); }
+    } catch { setError(copy.bindingInvalid); }
     finally { submitting.current = false; setBusy(false); }
   }
   return <section className="portal-form"><h1>{copy.bindingVerify}</h1>

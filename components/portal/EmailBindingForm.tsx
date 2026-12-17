@@ -25,10 +25,11 @@ export function EmailBindingForm({ locale, returnTo, pendingBinding }: { locale:
       if (!response.ok || !data.ok) {
         if (data.code === "already_bound") { router.refresh(); return; }
         if (data.code === "cooldown") setSeconds(60);
-        throw new Error(data.code === "email_in_use" ? copy.bindingEmailInUse : data.code === "account_unavailable" || data.code === "account_conflict" ? copy.bindingAccountUnavailable : data.code === "cooldown" ? copy.bindingCooldown : response.status === 401 ? copy.bindingSignIn : copy.bindingError);
+        setError(data.code === "email_in_use" ? copy.bindingEmailInUse : data.code === "account_unavailable" || data.code === "account_conflict" ? copy.bindingAccountUnavailable : data.code === "cooldown" ? copy.bindingCooldown : response.status === 401 ? copy.bindingSignIn : copy.bindingError);
+        return;
       }
       setSent(true); setSeconds(60);
-    } catch (error) { setError(error instanceof Error ? error.message : copy.bindingError); }
+    } catch { setError(copy.bindingError); }
     finally { submitting.current = false; setBusy(false); }
   }
   async function exit() { await fetch("/api/auth/logout", { method: "POST" }); window.location.assign(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(returnTo)}`); }

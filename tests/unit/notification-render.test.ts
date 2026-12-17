@@ -122,3 +122,29 @@ test("all shipped defaults can render with a realistic parameter set", () => {
     }
   }
 });
+
+test("old blank English reminders render the shipped channel default without overwriting the stored copy", () => {
+  const original = notificationTemplate("LIVE_SESSION_REMINDER");
+  const historical = { ...original, en: {}, zh: {} };
+  const params = {
+    user_name: "Test learner", session_title: "Learning discussion", group_name: "Test group",
+    session_date: "2026-12-10T11:00:00Z", session_time: "2026-12-10T11:00:00Z",
+    session_link: "/portal/study-groups/sessions/test",
+  };
+  for (const locale of ["en-GB", "zh-CN"]) {
+    for (const channel of ["in_app", "email"] as const) {
+      const delivered = renderTemplate(historical, { locale, channel, params });
+      assert.equal(delivered.language, "en");
+      assert.match(delivered.title, /Learning discussion/);
+      assert.match(delivered.body, /Test group/);
+      assert.equal(delivered.link, `/${locale}/portal/study-groups/sessions/test`);
+    }
+  }
+  const custom = { ...historical, en: { title: "Edited reminder", message: "Latest English copy" }, zh: original.zh };
+  assert.equal(renderTemplate(custom, { locale: "en-GB", channel: "in_app", params }).title, "Edited reminder");
+  assert.equal(renderTemplate(custom, { locale: "zh-CN", channel: "in_app", params }).language, "zh");
+  assert.equal(renderTemplate({ ...historical, zh: original.zh }, { locale: "zh-CN", channel: "in_app", params }).language, "zh");
+  assert.match(renderTemplate(custom, { locale: "en-GB", channel: "email", params }).title, /Learning discussion/);
+  assert.deepEqual(historical.en, {});
+  assert.deepEqual(historical.zh, {});
+});

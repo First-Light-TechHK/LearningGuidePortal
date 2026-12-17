@@ -10,18 +10,28 @@ function parseUrl(value) {
 
 // No account credentials or consent are submitted. Reaching a login page is
 // only a provider preflight, never evidence of a completed OAuth callback.
-export async function checkOAuthPreflight(origin, request) {
+export async function checkOAuthPreflight(origin, request, { canonicalOrigin } = {}) {
   const failures = [], checks = {};
   for (const [provider, expected] of Object.entries(providers)) {
-    const callback = new URL(`/api/auth/${provider}/callback`, origin).href;
-    checks[provider] = { status: 'unverified', callback };
-    let start;
-    try { start = await request(`/api/auth/${provider}?locale=en-GB`, { redirect: 'manual' }); }
-    catch {
+    const startPath = `/api/auth/${provider}?locale=en-GB`;
+    const callbackPath = `/api/auth/${provider}/callback`;
+    const alias = canonicalOrigin && new URL(startPath, canonicalOrigin);
+    const check = checks[provider] = { status: 'unverified', callback: new URL(callbackPath, origin).href };
+    let start, auth;
+    try {
+      start = await request(startPath, { redirect: 'manual' });
+      auth = parseUrl(start.headers?.get?.('location'));
+      // The application creates its host-only OAuth cookie on the callback origin.
+      if (alias?.protocol === 'https:' && redirects.includes(start.status) && auth?.href === alias.href) {
+        check.callback = new URL(callbackPath, alias.origin).href;
+        start = await request(alias.href, { redirect: 'manual' });
+        auth = parseUrl(start.headers?.get?.('location'));
+      }
+    } catch {
       failures.push(`${provider}.redirect: application request failed`);
       continue;
     }
-    const auth = parseUrl(start.headers?.get?.('location'));
+    const callback = check.callback;
     if (!redirects.includes(start.status) || !auth || auth.protocol !== 'https:' || auth.host !== expected.host || auth.pathname !== expected.path || auth.username || auth.password) {
       failures.push(`${provider}.redirect: expected an HTTPS redirect to the provider authorisation endpoint`);
       continue;

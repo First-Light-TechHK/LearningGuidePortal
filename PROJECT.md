@@ -12,7 +12,7 @@ Phase 1 must deliver a usable website for:
 - My Learning, Study progress, notifications, settings and help;
 - a server-controlled AI Tutor entry point inside an entitled Lesson;
 - Learning Guide Backoffice Portal functions needed to publish Course content and operate orders and payments;
-- English (UK) and Simplified Chinese through native i18n.
+- English and Simplified Chinese through native i18n.
 
 The seven source requirements are stored in `docs/phase1/source-prd/`. The implementation map is `docs/phase1/requirements-map.md`. Do not add product scope from a framework or an open-source project.
 

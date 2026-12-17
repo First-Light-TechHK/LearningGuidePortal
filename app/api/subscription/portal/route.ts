@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { currentProductUser } from "@/services/productAuth";
-import { getLearningOverview } from "@/services/productStore";
+import { getSubscriptionOverview } from "@/services/productStore";
 import { createCustomerPortalSession, getSubscriptionPaymentUrl } from "@/services/stripeClient";
 import { paymentMode, publicAppOrigin, runtimeConfiguration } from "@/services/runtimeConfig";
 
@@ -13,7 +13,7 @@ export async function POST(request: Request) {
     const body = await request.json() as { locale?: "en-GB" | "zh-CN"; subscriptionId?: string; action?: "manage" | "pay" };
     const locale = body.locale === "zh-CN" ? "zh-CN" : "en-GB";
     if (body.action === "pay" && !body.subscriptionId) throw new Error("Select the subscription to pay.");
-    const subscription = (await getLearningOverview(user.id)).subscriptions.find((item) => item.source === "purchase" && item.stripeCustomerId && (!body.subscriptionId || item.id === body.subscriptionId));
+    const subscription = (await getSubscriptionOverview(user.id)).subscriptions.find((item) => item.source === "purchase" && item.stripeCustomerId && (!body.subscriptionId || item.id === body.subscriptionId));
     if (!subscription?.stripeCustomerId) throw new Error("A Stripe customer is not available for this account yet.");
     if (body.action === "pay") {
       if (!subscription.stripeSubscriptionId) throw new Error("This subscription has no Stripe billing record.");

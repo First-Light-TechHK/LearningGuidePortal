@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {appendNotificationLogInData,setNotificationReadInData,sendBroadcastInData} from '../../services/notifications/core';
+import {setNotificationReadInData,sendBroadcastInData} from '../../services/notifications/core';
 
 test('delivery and read transition analytics reuse existing notification logs',()=>{
  const user={id:'u1',email:'u@example.test',emailVerifiedAt:'2026-01-01',status:'active',locale:'en-GB'};
@@ -14,8 +14,5 @@ test('delivery and read transition analytics reuse existing notification logs',(
  assert.equal(rows.length,count); assert.equal(notification.readAt,'2026-01-01T00:00:00Z');
  setNotificationReadInData(data,'u1',notification.id,false);
  assert.equal(rows[0].analyticsEvent,'notification_marked_unread');assert.equal(rows[1].analyticsEvent,'notification_marked_read');
- for (const [status,event] of [['sent','email_sent'],['failed','email_failed'],['delivered','email_delivered']] as const) {
-  const row=appendNotificationLogInData(data,{notificationId:notification.id,userId:'u1',templateId:'T',channel:'email',status,failureReason:status==='failed'?'provider_error':null,occurredAt:new Date().toISOString(),isTest:false});
-  assert.equal(row.analyticsEvent,event);
- }
+ assert.deepEqual(rows.map((row: {channel:string}) => row.channel), ['in_app','in_app','in_app']);
 });

@@ -12,8 +12,9 @@ test("persisted application evaluates, retries, renders five regions and restore
     const copy=getMessages(locale),page=await browser.newPage({viewport:{width:1440,height:1024}});
     const errors:string[]=[];page.on("pageerror",error=>errors.push(error.message));
     let record:any={version:1,attempt:{kind:"application",answer:String.raw`\frac{2}{3}`,phase:"answer"}},failed=true,calls=0,writes=0,knowledgeUnavailable=false,conflictOnce=false,evaluationFailsAfterSave=false;
-    let legacyLimit = false;
+    let legacyLimit = false, longChat=false;
     const draftWrites: {expectedVersion:number;clientEventId:string}[]=[];
+    const tutorEventIds: string[] = [];
     await page.route("http://assessment.test/**",async route=>{
       const url=new URL(route.request().url());
       if(url.pathname==="/mathlive.mjs")return route.fulfill({contentType:"application/javascript",body:await readFile("node_modules/mathlive/mathlive.min.mjs","utf8")});
@@ -24,7 +25,23 @@ test("persisted application evaluates, retries, renders five regions and restore
       if(url.pathname.endsWith("/knowledge"))return route.fulfill({json:{ok:true,data:null}});
       if(route.request().method()==="GET")return route.fulfill({json:{ok:true,data:record,definition:{knowledge:[],application:{id:"question",paragraphs:["Question"],reference:["MUST NOT DISPLAY PORTAL REFERENCE"]}}}});
       const body=route.request().postDataJSON();
+      if(url.pathname.endsWith("/tutor")) {
+        tutorEventIds.push(body.eventId);
+        return route.fulfill({json:{ok:true,data:{
+          version:body.version+1,finished:false,turns:[{message:"",text:"What was your first step?"},
+            ...(longChat ? Array.from({length:15},(_,i)=>({message:"Step "+i,text:"What follows from that condition?"})) : []),
+            ...(body.action==="send"?[{message:body.message,text:"Which condition applies?"}]:[])]
+        }}});
+      }
       if(url.pathname.endsWith("/evaluate")){
+        if(body.clientEventId==="legacy-event"){
+          calls++;
+          assert.equal(body.background,true);
+          assert.deepEqual(body.displayedQuestion,["Original question"]);
+          record={...record,version:record.version+1,attempt:{...body.attempt,phase:"evaluating"},
+            evaluation:{...record.evaluation,status:"pending",progress:{stage:"queued",dimensions:[],rows:[]}}};
+          return route.fulfill({status:202,json:{ok:true,data:record}});
+        }
         calls++;if(failed){failed=false;return route.fulfill({status:503,json:{ok:false,requestId:"84969580-8001-4bf4-af59-5eb24c737869",showRequestReference:true}});}
         if (legacyLimit) {
           record = { ...record, version: body.expectedVersion + 1, attempt: body.attempt, evaluation: undefined };
@@ -32,9 +49,9 @@ test("persisted application evaluates, retries, renders five regions and restore
         }
         if (evaluationFailsAfterSave) {
           record = { ...record, version: (record?.version || 0) + 2, attempt: body.attempt, evaluation: {
-            status: "failed", id: "evaluation", eventId: body.clientEventId, startedAt: new Date().toISOString(),
+            status: "failed", id: "evaluation", eventId: body.clientEventId, startedAt: new Date().toISOString(), failureReason: "invalidFeedback",
           } };
-          return route.fulfill({status:503,json:{ok:false,requestId:"84969580-8001-4bf4-af59-5eb24c737869"}});
+          return route.fulfill({status:503,json:{ok:false,reason:"invalidFeedback",requestId:"84969580-8001-4bf4-af59-5eb24c737869"}});
         }
         record={...record,version:(record?.version||0)+2,attempt:{...body.attempt,phase:"submitted"},evaluation:{status:"done",result:{evaluationId:"fixture",status:"evaluated",yourAnswer:body.attempt.answer,releaseId:"existing",referenceAnswer:{status:"available",contentMarkdown:"Reference $x^2$\n\nThe next paragraph explains the model and remains clearly separated from the preceding paragraph, including when it wraps on a narrow screen.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nFinal paragraph after the table.",sourceTitle:"Existing Q&A"},feedback:{schemaVersion:"application_feedback.v2",overallBand:"developing",whatYouDidWell:["Confirmed step $x^2$."],areasToImprove:["Explain the next step."],needsReview:false,reviewReason:null}}}};
       }else{
@@ -121,7 +138,61 @@ test("persisted application evaluates, retries, renders five regions and restore
     assert.equal(calls,2);assert.equal(await page.getByText(copy.applicationAssessment.developing,{exact:true}).count(),1);
     assert.equal(await page.getByText("MUST NOT DISPLAY PORTAL REFERENCE").count(),0);
     assert.ok(await page.locator(".katex").count()>=3);assert.equal(await page.locator("table").count(),1);
+    const tutor=page.getByRole("region",{name:copy.learning.tutor,exact:true});
+    await tutor.getByRole("heading",{name:copy.learning.tutor,exact:true}).waitFor();
+    const tutorHeight=()=>tutor.evaluate(el=>Math.round(el.getBoundingClientRect().height));
+    await tutor.getByText("What was your first step?").waitFor();
+    const reply=tutor.getByRole("textbox");
+    // Playwright route.fulfill buffers the entire response. Hold the two chunks independently in the page.
+    await page.evaluate(()=>{
+      const original=window.fetch;
+      let attempts=0;
+      window.fetch=async (url,init)=>{
+        const response=await original(url,init);
+        if(!String(url).endsWith("/tutor") || JSON.parse(String(init?.body)).action!=="send")return response;
+        if(new Headers(init?.headers).get("Accept")!=="application/x-ndjson")throw new Error("stream not requested");
+        const {data}=await response.json();
+        const encoder=new TextEncoder();
+        const interrupted=++attempts===1;
+        return new Response(new ReadableStream({start(controller){
+          controller.enqueue(encoder.encode(JSON.stringify({delta:"Which condition"})+"\n"));
+          window.addEventListener("finish-turn",()=>{
+            if(!interrupted){
+              controller.enqueue(encoder.encode(JSON.stringify({delta:" applies?"})+"\n"+JSON.stringify({done:true,data})+"\n"));
+            }
+            controller.close();
+          },{once:true});
+        }}),{headers:{"Content-Type":"application/x-ndjson"}});
+      };
+    });
+    await reply.fill("My reasoning");
+    await reply.press("Enter");
+    await tutor.getByText("My reasoning",{exact:true}).waitFor({timeout:3000});
+    assert.equal(await reply.inputValue(),"");
+    await tutor.getByText("Which condition",{exact:true}).waitFor({timeout:3000});
+    await reply.fill("Next draft");
+    await reply.press("Enter");
+    assert.equal(tutorEventIds.length,2);
+    await page.evaluate(()=>window.dispatchEvent(new Event("finish-turn")));
+    await tutor.getByRole("alert").getByRole("button").click({timeout:3000});
+    await tutor.getByText("Which condition",{exact:true}).waitFor({timeout:3000});
+    assert.equal(tutorEventIds[1],tutorEventIds[2]);
+    await page.evaluate(()=>window.dispatchEvent(new Event("finish-turn")));
+    await tutor.getByText("Which condition applies?").waitFor();
+    assert.equal(await reply.inputValue(),"Next draft");
+    assert.equal(await tutor.getByText("My reasoning",{exact:true}).count(),1);
+    await reply.fill("");
+    assert.equal(await tutor.locator(".tutor-message.user p").evaluate(el=>getComputedStyle(el).color),"rgb(255, 255, 255)");
+    await tutor.getByRole("button",{name:locale==="zh-CN"?"撤回":"Undo"}).click();
+    await tutor.getByText("Which condition applies?").waitFor({state:"detached"});
+    assert.equal(await reply.inputValue(),"My reasoning");
+    assert.equal(new Set(tutorEventIds).size, 3, "start, send and undo use distinct event IDs on HTTP");
+    for (const id of tutorEventIds) assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
     const assertReferenceSpacing = async () => {
+      const details=page.locator('section[class*="reference"] details');
+      assert.equal(await details.evaluate((el:HTMLDetailsElement)=>el.open),false);
+      await details.locator("summary").click();
+      assert.equal(await details.getByText("Final paragraph after the table.", { exact: true }).isVisible(), true, "show the reference from the evaluation result");
       const paragraphs=page.locator('section[class*="reference"] .tutor-answer > p');
       const layout=await paragraphs.evaluateAll(elements=>elements.map(element=>({top:element.getBoundingClientRect().top,bottom:element.getBoundingClientRect().bottom,margin:getComputedStyle(element).marginBottom,lineHeight:getComputedStyle(element).lineHeight})));
       assert.equal(layout.length,3);
@@ -132,6 +203,65 @@ test("persisted application evaluates, retries, renders five regions and restore
     await assertReferenceSpacing();
     await page.screenshot({path:`test-results/application-assessment/${locale}-desktop.png`});
     await mount();await page.getByRole("heading",{name:copy.applicationTest.feedback,exact:true}).waitFor();assert.equal(calls,2,"reopening never re-evaluates");
+    const oldFeedback=record.evaluation.result.feedback;
+    const report=copy.applicationAssessment.report;
+    const table=page.getByRole("table",{name:report.title});
+    for (const schemaVersion of ["application_feedback.v3","application_feedback.v4"]){
+      const original=record.evaluation.result.yourAnswer;
+      record.evaluation.result.feedback={...oldFeedback,schemaVersion,diagnosis:schemaVersion.endsWith("4")?"Check your assumptions.":undefined,
+        dimensions:["Payoffs","Stability"].map((name,i)=>({name,key:"d"+i,result:"incorrect",process:"unknown",evidence:original,reason:"Missing "+name}))};
+      await Promise.all([page.waitForRequest(request=>request.url().endsWith("/tutor"),{timeout:5000}),mount()]);
+      await table.waitFor({timeout:5000});
+      await tutor.locator(".tutor-avatar-ai").first().waitFor({timeout:5000});
+      assert.equal(await table.getByRole("columnheader").count(),3);
+      assert.equal(await table.getByRole("rowheader").count(),2);
+      assert.equal((await table.innerText()).includes("My result"),false);
+      assert.equal(await page.getByText(report.diagnosis,{exact:true}).count(),1);
+      assert.equal(await page.getByText(copy.applicationTest.improvement,{exact:true}).count(),0);
+      assert.equal(await tutor.locator(".tutor-composer textarea").isEnabled(),true);
+      await tutor.locator(".tutor-message-actions summary").waitFor({timeout:3000});
+      assert.equal(await tutor.locator(".tutor-message-actions summary").count(),1);
+      assert.equal(await tutorHeight(),Math.round(1024*550/900));
+      await reply.fill("Still thinking");
+      await page.locator('section[class*="reference"] summary').click();
+      assert.equal(await reply.inputValue(),"Still thinking");
+      if(schemaVersion.endsWith("4")){
+        await page.getByText("Check your assumptions.").waitFor({timeout:3000});
+        await page.screenshot({path:`test-results/application-assessment/${locale}-report.png`});
+      }
+    }
+    longChat=true;
+    await mount();
+    await tutor.getByText("Step 14",{exact:true}).waitFor({timeout:5000});
+    for(const [width,height,expected] of [[1440,900,550],[1440,720,440],[1920,1080,660],[901,900,550],[900,900,480],[681,600,420],[680,600,360],[390,500,325],[390,844,360]]){
+      await page.setViewportSize({width,height});
+      assert.equal(await tutorHeight(),expected,`AI tutor at ${width}x${height}`);
+      assert.equal(await tutor.getByRole("log").evaluate(el=>el.scrollHeight>el.clientHeight),true);
+      assert.equal(await tutor.evaluate(el=>el.scrollWidth>el.clientWidth),false);
+      assert.equal(await tutor.evaluate(el=>el.querySelector("textarea")!.getBoundingClientRect().bottom<=el.getBoundingClientRect().bottom),true);
+      assert.equal(await tutor.getByRole("button",{name:report.regenerate}).count(),1);
+    }
+    longChat=false;
+    const originalRecord=record;
+    const partialResult=record.evaluation.result;
+    const partialRows=partialResult.feedback.dimensions;
+    record={...record,version:record.version+1,attempt:{...record.attempt,phase:"evaluating"},evaluation:{
+      id:partialResult.evaluationId,status:"pending",startedAt:new Date(Date.now()-95000).toISOString(),
+      progress:{stage:"repairing",referenceAnswer:partialResult.referenceAnswer,
+        dimensions:partialRows.map(({name,key}:{name:string;key:string})=>({name,key})),rows:partialRows.slice(0,1)}}};
+    const openingCount=tutorEventIds.length;
+    await mount();
+    await page.getByText(report.repairing,{exact:true}).waitFor({timeout:4000});
+    await page.getByText(report.waiting,{exact:true}).waitFor({timeout:4000});
+    assert.equal(await page.getByRole("button",{name:copy.assessmentFlow.retryEvaluation}).count(),0);
+    assert.equal(await reply.count(),0);
+    assert.equal(tutorEventIds.length,openingCount);
+    record={...originalRecord,version:record.version+1};
+    await page.getByText("Check your assumptions.",{exact:true}).waitFor({timeout:6000});
+    await reply.waitFor({timeout:5000});
+    assert.equal(tutorEventIds.length,openingCount+1);
+    await page.setViewportSize({width:1440,height:1024});
+    record.evaluation.result.feedback=oldFeedback;
     for (const [oldBand, newBand] of [["strong","strong"],["mostly_good","developing"],["partial","developing"],["weak","needs_review"],["insufficient_evidence","needs_review"]] as const) {
       record.evaluation.result.feedback.schemaVersion="application_feedback.v1";
       record.evaluation.result.feedback.overallBand=oldBand;
@@ -211,7 +341,8 @@ test("persisted application evaluates, retries, renders five regions and restore
     legacyLimit = false;
     record={...record,attempt:{kind:"application",answer:"Expired submission",phase:"evaluating"},evaluation:{id:"expired",eventId:"expired-event",status:"pending",startedAt:new Date(Date.now()-90001).toISOString()}};
     await mount();await page.locator('.tiptap[contenteditable="false"]').waitFor();
-    assert.equal(await page.getByRole("button",{name:copy.assessmentFlow.retryEvaluation,exact:true}).isEnabled(),true,"an expired submission offers retry without unlocking its answer");
+    assert.equal(await page.getByRole("button",{name:copy.assessmentFlow.retryEvaluation,exact:true}).count(),0);
+    assert.ok(await page.getByRole("button",{name:copy.assessmentFlow.revise,exact:true}).isEnabled());
     const done = { ...record, version: record.version + 2, attempt: { kind: "application", answer, phase: "submitted" }, evaluation: { ...record.evaluation, status: "done", result: {
       evaluationId: "expired", status: "evaluated", yourAnswer: answer, releaseId: "existing",
       referenceAnswer: { status: "unavailable", contentMarkdown: null, sourceTitle: null },
@@ -221,15 +352,17 @@ test("persisted application evaluates, retries, renders five regions and restore
     knowledgeUnavailable = true;
     await mount();
     await page.locator('.tiptap[contenteditable="false"]').waitFor();
+    const initialWriteCount = draftWrites.length;
     record = done;
     await page.getByRole("heading", { name: copy.applicationTest.feedback, exact: true }).waitFor({ timeout: 7000 });
+    assert.equal(await reply.count(),0,"without a verified reference the tutor cannot ask grounded questions");
 
     knowledgeUnavailable = false;
     record = { version: 20, attempt: { kind: "application", answer: "Initial draft", phase: "answer" } };
     await mount();
     const editor = page.getByRole("textbox");
     await editor.fill("Keep these local edits");
-    const initialWriteCount = draftWrites.length;
+    assert.equal(draftWrites.length, initialWriteCount, "closing a polled result must not save the previous answer as a draft");
     const longDraft = Array.from({ length: 22 }, (_, index) =>
       `Saved draft paragraph ${index + 1}. This version records the assumptions and the result.`
     ).join("\n\n");
@@ -272,8 +405,8 @@ test("persisted application evaluates, retries, renders five regions and restore
     await submit.click();
     await page.getByRole("button", { name: copy.assessmentFlow.confirm, exact: true }).click();
     const retryEvaluation = page.getByRole("button", {name: copy.assessmentFlow.retryEvaluation, exact: true});
-    await retryEvaluation.waitFor();
-    assert.equal(await retryEvaluation.isEnabled(), true);
+    await page.getByRole("button",{name:copy.assessmentFlow.revise,exact:true}).waitFor();
+    assert.equal(await retryEvaluation.count(), 0);
     assert.equal(await page.getByText("84969580-8001-4bf4-af59-5eb24c737869", { exact: true }).count(), 0, "the response ID is hidden without the server opt-in");
     assert.equal(await page.getByText(copy.assessmentFlow.answerSubmitted, { exact: true }).count(), 1);
     assert.equal(await page.getByRole("alert").count(), 1);
@@ -286,12 +419,30 @@ test("persisted application evaluates, retries, renders five regions and restore
     }), "the error alert is outside the editor and its counter");
     await page.setViewportSize({ width: 1440, height: 1024 });
     await page.screenshot({ path: `test-results/application-assessment/${locale}-separate-feedback-notice.png` });
+    await page.getByRole("alert").filter({ hasText: copy.assessmentFlow.evaluationFailures.invalidFeedback }).waitFor();
+    await mount();
+    await page.getByRole("alert").filter({ hasText: copy.assessmentFlow.evaluationFailures.invalidFeedback }).waitFor();
     await page.getByRole("button", { name: copy.assessmentFlow.clear, exact: true }).click();
     await page.getByRole("dialog", { name: copy.assessmentFlow.clearTitle }).getByRole("button", { name: copy.assessmentFlow.clearConfirm }).click();
     await page.getByText(copy.assessmentFlow.draftSaved, { exact: true }).waitFor({ timeout: 7000 });
     assert.equal(record.attempt.answer, "", "clearing a failed submission persists an empty draft");
     assert.equal(calls, postsBeforeFailure + 1, "clearing a draft does not resubmit the answer");
     assert.equal(await submit.isDisabled(), true);
+    const beforeRecovery=calls;
+    record={version:record.version+1,attempt:{kind:"application",answer:"50%",phase:"answer"},evaluation:{
+      id:"recover-once",eventId:"legacy-event",releaseId:"original-release",questionParagraphs:["Original question"],
+      locale,status:"failed",failureReason:"invalidFeedback",startedAt:new Date(0).toISOString()}};
+    await mount();
+    await page.getByText(report.queued,{exact:true}).waitFor({timeout:5000});
+    await mount();
+    await page.getByText(report.queued,{exact:true}).waitFor({timeout:5000});
+    assert.equal(calls,beforeRecovery+1);
+    record={...record,version:record.version+1,evaluation:{...record.evaluation,status:"failed",
+      progress:{...record.evaluation.progress,stage:"unavailable"}}};
+    await page.getByText("recover-once",{exact:true}).waitFor({timeout:6000});
+    assert.equal(calls,beforeRecovery+1);
+    assert.equal(await retryEvaluation.count(),0);
+    assert.equal(await reply.count(),0);
     assert.deepEqual(errors,[]);await page.close();
   }}finally{await browser.close();}
 });

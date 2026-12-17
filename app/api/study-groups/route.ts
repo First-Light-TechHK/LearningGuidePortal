@@ -9,10 +9,7 @@ export async function GET(request: Request) {
     const service = studyGroupService();
     if (view === "mine") {
       if (!user) return unauthenticated();
-      // The portal polls this view every few seconds from every client; the
-      // request-triggered sweep is single-flight and throttled per process
-      // (hunt L5), while the first request still dispatches immediately.
-      await service.dispatchDueRemindersOnRequest();
+      // The reminders view and runtime timer dispatch, independently of the list.
       return studyGroupData(await service.listMine(user.id));
     }
     if (view === "courses") {

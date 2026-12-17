@@ -23,7 +23,8 @@ test("catalogue/API, new quotes and upgrade source agree while existing quote sn
   const { restore } = await isolate("lg-plan-ai-points-");
   try {
     const store = await import("../../services/productStore");
-    await store.ensureProductData();const data = await readProductData();
+    await writeProductData(await store.ensureProductData());
+    const data = await readProductData();
     for (const plan of data.plans) if (plan.device === "pc") plan.aiPoints = plan.termMonths === 6 ? plan.scope === "everything" ? 1234 : 456 : 999;
     await writeProductData(data);
     const catalogueBefore = structuredClone(data.plans);

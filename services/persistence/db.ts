@@ -82,6 +82,10 @@ const SCHEMA_PROBE = `
     AND to_regclass('orm_rows') IS NOT NULL
     AND to_regclass('reporting_page_events') IS NOT NULL
     AND to_regclass('reporting_page_events_time_idx') IS NOT NULL
+    AND to_regclass('reporting_daily_visitors') IS NOT NULL
+    AND to_regclass('reporting_legacy_time_idx') IS NOT NULL
+    AND (SELECT count(*) FROM pg_trigger WHERE tgrelid = to_regclass('reporting_page_events')
+          AND tgname IN ('reporting_sync_daily', 'reporting_reset_daily') AND tgenabled IN ('O','A')) = 2
     AND to_regclass('reporting_page_events_course_time_idx') IS NOT NULL
     AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'reporting_page_events' AND column_name = 'student_id' AND table_schema = ANY (current_schemas(false)))
     AND to_regclass('notification_interaction_events') IS NOT NULL
@@ -95,6 +99,15 @@ const SCHEMA_PROBE = `
     AND to_regclass('study_groups') IS NOT NULL
     AND to_regclass('study_group_memberships') IS NOT NULL
     AND to_regclass('live_sessions') IS NOT NULL
+    AND EXISTS (
+      SELECT 1 FROM pg_attribute
+      WHERE attrelid = to_regclass('live_sessions') AND attname = 'schedule_aliases' AND NOT attisdropped
+    )
+    AND EXISTS (
+      SELECT 1 FROM pg_attribute
+      WHERE attrelid = to_regclass('live_sessions') AND attname = 'pending_reschedule' AND NOT attisdropped
+    )
+    AND to_regclass('live_sessions_pending_reschedule_idx') IS NOT NULL
     AND to_regclass('study_group_attendance_intents') IS NOT NULL
     AND to_regclass('study_group_presences') IS NOT NULL
     AND to_regclass('study_group_meetings') IS NOT NULL
@@ -217,6 +230,61 @@ CREATE TABLE IF NOT EXISTS reporting_page_events (
 ALTER TABLE reporting_page_events ADD COLUMN IF NOT EXISTS student_id TEXT;
 CREATE INDEX IF NOT EXISTS reporting_page_events_time_idx ON reporting_page_events (occurred_at);
 CREATE INDEX IF NOT EXISTS reporting_page_events_course_time_idx ON reporting_page_events (course_id, occurred_at) WHERE course_id IS NOT NULL;
+
+-- Mirrors db/migrations/031_reporting_daily.sql.
+-- No backfill. The missing value for pre-existing rows stays false, including
+-- when the migration is reapplied. All subsequent inserts are projected.
+ALTER TABLE reporting_page_events ADD COLUMN IF NOT EXISTS in_daily BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE reporting_page_events ALTER COLUMN in_daily SET DEFAULT TRUE;
+CREATE INDEX IF NOT EXISTS reporting_legacy_time_idx ON reporting_page_events (occurred_at) WHERE NOT in_daily;
+
+-- One row per HK date, visitor and course. NULL course identifies a visit.
+-- Keep the visitor dimension to obtain exact multi-day distinct counts.
+CREATE TABLE IF NOT EXISTS reporting_daily_visitors (
+  hk_day DATE NOT NULL,
+  visitor_id UUID NOT NULL,
+  course_id TEXT,
+  hits BIGINT NOT NULL CHECK (hits > 0),
+  UNIQUE NULLS NOT DISTINCT (hk_day, visitor_id, course_id)
+);
+
+CREATE OR REPLACE FUNCTION reporting_apply_delta() RETURNS trigger
+LANGUAGE plpgsql SET search_path FROM CURRENT AS $delta$
+BEGIN
+  IF TG_OP = 'TRUNCATE' THEN
+    TRUNCATE reporting_daily_visitors;
+    RETURN NULL;
+  END IF;
+  IF TG_OP IN ('DELETE', 'UPDATE') AND OLD.in_daily THEN
+    -- Lock before deciding whether the last reference should be removed.
+    PERFORM 1 FROM reporting_daily_visitors
+      WHERE hk_day = (OLD.occurred_at AT TIME ZONE 'Asia/Hong_Kong')::date
+        AND visitor_id = OLD.visitor_id AND course_id IS NOT DISTINCT FROM OLD.course_id FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Missing reporting daily row'; END IF;
+    DELETE FROM reporting_daily_visitors
+      WHERE hk_day = (OLD.occurred_at AT TIME ZONE 'Asia/Hong_Kong')::date AND visitor_id = OLD.visitor_id
+        AND course_id IS NOT DISTINCT FROM OLD.course_id AND hits = 1;
+    IF NOT FOUND THEN
+      UPDATE reporting_daily_visitors SET hits = hits - 1
+        WHERE hk_day = (OLD.occurred_at AT TIME ZONE 'Asia/Hong_Kong')::date
+          AND visitor_id = OLD.visitor_id AND course_id IS NOT DISTINCT FROM OLD.course_id;
+    END IF;
+  END IF;
+  IF TG_OP IN ('INSERT', 'UPDATE') AND NEW.in_daily THEN
+    INSERT INTO reporting_daily_visitors(hk_day, visitor_id, course_id, hits)
+      VALUES ((NEW.occurred_at AT TIME ZONE 'Asia/Hong_Kong')::date, NEW.visitor_id, NEW.course_id, 1)
+      ON CONFLICT (hk_day, visitor_id, course_id)
+      DO UPDATE SET hits = reporting_daily_visitors.hits + 1;
+  END IF;
+  RETURN NULL;
+END
+$delta$;
+
+CREATE OR REPLACE TRIGGER reporting_sync_daily
+  AFTER INSERT OR DELETE OR UPDATE OF occurred_at, visitor_id, course_id, in_daily ON reporting_page_events
+  FOR EACH ROW EXECUTE FUNCTION reporting_apply_delta();
+CREATE OR REPLACE TRIGGER reporting_reset_daily AFTER TRUNCATE ON reporting_page_events
+  FOR EACH STATEMENT EXECUTE FUNCTION reporting_apply_delta();
 
 CREATE TABLE IF NOT EXISTS notification_interaction_events (
  id TEXT PRIMARY KEY,
@@ -571,6 +639,11 @@ WHERE table_name = 'emailBindingTokens';
           CHECK (occupancy <= max_participants)   -- capacity backstop (hazard 1)
         );
         CREATE INDEX IF NOT EXISTS live_sessions_group_idx ON live_sessions (group_id);
+        -- Mirrors 032 for both existing rows and new databases.
+        ALTER TABLE live_sessions ADD COLUMN IF NOT EXISTS schedule_aliases TEXT[] NOT NULL DEFAULT '{}';
+        ALTER TABLE live_sessions ADD COLUMN IF NOT EXISTS pending_reschedule JSONB;
+        CREATE INDEX IF NOT EXISTS live_sessions_pending_reschedule_idx
+          ON live_sessions ((pending_reschedule->>'availableAt'), id) WHERE pending_reschedule IS NOT NULL;
         -- 10/20/30/40-minute Sessions (owner 2026-10-29), keeping the earlier
         -- 45/60/90 for stored rows: swap 012's column CHECK for a named wider
         -- one. Idempotent boot self-heal mirroring

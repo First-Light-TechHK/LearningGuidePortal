@@ -16,12 +16,13 @@ export async function POST(request: Request, context: { params: Promise<{ course
     try { value = await request.json(); } catch { throw new AssessmentError("ASSESSMENT_INVALID"); }
     const { courseId, lessonId } = await context.params;
     const data = await submitApplicationAssessment(user.id, courseId, lessonId, value, requestId);
-    return NextResponse.json({ ok: true, data, requestId }, { headers });
+    return NextResponse.json({ ok: true, data, requestId }, { headers, status: data.evaluation?.progress && data.evaluation.status === "pending" ? 202 : 200 });
   } catch (error) {
     const failure = error instanceof AssessmentError ? error : new AssessmentError("ASSESSMENT_UNAVAILABLE", 503);
     console.warn(JSON.stringify({ event: "assessment_request_failed", requestId, code: failure.code, status: failure.status }));
     return NextResponse.json({
       ok: false, code: failure.code, requestId,
+      ...(failure.reason ? { reason: failure.reason } : {}),
       ...(showAssessmentRequestReference(request) ? { showRequestReference: true } : {}),
     }, { status: failure.status, headers });
   }

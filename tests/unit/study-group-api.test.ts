@@ -3,16 +3,20 @@ import { after, before, beforeEach, test } from "node:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { stop } from "esbuild";
 import { SESSION_COOKIE } from "../../services/productAuth";
 
 const cwd = process.cwd();
 const env = { ...process.env };
+const tutorRef = { source: "legacy", key: "german-history", knowledgeCourseId: "cd41c40b-b3cd-4aac-8549-ed690b562d87" };
 let directory = "";
 let token = "";
 let strangerToken = "";
 type Route = (request: Request, context: { params: Promise<Record<string, string>> }) => Promise<Response>;
 let postGroup: Route;
 let getGroups: Route;
+let getGroup: Route;
+let getRoom: Route;
 let postJoin: Route;
 let postSession: Route;
 let postEnter: Route;
@@ -41,6 +45,10 @@ before(async () => {
   process.chdir(directory);
   process.env.APP_ENV = "DEV";
   process.env.STORAGE_BACKEND = "local";
+  // This fixture writes product.json and resets the local group directory.
+  // The parent runner can also provide the DB for the separate PostgreSQL proofs.
+  delete process.env.DATABASE_URL;
+  delete process.env.STUDY_GROUP_STORE;
   process.env.SESSION_SECRET = "test-session-secret-with-at-least-32-characters";
   delete process.env.LIVEKIT_API_KEY;
   delete process.env.LIVEKIT_API_SECRET;
@@ -63,10 +71,10 @@ before(async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (String(input).includes("/api/user/ai-tutors")) {
-      return new Response(JSON.stringify({ success: true, data: [{ externalId: "german-history", online: true, available: true }] }), {
-        status: 200,
-        headers: { "content-type": "application/json" }
-      });
+      const params = new URL(String(input)).searchParams;
+      const matches = params.get("source") === tutorRef.source && params.get("courseKey") === tutorRef.key &&
+        params.get("knowledgeCourseId") === tutorRef.knowledgeCourseId;
+      return Response.json({ success: true, data: matches ? [{ externalId: tutorRef.key, courseRef: tutorRef, online: true, available: true }] : [] });
     }
     return originalFetch(input, init);
   }) as typeof fetch;
@@ -85,7 +93,7 @@ before(async () => {
     { id: "api-m5", email: "m5@example.test", passwordHash: null, nickname: "Cleo", locale: "en-GB", status: "active", emailVerifiedAt: now, createdAt: now, role: "student" },
     { id: "api-m6", email: "m6@example.test", passwordHash: null, nickname: "Dan", locale: "en-GB", status: "active", emailVerifiedAt: now, createdAt: now, role: "student" }
   );
-  data.courses.push({ id: "api-course", slug: "german-history", title: "German History", description: "Course", status: "published", sections: [], createdAt: now, updatedAt: now });
+  data.courses.push({ id: "api-course", slug: tutorRef.key, tutorKnowledgeCourseId: tutorRef.knowledgeCourseId, title: "German History", description: "Course", status: "published", sections: [], createdAt: now, updatedAt: now });
   data.entitlements.push(
     { id: "api-access", userId: "api-host", courseId: "api-course", state: "active", source: "purchase", validTo: later, scope: "course", scopeId: "api-course", device: "pc" },
     { id: "api-access-m1", userId: "api-m1", courseId: "api-course", state: "active", source: "purchase", validTo: later, scope: "course", scopeId: "api-course", device: "pc" },
@@ -104,6 +112,8 @@ before(async () => {
   for (const id of ["api-m1", "api-m2", "api-m3", "api-m4", "api-m5", "api-m6"]) filledTokens.push((await store.createSession(id)).token);
   postGroup = (await import("../../app/api/study-groups/route")).POST as unknown as Route;
   getGroups = (await import("../../app/api/study-groups/route")).GET as unknown as Route;
+  getGroup = (await import("../../app/api/study-groups/[groupId]/route")).GET as unknown as Route;
+  getRoom = (await import("../../app/api/study-groups/sessions/[sessionId]/route")).GET as unknown as Route;
   postJoin = (await import("../../app/api/study-groups/[groupId]/join/route")).POST as unknown as Route;
   postSession = (await import("../../app/api/study-groups/[groupId]/sessions/route")).POST as unknown as Route;
   postEnter = (await import("../../app/api/study-groups/sessions/[sessionId]/enter/route")).POST as unknown as Route;
@@ -127,8 +137,9 @@ beforeEach(async () => {
 after(async () => {
   await (await import("../../modules/group-study/tutorHttp")).tutorDeliveriesSettled();
   process.chdir(cwd);
+  if (process.platform === "win32") await stop();
   process.env = env;
-  await rm(directory, { recursive: true, force: true });
+  await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
 });
 
 test("study group API requires a session, hides sessions until join, and does not store the LiveKit token", async () => {
@@ -144,6 +155,9 @@ test("study group API requires a session, hides sessions until join, and does no
   assert.equal((await denied.json()).code, "course_access_required");
 
   const created = await call(postGroup, "http://localhost/api/study-groups", { title: "Weimar", courseId: "api-course", about: "About the group." }, token);
+  const duplicate = await call(postGroup, "http://localhost/api/study-groups", { title: "Another title", courseId: "api-course", about: "Different about." }, token);
+  assert.equal(duplicate.status, 409);
+  assert.equal((await duplicate.json()).code, "group_already_exists");
   assert.equal(created.status, 200);
   const createdBody = await created.json();
   assert.equal(createdBody.ok, true);
@@ -304,17 +318,21 @@ test("enter uses server receipt time and an upcoming Session keeps its maximum a
   assert.equal(after.sessions.find((item) => item.id === wideId)?.maxParticipants, 6);
 });
 
-test("AI Tutor enqueue is idempotent and does not issue a token or call a model", async () => {
+test("room AI Tutor uses the pinned course, deduplicates requests, and rejects incomplete streams", async () => {
   const fetches: string[] = [];
+  const chatRequests: { courseRef: unknown; channel: string; message: string }[] = [];
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    if (String(input).includes("/api/user/ai-tutors")) {
-      return new Response(JSON.stringify({ success: true, data: [{ externalId: "german-history", online: true, available: true }] }), {
-        status: 200,
-        headers: { "content-type": "application/json" }
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    fetches.push(String(input));
+    if (String(input).endsWith("/api/user/ai/chat-stream")) {
+      const request = JSON.parse(String(init?.body)) as typeof chatRequests[number];
+      chatRequests.push(request);
+      const stream = 'data: {"delta":"A fixture answer."}\n\n';
+      return new Response(request.message.length === 4000 ? stream : stream + 'data: {"done":true}\n\n', {
+        headers: { "content-type": "text/event-stream" },
       });
     }
-    fetches.push(String(input));
+    if (String(input).includes("/api/user/ai-tutors")) return originalFetch(input, init);
     throw new Error("provider");
   }) as typeof fetch;
   try {
@@ -328,6 +346,7 @@ test("AI Tutor enqueue is idempotent and does not issue a token or call a model"
       maxParticipants: 4,
       aiTutorEnabled: true
     }, token, { groupId });
+    assert.equal(scheduled.status, 200);
     const sessionId = (await scheduled.json()).data.id as string;
     assert.equal((await call(postEnter, `http://localhost/api/study-groups/sessions/${sessionId}/enter`, {}, token, { sessionId })).status, 200);
     assert.equal((await call(postStart, `http://localhost/api/study-groups/sessions/${sessionId}/start`, {}, token, { sessionId })).status, 200);
@@ -364,8 +383,16 @@ test("AI Tutor enqueue is idempotent and does not issue a token or call a model"
     }, token, { sessionId });
     assert.equal(atLimit.status, 200);
     assert.equal((await atLimit.json()).data.text.length, 4000);
-    const stored = JSON.parse(await readFile(path.join(directory, "data", "knowledge_system", "learning_guide", "study-group", "study-group.json"), "utf8")) as { tutorRequests: Array<{ clientEventId: string }>; presences: Array<{ sessionId: string; leftAt: string | null }>; chat?: unknown };
+    await (await import("../../modules/group-study/tutorHttp")).tutorDeliveriesSettled();
+    assert.equal(chatRequests.filter((request) => request.message === "Why 1933?").length, 1);
+    for (const request of chatRequests) {
+      assert.deepEqual(request.courseRef, tutorRef);
+      assert.equal(request.channel, "study-group");
+    }
+    const stored = JSON.parse(await readFile(path.join(directory, "data", "knowledge_system", "learning_guide", "study-group", "study-group.json"), "utf8")) as { tutorRequests: Array<{ clientEventId: string; terminalReason: string }>; presences: Array<{ sessionId: string; leftAt: string | null }>; chat?: unknown };
     assert.equal(stored.tutorRequests.filter((item) => item.clientEventId === "evt-api-1").length, 1);
+    assert.equal(stored.tutorRequests.find((item) => item.clientEventId === "evt-api-1")?.terminalReason, "answered");
+    assert.equal(stored.tutorRequests.find((item) => item.clientEventId === "evt-api-at-limit")?.terminalReason, "model_failed");
     assert.equal(stored.chat, undefined);
     assert.equal(stored.presences.filter((item) => item.sessionId === sessionId && !item.leftAt).length, beforeCount);
     assert.equal(fetches.some((url) => url.includes("openrouter.ai")), false);
@@ -424,6 +451,31 @@ test("create, join, schedule, and the waiting room keeps the Host's seat", async
   assert.equal(seated.some((item) => item.userId === "api-host"), true);
 });
 
+test("the schedule route accepts an optional UUID and cannot replay a changed or cancelled attempt", async () => {
+  const created = await call(postGroup, "http://localhost/api/study-groups", { title: "Route retry", courseId: "api-course" }, token);
+  assert.equal(created.status, 200);
+  const groupId = (await created.json()).data.id as string;
+  const url = `http://localhost/api/study-groups/${groupId}/sessions`;
+  const input = {
+    clientEventId: "37a137df-7b97-4e92-adeb-efe4423e4633", title: "Keep one",
+    startsAt: new Date(Date.now() + 5 * 60_000).toISOString(), durationSeconds: 1800, maxParticipants: 4, aiTutorEnabled: false,
+  };
+  for (const clientEventId of [null, 42, "", "not-a-uuid", "a".repeat(100)]) {
+    const invalid = await call(postSession, url, { ...input, clientEventId }, token, { groupId });
+    assert.equal(invalid.status, 400);
+    assert.equal((await invalid.json()).code, "validation");
+  }
+  const attempts = await Promise.all(Array.from({ length: 2 }, () => call(postSession, url, input, token, { groupId })));
+  assert.deepEqual(attempts.map((response) => response.status), [200, 200]);
+  const [{ data: first }, { data: second }] = await Promise.all(attempts.map((response) => response.json()));
+  assert.equal(first.id, second.id);
+  assert.equal((await call(postSession, url, { ...input, title: "Changed" }, token, { groupId })).status, 409);
+  assert.equal((await call(postSession, url, input, strangerToken, { groupId })).status, 403);
+  const sessionId = first.id as string;
+  assert.equal((await call(postCancelSession, `http://localhost/api/study-groups/sessions/${sessionId}/cancel`, {}, token, { sessionId })).status, 200);
+  assert.equal((await call(postSession, url, input, token, { groupId })).status, 409);
+});
+
 test("the heartbeat renews only the caller's own seat and says when it is gone", async () => {
   const created = await call(postGroup, "http://localhost/api/study-groups", { title: "Heartbeat room", courseId: "api-course", about: "About the heartbeat." }, token);
   const groupId = (await created.json()).data.id as string;
@@ -455,7 +507,7 @@ test("the reminders view requires a session and returns only current reminders",
   await store.recordUserNotification("api-host", "Live Session reminder", "Weimar 1933 starts in 10 minutes.");
   await store.recordUserNotification("api-host", "Order receipt", "Not a reminder.");
   // A real upcoming Session inside its Starting Soon window produces a valid,
-  // Session-linked reminder: the My view dispatches the due reminders.
+  // Session-linked reminder: the reminders view dispatches it before answering.
   const created = await call(postGroup, "http://localhost/api/study-groups", { title: "Reminder group", courseId: "api-course", about: "About the reminders." }, token);
   const groupId = (await created.json()).data.id as string;
   const startsAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
@@ -466,7 +518,6 @@ test("the reminders view requires a session and returns only current reminders",
     maxParticipants: 4
   }, token, { groupId });
   const sessionId = (await scheduled.json()).data.id as string;
-  await call(getGroups, "http://localhost/api/study-groups?view=mine", undefined, token);
   const response = await call(getGroups, "http://localhost/api/study-groups?view=reminders", undefined, token);
   assert.equal(response.status, 200);
   const body = await response.json();
@@ -483,6 +534,84 @@ test("the reminders view requires a session and returns only current reminders",
   assert.equal(afterBody.data.some((item: { body: string }) => item.body.includes("Weimar 1933")), false);
   const data = await store.readProductAggregate();
   assert.equal(data.notifications.some((item) => item.sessionId === sessionId), false);
+});
+
+test("Group and room routes expose independent views and preserve legacy detail", async () => {
+  const service = (await import("../../modules/group-study/runtime")).studyGroupService();
+  const originalDispatch = service.dispatchDueRemindersOnRequest;
+  let dispatches = 0;
+  service.dispatchDueRemindersOnRequest = async () => { dispatches++; };
+  try {
+    const created = await call(postGroup, "http://localhost/api/study-groups", { title: "Independent views", courseId: "api-course" }, token);
+    const groupId = (await created.json()).data.id as string;
+    const groupUrl = `http://localhost/api/study-groups/${groupId}`;
+    await call(postJoin, `${groupUrl}/join`, {}, memberToken, { groupId });
+    const scheduled = await call(postSession, `${groupUrl}/sessions`, {
+      title: "Tutor room", startsAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+      durationSeconds: 1800, maxParticipants: 4, aiTutorEnabled: true
+    }, token, { groupId });
+    assert.equal(scheduled.status, 200);
+    const sessionId = (await scheduled.json()).data.id as string;
+    const roomUrl = `http://localhost/api/study-groups/sessions/${sessionId}`;
+    const start = await call(postStart, `${roomUrl}/start?view=content`, {}, token, { sessionId });
+    assert.equal(start.status, 200);
+    assert.equal("tutor" in (await start.json()).data, false);
+
+    assert.equal((await call(getGroups, "http://localhost/api/study-groups?view=mine", undefined, token)).status, 200);
+    const host = await call(getGroup, `${groupUrl}?view=content`, undefined, token, { groupId });
+    const hostData = (await host.json()).data;
+    assert.equal(host.status, 200);
+    assert.equal(host.headers.get("Cache-Control"), "private, no-store");
+    assert.equal(hostData.role, "host");
+    assert.equal(hostData.sessions[0].state, "live");
+    assert.equal("tutor" in hostData.sessions[0], false);
+    assert.equal("lessons" in hostData, false);
+    assert.equal("tutorOnline" in hostData, false);
+    assert.equal(dispatches, 0, "mine and content leave sweeps to the reminders view");
+
+    const visitor = await call(getGroup, `${groupUrl}?view=content`, undefined, undefined, { groupId });
+    assert.equal((await visitor.json()).data.sessions, null);
+    const legacy = await call(getGroup, groupUrl, undefined, token, { groupId });
+    assert.equal(legacy.headers.get("Cache-Control"), "private, no-store");
+    const legacyData = (await legacy.json()).data;
+    assert.equal(legacyData.tutorOnline, true);
+    assert.deepEqual(legacyData.sessions[0].tutor, { available: true });
+    assert.ok(Array.isArray(legacyData.lessons));
+    assert.equal(dispatches, 1, "legacy detail keeps its active sweep");
+
+    const lessons = `${groupUrl}?view=lessons`;
+    const tutorStatus = `${groupUrl}?view=tutor-status`;
+    for (const url of [lessons, tutorStatus]) {
+      assert.equal((await call(getGroup, url, undefined, undefined, { groupId })).status, 401);
+      assert.equal((await call(getGroup, url, undefined, strangerToken, { groupId })).status, 403);
+    }
+    for (const cookie of [token, memberToken]) {
+      const response = await call(getGroup, lessons, undefined, cookie, { groupId });
+      assert.equal(response.status, 200);
+      assert.deepEqual((await response.json()).data.lessons, legacyData.lessons);
+    }
+    assert.equal((await call(getGroup, tutorStatus, undefined, memberToken, { groupId })).status, 403);
+    const status = await call(getGroup, tutorStatus, undefined, token, { groupId });
+    assert.equal(status.headers.get("Cache-Control"), "private, no-store");
+    assert.deepEqual((await status.json()).data, { tutorOnline: true });
+
+    for (const view of ["content", "tutor-status"]) {
+      const url = `${roomUrl}?view=${view}`;
+      assert.equal((await call(getRoom, url, undefined, undefined, { sessionId })).status, 401);
+      assert.equal((await call(getRoom, url, undefined, strangerToken, { sessionId })).status, 403);
+    }
+    const room = await call(getRoom, `${roomUrl}?view=content`, undefined, memberToken, { sessionId });
+    const roomData = (await room.json()).data;
+    assert.equal(room.status, 200);
+    assert.equal(roomData.aiTutorEnabled, true);
+    assert.deepEqual(roomData.viewerTutorQuestions, []);
+    assert.equal("tutor" in roomData, false);
+    const roomTutor = await call(getRoom, `${roomUrl}?view=tutor-status`, undefined, memberToken, { sessionId });
+    assert.deepEqual((await roomTutor.json()).data, { tutor: { available: true } });
+    assert.deepEqual((await (await call(getRoom, roomUrl, undefined, memberToken, { sessionId })).json()).data.tutor, { available: true });
+  } finally {
+    service.dispatchDueRemindersOnRequest = originalDispatch;
+  }
 });
 
 test("the session entry check: a signed-out visitor is only told to sign in; others are told where the link goes", async () => {

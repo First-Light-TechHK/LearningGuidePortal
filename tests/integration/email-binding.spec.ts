@@ -62,7 +62,9 @@ for (const provider of ["email", "google"] as const) {
     const before = await store.ensureProductData();
     const targetSession = await store.createSession(target.id);
     const source = await store.getOrCreateSocialUser({ provider: "wechat", providerSubject: "wx-app:openid", wechat: { appId: "wx-app", openId: "openid", unionId: "union" } });
-    const sourceSession = await store.createSession(source.id), oldSession = await store.createSession(source.id);
+    const device = { type: "mobile" as const, system: "iPhone", browser: "Safari", countryCode: null };
+    const sourceSession = await store.createSession(source.id, { device });
+    const oldSession = await store.createSession(source.id);
     const cookie = `learning_guide_session=${sourceSession.token}`;
     const request = await requestEmailBinding(new Request("https://binding.example.test/api/auth/email-binding/request", { method: "POST", headers: { cookie, origin: "https://binding.example.test" }, body: JSON.stringify({ email: " EXISTING@EXAMPLE.TEST ", locale: "zh-CN" }) }));
     expect(request.status).toBe(200);
@@ -78,6 +80,7 @@ for (const provider of ["email", "google"] as const) {
     const session = success.cookies.get("learning_guide_session");
     expect(session).toMatchObject({ httpOnly: true, secure: true, sameSite: "lax" });
     expect((await store.getUserBySessionToken(session!.value))?.id).toBe(target.id);
+    expect((await store.getSettingsAccountBySessionToken(session!.value))?.devices).toContainEqual(device);
     expect(await store.getUserBySessionToken(sourceSession.token, true)).toBeNull();
     expect(await store.getUserBySessionToken(oldSession.token, true)).toBeNull();
     expect((await store.getUserBySessionToken(targetSession.token))?.id).toBe(target.id);

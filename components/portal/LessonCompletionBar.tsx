@@ -53,7 +53,7 @@ export function LessonCompletionBar({ onCompleted, locale, courseId, lessonId, l
       saved.current = true; onCompleted?.(); setCompleted(true); if (showDialog || handledEnd.current > 0) setDialogOpen(true); router.refresh();
     } catch { setError(messages.overviewDesign.previewSaveError); }
     finally { inFlight.current = false; setBusy(false); }
-  }, [onCompleted, courseId, lessonId, contentId, seconds, endpoint, initialCompleted, messages.overviewDesign.previewSaveError, router]);
+  }, [onCompleted, locale, courseId, lessonId, contentId, seconds, endpoint, initialCompleted, messages.overviewDesign.previewSaveError, router]);
   useEffect(() => {
     if (endedRequest > handledEnd.current) { handledEnd.current = endedRequest; void complete(); }
   }, [endedRequest, complete]);

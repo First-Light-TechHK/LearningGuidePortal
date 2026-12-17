@@ -8,7 +8,7 @@ import { CatalogueCourseCard } from "@/components/portal/CatalogueCourseCard";
 import { PortalFooter } from "@/components/portal/PortalFooter";
 import { PortalHeader } from "@/components/portal/PortalHeader";
 import { BannerCarousel } from "@/components/portal/BannerCarousel";
-import { signCourseMediaUrl } from "@/services/persistence/s3";
+import { signCourseCover } from "@/services/courseCoverSigning";
 import styles from "@/components/portal/home.module.css";
 
 export default async function PortalHome({ params }: { params: Promise<{ locale: string }> }) {
@@ -28,7 +28,7 @@ export default async function PortalHome({ params }: { params: Promise<{ locale:
 
       <section className={styles.courses} aria-labelledby="course-heading">
         <h2 id="course-heading">{home.popular}</h2>
-        {popularCourses.length ? <div className={styles.courseGrid}>{await Promise.all(popularCourses.map(async course => <CatalogueCourseCard variant="home" key={course.id} course={{ ...course, cover: await signCourseMediaUrl(course.cover || course.thumbnailPath || "") }} locale={locale} category={content.categories.find(item => item.id === (course.category || "European Humanities"))?.labels[locale] || course.category || ""} />))}</div> : <p className="portal-empty">{copy.noCourses}</p>}
+        {popularCourses.length ? <div className={styles.courseGrid}>{await Promise.all(popularCourses.map(async course => <CatalogueCourseCard variant="home" key={course.id} course={{ ...course, cover: await signCourseCover(course.cover || course.thumbnailPath || ""), thumbnailPath: null }} locale={locale} category={content.categories.find(item => item.id === (course.category || "European Humanities"))?.labels[locale] || course.category || ""} />))}</div> : <p className="portal-empty">{copy.noCourses}</p>}
         <Link prefetch={false} className={styles.allCourses} href={`/${locale}/portal/courses`}>{home.allCourses}</Link>
       </section>
 

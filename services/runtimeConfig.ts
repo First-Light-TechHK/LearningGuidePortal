@@ -45,6 +45,10 @@ export function paymentMode() {
   return (process.env.PAYMENT_MODE || "demo").trim().toLowerCase();
 }
 
+export function backofficeOrderIntegrationEnabled() {
+  return Boolean(process.env.PORTAL_ORDERS_TOKEN?.trim());
+}
+
 export function publicAppOrigin(request?: Request) {
   // Server redirects must use runtime configuration when one image is promoted across environments.
   const environment = process.env;

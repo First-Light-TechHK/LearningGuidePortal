@@ -1,3 +1,4 @@
+import type { LoginDevice } from "@/contracts/login-devices";
 import type { WeChatProfile } from "@/contracts/wechat";
 import { createSession, getOrCreateSocialUser } from "./productStore";
 import type { Locale } from "@/lib/i18n/config";
@@ -43,9 +44,9 @@ export async function fetchWeChatProfile(code: string): Promise<WeChatProfile> {
     unionId: (profile.unionid || token.unionid) as string | undefined,
     nickname: typeof profile.nickname === "string" ? profile.nickname : undefined };
 }
-export async function signInWithWeChat(code: string, locale: Locale) {
+export async function signInWithWeChat(code: string, locale: Locale, device?: LoginDevice) {
   const profile = await fetchWeChatProfile(code);
   const user = await getOrCreateSocialUser({ provider: "wechat", providerSubject: profile.subject,
     nickname: profile.nickname, locale, wechat: profile });
-  return { ...await createSession(user.id), needsEmailBinding: !user.email || !user.emailVerifiedAt };
+  return { ...await createSession(user.id, { device }), needsEmailBinding: !user.email || !user.emailVerifiedAt };
 }

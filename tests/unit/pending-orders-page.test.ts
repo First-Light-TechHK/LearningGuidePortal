@@ -25,7 +25,7 @@ test("pending orders expose independent payments, safe actions, cancellation ret
   try {
     for (const locale of ["en-GB", "zh-CN"] as const) {
       const text = getMessages(locale).orderManagement;
-      const rows = [fixture("orphan", "awaiting_payment"), fixture("processing", "processing"), { ...fixture("upgrade", "synchronising"), kind: "upgrade" as const }, fixture("unknown", "unavailable"), fixture("closed", "canceled")];
+      const rows = [{ ...fixture("orphan", "awaiting_payment"), name: "Everything · PC · 6 months" }, fixture("processing", "processing"), { ...fixture("upgrade", "synchronising"), kind: "upgrade" as const }, fixture("unknown", "unavailable"), fixture("closed", "canceled")];
       const calls: Array<{ id: string; action: string }> = [];
       let rejectCancel = true, rejectList = false;
       const page = await browser.newPage({ viewport: { width: 1100, height: 1000 } });
@@ -52,6 +52,7 @@ test("pending orders expose independent payments, safe actions, cancellation ret
       const mount = async (key: string, initialOrders: ManagedOrder[]) => page.evaluate(props => (window as any).mount(props), { key, locale, initialOrders });
       await mount("orders", structuredClone(rows));
       const card = (id: string) => page.locator(`[data-order-id="${id}"]`);
+      await expect(card("orphan").getByRole("heading")).toHaveText(locale === "en-GB" ? "All Courses · PC · 6 months" : "全部课程 · PC · 6 months");
       await expect(card("orphan").getByRole("button", { name: text.resume, exact: true })).toBeEnabled();
       await expect.poll(() => calls.filter(call => call.action === "check").length).toBe(4);
       await expect(card("orphan").getByRole("button", { name: text.resume, exact: true })).toBeEnabled();

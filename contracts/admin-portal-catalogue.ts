@@ -18,9 +18,13 @@ export type AdminCourseSummary = {
   id: string;
   slug?: string;
   code?: string;
+  /** Opaque identity for the published snapshot. Omitted by older Admin versions. */
+  publishedVersionId?: string;
+  liveStatus?: "ONLINE" | "HIDDEN";
   title?: string;
   /** Published title per content language; older projections may omit it. */
   titlesByLanguage?: Record<string, string>;
+  shortDescriptionsByLanguage?: Record<string, string>;
   subtitle?: string | null;
   shortDescription?: string | null;
   description?: string | null;
@@ -34,6 +38,13 @@ export type AdminCourseSummary = {
   totalDurationSeconds?: number;
   learningMode?: string | null;
   learningLanguages?: unknown;
+};
+
+export type AdminCataloguePage = {
+  courses: AdminCourseSummary[];
+  completeness: "complete" | "partial";
+  unavailableIds: string[];
+  nextAfterId: string | null;
 };
 
 export type AdminProjectionTrial = {
@@ -51,6 +62,7 @@ export type AdminProjectionNode = {
 };
 
 export type AdminProjectionContent = {
+  videoSegment?: unknown;
   id?: string;
   title?: string;
   type?: string;
@@ -58,6 +70,7 @@ export type AdminProjectionContent = {
   url?: string;
   startSeconds?: number | null;
   html?: string;
+  previewHtml?: string;
   nodes?: unknown;
 };
 
@@ -70,7 +83,10 @@ export type AdminProjectionLesson = {
   isPublic?: boolean;
   trial?: AdminProjectionTrial | null;
   contents?: unknown;
+  assessmentByLanguage?: Record<string, unknown>;
   mediaByLanguage?: Record<string, {
+    summary?: string | null;
+    resources?: unknown;
     contents?: unknown;
     durationSeconds?: number | null;
     videoCutoffSeconds?: number | null;
@@ -89,6 +105,15 @@ export type AdminCourseDetail = AdminCourseSummary & {
   defaultContentLanguage?: string;
   whatYouLearn?: unknown;
   provides?: unknown;
+  detailByLanguage?: Record<string, {
+    licensor?: string | null;
+    shortDescription?: string | null;
+    overview?: string | null;
+    whatYouLearn?: unknown;
+    provides?: unknown;
+  }>;
+  professor?: string | null;
+  teacherName?: string | null;
   trial?: { enabled?: boolean; lessonIds?: unknown } | null;
   plans?: unknown;
   sections?: unknown;

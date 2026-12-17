@@ -1,16 +1,18 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { addAbortSignal, Readable } from "node:stream";
+import { boundedMediaTask } from "./mediaDeadline";
 import { COURSE_MEDIA_MAX_BYTES, type CourseMediaAsset } from "@/contracts/lesson-content";
 import { systemRoot } from "@/services/fileStore";
-import { vfsReadBuffer, vfsReadBufferRange, vfsStat, vfsWriteBuffer } from "@/services/persistence/vfs";
+import { openVfsMedia, vfsWriteBuffer, type VfsMediaSource } from "@/services/persistence/vfs";
 import { persistenceEnabled } from "@/services/persistence/config";
 import { isManagedEnvironment } from "@/services/runtimeConfig";
 import { canManageCourse } from "@/services/backofficeAccess";
 import { requestOriginMatches } from "@/services/adminHost";
 import { checkEntitlement, getProductCourse, publicFirstLesson, type ProductCourse, type ProductUser } from "@/services/productStore";
 import { buildTextLessonPreview } from "./textLessonPreview";
-import { courseMediaAssetId, isContentId, lessonContentAssetIds, lessonContentAssetReferences } from "@/services/lessonContent";
-import { s3PresignRaw } from "@/services/persistence/s3";
+import { courseMediaAssetId, isContentId, lessonContentAssetReferences } from "@/services/lessonContent";
+import { isS3ObjectMissing, s3PresignRaw } from "@/services/persistence/s3";
 import { findRawCourseMediaKey } from "./courseMediaRaw";
 
 export { COURSE_MEDIA_MAX_BYTES } from "@/contracts/lesson-content";
@@ -194,30 +196,14 @@ export async function uploadCourseMedia(user: ProductUser | null, courseId: stri
   return asset;
 }
 
-async function readStoredAsset(courseId: string, assetId: string): Promise<{ asset: CourseMediaAsset; bytes: Buffer }> {
-  const file = assetPath(courseId, assetId);
-  checkStorage();
-  let stored: Buffer;
-  try { stored = await vfsReadBuffer(systemRoot(), file); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as Error).name === "NoSuchKey") throw new CourseMediaError("notFound", 404, "Media not found.");
-    throw error;
-  }
-  if (stored.length < 5 || stored.length > COURSE_MEDIA_MAX_BYTES + 8196) throw new CourseMediaError("failed", 500, "Invalid stored media.");
-  const length = stored.readUInt32BE(0);
-  if (length > 8192 || length + 4 >= stored.length) throw new CourseMediaError("failed", 500, "Invalid stored media.");
-  let asset: CourseMediaAsset;
-  try { asset = JSON.parse(stored.toString("utf8", 4, 4 + length)); } catch { throw new CourseMediaError("failed", 500, "Invalid stored media."); }
-  const bytes = stored.subarray(4 + length);
-  if (!asset || asset.id !== assetId || asset.courseId !== courseId || asset.url !== `/api/course-media/${courseId}/${assetId}` || asset.size !== bytes.length) throw new CourseMediaError("failed", 500, "Invalid stored media.");
-  const actual = validateCourseMediaFile({ name: asset.originalName, type: asset.mimeType, bytes });
-  if (actual.fileType !== asset.fileType || actual.extension !== asset.extension) throw new CourseMediaError("failed", 500, "Invalid stored media.");
-  return { asset, bytes };
-}
-
-type StoredAssetMeta = { asset: CourseMediaAsset; mediaOffset: number; totalSize: number };
+type StoredAssetMeta = { asset: CourseMediaAsset; mediaOffset: number };
 const STORED_META_TTL_MS = 5 * 60 * 1000;
-const storedAssetMeta = new Map<string, { promise: Promise<StoredAssetMeta>; expiresAt: number }>();
+const storedAssetMeta = new Map<string, { identity: string; meta: StoredAssetMeta; expiresAt: number }>();
+const MAX_STORED_MEDIA_META = 512;
+function pruneStoredMediaMeta(now: number) {
+  for (const [key, entry] of storedAssetMeta) if (entry.expiresAt <= now) storedAssetMeta.delete(key);
+  while (storedAssetMeta.size >= MAX_STORED_MEDIA_META) storedAssetMeta.delete(storedAssetMeta.keys().next().value!);
+}
 
 /** Test seam: clear cached container headers. */
 export function resetStoredAssetMetaCache() {
@@ -231,83 +217,119 @@ function invalidStoredMedia(): never {
 async function notFoundWhenMissing<T>(promise: Promise<T>): Promise<T> {
   try { return await promise; }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as Error).name === "NoSuchKey") throw new CourseMediaError("notFound", 404, "Media not found.");
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT" || isS3ObjectMissing(error)) throw new CourseMediaError("notFound", 404, "Media not found.");
     throw error;
   }
 }
 
-/** Read only the small container header; never pulls the media bytes. */
-async function readStoredAssetMetaUncached(courseId: string, assetId: string, root = systemRoot()): Promise<StoredAssetMeta> {
-  const file = assetPath(courseId, assetId, root);
+async function openStoredAsset(courseId: string, assetId: string, root: string, signal?: AbortSignal) {
   checkStorage();
-  const stat = await notFoundWhenMissing(vfsStat(root, file));
-  const totalSize = stat.size;
+  return notFoundWhenMissing(openVfsMedia(root, assetPath(courseId, assetId, root), signal));
+}
+
+/** Read the small header from the same file handle or S3 representation as the response. */
+async function storedMeta(source: VfsMediaSource, courseId: string, assetId: string, root: string): Promise<StoredAssetMeta> {
+  const cacheKey = assetPath(courseId, assetId, root);
+  const cached = storedAssetMeta.get(cacheKey);
+  if (source.identity && cached?.identity === source.identity && cached.expiresAt > Date.now()) {
+    storedAssetMeta.delete(cacheKey); storedAssetMeta.set(cacheKey, cached);
+    return cached.meta;
+  }
+
+  const totalSize = source.size;
   if (totalSize < 5 || totalSize > COURSE_MEDIA_MAX_BYTES + 8196) invalidStoredMedia();
-  const prefix = await notFoundWhenMissing(vfsReadBufferRange(root, file, 0, 3));
+  const prefix = await notFoundWhenMissing(source.read(0, 3));
   if (prefix.length !== 4) invalidStoredMedia();
   const length = prefix.readUInt32BE(0);
   if (length <= 0 || length > 8192 || length + 4 >= totalSize) invalidStoredMedia();
-  const header = await notFoundWhenMissing(vfsReadBufferRange(root, file, 4, 4 + length - 1));
+  const header = await notFoundWhenMissing(source.read(4, 4 + length - 1));
   if (header.length !== length) invalidStoredMedia();
   let asset: CourseMediaAsset;
   try { asset = JSON.parse(header.toString("utf8")); } catch { invalidStoredMedia(); }
   const mediaOffset = 4 + length;
   if (!asset || asset.id !== assetId || asset.courseId !== courseId || asset.url !== `/api/course-media/${courseId}/${assetId}` || !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > COURSE_MEDIA_MAX_BYTES || mediaOffset + asset.size !== totalSize) invalidStoredMedia();
-  return { asset, mediaOffset, totalSize };
+  const meta = { asset, mediaOffset };
+  if (source.identity) {
+    pruneStoredMediaMeta(Date.now());
+    storedAssetMeta.delete(cacheKey);
+    storedAssetMeta.set(cacheKey, { identity: source.identity, meta, expiresAt: Date.now() + STORED_META_TTL_MS });
+  }
+  return meta;
 }
 
-/** Asset ids are immutable, and every Range chunk re-reads this header. */
-async function readStoredAssetMeta(courseId: string, assetId: string, root = systemRoot()): Promise<StoredAssetMeta> {
-  const cacheKey = `${root}\u0000${courseId}/${assetId}`;
-  const now = Date.now();
-  const cached = storedAssetMeta.get(cacheKey);
-  if (cached && cached.expiresAt > now) return cached.promise;
-  const promise = readStoredAssetMetaUncached(courseId, assetId, root);
-  const entry = { promise, expiresAt: now + STORED_META_TTL_MS };
-  storedAssetMeta.set(cacheKey, entry);
-  promise.catch(() => { if (storedAssetMeta.get(cacheKey) === entry) storedAssetMeta.delete(cacheKey); });
-  return promise;
+async function readStoredAssetMeta(courseId: string, assetId: string, root = systemRoot(), signal?: AbortSignal) {
+  const source = await openStoredAsset(courseId, assetId, root, signal);
+  try {
+    return await storedMeta(source, courseId, assetId, root);
+  } finally {
+    await source.close?.();
+  }
 }
 
-async function readStoredAssetRangeFromMeta(meta: StoredAssetMeta, courseId: string, assetId: string, start: number, end: number, root = systemRoot()): Promise<Buffer> {
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end >= meta.asset.size) throw new CourseMediaError("invalid", 416, "Invalid media range.");
-  const file = assetPath(courseId, assetId, root);
-  const bytes = await notFoundWhenMissing(vfsReadBufferRange(root, file, meta.mediaOffset + start, meta.mediaOffset + end));
-  if (bytes.length !== end - start + 1) invalidStoredMedia();
-  return bytes;
-}
-
-/**
- * Serve a byte range from the legacy [length][JSON header][media] container by
- * fetching only that slice from storage. The whole-object read is reserved for
- * full responses, where the full signature validation still runs.
- */
+/** Read a bounded slice for callers that need a Buffer. */
 export async function readStoredAssetRange(courseId: string, assetId: string, start: number, end: number, root = systemRoot()): Promise<{ asset: CourseMediaAsset; bytes: Buffer; size: number }> {
-  const meta = await readStoredAssetMeta(courseId, assetId, root);
-  const bytes = await readStoredAssetRangeFromMeta(meta, courseId, assetId, start, end, root);
-  return { asset: meta.asset, bytes, size: meta.asset.size };
+  const source = await openStoredAsset(courseId, assetId, root);
+  try {
+    const { asset, mediaOffset } = await storedMeta(source, courseId, assetId, root);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end >= asset.size) throw new CourseMediaError("invalid", 416, "Invalid media range.");
+    const bytes = await notFoundWhenMissing(source.read(mediaOffset + start, mediaOffset + end));
+    if (bytes.length !== end - start + 1) invalidStoredMedia();
+    return { asset, bytes, size: asset.size };
+  } finally {
+    await source.close?.();
+  }
 }
 
 function contentsOf(lesson: { id: string }): unknown {
   return (lesson as { contents?: unknown }).contents || [];
 }
 
-export async function canReadCourseMedia(user: ProductUser | null, course: ProductCourse, assetId: string, allowAuthor = false): Promise<boolean> {
-  if (!courseMediaAssetId(`/api/course-media/${course.id}/${assetId}`, course.id) || (user && user.status !== "active")) return false;
-  if (allowAuthor && user && canManageCourse(user, course)) return true;
-  if (course.status !== "published") return false;
+type MediaAccess = { allowed: boolean; fileType?: CourseMediaAsset["fileType"] };
+
+function mediaReference(value: unknown, courseId: string, assetId: string) {
+  const matches = lessonContentAssetReferences(value, courseId).filter(reference => reference.assetId === assetId);
+  return matches.find(reference => reference.fileType !== undefined) ?? matches[0];
+}
+
+function courseMediaReference(course: ProductCourse, assetId: string) {
+  let untyped: ReturnType<typeof mediaReference> | undefined;
+  for (const section of course.sections) {
+    for (const lesson of section.lessons) {
+      const reference = mediaReference(contentsOf(lesson), course.id, assetId);
+      if (reference?.fileType) return reference;
+      if (reference) untyped = reference;
+    }
+  }
+  return untyped;
+}
+
+async function courseMediaAccess(user: ProductUser | null, course: ProductCourse, assetId: string, allowAuthor = false, signal?: AbortSignal): Promise<MediaAccess> {
+  if (!courseMediaAssetId(`/api/course-media/${course.id}/${assetId}`, course.id) || (user && user.status !== "active")) return { allowed: false };
+  if (allowAuthor && user && canManageCourse(user, course)) {
+    const fileType = courseMediaAssetId(course.cover || course.thumbnailPath, course.id) === assetId
+      ? "image" : courseMediaReference(course, assetId)?.fileType;
+    return { allowed: true, fileType };
+  }
+  if (course.status !== "published") return { allowed: false };
   if (courseMediaAssetId(course.cover || course.thumbnailPath, course.id) === assetId) {
-    return (await readStoredAssetMeta(course.id, assetId)).asset.fileType === "image";
+    const allowed = (await readStoredAssetMeta(course.id, assetId, systemRoot(), signal)).asset.fileType === "image";
+    return { allowed, fileType: allowed ? "image" : undefined };
   }
   const preview = publicFirstLesson(course);
   if (preview) {
-    const projection = buildTextLessonPreview(preview, course.id, false);
+    const projection = buildTextLessonPreview(preview, course.id, false, course);
     const readable = projection.contents.filter(content => projection.textPreview?.points[content.id] !== "locked");
-    if (lessonContentAssetIds(readable, course.id).has(assetId)) return true;
+    const reference = mediaReference(readable, course.id, assetId);
+    if (reference) return { allowed: true, fileType: reference.fileType };
   }
-  if (!user) return false;
-  const referenced = course.sections.some(section => section.lessons.some(lesson => lessonContentAssetIds(contentsOf(lesson), course.id).has(assetId)));
-  return referenced && (await checkEntitlement(user.id, course.id)).allowed;
+  if (!user) return { allowed: false };
+  const reference = courseMediaReference(course, assetId);
+  const allowed = Boolean(reference && (await checkEntitlement(user.id, course.id)).allowed);
+  return { allowed, fileType: allowed ? reference?.fileType : undefined };
+}
+
+export async function canReadCourseMedia(user: ProductUser | null, course: ProductCourse, assetId: string, allowAuthor = false, signal?: AbortSignal): Promise<boolean> {
+  return (await courseMediaAccess(user, course, assetId, allowAuthor, signal)).allowed;
 }
 
 /** Optional save-time integrity check, after strict validation and course ownership. */
@@ -335,16 +357,16 @@ export async function assertCourseMediaReferences(course: Pick<ProductCourse, "i
 
 export function parseMediaRange(header: string | null, size: number): { start: number; end: number } | null | "invalid" {
   if (!header) return null;
-  const match = /^bytes=(\d*)-(\d*)$/.exec(header);
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(header);
   if (!match || (!match[1] && !match[2]) || size <= 0) return "invalid";
   if (!match[1]) {
     const suffix = Number(match[2]);
-    if (!Number.isSafeInteger(suffix) || suffix <= 0) return "invalid";
+    if (suffix <= 0) return "invalid";
     return { start: Math.max(0, size - suffix), end: size - 1 };
   }
   const start = Number(match[1]);
   const end = match[2] ? Number(match[2]) : size - 1;
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= size || end < start) return "invalid";
+  if (start >= size || end < start) return "invalid";
   return { start, end: Math.min(end, size - 1) };
 }
 
@@ -374,47 +396,116 @@ function mediaHeaders(asset: CourseMediaAsset): Headers {
   });
 }
 
+// Only a pending read is timed. Consumer backpressure and total playback
+// duration do not count as an idle upstream.
+function guardMediaBody(source: Readable, signal?: AbortSignal, idleMs = 30000): Readable {
+  const body = Readable.from((async function* () {
+    const iterator = source[Symbol.asyncIterator]();
+    try {
+      for (;;) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const item = await Promise.race([
+            iterator.next(),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new DOMException("Media stream stalled", "TimeoutError")), idleMs);
+            }),
+          ]);
+          if (item.done) return;
+          yield item.value;
+        } finally { clearTimeout(timer); }
+      }
+    } finally { source.destroy(); }
+  })(), { objectMode: false });
+  // Closing before the generator starts must release the upstream too.
+  const onError = (error: Error) => body.destroy(error);
+  source.on("error", onError);
+  body.once("close", () => { source.destroy(); source.removeListener("error", onError); });
+  if (signal) { addAbortSignal(signal, source); addAbortSignal(signal, body); }
+  return body;
+}
+
+/** Bound headers and stalled reads separately from a healthy body lifetime. */
+export async function openBoundedMediaStream(
+  openStream: (signal: AbortSignal) => Promise<Readable>, signal?: AbortSignal, milliseconds = 3000, idleMs = 30000,
+): Promise<Readable> {
+  const stream = await boundedMediaTask(async opening => {
+    const body = await openStream(opening);
+    if (opening.aborted) { body.destroy(); opening.throwIfAborted(); }
+    return body;
+  }, milliseconds, signal);
+  return guardMediaBody(stream, signal, idleMs);
+}
+
 export async function serveCourseMedia(request: Request, user: ProductUser | null, courseId: string, assetId: string, allowAuthor = false): Promise<Response> {
   assetPath(courseId, assetId);
+  const { signal } = request;
   const course = await getProductCourse(courseId);
-  if (!course || course.id !== courseId || !await canReadCourseMedia(user, course, assetId, allowAuthor)) throw new CourseMediaError("notFound", 404, "Media not found.");
-  const rawKey = persistenceEnabled() ? await findRawCourseMediaKey(courseId, assetId) : null;
+  if (!course || course.id !== courseId) throw new CourseMediaError("notFound", 404, "Media not found.");
+  const access = await courseMediaAccess(user, course, assetId, allowAuthor, signal);
+  if (!access.allowed) throw new CourseMediaError("notFound", 404, "Media not found.");
+  const rawKey = persistenceEnabled() ? await findRawCourseMediaKey(courseId, assetId, { signal, fileType: access.fileType }) : null;
   if (rawKey) {
-    const location = await s3PresignRaw(rawKey);
+    signal.throwIfAborted();
+    const location = await boundedMediaTask(() => s3PresignRaw(rawKey, undefined, request.method), 3000, signal);
+    signal.throwIfAborted();
     return new Response(null, { status: 307, headers: { Location: location, "Cache-Control": "private, no-store", "Vary": "Cookie" } });
   }
-  const rangeHeader = request.headers.get("range");
-  if (request.method !== "HEAD" && (!rangeHeader || request.headers.has("if-range"))) {
-    // A full response keeps the existing whole-object signature validation.
-    const { asset, bytes } = await readStoredAsset(courseId, assetId);
+
+  const root = systemRoot();
+  const { source, meta } = await boundedMediaTask(async opening => {
+    const source = await openStoredAsset(courseId, assetId, root, opening);
+    try {
+      opening.throwIfAborted();
+      const meta = await storedMeta(source, courseId, assetId, root);
+      opening.throwIfAborted();
+      return { source, meta };
+    } catch (error) {
+      await source.close?.();
+      throw error;
+    }
+  }, 3000, signal);
+  let stream: Readable | undefined;
+  try {
+    const { asset, mediaOffset } = meta;
+    // Uploads validate the complete format before writing this private object.
+    // Validate the persisted MIME against the allowed formats before emitting it.
+    const format = Object.hasOwn(FORMATS, asset.extension) ? FORMATS[asset.extension] : undefined;
+    if (!format || asset.fileType !== format.fileType || asset.mimeType !== format.mimeType) invalidStoredMedia();
+    const { size } = asset;
     const headers = mediaHeaders(asset);
-    headers.set("Content-Length", String(bytes.length));
-    return new Response(new Uint8Array(bytes), { status: 200, headers });
+    const rangeHeader = request.headers.get("range");
+    const head = request.method === "HEAD";
+    const requested = head || request.headers.has("if-range") ? null : parseMediaRange(rangeHeader, size);
+    if (requested === "invalid") {
+      headers.set("Content-Range", `bytes */${size}`);
+      headers.set("Content-Length", "0");
+      return new Response(null, { status: 416, headers });
+    }
+    const range = boundStoredRange(requested, /^bytes=-\d+$/i.test(rangeHeader || ""));
+    const { start, end } = range ?? { start: 0, end: size - 1 };
+    headers.set("Content-Length", String(end - start + 1));
+    if (head) return new Response(null, { status: 200, headers });
+    if (range) headers.set("Content-Range", `bytes ${start}-${end}/${size}`);
+    // Bound the wait for response headers only. The request signal continues
+    // to govern the stream after the opening deadline has been cleared.
+    stream = await notFoundWhenMissing(openBoundedMediaStream(
+      opening => source.stream(mediaOffset + start, mediaOffset + end, opening), signal,
+    ));
+    const body = Readable.toWeb(stream, {
+      strategy: {
+        highWaterMark: stream.readableHighWaterMark,
+        size: (chunk: Uint8Array) => chunk.byteLength,
+      },
+    });
+    return new Response(body as ReadableStream<Uint8Array>, { status: range ? 206 : 200, headers });
+  } catch (error) {
+    stream?.destroy();
+    throw error;
+  } finally {
+    // The local stream owns its file handle once created, including on cancellation.
+    if (!stream) await source.close?.();
   }
-  const meta = await readStoredAssetMeta(courseId, assetId);
-  const { asset } = meta;
-  const size = asset.size;
-  const headers = mediaHeaders(asset);
-  const requested = request.method === "HEAD" ? null : parseMediaRange(rangeHeader, size);
-  if (requested === "invalid") {
-    headers.set("Content-Range", `bytes */${size}`);
-    headers.set("Content-Length", "0");
-    return new Response(null, { status: 416, headers });
-  }
-  if (request.method === "HEAD") {
-    headers.set("Content-Length", String(size));
-    return new Response(null, { status: 200, headers });
-  }
-  const range = boundStoredRange(requested, /^bytes=-\d+$/.test(rangeHeader || ""));
-  if (!range) {
-    const { bytes } = await readStoredAsset(courseId, assetId);
-    headers.set("Content-Length", String(bytes.length));
-    return new Response(new Uint8Array(bytes), { status: 200, headers });
-  }
-  const bytes = await readStoredAssetRangeFromMeta(meta, courseId, assetId, range.start, range.end);
-  headers.set("Content-Length", String(bytes.length));
-  headers.set("Content-Range", `bytes ${range.start}-${range.end}/${size}`);
-  return new Response(new Uint8Array(bytes), { status: 206, headers });
 }
 
 export function assertMediaUploadOrigin(request: Request): void {

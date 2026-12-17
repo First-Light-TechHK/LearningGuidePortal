@@ -37,7 +37,8 @@ after(async () => {
   }
 });
 
-test("ML-FR-022: unpublished started course is withdrawn with no CTA", async () => {
+test("ML-FR-022: unpublished started course is withdrawn with no CTA", async t => {
+  t.after(async () => { await store.setCourseStatus(COURSE_ID, "published"); });
   const user = await verifiedUser(store, "ml-fr-022-withdrawn@example.test");
   await purchaseCourse(store, user.id);
   await openLearningPoint(store, user.id, PREVIEW_LP, "before-unpublish");

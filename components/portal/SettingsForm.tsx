@@ -1,27 +1,30 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, type ReactNode, useEffect, useState } from "react";
 import { ConfigProvider, Input, Select } from "antd";
 import { PortalProvider } from "./ui/PortalProvider";
 import { PortalButton } from "./ui/PortalButton";
 import styles from "./settings-form-controls.module.css";
+import { countryOptions, isCountryRegionCode, matchesCountryOption, normaliseCountryRegion, type CountryOption } from "@/lib/settingsCountries";
 import { getMessages } from "@/lib/i18n/messages";
+import { educationalBackgroundFields, type EducationalBackground, type EducationalBackgroundCategory, type EducationalBackgroundField } from "@/contracts/profile";
 import { AvatarCropper } from './AvatarCropper';
 import { isNameTooLong, isValidAccountName, normaliseName, normalisePastedName } from "@/lib/nameValidation";
 
 type Copy = {
   avatar: string; uploadAvatar: string; removeAvatar: string; nickname: string; email: string; language: string; english: string; chinese: string;
   country: string; countryPlaceholder: string; ageRange: string; agePlaceholder: string; education: string; educationPlaceholder: string;
-  areasOfInterest: string; areasHint: string; deviceManagement: string; emailNotifications: string; currentPassword: string; newPassword: string;
+  educationalBackground: string; educationalBackgroundField: string; educationalBackgroundPlaceholder: string;
+  educationalBackgroundFieldPlaceholder: string; educationalBackgroundRequired: string;
+  deviceManagement: string; emailNotifications: string; currentPassword: string; newPassword: string;
   confirmPassword: string; save: string; saved: string;
 };
 
 
 const ageRanges = ["Under 18", "18–24", "25–34", "35–44", "45–54", "55–64", "65+"];
 const educationLevels = ["Secondary education", "Undergraduate", "Postgraduate", "Doctorate", "Other"];
-const interestOptions = ["Humanities", "Science", "History", "Philosophy", "Mathematics", "Literature", "Arts"];
 
-export function SettingsForm({ countries, uiLocale, initialNickname, initialEmail, initialLocale, initialCountry, initialAgeRange, initialEducation, initialAreasOfInterest, hasAvatar, copy }: { countries: string[]; uiLocale: "en-GB" | "zh-CN"; initialNickname: string; initialEmail: string; initialLocale: "en-GB" | "zh-CN"; initialCountry?: string | null; initialAgeRange?: string | null; initialEducation?: string | null; initialAreasOfInterest?: string[]; hasAvatar: boolean; copy: Copy }) {
+export function SettingsForm({ uiLocale, initialNickname, initialEmail, initialLocale, initialCountry, initialAgeRange, initialEducation, initialEducationalBackground, hasAvatar, copy, children }: { uiLocale: "en-GB" | "zh-CN"; initialNickname: string; initialEmail: string; initialLocale: "en-GB" | "zh-CN"; initialCountry?: string | null; initialAgeRange?: string | null; initialEducation?: string | null; initialEducationalBackground?: EducationalBackground | null; hasAvatar: boolean; copy: Copy; children?: ReactNode }) {
   const design = getMessages(uiLocale).settingsDesign;
   const nameCopy = getMessages(uiLocale).auth;
   const [nickname, setNickname] = useState(initialNickname);
@@ -29,7 +32,9 @@ export function SettingsForm({ countries, uiLocale, initialNickname, initialEmai
   const [country, setCountry] = useState(initialCountry || "");
   const [ageRange, setAgeRange] = useState(initialAgeRange || "");
   const [education, setEducation] = useState(initialEducation || "");
-  const [areasOfInterest, setAreasOfInterest] = useState(initialAreasOfInterest || []);
+  const [backgroundCategory, setBackgroundCategory] = useState(initialEducationalBackground?.category ?? null);
+  const [backgroundField, setBackgroundField] = useState(initialEducationalBackground?.field ?? null);
+  const [backgroundEdited, setBackgroundEdited] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -38,11 +43,10 @@ export function SettingsForm({ countries, uiLocale, initialNickname, initialEmai
   const [avatarVersion, setAvatarVersion] = useState(0);
   const [cropFile, setCropFile] = useState<File | null>(null);
   useEffect(() => {
-    if (initialCountry) return;
-    const regions: Record<string, string> = { AU: "Australia", CA: "Canada", CN: "China", FR: "France", DE: "Germany", HK: "Hong Kong SAR", IE: "Ireland", SG: "Singapore", GB: "United Kingdom", US: "United States" };
-    const region = navigator.language.split("-").slice(-1)[0].toUpperCase();
-    if (regions[region] && countries.includes(regions[region])) setCountry(regions[region]);
-  }, [initialCountry, countries]);
+    if (initialCountry || !navigator.language) return;
+    const region = new Intl.Locale(navigator.language).region;
+    if (region && isCountryRegionCode(region)) setCountry(region);
+  }, [initialCountry]);
 
   function selectAvatar(file: File | undefined) {
     if (!file) return;
@@ -78,11 +82,20 @@ export function SettingsForm({ countries, uiLocale, initialNickname, initialEmai
     event.preventDefault(); setMessage(""); setError("");
     if (!isValidAccountName(nickname)) { setError(isNameTooLong(nickname) ? nameCopy.nameTooLong : nameCopy.nameInvalid); return; }
     if (!country) { setError(design.countryRequired); return; }
+    if (backgroundCategory && !backgroundField) { setError(copy.educationalBackgroundRequired); return; }
+    const educationalBackground = backgroundCategory && backgroundField ? { category: backgroundCategory, field: backgroundField } : null;
     setBusy(true);
     try {
-      const response = await fetch("/api/me/profile", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ nickname: normaliseName(nickname), locale, country, ageRange, education, areasOfInterest }) });
+      const response = await fetch("/api/me/profile", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ nickname: normaliseName(nickname), locale, country, ageRange, education, educationalBackground: backgroundEdited ? educationalBackground : undefined }) });
       const data = await response.json() as { ok?: boolean; code?: string };
-      if (!response.ok || !data.ok) throw new Error(data.code === "CURRENT_PASSWORD_INCORRECT" ? design.currentPasswordIncorrect : data.code === "NEW_PASSWORD_TOO_SHORT" ? design.newPasswordTooShort : design.saveError);
+      if (!response.ok || !data.ok) {
+        if (data.code === "EDUCATIONAL_BACKGROUND_INVALID") {
+          setError(copy.educationalBackgroundRequired);
+          return;
+        }
+        throw new Error(data.code === "CURRENT_PASSWORD_INCORRECT" ? design.currentPasswordIncorrect : data.code === "NEW_PASSWORD_TOO_SHORT" ? design.newPasswordTooShort : design.saveError);
+      }
+      setBackgroundEdited(false);
       setMessage(copy.saved);
       if (locale !== initialLocale) window.location.assign(`/${locale}/account/my-learning/settings`);
     } catch (requestError) { setError(requestError instanceof Error && [design.currentPasswordIncorrect, design.newPasswordTooShort, design.saveError].includes(requestError.message) ? requestError.message : design.saveError); }
@@ -118,17 +131,43 @@ export function SettingsForm({ countries, uiLocale, initialNickname, initialEmai
       <h2 id="settings-details-heading">{design.personalDetails}</h2>
       <p className="settings-section-intro">{design.detailsIntro}</p>
       <div className="settings-details-grid">
-        <label htmlFor="settings-country">{copy.country}<Select id="settings-country" aria-label={copy.country} style={{ width: "100%", height: 38 }} value={country || undefined} onChange={setCountry} showSearch optionFilterProp="label" placeholder={copy.countryPlaceholder} options={countries.map(item => ({ value: item, label: item }))}/></label>
-        <div className="settings-interest-field">
-          <span id="settings-interests-label">{copy.areasOfInterest}</span>
-          <Select aria-labelledby="settings-interests-label" style={{ width: "100%", minHeight: 38 }} mode="multiple" maxCount={5} maxTagCount="responsive"
-            value={areasOfInterest} onChange={values => setAreasOfInterest(values.slice(0, 5))} placeholder={copy.areasHint}
-            options={interestOptions.map((item, index) => ({ value: item, label: design.interestLabels[index] }))}/>
+        <label htmlFor="settings-country">{copy.country}<Select<string, CountryOption> id="settings-country" aria-label={copy.country} style={{ width: "100%", height: 38 }} value={normaliseCountryRegion(country) || undefined} onChange={setCountry} showSearch={{ filterOption: matchesCountryOption }} placeholder={copy.countryPlaceholder} options={countryOptions(uiLocale, initialCountry)}/></label>
+        <div className="settings-background-field" role="group" aria-labelledby="settings-background-label">
+          <span id="settings-background-label">{copy.educationalBackground}</span>
+          <div className={styles.backgroundSelects}>
+            <Select<EducationalBackgroundCategory | null>
+              aria-labelledby="settings-background-label" style={{ width: "100%", height: 38 }}
+              disabled={busy} allowClear showSearch={false} popupMatchSelectWidth={false}
+              value={backgroundCategory} placeholder={copy.educationalBackgroundPlaceholder}
+              options={[
+                { value: "science", label: design.educationalBackgroundCategories.science },
+                { value: "humanities", label: design.educationalBackgroundCategories.humanities },
+              ]}
+              onChange={category => {
+                setBackgroundCategory(category ?? null);
+                setBackgroundField(null);
+                setBackgroundEdited(true);
+              }}
+            />
+            {backgroundCategory && <Select<EducationalBackgroundField | null>
+              aria-label={copy.educationalBackgroundField} style={{ width: "100%", height: 38 }}
+              disabled={busy} showSearch={false} popupMatchSelectWidth={false}
+              value={backgroundField} placeholder={copy.educationalBackgroundFieldPlaceholder}
+              options={educationalBackgroundFields[backgroundCategory].map(field => ({
+                value: field, label: design.educationalBackgroundFields[field],
+              }))}
+              onChange={field => {
+                setBackgroundField(field);
+                setBackgroundEdited(true);
+              }}
+            />}
+          </div>
         </div>
         <label htmlFor="settings-age">{copy.ageRange}<Select id="settings-age" aria-label={copy.ageRange} style={{ width: "100%", height: 38 }} allowClear value={ageRange || undefined} onChange={value => setAgeRange(value || "")} placeholder={copy.agePlaceholder} options={ageRanges.map((item, index) => ({ value: item, label: design.ageLabels[index] }))}/></label>
         <label htmlFor="settings-education">{copy.education}<Select id="settings-education" aria-label={copy.education} style={{ width: "100%", height: 38 }} allowClear value={education || undefined} onChange={value => setEducation(value || "")} placeholder={copy.educationPlaceholder} options={educationLevels.map((item, index) => ({ value: item, label: design.educationLabels[index] }))}/></label>
       </div>
     </section>
+    {children}
     <section className="settings-design-section" aria-labelledby="settings-preferences-heading">
       <h2 id="settings-preferences-heading">{copy.language}</h2>
       <label htmlFor="settings-language"><span className="sr-only">{copy.language}</span><Select id="settings-language" aria-label={copy.language} style={{ width: "100%", height: 38 }} value={locale} onChange={setLocale} options={[{ value: "en-GB", label: copy.english }, { value: "zh-CN", label: copy.chinese }]}/></label>

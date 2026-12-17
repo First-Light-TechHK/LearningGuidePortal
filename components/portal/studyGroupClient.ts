@@ -1,5 +1,6 @@
 import type { SessionEntryNext } from "@/modules/group-study/entry";
 import { deadlineSignal } from "@/modules/group-study/seatIntents";
+export { fillCount } from "@/lib/i18n/count";
 export type StudyGroupMember = { userId: string; displayName: string; role: "host" | "member" };
 export type StudySession = {
   id: string;
@@ -38,8 +39,6 @@ export type StudyGroupDetail = {
   // False when the related Course is no longer published: its title and
   // slug are then empty and the page says so instead.
   courseAvailable?: boolean;
-  /** KS 课程级 AI Tutor Online 状态；false 时主持人不能开启房间 Tutor */
-  tutorOnline?: boolean;
   about: string;
   role: "host" | "member" | null;
   memberCount: number;
@@ -47,7 +46,6 @@ export type StudyGroupDetail = {
   canJoin?: boolean;
   members?: StudyGroupMember[];
   sessions?: StudySession[] | null;
-  lessons?: Array<{ id: string; title: string }>;
 };
 
 export type StudyGroupResponse<T> = { ok: boolean; code: string; message: string; data: T };
@@ -58,9 +56,21 @@ export type StudyGroupResponse<T> = { ok: boolean; code: string; message: string
 export const STUDY_GROUP_REQUEST_TIMEOUT_MS = 15_000;
 
 export async function studyGroupRequest<T>(url: string, init?: RequestInit, timeoutMs = STUDY_GROUP_REQUEST_TIMEOUT_MS): Promise<StudyGroupResponse<T>> {
+  const deadline = init?.signal ?? deadlineSignal(timeoutMs);
+  // Older browsers still need to release the polling slot after a stalled read.
+  const controller = deadline ? null : new AbortController();
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
   try {
-    const response = await fetch(url, { ...init, signal: init?.signal ?? deadlineSignal(timeoutMs), headers: { "content-type": "application/json", ...(init?.headers || {}) } });
-    return await response.json() as StudyGroupResponse<T>;
+    const response = await fetch(url, { ...init, signal: deadline ?? controller?.signal, headers: { "content-type": "application/json", ...(init?.headers || {}) } });
+    const result = await response.json() as StudyGroupResponse<T> | null;
+    // Gateways can return JSON of their own. Only a matching HTTP status
+    // and Study Group envelope can acknowledge an action or end a session.
+    if (!result || typeof result.ok !== "boolean" || result.ok !== response.ok
+      || typeof result.code !== "string" || !result.code.trim() || (result.code === "ok") !== result.ok
+      || typeof result.message !== "string" || !("data" in result)) {
+      throw new TypeError("Invalid Study Group response");
+    }
+    return result;
   } catch {
     // F-1 (dev audit 2026-10-14): a rejected fetch (offline, DNS failure) or a non-JSON
     // body (a gateway error page) used to reject at the await, skip every caller's !ok
@@ -69,6 +79,8 @@ export async function studyGroupRequest<T>(url: string, init?: RequestInit, time
     // that still carry a catch keep it as belt-and-braces only. A timed-out request
     // lands here too.
     return { ok: false, code: "network", message: "", data: null as T };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -100,6 +112,13 @@ export function studyGroupListHref(locale: string, groupId: string, enterSession
   const query = new URLSearchParams({ group: groupId });
   if (enterSessionId) query.set("enter", enterSessionId);
   return `/${locale}/portal/study-groups?${query.toString()}`;
+}
+
+// A course slug may be reused after a rename or withdrawal. A group always
+// links to its stored Portal identity, including on the session exit screen.
+export function studyGroupCourseHref(locale: string, target: Pick<StudyGroupDetail, "courseId"> | { id: string }) {
+  const id = "courseId" in target ? target.courseId : target.id;
+  return `/${locale}/portal/courses/${encodeURIComponent(id)}`;
 }
 
 // Get Course Access opens the purchase journey with the Course's category
@@ -182,6 +201,52 @@ export const PHONE_LAYOUT_QUERY = "(max-width: 800px)";
 
 export function revealOnPhone(element: { scrollIntoView: (options: ScrollIntoViewOptions) => void } | null, matchMedia: (query: string) => { matches: boolean }) {
   if (element && matchMedia(PHONE_LAYOUT_QUERY).matches) element.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+// A direct link may be ready before the sidebar above it. Keep its viewport
+// position through the first sidebar update, unless the viewer takes over.
+export function prepareStudyGroupPhoneReveal(detail: HTMLElement, sidebar: HTMLElement, isCurrent: () => boolean) {
+  const layout = window.matchMedia(PHONE_LAYOUT_QUERY);
+  if (!layout.matches) return null;
+
+  const interactions = ["pointerdown", "touchstart", "wheel", "keydown"] as const;
+  let stopped = false;
+  let viewportTop: number | null = null;
+  let observer: ResizeObserver | null = null;
+
+  function stop() {
+    stopped = true;
+    observer?.disconnect();
+    for (const event of interactions) window.removeEventListener(event, stop, true);
+  }
+
+  function keepPosition() {
+    if (viewportTop === null || stopped) return;
+    if (!layout.matches || !isCurrent()) {
+      stop();
+      return;
+    }
+    // Browsers with native scroll anchoring may have made this adjustment.
+    const delta = detail.getBoundingClientRect().top - viewportTop;
+    if (Math.abs(delta) > 1) window.scrollBy({ top: delta, behavior: "instant" });
+  }
+
+  for (const event of interactions) window.addEventListener(event, stop, { capture: true, passive: true });
+
+  return {
+    reveal() {
+      if (stopped || viewportTop !== null || !layout.matches || !isCurrent()) return;
+      detail.scrollIntoView({ behavior: "instant", block: "start" });
+      viewportTop = detail.getBoundingClientRect().top;
+      observer = new ResizeObserver(keepPosition);
+      observer.observe(sidebar);
+    },
+    finish() {
+      keepPosition();
+      stop();
+    },
+    stop
+  };
 }
 
 // Owner ruling 2026-10-15 (BUG-0128): Session Title allows 50 characters like the Study
@@ -425,12 +490,6 @@ export function sessionTitleCount(value: string) {
 
 export function fill(template: string, values: Record<string, string | number>) {
   return Object.entries(values).reduce((text, [key, value]) => text.replaceAll(`{${key}}`, String(value)), template);
-}
-
-// A counted line in the page's language: "1 learner" / "2 learners" (QA M8).
-// Chinese has one form, so its copy repeats it under both keys.
-export function fillCount(locale: string, forms: { one: string; other: string }, count: number) {
-  return fill(new Intl.PluralRules(locale).select(count) === "one" ? forms.one : forms.other, { count });
 }
 
 // The Study Groups page, with the open group in its query so a reload, the

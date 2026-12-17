@@ -23,7 +23,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ ok: false, error: "limit must be between 1 and 50." }, { status: 400 });
   }
   const cursor = url.searchParams.get("cursor");
-  // Only the category label and the relative time follow the page language; title and body stay as stored.
+  // The page locale selects the available delivered copy, category label and relative time.
   const locale = url.searchParams.get("locale");
   const language = locale === "zh-CN" ? "zh" : locale === "en-GB" ? "en" : undefined;
 

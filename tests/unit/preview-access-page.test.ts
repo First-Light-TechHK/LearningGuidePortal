@@ -26,7 +26,7 @@ test("video previews choose access from the title row, share the cutoff modal an
       return route.fulfill({ contentType: "text/html", body: '<!doctype html><main class="portal-page portal-public-lesson-page"><header class="portal-header">Learning Guide</header><div id="root"></div></main>' });
     });
     await page.goto("http://access.test/");
-    for (const file of ["app/styles.css", "app/portal-design.css", "components/portal/lesson-authoring.css"]) await page.addStyleTag({ content: await readFile(file, "utf8") });
+    for (const file of ["app/styles.css", "app/portal-design.css", "components/portal/lesson-authoring.css", "components/video-player/video-player.css"]) await page.addStyleTag({ content: await readFile(file, "utf8") });
     await page.addStyleTag({ content: bundle.outputFiles.find(file => file.path.endsWith("css"))!.text });
     for (const weight of [400, 500, 600, 700]) { const font = (await readFile(`node_modules/@fontsource/inter/files/inter-latin-${weight}-normal.woff2`)).toString("base64"); await page.addStyleTag({ content: `@font-face{font-family:Inter;src:url(data:font/woff2;base64,${font});font-weight:${weight}}` }); }
     await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith("js"))!.text });
@@ -42,17 +42,17 @@ test("video previews choose access from the title row, share the cutoff modal an
     assert.equal(cta.height, 37); if (locale === "en-GB") assert.ok(cta.width >= 150 && cta.width <= 200, `unexpected choose-plan width ${cta.width}`);
     assert.deepEqual(await choose.evaluate(e => { const s = getComputedStyle(e); return [s.borderRadius, s.backgroundColor, s.fontSize, s.fontWeight]; }), ["8px", "rgb(29, 107, 255)", "14px", "600"]);
     await page.screenshot({ path: `${output}/${locale}-entry.png`, fullPage: true });
-    for (const width of [1920, 1501, 1500, 1499, 1440, 1200, 1024, 1023, 900, 768, 701, 700, 390]) {
+    for (const width of [1920, 1501, 1500, 1499, 1440, 1400, 1366, 1200, 1024, 1023, 900, 768, 701, 700, 390]) {
       await page.setViewportSize({width,height:1024});
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), width > 700 && width < 1500, `${locale}/${width}: video retains the desktop stage width on narrow screens`);
-      if (width > 700) {
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${locale}/${width}: video fits the viewport width on narrow screens`);
+      if (width > 900) {
         const columns = await page.locator('[data-reading-outline]').evaluate(left => {
           const main=left.parentElement!.querySelector("article")!,right=left.parentElement!.querySelector("[data-reading-tools]")!;
           return {left:left.getBoundingClientRect().width,right:right.getBoundingClientRect().width,main:main.getBoundingClientRect().width,mainRight:main.getBoundingClientRect().right,toolsX:right.getBoundingClientRect().left,beside:right.getBoundingClientRect().left>=main.getBoundingClientRect().right-1};
         });
-        assert.equal(columns.left,304); assert.equal(columns.right,160);
+        assert.ok(Math.abs(columns.left - (width >= 1200 ? 304 : Math.min(260,width * .22))) < 1); assert.equal(columns.right,width >= 1200 ? 160 : 144);
         assert.ok(columns.beside, `${width}: video tools stay in the right column ${JSON.stringify(columns)}`);
-        assert.ok(Math.abs(columns.main - (1440-476)) < 1, 'video stage stops shrinking below its desktop minimum');
+        assert.ok(Math.abs(columns.main - (Math.min(width,1440)-columns.left-columns.right-12)) < 1, 'video stage fills the available desktop width');
       }
       const frame = await page.locator('[data-course-id="course"]').evaluate(root => {
         const layout=root.querySelector('[data-reading-outline]')!.parentElement!, crumb=root.querySelector('[data-lesson-breadcrumb]')!;
@@ -75,7 +75,7 @@ test("video previews choose access from the title row, share the cutoff modal an
       assert.ok(geometry.height <= geometry.line * 2 + 1, `${locale}/${width}: preview Lesson title fits in two lines`);
       assert.equal(geometry.beside, true, "purchase entry stays beside the Lesson title");
       assert.equal(geometry.right, geometry.edge);
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), width < 1500);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
       await page.screenshot({ path: `${output}/${locale}-title-${width}.png`, fullPage: true });
     }
     // BUG-0353: the preview title must render like the entitled (subscribed) one.
@@ -131,12 +131,12 @@ test("video previews choose access from the title row, share the cutoff modal an
     assert.equal(await page.evaluate(() => document.fullscreenElement), null);
     assert.equal(await dialog.count(), 1, "manual entry and the cutoff share one dialog");
     await page.keyboard.press("Escape");
-    await page.locator("video").evaluate(video => video.dispatchEvent(new Event("play")));
+    await page.locator(".la-video-controls").getByRole("button", { name: locale === "zh-CN" ? "播放" : "Play", exact: true }).click();
     await dialog.waitFor(); assert.equal(await dialog.count(), 1); await page.keyboard.press("Escape");
     assert.equal(study.some(event => event.event === "complete"), false);
     for (const [width, height] of [[390, 844], [320, 700], [844, 390]]) {
       await page.setViewportSize({ width, height });
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), width > 700 && width < 1500);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
       await choose.scrollIntoViewIfNeeded();
       assert.ok((await choose.boundingBox())!.x >= 0); assert.ok((await choose.boundingBox())!.x + (await choose.boundingBox())!.width <= width);
       await choose.click(); await dialog.waitFor();
@@ -152,6 +152,28 @@ test("video previews choose access from the title row, share the cutoff modal an
     assert.notEqual(await page.evaluate(() => document.body.style.overflow), "hidden");
     await mount("text", { preferredMode: "text" }); assert.equal(await page.locator("header").getByRole("button", { name: copy.choosePlan, exact: true }).count(), 1);
     assert.equal(await page.getByRole("link", { name: messages.previewVideoDesign.unlock, exact: true }).count(), 0, "text now uses the title entry and inline preview prompt");
+    for (const failure of [false, true]) {
+      await page.evaluate(({ input, key }) => {
+        const deferred = Promise.withResolvers<unknown>();
+        const gate = { ...input.trialGate, recommendations: deferred.promise };
+        (window as any).settleCards = () => key === "unavailable"
+          ? deferred.reject(new Error("stream closed"))
+          : deferred.resolve(input.trialGate.recommendations);
+        (window as any).mount({ ...input, key, preferredMode: "text", trialGate: gate });
+      }, { input: props, key: failure ? "unavailable" : "pending" });
+      await page.locator("article > header").getByRole("button", { name: copy.choosePlan, exact: true }).click();
+      await dialog.getByText(copy.loadingRelated, { exact: true }).waitFor();
+      const action = dialog.getByRole("link", { name: copy.cta, exact: true });
+      assert.equal(await action.getAttribute("href"), pricingHref);
+      await action.focus();
+      await page.evaluate(() => (window as any).settleCards());
+      if (failure) await dialog.getByText(copy.relatedUnavailable, { exact: true }).waitFor();
+      else await dialog.locator(".la-trial-course").first().waitFor();
+      assert.ok(await action.evaluate(link => link === document.activeElement));
+      assert.equal(await action.getAttribute("href"), pricingHref);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+    }
     await mount("empty", { trialGate: undefined }); await choose.click();
     await dialog.getByText(copy.empty, { exact: true }).waitFor(); assert.equal(await dialog.getByRole("link", { name: copy.cta, exact: true }).getAttribute("href"), pricingHref);
     await page.keyboard.press("Escape");

@@ -1,3 +1,4 @@
+import { loginDeviceFromRequest } from "@/services/loginDevice";
 import { secureAuthCookie } from "@/services/runtimeConfig";
 import { randomUUID } from "crypto";
 import { redirectToOAuthOrigin } from "@/services/oauthOrigin";
@@ -20,7 +21,7 @@ export async function GET(request: Request) {
     try {
       const profile = localSocialProfile("google");
       const user = await getOrCreateSocialUser({ provider: "google", providerSubject: profile.subject, email: profile.email, nickname: profile.nickname, locale });
-      const session = await createSession(user.id);
+      const session = await createSession(user.id, { device: loginDeviceFromRequest(request) });
       const response = NextResponse.redirect(new URL(returnTo, publicAppOrigin(request)));
       response.cookies.set(SESSION_COOKIE, session.token, { httpOnly: true, sameSite: "lax", secure: secureAuthCookie(request), path: "/", maxAge: SESSION_MAX_AGE });
       return response;

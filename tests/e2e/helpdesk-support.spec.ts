@@ -6,45 +6,23 @@
 // every learner action on the ticket page, ownership, and attachment rejection.
 // Admin is played by tests/e2e/helpdesk-admin-stub.mjs (see playwright.helpdesk.config.ts);
 // agents act through Portal's integration API with a local test token.
-import { expect, test, type APIRequestContext, type Browser, type Page } from "playwright/test";
+import { expect, test, type APIRequestContext, type Browser, type Locator, type Page, type Request, type Response } from "playwright/test";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { crc32, deflateSync } from "node:zlib";
 import { getMessages } from "../../lib/i18n/messages";
 import { fillTemplate } from "../../modules/helpdesk/learnerUi";
-import { HELPDESK_E2E, helpdeskAdminStubUrl } from "./helpdesk-e2e-env";
+import { HELPDESK_E2E, helpdeskAdminStubUrl, helpdeskArtifactDirs } from "./helpdesk-e2e-env";
 
 type Locale = "en-GB" | "zh-CN";
 const PASSWORD = "Passw0rd!123";
 const AGENT = { id: "agent-e2e-1", name: "Alex Support" };
 // Screenshots for the visual check; HELPDESK_SHOTS_DIR keeps them out of Playwright's cleaned output folder.
-const SHOTS = process.env.HELPDESK_SHOTS_DIR || "test-results/helpdesk-shots";
+const SHOTS = helpdeskArtifactDirs().screenshots;
 // 1×1 transparent PNG.
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
 
 test.describe.configure({ timeout: 180_000 });
-
-// next dev compiles a page or an API route on its first request and stalls the server meanwhile; in a fresh run that
-// pushed requests past the page's own limits (the 4 s suggestion check, the 5 s rating save): the first enquiry showed
-// no suggestion, or the first rating "wasn't saved" while My Learning compiled behind it, although the product was
-// right. Compile the pages and routes these tests use once, signed in as a throwaway learner (the rating goes to an
-// unknown answer: 4xx, nothing stored).
-test.beforeAll(async ({ browser }, testInfo) => {
-  testInfo.setTimeout(600_000);
-  const { context, page } = await newLearner(browser, "en-GB", "Warm Up");
-  const headers = () => ({ Origin: origin(page), "Idempotency-Key": randomUUID() });
-  const check = await page.request.post("/api/helpdesk/suggestions", { headers: headers(), data: { category: "technical_support", subject: "Warm-up check", message: "Warm-up check", locale: "en-GB" }, timeout: 120_000 });
-  expect(check.status(), "the suggestion route answered").toBe(200);
-  for (const path of ["/api/helpdesk/assistant", `/api/helpdesk/assistant/${randomUUID()}/rating`, `/api/helpdesk/assistant/${randomUUID()}/feedback`, `/api/helpdesk/suggestions/${randomUUID()}/outcome`]) {
-    const unknown = await page.request.post(path, { headers: headers(), data: {}, timeout: 120_000 });
-    expect(unknown.status(), `${path} answered`).toBeGreaterThanOrEqual(400);
-  }
-  for (const path of ["/en-GB/account/my-learning", "/en-GB/account/my-learning/support", "/en-GB/account/my-learning/support/enquiries", `/en-GB/account/my-learning/support/${randomUUID()}`, "/en-GB/help"]) {
-    await page.goto(path, { timeout: 120_000 });
-    await page.waitForLoadState("networkidle", { timeout: 120_000 });
-  }
-  await context.close();
-});
 
 /** A small visible PNG (a blue-to-white gradient) for the screenshots. */
 function gradientPng(width = 96, height = 64) {
@@ -163,6 +141,37 @@ async function fillEnquiry(page: Page, locale: Locale, input: { category: keyof 
   await page.getByRole("option", { name: text.categories[input.category] }).click();
   await page.getByLabel(text.subject).fill(input.subject);
   await page.getByLabel(text.message).fill(input.message);
+}
+
+/** Record only the browser's submit stages when the expected UI does not appear. */
+async function submitExpecting(page: Page, submit: Locator, outcome: Locator, stage: string) {
+  await test.step(stage, async () => {
+    const timeline: string[] = [];
+    const start = performance.now();
+    const observe = (request: Request, status: string) => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "POST" && ["/api/helpdesk/suggestions", "/api/helpdesk/tickets"].includes(path)) {
+        timeline.push(`${path}: ${status} (+${Math.round(performance.now() - start)} ms)`);
+      }
+    };
+    const started = (request: Request) => observe(request, "requested");
+    const replied = (response: Response) => observe(response.request(), `HTTP ${response.status()}`);
+    const failed = (request: Request) => observe(request, request.failure()?.errorText || "failed");
+    page.on("request", started);
+    page.on("response", replied);
+    page.on("requestfailed", failed);
+    try {
+      await submit.click();
+      await expect(outcome).toBeVisible();
+    } catch (error) {
+      console.error(`${stage}: ${timeline.join(", ") || "no Submit API request"}`);
+      throw error;
+    } finally {
+      page.off("request", started);
+      page.off("response", replied);
+      page.off("requestfailed", failed);
+    }
+  });
 }
 
 async function pasteImage(page: Page, name: string, png: Buffer = PNG) {
@@ -749,8 +758,9 @@ test("no answer: “None of these” submits at once, and No after a picked answ
   await openSupport(page);
   const second = `Account still locked ${randomUUID().slice(0, 6)}`;
   await fillEnquiry(page, "en-GB", { category: "technical_support", subject: second, message: "My account will not open again." });
-  await page.getByRole("button", { name: text.submit }).click();
-  await modal.getByRole("list", { name: text.assistant.alternativesTitle }).getByRole("button", { name: "How do I reset my password?" }).click();
+  const alternative = modal.getByRole("list", { name: text.assistant.alternativesTitle }).getByRole("button", { name: "How do I reset my password?" });
+  await submitExpecting(page, page.getByRole("button", { name: text.submit }), alternative, "Second enquiry offers the password-reset answer");
+  await alternative.click();
   await expect(modal.locator(".helpdesk-modal-answer-content strong").first()).toHaveText("Check your spam folder");
   await mkdir(SHOTS, { recursive: true });
   await page.screenshot({ path: `${SHOTS}/portal-en-GB-v3-alternative-answer.png` });
@@ -761,6 +771,48 @@ test("no answer: “None of these” submits at once, and No after a picked answ
   expect(seen.aiAssist.map((item) => [item.source, item.faqQuestion, item.feedback, item.rating])).toEqual([["chip", "How do I reset my password?", "not_helpful", null]]);
   expect(seen.aiAssist[0].answer).toContain("Check your spam folder");
   await context.close();
+});
+
+test("a late suggestion still submits one enquiry and never displays stale alternatives", async ({ browser }) => {
+  const { context, page } = await newLearner(browser);
+  const text = copy("en-GB");
+  const subject = `Account still locked ${randomUUID().slice(0, 6)}`;
+  await openSupport(page);
+  await fillEnquiry(page, "en-GB", { category: "technical_support", subject, message: "My account will not open again." });
+
+  const release = Promise.withResolvers<void>();
+  const finished = Promise.withResolvers<{ status: number; alternatives: { question: string }[] } | Error>();
+  await page.route("**/api/helpdesk/suggestions", async (route) => {
+    try {
+      const response = await route.fetch();
+      const { alternatives } = await response.json() as { alternatives: { question: string }[] };
+      await release.promise;
+      // The browser has already aborted the suggestion fetch by this point.
+      await route.fulfill({ response }).catch(() => undefined);
+      finished.resolve({ status: response.status(), alternatives });
+    } catch {
+      finished.resolve(new Error("Could not obtain the live suggestion response"));
+    }
+  });
+  const modal = page.getByRole("dialog", { name: text.assistant.title });
+  try {
+    await submitExpecting(page, page.getByRole("button", { name: text.submit }), page.getByRole("heading", { name: text.success.title }), "Submit falls back while the suggestion response is held");
+    release.resolve();
+    const result = await finished.promise;
+    if (result instanceof Error) throw result;
+    const { status, alternatives } = result;
+    expect(status).toBe(200);
+    expect(alternatives).toContainEqual(expect.objectContaining({ question: "How do I reset my password?" }));
+    await expect(modal).toHaveCount(0);
+    const tickets = await learnerTickets(page);
+    expect(tickets.map((item) => item.subject)).toEqual([subject]);
+    const ticket = await agentTicket(page.request, tickets[0].id);
+    expect(ticket.suggestionId).toBeNull();
+    expect(ticket.aiAssist).toEqual([]);
+  } finally {
+    release.resolve();
+    await context.close();
+  }
 });
 
 test("chat: a fallback reply shows the alternatives as chips; one asks like a starter chip and answers from the FAQ", async ({ browser }) => {
@@ -1034,8 +1086,7 @@ test("v4 chat handover: asking for a person is still asked; the answer card come
     await expect(page.getByLabel(text.subject)).toBeFocused();
     const subject = `Need a person ${randomUUID().slice(0, 6)}`;
     await fillEnquiry(page, locale, { category: "other", subject, message: "Please call me back." });
-    await page.getByRole("button", { name: text.submit }).click();
-    await expect(page.getByRole("heading", { name: text.success.title })).toBeVisible();
+    await submitExpecting(page, page.getByRole("button", { name: text.submit }), page.getByRole("heading", { name: text.success.title }), `${locale} handover submits the enquiry`);
     const ticket = (await learnerTickets(page)).find((item) => item.subject === subject)!;
     const seen = await agentTicket(page.request, ticket.id);
     expect(seen.aiAssist.map((item) => [item.source, item.question])).toEqual([["chat", first], ["chat", request]]);
@@ -1101,8 +1152,17 @@ test("v5 situation chips: a learner whose latest payment failed sees the payment
     const { context, page } = await newLearner(browser, locale);
     const text = copy(locale);
     await page.goto(`/${locale}/account/my-learning`);
-    const quote = await page.request.post("/api/purchase/quote", { data: { planId: "epicureanism-pc-6", kind: "purchase" } });
-    const checkout = await page.request.post("/api/purchase/checkout", { headers: { Origin: origin(page) }, data: { quoteId: (await quote.json()).quote.id, locale, consents: { renewal: true, terms: true, refund: true } } });
+    const quoteId = await test.step(`${locale} creates a demo purchase quote`, async () => {
+      const started = performance.now();
+      const quote = await page.request.post("/api/purchase/quote", { data: { planId: "epicureanism-pc-6", kind: "purchase" } }).catch((error: unknown) => {
+        // APIRequestContext adds the complete request headers to subsequent lines.
+        const summary = error instanceof Error ? error.message.split("\n", 1)[0] : "request failed";
+        throw new Error(`Demo quote transport failed after ${Math.round(performance.now() - started)} ms: ${summary}`);
+      });
+      expect(quote.status()).toBe(200);
+      return ((await quote.json()) as { quote: { id: string } }).quote.id;
+    });
+    const checkout = await page.request.post("/api/purchase/checkout", { headers: { Origin: origin(page) }, data: { quoteId, locale, consents: { renewal: true, terms: true, refund: true } } });
     expect(checkout.status()).toBe(200);
     const failed = await page.request.post("/api/purchase/demo/confirm", { headers: { Origin: origin(page) }, data: { orderId: (await checkout.json()).order.id, action: "fail" } });
     expect((await failed.json()).status).toBe("failed");

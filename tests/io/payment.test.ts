@@ -319,22 +319,37 @@ test("PAY-06 smoke: a bad webhook signature is 400", async () => {
   assert.equal(response.status, 400);
 });
 
-test("PAY-06 negative: payment_failed for an unknown subscription grants nothing", async () => {
+test("PAY-06 negative: an unclassified failure for an unknown subscription grants nothing", async (t) => {
   enableStripeWebhook();
   await signIn("pay06-unknown");
+  const { getStripe } = await import("../../services/stripeClient");
+  t.mock.method(getStripe().invoices, "retrieve", async () => { throw new Error("Invoice unavailable"); });
   const response = await webhook.POST(signedWebhook({
     id: "evt_pay06_fail",
     object: "event",
     livemode: false,
     type: "invoice.payment_failed",
-    data: {
-      object: {
-        id: "in_pay06",
-        subscription: "sub_missing"
-      }
-    }
+    data: { object: { id: "in_pay06", subscription: "sub_missing" } }
   }));
-  assert.ok([400, 200].includes(response.status));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).ignored, true);
+  assert.equal((await entitlementAllowed()).allowed, false);
+});
+
+test("PAY-06 edge: a renewal failure retries when Stripe cannot supply the invoice", async (t) => {
+  enableStripeWebhook();
+  await signIn("pay06-retry");
+  const { getStripe } = await import("../../services/stripeClient");
+  t.mock.method(getStripe().invoices, "retrieve", async () => { throw new Error("Invoice unavailable"); });
+  const response = await webhook.POST(signedWebhook({
+    id: "evt_pay06_renewal_retry",
+    object: "event",
+    livemode: false,
+    type: "invoice.payment_failed",
+    data: { object: { id: "in_pay06_retry", subscription: "sub_pending_sync", billing_reason: "subscription_cycle" } }
+  }));
+  assert.equal(response.status, 500);
+  assert.equal((await response.json()).code, "payment_sync_failed");
   assert.equal((await entitlementAllowed()).allowed, false);
 });
 

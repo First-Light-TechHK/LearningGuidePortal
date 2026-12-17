@@ -1,13 +1,19 @@
-import type { ProductCourse } from "@/services/productStore";
+import { lessonSlots } from "@/lib/courseSyllabus";
+import { lessonForLanguage } from "@/lib/adminCourseAdapter";
+import type { ProductCourse, ProductLesson } from "@/services/productStore";
 import type { CourseLearningMode } from "@/contracts/course-learning-mode";
 import { localizedTitle } from "@/lib/courseTitles";
 
 export function lessonLearningModes(lesson: Pick<ProductCourse["sections"][number]["lessons"][number], "contents" | "body">): CourseLearningMode[] {
-  const active = (lesson.contents || []).filter(content => content.active !== false);
+  const active = Array.isArray(lesson.contents) ? lesson.contents.filter(content => content && content.active !== false) : [];
   const modes: CourseLearningMode[] = [];
   if (active.some(content => content.type === "video")) modes.push("video");
-  if (active.some(content => content.type === "text" || content.type === "pdf") || (!active.length && Boolean(lesson.body?.trim()))) modes.push("text");
+  if (active.some(content => content.type === "text" || content.type === "pdf") || (!active.length && typeof lesson.body === "string" && Boolean(lesson.body.trim()))) modes.push("text");
   return modes;
+}
+
+export function localizedLessonModes(lesson: ProductLesson, language?: string, defaultLanguage?: string) {
+  return lessonLearningModes(lessonForLanguage(lesson, language || defaultLanguage || "", defaultLanguage));
 }
 
 export function availableLessonMode(modes: CourseLearningMode[] | undefined, preferred: CourseLearningMode) {
@@ -16,17 +22,18 @@ export function availableLessonMode(modes: CourseLearningMode[] | undefined, pre
 
 // Only public outline metadata crosses into the preview client component.
 export function previewLessonOutline(course: ProductCourse, locale: string, entitled: boolean) {
-  const previewLessonId = course.sections.flatMap(section => section.lessons)[0]?.isPublic
-    ? course.sections.flatMap(section => section.lessons)[0]?.id : null;
-  return course.sections.flatMap(section => section.lessons).map((lesson, index) => ({
-    id: lesson.id,
-    title: localizedTitle(lesson.title, lesson.titlesByLanguage, locale),
-    number: String(index + 1).padStart(2, "0"),
-    modes: lessonLearningModes(lesson),
-    href: entitled ? `/${locale}/account/learn/${course.id}?lessonId=${encodeURIComponent(lesson.id)}` : lesson.id === previewLessonId
-      ? `/${locale}/portal/courses/${course.id}/public-lesson?lessonId=${encodeURIComponent(lesson.id)}`
-      : null,
-  }));
+  return lessonSlots(course).flatMap((lesson, index) => {
+    if (!lesson?.id || typeof lesson.id !== "string") return [];
+    return [{
+      id: lesson.id,
+      title: localizedTitle(lesson.title, lesson.titlesByLanguage, locale),
+      number: String(index + 1).padStart(2, "0"),
+      modes: localizedLessonModes(lesson, locale, course.defaultContentLanguage),
+      href: entitled ? `/${locale}/account/learn/${course.id}?lessonId=${encodeURIComponent(lesson.id)}` : index === 0 && lesson.isPublic === true
+        ? `/${locale}/portal/courses/${course.id}/public-lesson?lessonId=${encodeURIComponent(lesson.id)}`
+        : null,
+    }];
+  });
 }
 
 /** Keep every lesson in the menu; choose a mode supported by the destination. */

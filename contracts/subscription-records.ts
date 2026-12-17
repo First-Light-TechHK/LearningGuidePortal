@@ -3,6 +3,12 @@ export type SubscriptionRecordOrder = { presentation?: { name: string; image: st
 
 export type SubscriptionListRecord = { id:string; subscription:SubscriptionRecordSubscription|null; orders:SubscriptionRecordOrder[]; past:boolean; displayState:SubscriptionRecordSubscription["state"]|"unavailable"; upgradedAt:string|null; includedInEverything:boolean; daysLeft:number|null };
 
+export const LOCAL_RENEWAL_SUBSCRIPTION_PREFIX = "local_renewal_simulation_";
+
+export function isLocalRenewalSubscription(id: string | null | undefined) {
+  return Boolean(id?.startsWith(LOCAL_RENEWAL_SUBSCRIPTION_PREFIX));
+}
+
 export function canViewSubscriptionReceipt(order: { status: string; kind?: string; paymentMode: string; stripeInvoiceId?: string | null; stripePaymentIntentId?: string | null; stripeCheckoutSessionId?: string | null }) {
   return order.status === "paid" && order.kind !== "trial_activation" && (order.paymentMode === "demo" || order.paymentMode === "stripe" && Boolean(order.stripeInvoiceId || order.stripePaymentIntentId || order.stripeCheckoutSessionId));
 }

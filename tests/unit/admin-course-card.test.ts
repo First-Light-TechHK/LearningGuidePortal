@@ -25,3 +25,22 @@ test("a mirrored catalogue card uses list-summary lesson count and duration befo
 
   assert.match(markup, /24 lessons · 20h 0m/);
 });
+
+test("catalogue and homepage cards localize zero, one and two lessons", () => {
+  const en = ["0 lessons", "1 lesson", "2 lessons"];
+  const zh = ["0 个课程内容", "1 个课程内容", "2 个课程内容"];
+  for (const [locale, labels] of [["en-GB", en], ["zh-CN", zh]] as const) {
+    for (const [lessonCount, label] of labels.entries()) {
+      const course = toProductCourseSummary({
+        id: "course",
+        slug: "course",
+        title: "Course",
+        lessonCount,
+      }, "2026-11-25T00:00:00.000Z");
+      for (const variant of ["catalogue", "home"] as const) {
+        const html = renderToStaticMarkup(createElement(CatalogueCourseCard, { course, category: "Science", locale, variant }));
+        assert.ok(html.includes(`${label} · `), `Expected ${variant} course card to show ${label}`);
+      }
+    }
+  }
+});

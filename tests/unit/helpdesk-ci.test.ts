@@ -1,7 +1,6 @@
 // The Helpdesk learner browser specs (tests/e2e/helpdesk-support.spec.ts) run in
 // CI: npm run test:ci → test:integration → test:e2e:helpdesk, and the Verify
-// workflow runs test:ci after installing Chromium. The suite's dev server keeps
-// out of .next, where CI's production build lives.
+// workflow runs test:ci after installing Chromium and building the app.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -12,14 +11,13 @@ test("test:ci runs the Helpdesk learner e2e, and CI runs test:ci after installin
   const { scripts } = JSON.parse(read("package.json")) as { scripts: Record<string, string> };
   assert.match(scripts["test:ci"], /npm run test:integration/);
   assert.match(scripts["test:integration"], /npm run test:e2e:helpdesk/);
-  assert.match(scripts["test:e2e:helpdesk"], /playwright test --config=playwright\.helpdesk\.config\.ts/);
+  const runner = read("tests/e2e/run-helpdesk-regression.sh");
+  assert.match(runner, /playwright test --config=playwright\.helpdesk\.config\.ts "\$@"/);
   const workflow = read(".github/workflows/ci.yml");
   const install = workflow.indexOf("npx playwright install --with-deps chromium");
-  assert.ok(install > 0 && workflow.indexOf("run: npm run test:ci") > install);
-  const config = read("playwright.helpdesk.config.ts");
-  assert.match(config, /NEXT_DIST_DIR: "\.next-ui-check"/);
-  assert.match(config, /globalTeardown: "\.\/tests\/e2e\/helpdesk-global-teardown\.ts"/, "next-env.d.ts is pointed back at .next");
-  assert.match(read("tsconfig.json"), /"\.next-ui-check\/types\/\*\*\/\*\.ts"/, "the dev server's types are already included, so next dev leaves tsconfig alone");
+  const build = workflow.indexOf("run: npm run build");
+  const check = workflow.indexOf("run: npm run test:ci");
+  assert.ok(install > 0 && build > 0 && check > Math.max(install, build));
 });
 
 test("CI runs the PII scrubber corpus shared with Admin inside the unit tests (v5 Part G5)", () => {

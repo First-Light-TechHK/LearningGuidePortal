@@ -23,6 +23,14 @@ const copyFor = (locale: Locale) => getMessages(locale).helpdesk;
 const SUGGESTION = { id: "01a18100-0000-7000-8000-0000000000aa", faqId: "01a18100-0000-7000-8000-0000000000fa", question: "How do I reset my password?", answer: "1. Reset your password\nOpen https://example.com/reset\n\n2. Still nothing?\nCheck your spam folder" };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
+// Keep the five-second deadline independent of time spent dispatching
+// browser actions and waiting for request events on a busy CI runner.
+async function freezeDeadlineClock(page: Page) {
+  const now = Date.now();
+  await page.clock.install({ time: new Date(now - 60_000) });
+  await page.clock.pauseAt(new Date(now));
+}
+
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => { resolve = done; });
@@ -462,14 +470,13 @@ test("the suggestion never blocks: no suggestion, an error or no answer within 5
   const hang = deferred<Reply>();
   const harness = await open(locale, api({ suggestion: () => hang.promise }));
   const { page } = harness;
-  await page.clock.install();
+  await freezeDeadlineClock(page);
   await fillValid(page, locale, false);
   await form(page, locale).submit.click();
   await waitForCalls(harness, (calls) => count(calls, isSuggestion) === 1);
-  await page.clock.runFor(4_800);
-  await page.waitForTimeout(100);
+  await page.clock.runFor(4_999);
   assert.equal(count(harness.calls, isTicketCreate), 0, "still waiting before 5 s");
-  await page.clock.runFor(400);
+  await page.clock.runFor(1);
   await waitForCalls(harness, (calls) => count(calls, isTicketCreate) === 1);
   assert.equal("suggestionId" in harness.calls.find(isTicketCreate)!.fields, false);
   await page.locator(".helpdesk-success").waitFor();
@@ -1507,16 +1514,15 @@ test("v3: a rating save that hangs never traps the learner: Skip stays available
     const harness = await open(locale, api({ suggestion: () => ({ json: { suggestion: SUGGESTION, alternatives: [] } }), rating: () => new Promise<Reply>(() => undefined) }));
     const { page } = harness;
     const v = alternativesView(page, locale);
-    await page.clock.install();
+    await freezeDeadlineClock(page);
     await fillValid(page, locale, false);
     await v.submit.click();
     await v.dialog.getByRole("button", { name: v.copy.assistant.yes }).click();
     await v.stars.first().click();
     await waitForCalls(harness, (calls) => count(calls, isAssistantRating) === 1);
-    await page.clock.runFor(4_800);
-    await page.waitForTimeout(100);
+    await page.clock.runFor(4_999);
     assert.equal(await v.dialog.locator("[role=alert]").count(), 0, "still saving before 5 s");
-    await page.clock.runFor(400);
+    await page.clock.runFor(1);
     await v.dialog.locator("[role=alert]").waitFor();
     assert.equal(await v.dialog.locator("[role=alert]").textContent(), v.copy.assistant.rateError);
     assert.equal(await v.stars.first().isDisabled(), false, "it can be tried again");

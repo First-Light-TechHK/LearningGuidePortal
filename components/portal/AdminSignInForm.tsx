@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { Lock, Mail, User } from "lucide-react";
 import { Alert, Button, Form, Input } from "antd";
 import { getMessages } from "@/lib/i18n/messages";
+import { passwordField, passwordMessage } from "./passwordField";
 
 export function AdminSignInForm({ locale }: { locale: "en-GB" | "zh-CN" }) {
   const copy = getMessages(locale);
@@ -18,6 +19,8 @@ export function AdminSignInForm({ locale }: { locale: "en-GB" | "zh-CN" }) {
 
   async function submit() {
     if (submitting.current) return;
+    const passwordError = passwordMessage(password, register ? "new" : "current", copy.auth);
+    if (passwordError) { setError(passwordError); return; }
     submitting.current = true;
     setBusy(true);
     setError("");
@@ -55,7 +58,7 @@ export function AdminSignInForm({ locale }: { locale: "en-GB" | "zh-CN" }) {
     <Form layout="vertical" onFinish={submit} disabled={busy}>
       <Form.Item label={copy.auth.email} htmlFor="admin-email"><Input id="admin-email" type="email" value={email} onChange={event => setEmail(event.target.value)} required autoComplete="email" prefix={<Mail size={18} aria-hidden="true"/>}/></Form.Item>
       {register && <Form.Item label={copy.auth.nickname} htmlFor="admin-nickname"><Input id="admin-nickname" value={nickname} onChange={event => setNickname(event.target.value)} maxLength={40} autoComplete="nickname" prefix={<User size={18} aria-hidden="true"/>}/></Form.Item>}
-      <Form.Item label={copy.auth.password} htmlFor="admin-password"><Input.Password id="admin-password" value={password} onChange={event => setPassword(event.target.value)} required minLength={8} autoComplete={register ? "new-password" : "current-password"} prefix={<Lock size={18} aria-hidden="true"/>}/></Form.Item>
+      <Form.Item label={copy.auth.password} htmlFor="admin-password"><Input.Password key={register ? "new" : "current"} id="admin-password" value={password} onChange={event => setPassword(event.target.value)} {...passwordField(register ? "new" : "current", copy.auth)} prefix={<Lock size={18} aria-hidden="true"/>}/></Form.Item>
       {error && <Alert type="error" title={error} showIcon/>}
       {notice && <Alert type="info" title={notice} showIcon/>}
       <Button block type="primary" htmlType="submit" loading={busy}>{register ? copy.backoffice.createOperator : copy.auth.submitSignIn}</Button>

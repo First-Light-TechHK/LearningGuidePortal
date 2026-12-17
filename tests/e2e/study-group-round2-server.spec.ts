@@ -292,7 +292,7 @@ test("M12: a temporary LiveKit failure on start says try again, not not configur
     const groupId = await createGroup(host, unique("E2E M12"));
     const sessionId = await scheduleSession(host, groupId, { title: "Start later", startsInMs: 90_000 });
     const page = await openGroupPage(host, groupId);
-    await page.route(`**/api/study-groups/sessions/${sessionId}/start`, (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ ok: false, code: "livekit_temporarily_unavailable", message: "", data: null }) }));
+    await page.route(url => url.pathname === `/api/study-groups/sessions/${sessionId}/start` && url.searchParams.get("view") === "content", (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ ok: false, code: "livekit_temporarily_unavailable", message: "", data: null }) }));
     await page.getByRole("button", { name: "Start Live Session" }).click();
     await expect(page.getByText("The Live Session connection is temporarily unavailable. Try again in a moment.")).toBeVisible();
     await expect(page.getByText("not configured")).toHaveCount(0);

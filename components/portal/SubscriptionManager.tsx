@@ -4,10 +4,11 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { getMessages } from "@/lib/i18n/messages";
+import { isAllCoursesPlanName, subscriptionPlanLabel } from "@/lib/subscriptionPlanLabel";
 import { keepFocusInDialog } from "@/lib/dialogFocus";
 import type { SubscriptionRecordSubscription as Subscription, SubscriptionRecordOrder as Order } from "@/contracts/subscription-records";
 import type { SubscriptionCancelReason } from "@/contracts/subscription-management";
-import { canViewSubscriptionReceipt } from "@/contracts/subscription-records";
+import { canViewSubscriptionReceipt, isLocalRenewalSubscription } from "@/contracts/subscription-records";
 import { formatPlanPrice } from "@/lib/planPricing";
 import { subscriptionListRecords } from "@/services/subscriptionRecords";
 import { localSubscriptionProductImage } from "@/lib/subscriptionProductImages";
@@ -34,13 +35,13 @@ export function SubscriptionManager({ initialSubscriptions, initialOrders, local
   const messages = getMessages(locale), design = messages.cancelDesign, view = messages.subscriptionDesign;
   const records = subscriptionListRecords(subscriptions, initialOrders);
   const current = records.filter(record => !record.past), past = records.filter(record => record.past);
-  const livePaid = current.flatMap(record => record.subscription?.source === "purchase" ? [record.subscription] : []);
+  const livePaid = current.flatMap(record => record.subscription?.source === "purchase" && !isLocalRenewalSubscription(record.id) ? [record.subscription] : []);
   const allowCategoryUpgrade = !livePaid.some(item => (item.scope || item.plan?.scope) === "everything") && new Set(livePaid.filter(item => (item.scope || item.plan?.scope) === "category").map(item => item.scopeId || item.plan?.scopeId || item.plan?.category).filter(Boolean)).size === 1;
   const date = (value: string) => new Date(value).toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
   const nameOf = (subscription: Subscription | null, order?: Order) => {
     const scope = subscription?.scope || subscription?.plan?.scope;
     const name = subscription?.scopeId || subscription?.plan?.scopeId || subscription?.plan?.category || order?.presentation?.name || subscription?.plan?.name || copy.plan;
-    return scope === "everything" ? messages.pricingDesign.everything : scope === "category" ? `${messages.pricingDesign.category} – ${name}` : order?.presentation?.name || subscription?.plan?.name || copy.plan;
+    return scope === "everything" ? messages.pricingDesign.everything : scope === "category" ? `${messages.pricingDesign.category} – ${name}` : subscriptionPlanLabel(order?.presentation?.name || subscription?.plan?.name || copy.plan, locale);
   };
   const requireSignIn = (response: Response) => {
     if (response.status !== 401) return false;
@@ -103,22 +104,25 @@ export function SubscriptionManager({ initialSubscriptions, initialOrders, local
   const card = (record: typeof records[number]) => {
     const subscription = record.subscription, state = record.displayState;
     const order = record.orders.find(item => item.status === "paid") || record.orders[0];
-    const name = nameOf(subscription, order);
+    const simulation = isLocalRenewalSubscription(record.id);
+    const name = nameOf(subscription, order) + (simulation ? view.localSimulation : "");
     const fallbackImage = localSubscriptionProductImage(subscription?.plan);
     const image = order?.presentation?.image && order.presentation.image !== fallbackImage && !["/portal/subscriptions/everything.png", "/portal/subscriptions/science.png", "/portal/subscriptions/chinese_human.png", "/portal/subscriptions/european_human.png"].includes(order.presentation.image) ? order.presentation.image : null;
-    const coverLabel = (subscription?.scope === "everything" || subscription?.plan?.scope === "everything" ? "Everything" : subscription?.scopeId || subscription?.plan?.scopeId || subscription?.plan?.category || order?.presentation?.name || subscription?.plan?.name || copy.plan).toUpperCase();
-    const colour = /CHINESE/.test(coverLabel) ? "chinese" : /EUROPEAN/.test(coverLabel) ? "european" : /SCIENCE/.test(coverLabel) ? "science" : /EVERYTHING/.test(coverLabel) ? "everything" : "other";
+    const coverName = subscription?.scopeId || subscription?.plan?.scopeId || subscription?.plan?.category || order?.presentation?.name || subscription?.plan?.name || copy.plan;
+    const allCourses = (subscription?.scope || subscription?.plan?.scope) === "everything" || isAllCoursesPlanName(coverName);
+    const coverLabel = allCourses ? messages.pricingDesign.everything : coverName.toUpperCase();
+    const colour = allCourses ? "everything" : /CHINESE/.test(coverLabel) ? "chinese" : /EUROPEAN/.test(coverLabel) ? "european" : /SCIENCE/.test(coverLabel) ? "science" : "other";
     const until = state === "grace" ? subscription?.graceEndsAt || subscription?.validTo : subscription?.validTo || order?.servicePeriodEnd;
     const status = state === "active" ? subscription?.source === "trial" ? copy.trial : view.active : state === "cancel_at_period_end" ? view.renewalCanceled : state === "grace" ? view.paymentFailed : state === "trial_canceled" ? copy.canceled : state === "expired" ? view.expired : view.statusUnavailable;
     return <article className={styles.card} key={record.id} data-subscription-id={record.id} data-past={record.past}>
       <div className={styles.summary}>
         <div className={styles.product}><h2>{name}</h2>{image ? <Image className={styles.cover} src={image} alt={name} width={120} height={120} unoptimized/> : <div className={styles.coverArtwork} data-colour={colour} aria-hidden="true"><span>{coverLabel}</span><small>Learning Guide</small></div>}</div>
-        <div className={styles.state} data-state={state}><strong aria-live="polite">{status}</strong><div className={styles.actions}>
+        <div className={styles.state} data-state={state}><strong aria-live="polite">{status}</strong>{!simulation && <div className={styles.actions}>
           {subscription && state === "active" ? <button type="button" disabled={Boolean(busyId)} onClick={() => { setReason(undefined); setReasonText(""); setError(""); setCancelTarget(subscription); }}>{subscription.source === "trial" ? copy.cancel : view.cancelRenewal}</button> : null}
           {subscription && state === "grace" ? <button type="button" disabled={Boolean(busyId)} onClick={() => void pay(subscription.id)}>{copy.payNow}</button> : null}
           {subscription && state === "cancel_at_period_end" ? <button type="button" disabled={Boolean(busyId)} onClick={() => void resume(subscription)}>{view.turnOnRenewal}</button> : null}
           {subscription && allowCategoryUpgrade && state === "active" && subscription.scope === "category" && subscription.device !== "mobile" && subscription.stripeSubscriptionId ? <Link href={`/${locale}/subscription?upgradeFrom=${encodeURIComponent(subscription.id)}`}>{copy.upgrade}</Link> : null}
-        </div></div>
+        </div>}</div>
         <div className={styles.time} data-state={state}><strong>{state === "grace" ? view.gracePeriod : record.past ? state === "unavailable" ? copy.validPeriod : view.expiredOn : copy.validUntil}</strong><span>{until ? date(until) : view.periodUnavailable}</span></div>
         <button className={styles.historyToggle} type="button" aria-expanded={Boolean(expanded[record.id])} aria-controls={`payments-${record.id}`} onClick={() => setExpanded(items => ({ ...items, [record.id]: !items[record.id] }))}>{view.paymentHistory}<Image src="/portal/subscriptions/design/chevron-down.svg" width={16} height={16} alt=""/></button>
       </div>
@@ -126,7 +130,7 @@ export function SubscriptionManager({ initialSubscriptions, initialOrders, local
         <div className={styles.historyClip}><div className={styles.history}>
         {record.orders.length ? <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>{view.paymentDate}</th><th>{copy.amount}</th><th>{view.status}</th><th>{copy.validPeriod}</th><th>{copy.receipt}</th></tr></thead><tbody>{record.orders.map(payment => {
           const note = payment.kind === "upgrade" ? payment.upgradeProration ? view.proratedUpgrade : view.upgradeType : payment.plan?.id !== subscription?.plan?.id ? payment.presentation?.name || payment.plan?.name : null;
-          return <tr key={payment.id}><td><span className={styles.dateValue}>{date(payment.createdAt)}</span></td><td><span className={styles.amountValue}>{formatPlanPrice(locale, payment)}</span>{note && <small>{note}</small>}</td><td data-status={payment.status}>{paymentStatus(payment)}</td><td>{payment.servicePeriodStart && payment.servicePeriodEnd ? <span className={styles.period}><span className={styles.dateValue}>{date(payment.servicePeriodStart)} – </span><span className={styles.dateValue}>{date(payment.servicePeriodEnd)}</span></span> : "—"}</td><td>{canViewSubscriptionReceipt(payment) ? <a href={`/api/my-learning/orders/${encodeURIComponent(payment.id)}/receipt?locale=${locale}`} target="_blank" rel="noreferrer">{view.viewReceipt}</a> : "—"}</td></tr>;
+          return <tr key={payment.id}><td><span className={styles.dateValue}>{date(payment.createdAt)}</span></td><td><span className={styles.amountValue}>{formatPlanPrice(locale, payment)}</span>{note && <small>{subscriptionPlanLabel(note, locale)}</small>}</td><td data-status={payment.status}>{paymentStatus(payment)}</td><td>{payment.servicePeriodStart && payment.servicePeriodEnd ? <span className={styles.period}><span className={styles.dateValue}>{date(payment.servicePeriodStart)} – </span><span className={styles.dateValue}>{date(payment.servicePeriodEnd)}</span></span> : "—"}</td><td>{canViewSubscriptionReceipt(payment) ? <a href={`/api/my-learning/orders/${encodeURIComponent(payment.id)}/receipt?locale=${locale}`} target="_blank" rel="noreferrer">{view.viewReceipt}</a> : "—"}</td></tr>;
         })}</tbody></table></div> : <p>{view.noHistory}</p>}
         </div></div>
       </div>

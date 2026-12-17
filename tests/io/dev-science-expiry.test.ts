@@ -9,7 +9,7 @@ import type { DataMigrationContext } from "../../db/data-migrations/types";
 import type { MigrationOrm } from "../../services/migrationOrm";
 import * as migration from "../../db/data-migrations/014_shorten_dev_science_subscription";
 
-test("shortened Science purchase expires at Shanghai midnight and paid renewal restores real API access", async t => {
+for (const persisted of [false, true]) test(`shortened Science purchase expires at Shanghai midnight and paid renewal restores real API access (${persisted ? "persisted" : "projected"})`, async t => {
   const { restore } = await isolate("lg-science-expiry-");
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-26T04:30:00Z") });
   try {
@@ -41,9 +41,15 @@ test("shortened Science purchase expires at Shanghai midnight and paid renewal r
     t.mock.timers.setTime(Date.parse(migration.validTo));
     assert.equal((await (await route.GET(request())).json()).entitlement.allowed, false);
     assert.equal((await store.checkEntitlement(user.id, course.id)).allowed, false);
-    await store.getLearningOverview(user.id);
-    const expired = await readProductData();
-    assert.equal(expired.subscriptions.find((row: { id: string }) => row.id === subscription.id).state, "expired");
+    const projected = await store.getLearningOverview(user.id);
+    assert.equal(projected.subscriptions.find(row => row.id === subscription.id)?.state, "expired");
+    const storedState = async () => (await readProductData()).subscriptions
+      .find((row: { id: string }) => row.id === subscription.id).state;
+    assert.equal(await storedState(), "active", "personal reads must not write expiry");
+    if (persisted) {
+      await store.getCoursePage(course.id, user.id);
+      assert.equal(await storedState(), "expired", "existing persisted expiry still supports renewal");
+    }
 
     const event = { id: "evt_expiry_renewal", type: "invoice.paid", action: "invoice" as const,
       subscriptionId: "sub_expiry_fixture", invoiceId: "in_expiry_renewal", amountMinor: 4900,

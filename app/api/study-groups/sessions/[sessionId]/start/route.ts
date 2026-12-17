@@ -6,7 +6,8 @@ export async function POST(request: Request, context: { params: Promise<{ sessio
   if (!user) return unauthenticated();
   const { sessionId } = await context.params;
   try {
-    return studyGroupData(await studyGroupService().startSession({ actorUserId: user.id, sessionId }));
+    const view = new URL(request.url).searchParams.get("view") === "content" ? "content" : undefined;
+    return studyGroupData(await studyGroupService().startSession({ actorUserId: user.id, sessionId, view }));
   } catch (error) {
     return studyGroupFailure(error);
   }

@@ -37,7 +37,8 @@ beforeEach(async () => {
     repository,
     now: () => new Date(NOW),
     hasCourseAccess: async (userId, courseId) => access.has(`${userId}:${courseId}`),
-    courseSummary: async (courseId) => courseId === "course-1" ? { id: courseId, title: "German History", slug: "german-history" } : null,
+    courseSummary: async (courseId) => courseId === "course-1" ? { id: courseId, title: "German History", slug: "german-history" }
+      : courseId === "course-2" ? { id: courseId, title: "History of Science", slug: "history-of-science" } : null,
     accessibleCourses: async (userId) => access.has(`${userId}:course-1`) ? [{ id: "course-1", title: "German History", slug: "german-history" }] : [],
     userProfile: async (userId) => ({ id: userId, displayName: userId === "host" ? "Anna Williams" : userId, email: userId === "nomail" ? null : `${userId}@example.test`, locale: "en-GB" }),
     notify: async (input) => { notes.push(input); },
@@ -76,10 +77,11 @@ test("My Study Groups lists the newest group first", async () => {
   // BUG-0120 (SIT): a freshly created Study Group landed at the bottom of the sidebar
   // (membership insertion order), so it was only visible after scrolling the column.
   let clock = new Date(NOW).getTime();
-  const ticking = serviceWith({ now: () => new Date(clock) });
+  access.add("host:course-2");
+  const ticking = serviceWith({ now: () => new Date(clock), courseSummary: async id => ({ id, title: id, slug: id }) });
   const first = await ticking.createGroup({ actorUserId: "host", title: "First created", courseId: "course-1", about: "Older group." });
   clock += 60_000;
-  const second = await ticking.createGroup({ actorUserId: "host", title: "Newest group", courseId: "course-1", about: "Newer group." });
+  const second = await ticking.createGroup({ actorUserId: "host", title: "Newest group", courseId: "course-2", about: "Newer group." });
   const mine = await ticking.listMine("host");
   assert.deepEqual(mine.map((item) => item.id), [second.id, first.id]);
 });
@@ -87,10 +89,11 @@ test("My Study Groups lists the newest group first", async () => {
 test("Helpdesk v7: a learner's schedule is their active memberships, those groups and those groups' sessions, nothing else (read only)", async () => {
   access.add("member:course-1");
   const group = await service.createGroup({ actorUserId: "host", title: "Schedule group", courseId: "course-1", about: "About the schedule." });
-  const other = await service.createGroup({ actorUserId: "host", title: "Other group", courseId: "course-1", about: "Not the member's." });
+  access.add("other:course-1");
+  const other = await service.createGroup({ actorUserId: "other", title: "Other group", courseId: "course-1", about: "Not the member's." });
   await service.joinGroup({ actorUserId: "member", groupId: group.id });
   await service.scheduleSession({ actorUserId: "host", groupId: group.id, title: "Next one", startsAt: "2026-09-20T02:00:00.000Z", durationSeconds: 1800, maxParticipants: 4 });
-  await service.scheduleSession({ actorUserId: "host", groupId: other.id, title: "Not mine", startsAt: "2026-09-20T03:00:00.000Z", durationSeconds: 1800, maxParticipants: 4 });
+  await service.scheduleSession({ actorUserId: "other", groupId: other.id, title: "Not mine", startsAt: "2026-09-20T03:00:00.000Z", durationSeconds: 1800, maxParticipants: 4 });
   const before = JSON.stringify(await repository.read());
   const schedule = await service.learnerSchedule("member");
   assert.deepEqual(schedule.memberships, [{ userId: "member", groupId: group.id, role: "member", leftAt: null }]);
@@ -99,7 +102,7 @@ test("Helpdesk v7: a learner's schedule is their active memberships, those group
   assert.equal(JSON.stringify(await repository.read()), before, "nothing written");
   await service.leaveGroup({ actorUserId: "member", groupId: group.id });
   assert.deepEqual(await service.learnerSchedule("member"), { memberships: [], groups: [], sessions: [] }, "a left group is not theirs");
-  assert.equal((await service.learnerSchedule("host")).groups.length, 2);
+  assert.equal((await service.learnerSchedule("host")).groups.length, 1);
 });
 
 test("join is immediate for course access, duplicate join does not add a member, and leave returns the group to discover", async () => {
@@ -181,7 +184,14 @@ test("a Live Session that ended without anyone waiting cannot be entered or star
 
 test("create rejects missing fields and a learner without course access", async () => {
   await assert.rejects(() => service.createGroup({ actorUserId: "host", title: "  ", courseId: "course-1", about: "About" }), (error: unknown) => (error as { code: string }).code === "validation");
-  await assert.rejects(() => service.createGroup({ actorUserId: "host", title: "Title", courseId: "course-1", about: "" }), (error: unknown) => (error as { code: string }).code === "validation");
+  const created = await service.createGroup({ actorUserId: "host", title: "Title", courseId: "course-1", about: "" });
+  assert.equal(created.about, "");
+  const edited = await service.editGroup({ actorUserId: "host", groupId: created.id, title: "Renamed", about: "  " });
+  assert.equal(edited.about, "");
+  assert.equal(edited.title, "Renamed");
+  await service.editGroup({ actorUserId: "host", groupId: created.id, title: "Renamed", about: "Keep this description" });
+  const titleOnly = await service.editGroup({ actorUserId: "host", groupId: created.id, title: "New title" });
+  assert.equal(titleOnly.about, "Keep this description");
   await assert.rejects(() => service.createGroup({ actorUserId: "stranger", title: "Title", courseId: "course-1", about: "About" }), (error: unknown) => (error as { code: string }).code === "course_access_required");
   await assert.rejects(() => service.createGroup({ actorUserId: "host", title: "x".repeat(51), courseId: "course-1", about: "About" }), (error: unknown) => (error as { code: string }).code === "validation");
 });
@@ -446,6 +456,79 @@ test("host can move only the Start Time (and the AI Tutor switch) of an upcoming
   const started = await service.getSession({ actorUserId: "host", sessionId: session.id });
   assert.equal(started.startsAt, "2026-09-19T02:07:00.000Z");
   assert.equal(started.startedAt, NOW);
+});
+
+test("a keyed schedule replays across a response timeout, scopes the key and never restores a cancelled session", async () => {
+  const clientEventId = "37a137df-7b97-4e92-adeb-efe4423e4633";
+  let clock = Date.parse(NOW);
+  let tutorOnline = true;
+  let tutorReads = 0;
+  const options = {
+    now: () => new Date(clock),
+    tutorStatus: async () => {
+      tutorReads++;
+      return tutorOnline ? { available: true } as const : { available: false, reason: "offline" } as const;
+    },
+  };
+  const local = serviceWith(options);
+  access.add("host:course-2");
+  access.add("member:course-1");
+  const group = await local.createGroup({ actorUserId: "host", title: "Schedule retry", courseId: "course-1" });
+  const other = await local.createGroup({ actorUserId: "host", title: "Another group", courseId: "course-2" });
+  await local.joinGroup({ actorUserId: "member", groupId: group.id });
+  const input = {
+    actorUserId: "host", groupId: group.id, clientEventId, title: "First meeting",
+    startsAt: "2026-09-19T02:05:00.000Z", durationSeconds: 1800, maxParticipants: 4, aiTutorEnabled: true,
+  };
+  const concurrent = await Promise.all(Array.from({ length: 4 }, () => local.scheduleSession(input)));
+  const [first] = concurrent;
+  assert.match(first.id, /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.notEqual(first.id, clientEventId);
+  assert.deepEqual([...new Set(concurrent.map((session) => session.id))], [first.id]);
+  const secondary = { ...input, clientEventId: "acd1c819-a720-463e-a5b4-b864a98d040f" };
+  const secondTab = await local.scheduleSession(secondary);
+  assert.equal(secondTab.id, first.id, "different IDs retain the short content deduplication");
+  assert.equal("scheduleAliases" in secondTab, false, "derived alias IDs stay private");
+  // The initial secondary key consumes one of the 16 alias slots.
+  for (let index = 0; index < 15; index++) {
+    const event = `10000000-1000-4000-a000-${String(index).padStart(12, "0")}`;
+    assert.equal((await local.scheduleSession({ ...input, clientEventId: event })).id, first.id);
+  }
+  await assert.rejects(() => local.scheduleSession({ ...input, clientEventId: "10000000-1000-4000-a000-000000000015" }), { code: "conflict" });
+  const aliases = (await repository.read()).sessions.find((session) => session.id === first.id)?.scheduleAliases;
+  assert.equal(aliases?.length, 16);
+  assert.equal(aliases?.includes(secondary.clientEventId), false, "raw client event IDs are never stored");
+
+  tutorOnline = false;
+  clock += 16_000;
+  const checks = tutorReads;
+  const resumed = serviceWith(options);
+  const replay = await resumed.scheduleSession({ ...input, clientEventId: clientEventId.toUpperCase(), startsAt: "2026-09-19T03:05:00+01:00" });
+  assert.equal(replay.id, first.id);
+  assert.equal((await resumed.scheduleSession(secondary)).id, first.id, "a merged key replays after the response timeout");
+  assert.equal(tutorReads, checks, "neither committed key re-checks KS during replay");
+  await assert.rejects(() => resumed.scheduleSession({ ...input, title: "Different title" }), { code: "conflict" });
+  await assert.rejects(() => resumed.scheduleSession({ ...secondary, title: "Different title" }), { code: "conflict" });
+  await assert.rejects(() => resumed.scheduleSession({ ...secondary, actorUserId: "member" }), { code: "forbidden" });
+  await assert.rejects(() => resumed.scheduleSession({ ...input, clientEventId: clientEventId + "\n" }), { code: "validation" });
+
+  const otherSession = await resumed.scheduleSession({ ...input, groupId: other.id, aiTutorEnabled: false });
+  assert.notEqual(otherSession.id, first.id);
+  const attemptedExistingId = await resumed.scheduleSession({ ...input, clientEventId: first.id, title: "Separate event", aiTutorEnabled: false });
+  assert.notEqual(attemptedExistingId.id, first.id, "a client cannot select an existing row ID");
+
+  const legacy = { ...input, clientEventId: undefined, title: "Legacy session", aiTutorEnabled: false };
+  const oldClient = await resumed.scheduleSession(legacy);
+  assert.equal((await resumed.scheduleSession(legacy)).id, oldClient.id);
+  clock += 16_000;
+  assert.notEqual((await resumed.scheduleSession(legacy)).id, oldClient.id);
+
+  await resumed.cancelSession({ actorUserId: "host", sessionId: first.id });
+  await assert.rejects(() => resumed.scheduleSession(input), { code: "conflict" });
+  await assert.rejects(() => resumed.scheduleSession(secondary), { code: "conflict" });
+  clock = Date.parse(input.startsAt) + 1000;
+  assert.equal((await resumed.scheduleSession({ ...input, groupId: other.id, aiTutorEnabled: false })).id, otherSession.id);
+  assert.equal((await repository.read()).sessions.filter((session) => session.id === first.id && session.status === "removed").length, 1);
 });
 
 test("session schedule, attendance, capacity, start and token follow the P0 rules", async () => {
@@ -877,6 +960,7 @@ test("a member start in flight cannot poison the Host's start", async () => {
     abandonStaleWebhookReceipts: (input) => repository.abandonStaleWebhookReceipts(input),
     listLiveSessionsWithOpenPresences: (limit) => repository.listLiveSessionsWithOpenPresences(limit),
     listSessionsWithPendingTutorWork: (input) => repository.listSessionsWithPendingTutorWork(input),
+    listPendingReschedules: (input) => repository.listPendingReschedules(input),
     studyGroupOperationalMetrics: () => repository.studyGroupOperationalMetrics()
   };
   const local = serviceWith({ repository: gatedRepository });
@@ -1352,7 +1436,8 @@ function serviceWith(extra: Partial<StudyGroupDeps>) {
     repository,
     now: () => new Date(NOW),
     hasCourseAccess: async (userId, courseId) => access.has(`${userId}:${courseId}`),
-    courseSummary: async (courseId) => courseId === "course-1" ? { id: courseId, title: "German History", slug: "german-history" } : null,
+    courseSummary: async (courseId) => courseId === "course-1" ? { id: courseId, title: "German History", slug: "german-history" }
+      : courseId === "course-2" ? { id: courseId, title: "History of Science", slug: "history-of-science" } : null,
     accessibleCourses: async (userId) => access.has(`${userId}:course-1`) ? [{ id: "course-1", title: "German History", slug: "german-history" }] : [],
     userProfile: async (userId) => ({ id: userId, displayName: userId === "host" ? "Anna Williams" : userId, email: `${userId}@example.test`, locale: "en-GB" }),
     notify: async (input) => { notes.push(input); },
@@ -1365,6 +1450,90 @@ function serviceWith(extra: Partial<StudyGroupDeps>) {
   });
 }
 
+test("group details batch exactly the visible names and refresh them for the next request", async () => {
+  const calls: string[][] = [];
+  const lookups: string[] = [];
+  let memberName = "Current Name";
+  let useBatch = true;
+  let profileError: Error | null = null;
+  const nameOf = (userId: string) => userId === "member" ? memberName : userId;
+  const local = serviceWith({
+    readDisplayNames: async (userIds) => {
+      calls.push([...userIds].sort());
+      if (profileError) throw profileError;
+      if (!useBatch) return undefined;
+      return new Map(userIds.filter((userId) => userId !== "missing").map((userId) => [userId, nameOf(userId)]));
+    },
+    userProfile: async (userId) => {
+      lookups.push(userId);
+      if (userId === "missing") return null;
+      return { id: userId, displayName: nameOf(userId), email: null, locale: "en-GB" };
+    }
+  });
+  const group = await local.createGroup({ actorUserId: "host", title: "Group", courseId: "course-1" });
+  for (const userId of ["member", "missing", "former"]) {
+    access.add(`${userId}:course-1`);
+    await local.joinGroup({ actorUserId: userId, groupId: group.id });
+  }
+  await local.leaveGroup({ actorUserId: "former", groupId: group.id });
+  const schedule = { actorUserId: "host", groupId: group.id, title: "Session", startsAt: "2026-09-19T02:06:00.000Z", durationSeconds: 1800, maxParticipants: 4 };
+  const sessions = [
+    await local.scheduleSession(schedule),
+    await local.scheduleSession({ ...schedule, title: "Second session", startsAt: "2026-09-19T02:46:00.000Z" })
+  ];
+  await repository.update((store) => {
+    for (const row of store.sessions.filter((session) => session.groupId === group.id)) {
+      row.status = "completed";
+      for (const userId of ["member", "missing", "former"]) {
+        store.presences.push({ id: `${row.id}-${userId}`, sessionId: row.id, userId, requestedAt: NOW, enteredAt: NOW, lastSeenAt: NOW, leftAt: NOW, phase: "live" });
+      }
+    }
+  });
+
+  for (const actorUserId of ["host", "member"]) {
+    lookups.length = 0;
+    const detail = await local.getGroup({ actorUserId, groupId: group.id });
+    assert.equal(detail.role, actorUserId);
+    assert.deepEqual(detail.members, [
+      { userId: "host", displayName: "host", role: "host" },
+      { userId: "member", displayName: memberName, role: "member" },
+      { userId: "missing", displayName: "", role: "member" }
+    ]);
+    assert.deepEqual(detail.sessions?.map((session) => session.id).sort(), sessions.map((session) => session.id).sort());
+    for (const session of detail.sessions ?? []) {
+      assert.deepEqual(session.attendees, [
+        { userId: "member", displayName: memberName },
+        { userId: "missing", displayName: "" },
+        { userId: "former", displayName: "former" }
+      ]);
+    }
+    assert.deepEqual(calls.at(-1), ["former", "host", "member", "missing"]);
+    assert.deepEqual(lookups, []);
+    memberName = "Updated Name";
+  }
+
+  for (const actorUserId of [null, "former"]) {
+    lookups.length = 0;
+    const detail = await local.getGroup({ actorUserId, groupId: group.id });
+    assert.equal(detail.sessions, null);
+    assert.equal(detail.members.find((member) => member.userId === "member")?.displayName, "Updated Name");
+    assert.deepEqual(calls.at(-1), ["host", "member", "missing"]);
+    assert.deepEqual(lookups, []);
+  }
+  assert.equal(calls.length, 4, "one batch per detail request");
+
+  const actor = { actorUserId: "host", groupId: group.id };
+  const projected = await local.getGroupContent(actor);
+  useBatch = false;
+  assert.deepEqual(await local.getGroupContent(actor), projected);
+  assert.deepEqual(lookups.sort(), ["former", "host", "member", "missing"]);
+
+  profileError = new Error("Profile lookup unavailable");
+  lookups.length = 0;
+  await assert.rejects(() => local.getGroupContent(actor), (error) => error === profileError);
+  assert.deepEqual(lookups, [], "an actual query failure is not missing data or a fallback signal");
+});
+
 test("the group lists look each course up once, however many groups share it", async () => {
   const lookups: string[] = [];
   const local = serviceWith({
@@ -1373,7 +1542,20 @@ test("the group lists look each course up once, however many groups share it", a
       return { id: courseId, title: "German History", slug: "german-history" };
     }
   });
-  for (let index = 0; index < 5; index += 1) await local.createGroup({ actorUserId: "host", title: `Shared course ${index}`, courseId: "course-1", about: "About the group." });
+  const host = await local.createGroup({ actorUserId: "host", title: "Shared course 0", courseId: "course-1", about: "About the group." });
+  for (let index = 1; index < 4; index += 1) {
+    const actorUserId = `host-${index}`;
+    access.add(`${actorUserId}:course-1`);
+    const group = await local.createGroup({ actorUserId, title: `Shared course ${index}`, courseId: "course-1", about: "About the group." });
+    await local.joinGroup({ actorUserId: "host", groupId: group.id });
+  }
+  // Historical duplicate groups remain readable alongside groups from other hosts.
+  await repository.update(store => {
+    const original = store.groups.find(item => item.id === host.id)!;
+    const member = store.memberships.find(item => item.groupId === host.id)!;
+    store.groups.push({ ...original, id: "legacy-group", title: "Shared course 4" });
+    store.memberships.push({ ...member, id: "legacy-member", groupId: "legacy-group" });
+  });
   lookups.length = 0;
   assert.equal((await local.listDiscover({ actorUserId: "other" })).filter((group) => group.title.startsWith("Shared course")).length, 5);
   assert.deepEqual([...new Set(lookups)], ["course-1"]);
@@ -1419,6 +1601,133 @@ test("KS-owned Tutor answers with the Lecture proxy and only @ Tutor history", a
 
 // D4 (docs/phase1/ai-tutor-answer-layer.md, 2026-11-06): KS says why its Tutor
 // is off; the room used to fold every reason into "offline".
+test("Group and room content skip Tutor and lessons, including for a live Tutor-enabled session", async () => {
+  const lessons = [{ id: "lesson-1", title: "Lesson one" }];
+  let tutorReads = 0;
+  let lessonReads = 0;
+  let online = true;
+  let providerError = false;
+  const local = serviceWith({
+    courseLessons: async () => { lessonReads++; return lessons; },
+    tutorStatus: async () => {
+      tutorReads++;
+      if (providerError) throw new Error("KS unavailable");
+      return online ? { available: true } : { available: false, reason: "offline" };
+    }
+  });
+  access.add("member:course-1");
+  access.add("viewer:course-1");
+  const group = await local.createGroup({ actorUserId: "host", title: "Independent views", courseId: "course-1" });
+  await local.joinGroup({ actorUserId: "member", groupId: group.id });
+  const session = await local.scheduleSession({
+    actorUserId: "host", groupId: group.id, title: "Live with Tutor", startsAt: "2026-09-19T02:05:00.000Z",
+    durationSeconds: 1800, maxParticipants: 4, aiTutorEnabled: true
+  });
+  const host = { actorUserId: "host", groupId: group.id };
+  const member = { actorUserId: "member", groupId: group.id };
+  const hostRoom = { actorUserId: "host", sessionId: session.id };
+  const memberRoom = { actorUserId: "member", sessionId: session.id };
+
+  tutorReads = 0;
+  assert.deepEqual(await local.getSessionTutorStatus(hostRoom), { tutor: null });
+  assert.equal(tutorReads, 0);
+  const started = await local.startSession({ ...hostRoom, view: "content" });
+  assert.equal(started.state, "live");
+  assert.equal("tutor" in started, false);
+  assert.equal(tutorReads, 1, "start still checks Tutor once before opening");
+  assert.equal((await local.startSession({ ...hostRoom, view: "content" })).startedAt, started.startedAt);
+  assert.equal(tutorReads, 1, "replaying a content start does not query Tutor again");
+
+  tutorReads = 0;
+  for (const input of [host, member, { ...host, actorUserId: "viewer" }, { ...host, actorUserId: null }]) {
+    const detail = await local.getGroupContent(input);
+    assert.equal("lessons" in detail, false);
+    assert.equal("tutorOnline" in detail, false);
+    if (input.actorUserId === "host" || input.actorUserId === "member") {
+      assert.equal(detail.live, true);
+      assert.equal(detail.sessions?.[0].id, session.id);
+      assert.equal(detail.sessions?.[0].aiTutorEnabled, true);
+      assert.equal("tutor" in detail.sessions![0], false);
+    } else {
+      assert.equal(detail.sessions, null);
+      assert.equal(detail.canJoin, input.actorUserId === "viewer");
+    }
+  }
+  const room = await local.getSession({ ...memberRoom, view: "content" });
+  assert.equal("tutor" in room, false);
+  assert.deepEqual(room.viewerTutorQuestions, []);
+  assert.deepEqual([tutorReads, lessonReads], [0, 0]);
+
+  await assert.rejects(() => local.getGroupTutorStatus(member), { code: "forbidden" });
+  await assert.rejects(() => local.getSessionTutorStatus({ ...memberRoom, actorUserId: "viewer" }), { code: "forbidden" });
+  await assert.rejects(() => local.getGroupLessons({ ...member, actorUserId: "viewer" }), { code: "forbidden" });
+  assert.deepEqual([tutorReads, lessonReads], [0, 0]);
+  assert.deepEqual(await local.getGroupLessons(host), { lessons });
+  assert.deepEqual(await local.getGroupLessons(member), { lessons });
+
+  assert.deepEqual(await local.getGroupTutorStatus(host), { tutorOnline: true });
+  online = false;
+  assert.deepEqual(await local.getGroupTutorStatus(host), { tutorOnline: false, reason: "offline" });
+  providerError = true;
+  assert.deepEqual(await local.getGroupTutorStatus(host), { tutorOnline: false, reason: "provider_down" });
+  assert.deepEqual(await serviceWith({ tutorStatus: undefined }).getGroupTutorStatus(host), { tutorOnline: false, reason: "no_key" });
+
+  providerError = false;
+  online = true;
+  const legacy = await local.getGroup(host);
+  assert.deepEqual(legacy.lessons, lessons);
+  assert.equal(legacy.tutorOnline, true);
+  assert.deepEqual(legacy.sessions?.[0].tutor, { available: true });
+  assert.deepEqual(await local.getSessionTutorStatus(memberRoom), { tutor: { available: true } });
+  assert.deepEqual((await local.getSession(memberRoom)).tutor, { available: true });
+  await local.leaveGroup({ actorUserId: "member", groupId: group.id });
+  await assert.rejects(() => local.getSessionTutorStatus(memberRoom), { code: "forbidden" });
+  await assert.rejects(() => local.getGroupLessons(member), { code: "forbidden" });
+
+  await local.leaveSession(hostRoom);
+  assert.deepEqual(await local.getSessionTutorStatus(hostRoom), { tutor: null });
+});
+
+test("content and legacy Start calls share the write, while only the legacy response awaits post-start Tutor status", async () => {
+  const postStart = Promise.withResolvers<{ available: true }>();
+  const statusRequested = Promise.withResolvers<void>();
+  let tutorReads = 0;
+  let holdPostStart = false;
+  const local = serviceWith({
+    tutorStatus: async () => {
+      tutorReads++;
+      if (holdPostStart && tutorReads > 1) {
+        statusRequested.resolve();
+        return postStart.promise;
+      }
+      return { available: true };
+    }
+  });
+  const group = await local.createGroup({ actorUserId: "host", title: "Concurrent Start", courseId: "course-1" });
+  const session = await local.scheduleSession({
+    actorUserId: "host", groupId: group.id, title: "Session", startsAt: "2026-09-19T02:05:00.000Z",
+    durationSeconds: 1800, maxParticipants: 4, aiTutorEnabled: true
+  });
+  tutorReads = 0;
+  holdPostStart = true;
+  const input = { actorUserId: "host", sessionId: session.id };
+  const legacy = local.startSession(input);
+  const content = local.startSession({ ...input, view: "content" });
+  try {
+    await statusRequested.promise;
+    const first = await content;
+    assert.equal(first.state, "live");
+    assert.equal("tutor" in first, false);
+    assert.equal(tutorReads, 2);
+    assert.equal((await repository.read()).meetings.filter((meeting) => meeting.sessionId === session.id).length, 1);
+    assert.equal((await local.startSession({ ...input, view: "content" })).startedAt, first.startedAt);
+    assert.equal(tutorReads, 2);
+  } finally {
+    postStart.resolve({ available: true });
+  }
+  assert.deepEqual((await legacy).tutor, { available: true });
+});
+
 test("KS's reason for an unavailable Tutor maps to the room's three reasons", () => {
   assert.deepEqual(tutorAvailabilityFromKs({ online: true }), { available: true });
   assert.deepEqual(tutorAvailabilityFromKs({ online: false, reason: "not-configured" }), { available: false, reason: "no_key" });
@@ -2006,6 +2315,7 @@ test("rescheduling tells the planned members and the new time gets its own remin
   notes.length = 0;
   mails.length = 0;
   await local.editSession({ actorUserId: "host", groupId: group.id, sessionId: session.id, startsAt: "2026-09-19T03:00:00.000Z" });
+  await local.dispatchReschedules();
   assert.deepEqual(notes.filter((item) => item.title === "Live Session rescheduled").map((item) => item.userId), ["planner"]);
   const movedNotices = notes.filter((item) => item.catalogue?.templateId === "LIVE_SESSION_RESCHEDULED");
   assert.deepEqual(movedNotices.map((item) => item.userId), ["planner"]);
@@ -2014,6 +2324,7 @@ test("rescheduling tells the planned members and the new time gets its own remin
   // Saving the same Start Time again is not a move.
   notes.length = 0;
   await local.editSession({ actorUserId: "host", groupId: group.id, sessionId: session.id, startsAt: "2026-09-19T03:00:00.000Z" });
+  await local.dispatchReschedules();
   assert.equal(notes.length, 0);
 
   clock = Date.parse("2026-09-19T02:52:00.000Z");
@@ -2025,12 +2336,16 @@ test("rescheduling tells the planned members and the new time gets its own remin
 
 // QA 2026-10-19 N7: a double click or a retried request makes one group and
 // one session, not two.
-test("a repeated create or schedule inside the submit window returns the same row", async () => {
+test("concurrent creates have one winner and repeated scheduling is idempotent within its submit window", async () => {
   let clock = Date.parse(NOW);
   const local = serviceWith({ now: () => new Date(clock) });
   const input = { actorUserId: "host", title: "Double click", courseId: "course-1", about: "About the double click." };
-  const [first, second] = await Promise.all([local.createGroup(input), local.createGroup(input)]);
-  assert.equal(second.id, first.id);
+  const attempts = await Promise.allSettled([local.createGroup(input), local.createGroup(input)]);
+  const winners = attempts.filter(result => result.status === "fulfilled");
+  assert.equal(winners.length, 1);
+  const first = winners[0]!.value;
+  assert.deepEqual(attempts.flatMap(result => result.status === "rejected" ? [result.reason.code] : []), ["group_already_exists"]);
+  await assert.rejects(local.createGroup({ ...input, title: "Changed title" }), { code: "group_already_exists" });
   const plan = { actorUserId: "host", groupId: first.id, title: "Double schedule", startsAt: "2026-09-19T05:00:00.000Z", durationSeconds: 1800, maxParticipants: 4 };
   const one = await local.scheduleSession(plan);
   clock += 5_000;
@@ -2040,6 +2355,9 @@ test("a repeated create or schedule inside the submit window returns the same ro
   // Outside the window the same values are a deliberate second row.
   clock += 10_000;
   assert.notEqual((await local.scheduleSession(plan)).id, one.id);
+  await assert.rejects(local.createGroup(input), { code: "group_already_exists" });
+  await local.cancelGroup({ actorUserId: "host", groupId: first.id });
+  assert.notEqual((await local.createGroup(input)).id, first.id, "a cancelled group does not reserve the course");
 });
 
 // QA 2026-10-19 N11: a group's sessions read live first, then the next ones
@@ -2061,7 +2379,8 @@ test("sessions and Discover come back in a fixed, useful order", async () => {
   assert.deepEqual(order, [live.id, sooner.id, later.id, ended.id]);
 
   clock += 60_000;
-  const newer = await local.createGroup({ actorUserId: "host", title: "Newer group", courseId: "course-1", about: "About the newer group." });
+  access.add("other:course-1");
+  const newer = await local.createGroup({ actorUserId: "other", title: "Newer group", courseId: "course-1", about: "About the newer group." });
   access.add("viewer:course-1");
   assert.deepEqual((await local.listDiscover({ actorUserId: "viewer" })).map((item) => item.id), [newer.id, group.id]);
 });
@@ -2205,6 +2524,7 @@ test("deactivated account (owner 2026-11-03): no reminder, reschedule or cancell
   assert.deepEqual(notes.filter((item) => item.body.includes("Soon session")).map((item) => item.userId).sort(), ["host", "stays"], "the T-10 reminder skips the deactivated account");
   assert.deepEqual(notes.filter((item) => item.catalogue?.templateId === "LIVE_SESSION_REMINDER" && item.catalogue.params.session_title === "Soon session").map((item) => item.userId).sort(), ["host", "stays"]);
   await service.editSession({ actorUserId: "host", groupId: group.id, sessionId: soon.id, startsAt: "2026-09-19T02:40:00.000Z" });
+  await service.dispatchReschedules();
   assert.equal(notes.some((item) => item.userId === "gone" && item.title === "Live Session rescheduled"), false, "no reschedule notice");
   await service.cancelSession({ actorUserId: "host", sessionId: soon.id });
   assert.equal(notes.some((item) => item.userId === "gone" && item.title === "Live Session cancelled"), false, "no cancellation notice");

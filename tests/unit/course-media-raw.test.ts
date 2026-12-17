@@ -77,3 +77,115 @@ test("a rejected HEAD lookup is not cached", async () => {
   await assert.rejects(() => findRawCourseMediaKey(COURSE, ASSET, deps), /transient/);
   assert.equal(await findRawCourseMediaKey(COURSE, ASSET, deps), `course-media/${COURSE}/${ASSET}.mp4`);
 });
+
+
+test("one raw lookup can be shared without allowing either caller to cancel the other", async () => {
+  resetRawCourseMediaCache();
+  const first = new AbortController();
+  const second = new AbortController();
+  let finish: (exists: boolean) => void = () => {};
+  let reads = 0;
+  let upstreamSignal: AbortSignal | undefined;
+  const head = async (_key: string, signal?: AbortSignal): Promise<boolean> => {
+    reads++;
+    upstreamSignal = signal;
+    return new Promise(resolve => { finish = resolve; });
+  };
+  const pending = findRawCourseMediaKey(COURSE, ASSET, { head, signal: first.signal });
+  const independent = findRawCourseMediaKey(COURSE, ASSET, { head, signal: second.signal });
+  first.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(upstreamSignal?.aborted, false);
+  finish(true);
+  assert.equal(await independent, `course-media/${COURSE}/${ASSET}.mp4`);
+  assert.equal(reads, 1);
+});
+
+test("a last raw caller abort closes its lookup and allows a fresh read", async () => {
+  resetRawCourseMediaCache();
+  const route = new AbortController();
+  let upstreamSignal: AbortSignal | undefined;
+  const pending = findRawCourseMediaKey(COURSE, ASSET, {
+    signal: route.signal,
+    head: async (_key, signal) => {
+      upstreamSignal = signal;
+      return new Promise((_, reject) => signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }));
+    },
+  });
+  route.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(upstreamSignal?.aborted, true);
+  assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head: async () => true }), `course-media/${COURSE}/${ASSET}.mp4`);
+});
+
+test("an image probes PNG first without consulting unrelated media", async () => {
+  resetRawCourseMediaCache();
+  const probes: string[] = [];
+  const head = async (key: string) => {
+    probes.push(key.split(".").at(-1)!);
+    if (key.endsWith(".png")) return true;
+    throw new Error("unrelated storage failure");
+  };
+  assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head, fileType: "image" }), `course-media/${COURSE}/${ASSET}.png`);
+  assert.deepEqual(probes, ["png"]);
+});
+
+test("a matching image wins in deterministic extension order despite other image failures", async () => {
+  resetRawCourseMediaCache();
+  const head = async (key: string) => {
+    if (key.endsWith(".png")) throw new Error("temporary failure");
+    return key.endsWith(".jpg") || key.endsWith(".jpeg");
+  };
+  assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head, fileType: "image" }), `course-media/${COURSE}/${ASSET}.jpg`);
+  resetRawCourseMediaCache();
+  const nextHead = async (key: string) => {
+    if (key.endsWith(".png") || key.endsWith(".jpg")) throw new Error("temporary failure");
+    return key.endsWith(".jpeg");
+  };
+  assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head: nextHead, fileType: "image" }), `course-media/${COURSE}/${ASSET}.jpeg`);
+});
+
+test("an image lookup never selects a video and does not turn failures into a miss", async () => {
+  resetRawCourseMediaCache();
+  const probes: string[] = [];
+  const head = async (key: string) => {
+    probes.push(key.split(".").at(-1)!);
+    if (key.endsWith(".png")) throw new Error("target unavailable");
+    return key.endsWith(".mp4");
+  };
+  await assert.rejects(() => findRawCourseMediaKey(COURSE, ASSET, { head, fileType: "image" }), /target unavailable/);
+  assert.ok(!probes.includes("mp4"));
+});
+
+test("lookup caches are isolated by media type and confirmed misses allow the container fallback", async () => {
+  resetRawCourseMediaCache();
+  const head = async (key: string) => key.endsWith(".mp4");
+  assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head, fileType: "image" }), null);
+  assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head, fileType: "video" }), `course-media/${COURSE}/${ASSET}.mp4`);
+  assert.equal(await findRawCourseMediaKey(COURSE, ASSET, { head }), `course-media/${COURSE}/${ASSET}.mp4`);
+});
+
+test("a slow alternative cannot block a known image, or poison its shared cache later", async () => {
+  for (const slow of ["png","jpeg"]) {
+    resetRawCourseMediaCache();
+    let finish: ((value: boolean) => void) | undefined;
+    let signal: AbortSignal | undefined;
+    const deps = { fileType: "image" as const, head: async (key: string, abort?: AbortSignal) => {
+      if (key.endsWith("." + slow)) {
+        signal = abort;
+        return new Promise<boolean>(resolve => { finish = resolve; });
+      }
+      return key.endsWith(".jpg");
+    } };
+    const read = () => findRawCourseMediaKey(COURSE, ASSET, deps);
+    const expected = "course-media/" + COURSE + "/" + ASSET + ".jpg";
+    let release!: NodeJS.Timeout;
+    try {
+      const expired = new Promise(resolve => { release = setTimeout(() => resolve("blocked"), 1500); });
+      assert.deepEqual(await Promise.race([Promise.all([read(), read()]), expired]), [expected, expected]);
+      if (slow === "png") assert.equal(signal?.aborted, true);
+      else assert.equal(signal, undefined, "lower priority JPEG is unnecessary after a JPG hit");
+    } finally { clearTimeout(release); finish?.(true); }
+    assert.equal(await read(), expected);
+  }
+});

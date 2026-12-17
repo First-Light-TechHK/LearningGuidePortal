@@ -7,7 +7,15 @@ export async function GET(request: Request, context: { params: Promise<{ session
   if (!user) return unauthenticated();
   const { sessionId } = await context.params;
   try {
-    return studyGroupData(await studyGroupService().getSession({ actorUserId: user.id, sessionId }));
+    const service = studyGroupService();
+    const view = new URL(request.url).searchParams.get("view");
+    const input = { actorUserId: user.id, sessionId };
+    if (view === "tutor-status") {
+      const response = studyGroupData(await service.getSessionTutorStatus(input));
+      response.headers.set("Cache-Control", "private, no-store");
+      return response;
+    }
+    return studyGroupData(await service.getSession({ ...input, view: view === "content" ? view : undefined }));
   } catch (error) {
     return studyGroupFailure(error);
   }

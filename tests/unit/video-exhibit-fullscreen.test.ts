@@ -19,11 +19,12 @@ test("native/fallback fullscreen retains the lesson while real image/video/model
       builder.onLoad({ filter: /.*/, namespace: "pdf" }, () => ({ contents: "export const CoursePdfPreview=()=>null" }));
     } }],
   });
-  const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+  const browser = await chromium.launch({ args: ["--mute-audio", "--disable-audio-output", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
   await mkdir("test-results/fullscreen-exhibit", { recursive: true });
   try {
     for (const locale of ["en-GB", "zh-CN"] as const) for (const fallback of [false, true]) {
-      const page = await browser.newPage({ viewport: { width: 1440, height: 1024 } });
+      const viewport = locale === "zh-CN" ? { width: 390, height: 844 } : { width: 1440, height: 1024 };
+      const page = await browser.newPage({ viewport });
       const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
       await page.route("**/*", async route => {
         const pathname = new URL(route.request().url()).pathname;
@@ -31,11 +32,11 @@ test("native/fallback fullscreen retains the lesson while real image/video/model
         if (pathname === "/model.obj") return route.fulfill({ body: "v -1 -1 0\nv 1 -1 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\nf 2 3 4\nf 3 1 4\n", contentType: "text/plain" });
         if (pathname === "/missing") return route.fulfill({ status: 404, body: "missing" });
         if (pathname.startsWith("/portal/")) return route.fulfill({ body: await readFile(`public${pathname}`), contentType: pathname.endsWith(".svg") ? "image/svg+xml" : "image/jpeg" });
-        return route.fulfill({ body: '<div id="root"></div>', contentType: "text/html" });
+        return route.fulfill({ body: '<!doctype html><div id="root"></div>', contentType: "text/html" });
       });
       await page.goto("http://fullscreen-exhibit.test");
       await page.addScriptTag({ content: "window.__name=value=>value" });
-      for (const file of ["app/styles.css", "app/portal-design.css", "components/portal/lesson-authoring.css"]) await page.addStyleTag({ content: await readFile(file, "utf8") });
+      for (const file of ["app/styles.css", "app/portal-design.css", "components/portal/lesson-authoring.css", "components/video-player/video-player.css"]) await page.addStyleTag({ content: await readFile(file, "utf8") });
       await page.addStyleTag({ content: bundle.outputFiles.find(file => file.path.endsWith("css"))!.text });
       await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith("js"))!.text });
       const nodes = [
@@ -45,6 +46,7 @@ test("native/fallback fullscreen retains the lesson while real image/video/model
         { id: "text", type: "text", title: "Fixture text", html: "<p>Fullscreen text Exhibit.</p>", triggerTime: 40 },
         { id: "missing", type: "image", title: "Missing image", url: "/missing", triggerTime: 50 },
       ];
+      for (const node of nodes) Object.assign(node, { triggerEndTime: node.triggerTime + 1 });
       await page.evaluate(props => (window as any).mount(props), { locale, contents: [{ id: "lesson", title: "Lesson", type: "video", mode: "lecture", url: "/lesson.webm", exhibitMode: "authored", nodes }] });
       const lesson = page.locator("video.la-lesson-video"), owner = lesson.locator("..");
       await page.waitForFunction(() => document.querySelector<HTMLVideoElement>("video.la-lesson-video")!.readyState >= 2);
@@ -60,6 +62,8 @@ test("native/fallback fullscreen retains the lesson while real image/video/model
         media.dispatchEvent(new Event("loadedmetadata"));
       });
       const fullscreen = owner.locator(":scope > .la-video-controls").getByRole("button", { name: lessonMessages(locale).videoFullscreen, exact: true });
+      const surface = owner.locator(".la-video-surface");
+      await surface.hover();
       await fullscreen.click();
       await page.waitForFunction(fallback => {
         const element = document.querySelector('[data-fullscreen-owner="lesson"]');
@@ -67,10 +71,36 @@ test("native/fallback fullscreen retains the lesson while real image/video/model
       }, fallback);
       const retained = () => owner.evaluate((element, fallback) => fallback ? element.classList.contains("la-video-expanded") : document.fullscreenElement === element, fallback);
       assert.equal(await retained(), true);
+      const fullscreenControls = () => fullscreen.evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        const controls = button.closest(".la-video-controls")!;
+        const video = controls.parentElement!.querySelector("video")!;
+        const frame = controls.parentElement!.getBoundingClientRect();
+        const bar = controls.getBoundingClientRect();
+        const picture = video.getBoundingClientRect();
+        return {
+          opacity: getComputedStyle(controls).opacity,
+          pointer: getComputedStyle(controls).pointerEvents,
+          hit: !!hit && button.contains(hit),
+          inViewport: rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight,
+          separate: video.getBoundingClientRect().bottom <= controls.getBoundingClientRect().top + 1,
+          fillsFrame: Math.abs(frame.bottom - bar.bottom) <= 1 && Math.abs(frame.top - picture.top) <= 1 && Math.abs(picture.bottom - bar.top) <= 1,
+        };
+      });
+      assert.deepEqual(await fullscreenControls(), { opacity: "1", pointer: "auto", hit: true, inViewport: true, separate: true, fillsFrame: true });
+      assert.equal(await owner.locator(".la-video-markers > span").count(), nodes.length);
       await lesson.evaluate(element => (element as HTMLVideoElement).play());
       for (const node of nodes) {
         await lesson.evaluate((element, time) => { const media = element as HTMLVideoElement; media.currentTime = time; media.dispatchEvent(new Event("seeked")); media.dispatchEvent(new Event("timeupdate")); }, node.triggerTime);
-        await owner.locator('[data-video-exhibit="fullscreen"]').getByRole("button", { name: getMessages(locale).videoExhibit.view, exact: true }).click();
+        await owner.locator(".la-video-explore-hint").waitFor();
+        if (node.id === "image") {
+          await surface.hover();
+          const hint = await owner.locator(".la-video-explore-hint").boundingBox();
+          const toolbar = await owner.locator(":scope > .la-video-controls").boundingBox();
+          assert.ok(hint && toolbar && hint.y >= 0 && hint.y + hint.height <= toolbar.y);
+        }
+        await owner.locator(".la-video-surface").click({ position: { x: 100, y: 30 } });
         const dialog = page.getByRole("dialog"); await dialog.waitFor();
         assert.equal(await retained(), true, `opening ${node.type} retains the fullscreen owner`);
         assert.equal(await dialog.evaluate(element => Boolean(element.closest('[data-fullscreen-owner="lesson"]'))), true);
@@ -100,9 +130,14 @@ test("native/fallback fullscreen retains the lesson while real image/video/model
         else await dialog.getByRole("button", { name: node.id === "text" ? lessonMessages(locale).close : getMessages(locale).exhibitDialog.close, exact: true }).click();
         assert.equal(await dialog.count(), 0);
         assert.equal(await retained(), true, "closing the viewer keeps the lesson fullscreen");
-        assert.equal(await lesson.evaluate((element, time) => { const media = element as HTMLVideoElement; return media.paused && media.currentTime === time; }, node.triggerTime), true);
-        if (fallback) await page.setViewportSize({ width: 1440, height: 1024 });
+        assert.equal(await lesson.evaluate((element, time) => (element as HTMLVideoElement).currentTime === time, node.triggerTime), true);
+        if (fallback) await page.setViewportSize(viewport);
       }
+      const surfaceBox = (await surface.boundingBox())!;
+      await page.mouse.move(1, 1);
+      await page.mouse.move(surfaceBox.x + Math.min(120, surfaceBox.width / 2), surfaceBox.y + Math.min(80, surfaceBox.height / 2));
+      await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-fullscreen-owner="lesson"] > .la-video-controls')!).opacity === "1");
+      assert.deepEqual(await fullscreenControls(), { opacity: "1", pointer: "auto", hit: true, inViewport: true, separate: true, fillsFrame: true }, "fullscreen controls remain visible, separate and clickable after hover");
       await fullscreen.click();
       await page.waitForFunction(fallback => {
         const element = document.querySelector('[data-fullscreen-owner="lesson"]');

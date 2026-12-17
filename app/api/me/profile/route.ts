@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { ProfileError } from "@/contracts/profile";
+import { ProfileError, type ProfileUpdateRequest } from "@/contracts/profile";
 import { currentProductUser } from "@/services/productAuth";
 import { publicUser, updateUserProfile } from "@/services/productStore";
 
@@ -13,7 +13,7 @@ export async function PATCH(request: Request) {
   const user = await currentProductUser();
   if (!user) return NextResponse.json({ ok: false, error: "Sign in is required." }, { status: 401 });
   try {
-    const body = await request.json() as { nickname?: string; locale?: "en-GB" | "zh-CN"; country?: string | null; ageRange?: string | null; education?: string | null; areasOfInterest?: string[]; currentPassword?: string; newPassword?: string };
+    const body = await request.json() as ProfileUpdateRequest;
     const updated = await updateUserProfile({
       userId: user.id,
       nickname: body.nickname || "",
@@ -21,6 +21,7 @@ export async function PATCH(request: Request) {
       country: body.country,
       ageRange: body.ageRange,
       education: body.education,
+      educationalBackground: body.educationalBackground,
       areasOfInterest: body.areasOfInterest,
       currentPassword: body.currentPassword,
       newPassword: body.newPassword,

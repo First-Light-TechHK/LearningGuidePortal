@@ -19,6 +19,10 @@ on:
       service_arn:
         required: true
         type: string
+      accepted_build_id:
+        required: false
+        type: string
+        default: ""
       previous_sha:
         required: false
         type: string
@@ -64,6 +68,7 @@ jobs:
         env:
           RELEASE_ENV: ${{ inputs.environment }}
           RELEASE_SHA: ${{ github.sha }}
+          RELEASE_BUILD_ID: ${{ inputs.accepted_build_id }}
           RELEASE_PREVIOUS_SHA: ${{ inputs.previous_sha }}
           RELEASE_ORIGIN: ${{ inputs.origin }}
           RELEASE_ADMIN_ORIGIN: ${{ inputs.admin_origin }}

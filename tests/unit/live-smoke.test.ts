@@ -256,6 +256,36 @@ test("live smoke fails when Google stays on the product origin", async () => {
   assert.ok(result.failures.some((item) => item.startsWith("google.redirect:")));
 });
 
+test("live smoke permits the known canonical OAuth origin only from the DEV portal", async () => {
+  const devOrigin = "https://www.ilovelearningguide.com";
+  const canonicalOrigin = "https://ilovelearningguide.com";
+  for (const [appEnv, origin, accepted] of [
+    ["DEV", devOrigin, true],
+    ["DEV", "https://dev.example.test", false],
+    ["SIT", "https://sit.ilovelearningguide.com", false]
+  ]) {
+    const base = stub({
+      "/api/health": () => json(200, { ready: true, environment: appEnv }),
+      "/api/ai-tutor": options => json(options.headers?.origin === origin ? 401 : 403, { ok: false })
+    });
+    const aliasRequests = [];
+    const result = await runLiveSmoke({ origin, appEnv, checkMail: false }, async (path, options) => {
+      if (/^\/api\/auth\/(?:google|wechat)\?/.test(path)) return html(303, "", { location: canonicalOrigin + path });
+      if (path.startsWith(canonicalOrigin)) {
+        aliasRequests.push(path);
+        const response = await base(path.slice(canonicalOrigin.length), options);
+        const target = new URL(response.headers.get("location"));
+        target.searchParams.set("redirect_uri", target.searchParams.get("redirect_uri").replace("https://sit.example.test", canonicalOrigin));
+        return html(307, "", { location: target.href });
+      }
+      return base(path, options);
+    });
+    assert.equal(result.ok, accepted, result.failures.join("; "));
+    assert.equal(aliasRequests.length, accepted ? 2 : 0);
+    if (!accepted) assert.equal(result.failures.length, 2);
+  }
+});
+
 test("live release fails if Google rejects the callback after our successful redirect", async () => {
   const result = await runLiveSmoke({ origin: "https://sit.example.test", appEnv: "SIT", checkMail: false }, async (path, options) => {
     if (path.startsWith("https://accounts.google.com/")) return {
@@ -293,5 +323,20 @@ test("UAT is provisioned; PPE stays blocked until its ARN exists", () => {
   assert.match(resolveReleaseEnvironment("UAT").serviceArn, /learning-guide-uat/);
   assert.equal(resolveReleaseEnvironment("PPE").provisioned, false);
   assert.equal(resolveReleaseEnvironment("DEV").provisioned, true);
-  assert.equal(resolveReleaseEnvironment("DEV").requireVersionMatch, false);
+  assert.equal(resolveReleaseEnvironment("DEV").requireVersionMatch, true);
+});
+
+test("DEV live acceptance checks the build even when the displayed version matches", async () => {
+  const digest = "c".repeat(64);
+  const health = { environment: "DEV", service: "learning-guide", ready: true, version: sha, buildCommit: null, sourceDigest: digest, buildId: "verified-build" };
+  const run = (change) => runLiveSmoke({
+    origin: "https://sit.example.test", appEnv: "DEV", sha, expectedSourceDigest: digest, expectedBuildId: "verified-build", requireVersionMatch: true, checkMail: false
+  }, stub({ "/api/health": () => json(200, { ...health, ...change }) }));
+  const result = await run({});
+  assert.equal(result.ok, true, result.failures.join("; "));
+  for (const change of [{ buildId: "old-build" }, { buildId: null }, { sourceDigest: undefined }, { sourceDigest: "b".repeat(64) }, { buildCommit: "a".repeat(40) }]) {
+    const rejected = await run(change);
+    assert.equal(rejected.ok, false);
+    assert.ok(rejected.failures.some(reason => reason.startsWith("health.identity")));
+  }
 });
