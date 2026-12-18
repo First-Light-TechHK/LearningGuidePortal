@@ -76,6 +76,11 @@ test("video exhibit surfaces follow clip windows and preserve playback across di
       assert.equal(await fixedMode.evaluate(e => getComputedStyle(e).color), "rgb(148, 163, 184)");
       assert.equal(await fixedMode.locator('..').locator('img, select, button').count(), 0);
       await page.screenshot({path:`test-results/video-exhibit/${locale}-single-video-mode.png`,fullPage:true});
+      const lessonVideo = page.locator("video.la-lesson-video");
+      assert.equal(await lessonVideo.getAttribute("poster"), null);
+      assert.equal(await lessonVideo.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(0, 0, 0)");
+      await page.evaluate(props=>(window as unknown as {mount:(p:unknown)=>void}).mount(props), {...entryProps, key:"real-cover", poster:"/courses/cover.jpg"});
+      assert.equal(await lessonVideo.getAttribute("poster"), "/courses/cover.jpg");
       for (const contents of [lesson.contents.filter(item=>item.type==="text"), []]) {
         await page.evaluate(props=>(window as unknown as {mount:(p:unknown)=>void}).mount(props), {...entryProps,lesson:{...lesson,body:contents.length ? "" : "Legacy reading",contents},outline:entryProps.outline.map(item=>({...item,modes:["text"]}))});
         assert.equal(await fixedMode.textContent(), getMessages(locale).previewVideoDesign.textMode);
@@ -185,6 +190,7 @@ test("video exhibit surfaces follow clip windows and preserve playback across di
           openFailure=failure;
           await mount(`silent-${entitled}-${failure}`,entitled);
           await page.locator("video.la-lesson-video").waitFor();
+          assert.equal(await lessonVideo.getAttribute("poster"), null);
           const beforeEvents=studyEvents.length;
           const saved=!entitled ? null : failure==="http"
             ? page.waitForEvent("response",event=>event.url().endsWith("/api/study/preview"))
