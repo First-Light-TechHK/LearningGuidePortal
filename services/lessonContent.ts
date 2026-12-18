@@ -385,10 +385,15 @@ export function lessonContentsText(contents: LessonContent[]): string {
 }
 
 /** Extract only renderable references, not raw string matches inside scripts or comments. */
-export function lessonContentAssetReferences(value: unknown, courseId: string, includeInactive = false): Array<{ assetId: string; fileType?: CourseMediaAsset["fileType"] }> {
+export function lessonContentAssetReferences(value: unknown, courseId: string, includeInactive = false, assumeSanitised = false): Array<{ assetId: string; fileType?: CourseMediaAsset["fileType"] }> {
   const references: Array<{ assetId: string; fileType?: CourseMediaAsset["fileType"] }> = [];
   const add = (url: unknown, fileType?: CourseMediaAsset["fileType"]) => { const assetId = courseMediaAssetId(url, courseId); if (assetId) references.push({ assetId, fileType }); };
-  const contents = includeInactive ? validateLessonContents(value, courseId) : sanitiseLessonContents(value, courseId);
+  // Preview projections may intentionally omit the url of a withheld video.
+  // They have already passed the strict sanitiser, so callers that hold one
+  // must not run it again: a missing url is invalid input, but is expected here.
+  const contents = assumeSanitised
+    ? value as LessonContent[]
+    : includeInactive ? validateLessonContents(value, courseId) : sanitiseLessonContents(value, courseId);
   for (const content of contents) {
     for (const item of [content, ...content.nodes]) {
       if (item.type !== "text" && item.type !== "exercise") add(item.url, item.type);
