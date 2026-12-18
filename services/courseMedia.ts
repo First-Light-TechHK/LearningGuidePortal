@@ -286,8 +286,8 @@ function contentsOf(lesson: { id: string }): unknown {
 
 type MediaAccess = { allowed: boolean; fileType?: CourseMediaAsset["fileType"] };
 
-function mediaReference(value: unknown, courseId: string, assetId: string) {
-  const matches = lessonContentAssetReferences(value, courseId).filter(reference => reference.assetId === assetId);
+function mediaReference(value: unknown, courseId: string, assetId: string, assumeSanitised = false) {
+  const matches = lessonContentAssetReferences(value, courseId, false, assumeSanitised).filter(reference => reference.assetId === assetId);
   return matches.find(reference => reference.fileType !== undefined) ?? matches[0];
 }
 
@@ -319,7 +319,10 @@ async function courseMediaAccess(user: ProductUser | null, course: ProductCourse
   if (preview) {
     const projection = buildTextLessonPreview(preview, course.id, false, course);
     const readable = projection.contents.filter(content => projection.textPreview?.points[content.id] !== "locked");
-    const reference = mediaReference(readable, course.id, assetId);
+    // buildTextLessonPreview already applied the strict sanitiser and the
+    // preview boundary. Re-sanitising would reject its deliberately url-less
+    // withheld videos and deny the media that remains previewable.
+    const reference = mediaReference(readable, course.id, assetId, true);
     if (reference) return { allowed: true, fileType: reference.fileType };
   }
   if (!user) return { allowed: false };

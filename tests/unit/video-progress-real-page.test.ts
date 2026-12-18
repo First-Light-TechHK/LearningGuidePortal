@@ -112,6 +112,7 @@ test("real short video seeks accurately at endpoints and fractions, cancels draf
         await session.send("Input.dispatchTouchEvent", { type:"touchStart",touchPoints:[{x:start,y}] });
         await session.send("Input.dispatchTouchEvent", { type:"touchMove",touchPoints:[{x:end,y}] });
       } else { await page.mouse.move(start,y); await page.mouse.down(); await page.mouse.move(end,y,{steps:5}); }
+      await expect(page.locator(".la-video-seek-preview")).toHaveText(`0:0${Math.floor(Number(await seek.inputValue()))}`);
       await seek.evaluate(el => el.dispatchEvent(new PointerEvent("pointercancel", {bubbles:true})));
       if (touch) await session.send("Input.dispatchTouchEvent", {type:"touchEnd",touchPoints:[]}); else await page.mouse.up();
       assert.equal(await video.evaluate(el => (el as HTMLVideoElement).currentTime), before);
@@ -126,7 +127,7 @@ test("real short video seeks accurately at endpoints and fractions, cancels draf
       await expect.poll(async () => Math.abs(Number(await seek.inputValue()) - await video.evaluate(el => (el as HTMLVideoElement).currentTime))).toBeLessThan(.1);
       await video.evaluate(el => (el as HTMLVideoElement).pause());
       await seek.focus(); await expect(page.locator(".la-video-seek-preview")).toBeVisible();
-      assert.match(await page.locator(".la-video-seek-preview").textContent() || "", /^\d+:\d{2}\.\d$/);
+      assert.match(await page.locator(".la-video-seek-preview").textContent() || "", /^\d+:\d{2}$/);
       await page.screenshot({ path: `${output}/${locale}-${touch ? "touch" : "desktop"}.png`, fullPage: true });
       await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth);
       await page.evaluate(() => (window as unknown as VideoTestWindow).mountVideo("/other.webm"));
