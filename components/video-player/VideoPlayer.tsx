@@ -313,10 +313,6 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
   }, [mediaKey, syncPosition]);
   useLayoutEffect(() => { refreshClock.current(); }, [playing]);
   const progress = duration > 0 ? Math.min(100, Math.max(0, time / duration * 100)) : 0;
-  const preciseClock = (value: number) => {
-    const tenths = Math.floor(Math.max(0, value) * 10);
-    return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`;
-  };
   function reportPlaybackError(video: HTMLVideoElement) {
     const error = video.error;
     if (!error || error === reportedError.current) return;
@@ -509,8 +505,8 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(funct
       <button type="button" disabled={!controlsReady} aria-label={playing ? t.videoPause : t.videoPlay} onClick={() => void toggle()}>{playing ? <Pause size={18}/> : <Play size={18}/>}</button>
       <div className="la-video-seek-container" data-dragging={dragging} style={{ '--video-progress': `${progress}%` } as CSSProperties}
         onMouseEnter={() => setSeekHovered(true)} onMouseLeave={() => setSeekHovered(false)}>
-        {(dragging || seekFocused || seekHovered) && duration > 0 && <output className="la-video-seek-preview" aria-hidden="true" style={{left:`clamp(28px, ${progress}%, calc(100% - 28px))`}}>{preciseClock(time)}</output>}
-        <input className="la-video-seek" type="range" aria-label={t.videoSeek} aria-valuetext={`${preciseClock(time)} / ${preciseClock(duration)}`} min={0} max={duration || 0} step={0.01} value={Math.min(time, duration)} disabled={!controlsReady || !duration}
+        {(dragging || seekFocused || seekHovered) && duration > 0 && <output className="la-video-seek-preview" aria-hidden="true" style={{left:`clamp(28px, ${progress}%, calc(100% - 28px))`}}>{clock(time)}</output>}
+        <input className="la-video-seek" type="range" aria-label={t.videoSeek} aria-valuetext={`${clock(time)} / ${clock(duration)}`} min={0} max={duration || 0} step={0.01} value={Math.min(time, duration)} disabled={!controlsReady || !duration}
           onFocus={() => setSeekFocused(true)}
           onPointerDown={event => {
             scrubbing.current = true;

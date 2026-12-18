@@ -404,6 +404,21 @@ test("text preview media follows the 1.1 boundary, including direct range and HE
   assert.equal((await fetchAsset(hidden, studentToken)).status, 404);
 });
 
+test("a withheld preview video does not revoke media that remains inside the preview boundary", async () => {
+  const id = "video-preview-cutoff";
+  await editFixture(data => { data.courses.push({ id, slug: id, title: "Video preview", description: "Test", status: "published", authorIds: [teacher.id], sections: [{ id: "video-section", title: "Section", lessons: [{ id: "video-public", title: "Video", body: "", isPublic: true, durationMinutes: 5, preview: { textPointCount: 0, videoLimitSeconds: 60 }, contents: [] }] }], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }); });
+  const video = await media.uploadCourseMedia(teacher, id, input(videoFixture(2 * 1024 * 1024), "clip.mp4", "video/mp4"));
+  const image = await media.uploadCourseMedia(teacher, id, input());
+  await editFixture(data => {
+    data.courses.find(course => course.id === id)!.sections[0].lessons[0].contents = [
+      { id: "early-video", title: "Early", type: "video", mode: "lecture", startSeconds: 0, url: video.url, nodes: [{ id: "early-image", title: "Diagram", type: "image", triggerTime: 0, url: image.url }] },
+      { id: "late-video", title: "Late", type: "video", mode: "lecture", startSeconds: 412, url: video.url, nodes: [] },
+    ];
+  });
+  assert.equal((await checkMetadata(fetchAsset(video))).status, 200);
+  assert.equal((await checkMetadata(fetchAsset(image))).status, 200);
+});
+
 test("multipart streaming enforces the server cap even with no Content-Length and rejects duplicate fields", async () => {
   const length = media.COURSE_MEDIA_MAX_BYTES + 65537;
   let cancelled = false;

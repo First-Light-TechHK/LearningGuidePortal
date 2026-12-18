@@ -73,7 +73,8 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
   const courseware = useLessonResource(references) ?? [];
   const enrichedContents = useLessonResource(mediaContents, undefined, false);
   const explorationData = useLessonResource(explorationResource, undefined, false);
-  const poster = useLessonResource(posterResource, undefined, false) ?? fallbackPoster;
+  const cover = useLessonResource(posterResource, undefined, false) ?? fallbackPoster;
+  const poster = cover === "/portal/course-study.jpg" ? undefined : cover;
   const [lessonCompleted, setLessonCompleted] = useState(initialCompleted);
   const pageRef = useRef<HTMLDivElement>(null);
   const toolId = useId();
