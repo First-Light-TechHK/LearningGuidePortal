@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Courseware protocol fixture</title>
+<script id="courseware-manifest" type="application/json">
+{
+  "protocol": 1, "entry": "index.html", "title": "Sharks and tuna",
+  "teachingNotes": "Observe dT/dt = T(0.5 − 0.01S) at T = 20.",
+  "inputs": {
+    "initialSharks": { "label": "Initial sharks", "type": "number", "min": 5, "max": 90, "integer": true, "meaning": "Initial shark population" }
+  },
+  "outputs": { "tunaRate": { "label": "Tuna rate", "type": "number", "meaning": "Initial rate of change" } },
+  "actions": { "changeInput": "Changed the population", "timeReset": "Restarted the simulation" }
+}
+</script>
+<label>Sharks <input id="sharks" type="range" min="5" max="90"></label>
+<output id="sharksOut" for="sharks"></output>
+<label>Time <input id="time" type="range" min="0" max="10" value="0"></label>
+<script>
+  const slider = document.querySelector("#sharks");
+  const output = document.querySelector("#sharksOut");
+  const time = document.querySelector("#time");
+
+  window.addEventListener("message", ({ source, data, ports }) => {
+    if (source !== parent || data?.type !== "courseware:init" || data.protocol !== 1 || !ports[0]) return;
+    const port = ports[0];
+    let value = data.restore?.inputs.initialSharks ?? data.inputs.initialSharks;
+    const actions = data.restore?.actions ?? [];
+    function publish() {
+      output.value = slider.value = String(value);
+      port.postMessage({ type: "state", state: {
+        inputs: { initialSharks: value },
+        outputs: { tunaRate: 20 * (0.5 - 0.01 * value) },
+        actions: actions.slice(-5)
+      } });
+    }
+    slider.oninput = () => {
+      const next = slider.valueAsNumber;
+      actions.push({ type: "changeInput", field: "initialSharks", source: "student", before: value, after: next });
+      value = next;
+      if (time.valueAsNumber > 0) {
+        time.value = "0";
+        actions.push({ type: "timeReset", source: "courseware" });
+      }
+      publish();
+    };
+    port.onmessage = ({ data }) => {
+      if (data.type !== "apply") return;
+      value = data.inputs.initialSharks;
+      publish();
+    };
+    publish();
+  });
+</script>
+</html>
