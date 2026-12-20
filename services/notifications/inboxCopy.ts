@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { getMessages } from "@/lib/i18n/messages";
-import { subscriptionCategoryLabel } from "@/lib/subscriptionCategoryLabel";
 import type { ProductNotification } from "../productStore";
-import { copyForLanguage, MissingNotificationDataError, renderTemplate, UnknownTemplateVariableError, type RenderedNotification } from "./render";
+import { currentHyphenatedPlan } from "./format";
+import { MissingNotificationDataError, originalInboxCopy, renderTemplate, UnknownTemplateVariableError, type RenderedNotification } from "./render";
 import { notificationTemplate } from "./templates";
 import type { NotificationLanguage, NotificationTemplate } from "./types";
 
@@ -20,33 +20,7 @@ export function subscriptionInboxBody(item: ProductNotification, body: string, l
   return body;
 }
 
-function chineseScope(name: string) {
-  return name === "Everything" ? getMessages("zh-CN").pricingDesign.everything : subscriptionCategoryLabel(name, "zh-CN");
-}
-
-const currentHyphenatedPlan = /^(Science|Chinese Humanities) - (6|12) months$/;
-
-function chinesePlanName(plan: string) {
-  const current = currentHyphenatedPlan.exec(plan);
-  const historic = /^(.+) · (6|12) months$/.exec(plan);
-  const match = current ?? historic;
-  if (!match) return chineseScope(plan) || plan;
-
-  const [, scope, months] = match;
-  const label = chineseScope(scope);
-  if (!label || (label === scope && scope !== "Epicureanism")) return plan;
-  return `${label} · ${getMessages("zh-CN").orderManagement.months.replace("{count}", months)}`;
-}
-
 export function renderInbox(template: NotificationTemplate, language: NotificationLanguage, params: Params) {
-  if (language === "zh" && template.category === "subscription" && copyForLanguage(template, language, "in_app") === template.zh) {
-    params = { ...params };
-    for (const key of ["scope_name", "old_scope_name", "new_scope_name"]) {
-      const value = params[key];
-      if (typeof value === "string") params[key] = chineseScope(value);
-    }
-    if (typeof params.plan_name === "string") params.plan_name = chinesePlanName(params.plan_name);
-  }
   return renderTemplate(template, { locale: language, channel: "in_app", params });
 }
 
@@ -98,7 +72,7 @@ export function localizedSubscriptionSnapshotBody(item: ProductNotification, lan
 
   const template = notificationTemplate("SUB_SUCCESS");
   for (const [locale, snapshot] of [["en", english], ["zh", chinese]] as const) {
-    const original = renderTemplate(template, { locale, channel: "in_app", params });
+    const original = originalInboxCopy(template, locale, params);
     if (snapshot.title !== original.title || snapshot.body !== original.body || snapshot.buttonText !== original.buttonText) return;
   }
   return renderInbox(template, "zh", params).body;
@@ -121,7 +95,7 @@ export function historicalSubscriptionCopy(item: ProductNotification, language: 
   if (item.title !== template[item.language].title || item.buttonText !== template[item.language].buttonText) return;
   const params = subscriptionSuccessParams(item.body, item.language);
   if (!params) return;
-  const original = renderTemplate(template, { locale: item.language, channel: "in_app", params });
+  const original = originalInboxCopy(template, item.language, params);
   if (original.body !== item.body) return;
   const result = renderInbox(template, language, params);
   // Keep the original destination. Older rows may contain an absolute link.

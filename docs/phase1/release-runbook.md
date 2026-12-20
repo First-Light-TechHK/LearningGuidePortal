@@ -872,3 +872,10 @@ Verify Admin and Portal together before enabling publication of multi-video cont
 1. Check the additive migration 033 or equivalent bootstrap and the partial due index. Confirm the Node server starts its reschedule worker. Existing sessions need no backfill.
 2. In an isolated environment, plan attendance, move a future session, drop its acknowledgement and retry. Check the time from a second member and restart the server before the next sweep. Verify exactly one current move notice per eligible planner and no stale reminder. Use an isolated mail sink only.
 3. Check `study_group.reschedule_failed`, `study_group.reschedule_retry` and notification job outcomes separately. A saved change and an email delivery have separate outcomes. If rolling back to a build without the worker, drain or record pending changes first, retain the column and index, and verify delivery after recovery.
+
+## 课程署名与可选邮件验收（2026-12-18）
+
+1. 先核验 Portal 支持两个邮件开关、旧模板升级与任务处理。Admin 部署时先执行 `20261218000100_course_professor_name` 可空列迁移，再启动新版服务与编辑页。发布期间两个开关都保持关闭。
+2. 用隔离课程分别验证双语署名、单语署名、清空后再发布和旧快照回滚。确认授权方、六条功能与顺序保持原值。
+3. 在隔离环境使用模拟通知事件和拦截邮件的测试传输。分别保存两种成功模板，检查重开、冲突、不同语言及邮件回退。验证关闭时只有站内信，开启后新事件才有邮件，重放和并发消费不会多发，关闭再开启不补历史。勿用真实付款或生产收件人。
+4. 出现异常先分别关闭两项邮件并回读确认。已交给邮件服务的投递无法撤回。保留可空列和模板数据，旧客户端省略教授姓名或邮件字段时仍应保留原配置。无需变更 Stripe 收据设置。

@@ -149,7 +149,8 @@ export const NOTIFICATION_TEMPLATES: NotificationTemplate[] = [
   template({
     id: "SUB_RENEWAL_SUCCESS",
     category: "subscription",
-    channels: ["in_app"],
+    channels: ["in_app", "email"],
+    emailEnabled: false,
     locked: true,
     enabled: true,
     triggerText: "The renewal charge succeeds, including a Stripe retry or a manual Pay now during the grace period. Sent immediately.",
@@ -157,11 +158,17 @@ export const NOTIFICATION_TEMPLATES: NotificationTemplate[] = [
     sendsText: "Once per billing period",
     buttonLink: LINK.subscription,
     en: {
+      subject: "Your subscription has been renewed",
+      emailBody: "Your {{plan_name}} subscription has been renewed for {{renewal_amount}}. Your access continues until {{new_valid_to}}.",
+      emailButtonText: "View subscription",
       title: "Subscription renewed",
       message: "Your {{plan_name}} subscription renewed for {{renewal_amount}} and is now active until {{new_valid_to}}.",
       buttonText: "Manage subscription",
     },
     zh: {
+      subject: "订阅已续费",
+      emailBody: "您的 {{plan_name}} 订阅已续费，续费金额为 {{renewal_amount}}，有效期至 {{new_valid_to}}。",
+      emailButtonText: "查看订阅",
       title: "订阅已续费",
       message: "你的{{plan_name}}订阅已续费 {{renewal_amount}}，有效期至{{new_valid_to}}。",
       buttonText: "管理订阅",
@@ -170,7 +177,8 @@ export const NOTIFICATION_TEMPLATES: NotificationTemplate[] = [
   template({
     id: "SUB_UPGRADE_SUCCESS",
     category: "subscription",
-    channels: ["in_app"],
+    channels: ["in_app", "email"],
+    emailEnabled: false,
     locked: true,
     enabled: true,
     triggerText: "An upgrade payment succeeds and the new access is applied, including US$0 upgrades. Sent immediately.",
@@ -178,11 +186,17 @@ export const NOTIFICATION_TEMPLATES: NotificationTemplate[] = [
     sendsText: "Once per upgrade order",
     buttonLink: LINK.subscription,
     en: {
+      subject: "Your subscription has been upgraded",
+      emailBody: "Your access has changed from {{old_scope_name}} to {{new_scope_name}}. Your new subscription is valid until {{new_valid_to}}.",
+      emailButtonText: "View subscription",
       title: "Upgrade successful",
       message: "Your plan changed from {{old_scope_name}} to {{new_scope_name}}. You paid {{amount_paid}} and have access until {{new_valid_to}}. {{ai_points}} AI points have been added to your account.",
       buttonText: "Manage subscription",
     },
     zh: {
+      subject: "订阅已升级",
+      emailBody: "您的订阅已从 {{old_scope_name}} 升级为 {{new_scope_name}}，有效期至 {{new_valid_to}}。",
+      emailButtonText: "查看订阅",
       title: "升级成功",
       message: "你的方案已从{{old_scope_name}}升级为{{new_scope_name}}。你支付了 {{amount_paid}}，可使用至{{new_valid_to}}。账户已增加 {{ai_points}} 个 AI 点数。",
       buttonText: "管理订阅",
@@ -439,6 +453,31 @@ export function sampleTemplateParams(templateId: string): Record<string, unknown
   const sample = SAMPLE_PARAMS[templateId];
   if (!sample) throw new Error(`Unknown notification template: ${templateId}`);
   return { ...sample, app_url: "https://learningguide.test" };
+}
+
+/** The catalogue defines capabilities. Stored rows supply the operator decision. */
+export function hasOptionalEmail(id: string) {
+  return NOTIFICATION_TEMPLATES.some(item => item.id === id && item.emailEnabled !== undefined);
+}
+
+export function canSendEmail(template: NotificationTemplate) {
+  const definition = NOTIFICATION_TEMPLATES.find(item => item.id === template.id);
+  return Boolean(definition?.channels.includes("email")) && template.enabled && template.channels.includes("email")
+    && (definition?.emailEnabled === undefined || template.emailEnabled === true);
+}
+
+export const EMAIL_FIELDS = ["subject", "emailBody", "emailButtonText"] as const;
+
+/** Add the new channel once without replacing saved in-app copy or cleared translations. */
+export function withEmailDefaults(current: NotificationTemplate, defaults: NotificationTemplate) {
+  if (defaults.emailEnabled === undefined ||
+    (typeof current.emailEnabled === "boolean" && current.channels.includes("email"))) return current;
+  function upgrade(copy: NotificationTemplate["en"], seed: NotificationTemplate["en"]) {
+    if (EMAIL_FIELDS.some(key => copy?.[key] !== undefined)) return copy;
+    return { ...copy, subject: seed.subject, emailBody: seed.emailBody, emailButtonText: seed.emailButtonText };
+  }
+  return { ...current, channels: [...defaults.channels], emailEnabled: false,
+    en: upgrade(current.en, defaults.en), zh: upgrade(current.zh, defaults.zh) };
 }
 
 /** A fresh clone for seeding, so a caller cannot mutate the catalogue. */
