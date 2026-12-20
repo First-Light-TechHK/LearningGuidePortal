@@ -26,9 +26,9 @@
 .outcomes li::before { content: "✓"; flex-shrink: 0; }
 .page .provides ul { display: grid; gap: 16px; margin: 38px 0 0; padding: 0; list-style: none; }
 .provides li { display: flex; align-items: center; gap: 12px; min-height: 28px; color: #0a0a0a; font-size: 14px; line-height: 20px; }
-.provides li.licensor { align-items: flex-start; padding-bottom: 16px; border-bottom: 1px solid #e5e7eb; overflow-wrap: anywhere; }
-.licensor div { min-width: 0; }
-.licensor span { display: block; color: #64748b; }
+.provides li.credit { align-items: flex-start; padding-bottom: 16px; border-bottom: 1px solid #e5e7eb; overflow-wrap: anywhere; }
+.credit div { min-width: 0; }
+.credit span { display: block; color: #64748b; }
 .provides img, .meta img, .breadcrumb img { flex-shrink: 0; }
 .page .subscription { padding: 20px 24px 24px; border: 1px solid #d6e3f7; border-radius: 12px; background: #f0f7ff; }
 .page .subscription h2 { margin: 0 0 14px; min-height: 30px; color: #135bc7; font-size: 16px; line-height: 16px; font-weight: 600; }

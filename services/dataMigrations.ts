@@ -140,9 +140,8 @@ export async function applyOrmMigrationsWithPlan(
     if (changes.some((change) => change.action === "add" || change.action === "update")) report.applied.push(migration.id);
     else report.skipped.push(migration.id);
   }
-  // Notification P0: the 13 default templates are fixed. When a product
-  // aggregate is in play, insert any missing row through the same ORM plan,
-  // without touching an operator's edits or reporting it as a migration change.
+  // Seed missing catalogue rows and add opt-in channels to legacy templates
+  // through the same ORM plan, preserving operator copy and audit history.
   if (data) ensureNotificationTemplatesInOrm(recorded.orm);
   const plan = compileOrmOps(recorded.ops, compileOptions);
   report.sql = plan.sql.length;

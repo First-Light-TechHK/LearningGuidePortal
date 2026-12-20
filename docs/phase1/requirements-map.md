@@ -808,3 +808,10 @@ These rules supersede the old timed exhibit bubble and the removal of inline exh
 - **0462**. Operators may link text or a picture to one exhibit in the same lesson. Readers can open that exhibit and return to their reading position. Linked pictures show a white Explore more pill with a hand icon in the lower right. The entire picture opens the exhibit. Unlinked pictures retain their ordinary behaviour. Preview access includes only references in the rendered excerpt. Older block cards remain readable.
 - **0463**. Course details show the licensor as the first provided item only when the matching locale contains a nonblank value. Neither the professor nor an alternate language supplies a missing licensor. The hero omits the old collaboration credit.
 - **0464**. A lesson can have multiple application questions in each content language. Learners can resume questions independently. Disabling the test hides the entry while preserving authored questions. Reordering preserves their IDs. Removing a question removes its contribution to current progress without deleting past records.
+
+## 课程署名和可选邮件（2026-12-18）
+
+| 使用场景 | 实现 | 回归 |
+| --- | --- | --- |
+| 编辑课程，发布，学员按界面语言查看教授姓名，清空后重新发布 | Admin 的课程信息与版本快照，Portal 的 `lib/adminCourseAdapter.ts`、`components/portal/CourseProvides.tsx` | `tests/unit/admin-course-adapter.test.ts`、`admin-course-mirror.test.ts`、`course-detail-access-page.test.ts` |
+| 运营分别配置续费成功、升级成功邮件，保留必发站内信 | Admin 系统通知编辑页，Portal 的 `services/notifications/{templates,core,render,email}.ts` 与通知集成接口 | `tests/unit/notification-optional-mail.test.ts`、`notification-templates.test.ts`，含旧模板及实际邮件任务入口 |

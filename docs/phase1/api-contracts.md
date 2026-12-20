@@ -576,3 +576,10 @@ The Admin fields below are optional on earlier published snapshots. They require
 - Subscription queries join the viewer's plans, subscriptions and orders. Personal cards read one snapshot, calculate expiry at read time and only inspect studied syllabuses. Neither read persists expiry or enters the product writer queue.
 - A consenting reporting client sends the opening UUID in `x-reporting-event` on GET /api/reporting/events. The returned `x-reporting-context` binds POST retries to that opening, viewer and Hong Kong day. POST rechecks consent, access, event data and course membership. Legacy clients can still submit once without the header. The browser makes at most three attempts with one event ID and keeps no durable browsing queue. A 409 stops a changed-context or cross-day delivery. Temporary verification failure returns 503. Identical event IDs count at most once.
 - A published public preview is limited to the first public lesson. Hidden records without current enrolment are not distinguishable from absent rows to analytics. A private lesson needs a current grant. An unreachable group course verifier reports 503 rather than a permanent withdrawal.
+
+## 课程署名与可选邮件（2026-12-18）
+
+- Admin 课程详情的 `detailByLanguage[locale].professorName` 为可选字符串。客户端按当前语言读取并去除两端空白。缺失、空值及非字符串均隐藏。
+- `GET /api/integration/notifications/templates` 中，只有续费成功和升级成功模板提供布尔型 `emailEnabled`。渠道列表表示可配置的渠道。对于这两项，只有保存为 `true` 才会向学员发送产品邮件。
+- `PUT /api/integration/notifications/templates/:id` 和带 `id` 的集合 PUT 接受 `emailEnabled`、`en`、`zh` 和 `expectedUpdatedAt`。省略开关会保留原值。旧客户端仅发送站内信字段时保留原邮件文案。邮件使用 `subject`、`emailBody`、`emailButtonText`，中英文分别编辑，中文留空时该渠道使用英文。保存成功后返回更新的 `template`。
+- 非布尔开关、给其他模板传入该开关、关闭锁定模板或变量无效均返回 400。过期版本返回 409。操作者来自后台登录会话。发送测试只使用操作员邮箱，不开启学员投递。

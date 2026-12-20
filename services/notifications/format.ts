@@ -1,3 +1,5 @@
+import { getMessages } from "@/lib/i18n/messages";
+import { subscriptionCategoryLabel } from "@/lib/subscriptionCategoryLabel";
 import type { NotificationLanguage } from "./types";
 
 /**
@@ -110,4 +112,35 @@ export function formatRelativeTime(createdAt: string, now: string | Date, langua
     }
   }
   return formatHktDate(created, language);
+}
+
+function chineseScope(name: string) {
+  return name === "Everything" ? getMessages("zh-CN").pricingDesign.everything : subscriptionCategoryLabel(name, "zh-CN");
+}
+
+export const currentHyphenatedPlan = /^(Science|Chinese Humanities) - (6|12) months$/;
+
+function chinesePlanName(plan: string) {
+  const current = currentHyphenatedPlan.exec(plan);
+  // Stripping a device name from a stored plan can leave extra spaces.
+  const historic = /^(.+)·\s*(6|12) months$/.exec(plan);
+  const match = current ?? historic;
+  if (!match) return chineseScope(plan) || plan;
+
+  const scope = match[1].trimEnd();
+  const months = match[2];
+  const label = chineseScope(scope);
+  if (!label || (label === scope && scope !== "Epicureanism")) return plan;
+  return `${label} · ${getMessages("zh-CN").orderManagement.months.replace("{count}", months)}`;
+}
+
+/** Only translate recognised catalogue labels. Keep customer-supplied names intact. */
+export function chineseSubscriptionParams(params: Record<string, unknown>) {
+  const copy = { ...params };
+  for (const key of ["scope_name", "old_scope_name", "new_scope_name"]) {
+    const value = copy[key];
+    if (typeof value === "string") copy[key] = chineseScope(value);
+  }
+  if (typeof copy.plan_name === "string") copy.plan_name = chinesePlanName(copy.plan_name);
+  return copy;
 }

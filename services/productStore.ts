@@ -1928,9 +1928,11 @@ export async function applyStripePaidInvoice(input: { subscriptionId: string; in
     const order: ProductOrder = invoiceOrder ?? { id: id("order"), userId: subscription.userId, planId: plan.id, quoteId: `invoice_${input.invoiceId}`, amountMinor: input.amountMinor, currency: plan.currency, status: "paid", paymentMode: "stripe", kind: "purchase", stripeCheckoutSessionId: null, stripeSubscriptionId: input.subscriptionId, stripeInvoiceId: input.invoiceId, createdAt: now() };
     Object.assign(order, { status: "paid", amountMinor: input.amountMinor, servicePeriodStart: start, servicePeriodEnd: end,
       stripePaymentIntentId: input.paymentIntentId || null, lastStripeStatus: "paid", lastSyncedAt: now(), paidAt: input.paidAt });
-    if (entitlement && !subscription.supersededBy && !refunded && periodIsCurrent) entitlement.sourceOrderId = order.id;
+    const renewalApplied = entitlement && !subscription.supersededBy && !refunded && periodIsCurrent;
+    if (renewalApplied) entitlement.sourceOrderId = order.id;
     if (!invoiceOrder) data.orders.unshift(order);
-    if (input.billingReason !== "subscription_create") {
+    // An archived invoice can be recorded without extending access. It must not announce a renewal.
+    if (renewalApplied && input.billingReason !== "subscription_create" && Date.parse(end) > Date.now()) {
       notifySafely(data, {
         userId: subscription.userId,
         templateId: "SUB_RENEWAL_SUCCESS",
@@ -3071,7 +3073,8 @@ function reconcileStripeInvoiceInData(data: ProductData, event: VerifiedStripeEv
       if (!initial && !invoiceOrder) data.orders.unshift(paid);
       // Legacy refunds revoke the subscription. Manual confirmation revokes only the paid period.
       const refundedPeriod = stripePeriodWasRefunded(data, event.subscriptionId, event.periodStart, event.periodEnd);
-      if (!refundedPeriod && paid.status !== "refunded" && !subscription.supersededBy && new Date(event.periodEnd) >= new Date(subscription.validTo) && !["canceled", "unpaid", "incomplete_expired", "paused"].includes(event.subscriptionStatus || "")) {
+      const accessApplied = !refundedPeriod && paid.status !== "refunded" && !subscription.supersededBy && new Date(event.periodEnd) >= new Date(subscription.validTo) && !["canceled", "unpaid", "incomplete_expired", "paused"].includes(event.subscriptionStatus || "");
+      if (accessApplied) {
         subscription.validFrom = event.periodStart;
         subscription.validTo = event.periodEnd;
         subscription.state = subscription.cancelAtPeriodEnd ? "cancel_at_period_end" : "active";
@@ -3082,14 +3085,16 @@ function reconcileStripeInvoiceInData(data: ProductData, event: VerifiedStripeEv
         entitlement.validTo = event.periodEnd;
         entitlement.sourceOrderId = paid.id;
       }
-      if (sendNotifications && wasTrial) {
+      // Only the period actually granted can create a success notification, including deferred mail.
+      const announceSuccess = sendNotifications && accessApplied && Date.parse(event.periodEnd) > Date.now();
+      if (announceSuccess && wasTrial) {
         notifySafely(data, {
           userId: subscription.userId,
           templateId: "SUB_SUCCESS",
           eventKey: `${paid.id}:SUB_SUCCESS`,
           params: { plan_name: planDisplayName(plan), scope_name: planScopeName(plan, data), valid_to: event.periodEnd!, ai_points: plan.aiPoints },
         });
-      } else if (sendNotifications && event.billingReason !== "subscription_create") {
+      } else if (announceSuccess && event.billingReason !== "subscription_create") {
         notifySafely(data, {
           userId: subscription.userId,
           templateId: "SUB_RENEWAL_SUCCESS",

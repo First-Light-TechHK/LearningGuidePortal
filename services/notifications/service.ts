@@ -28,7 +28,7 @@ import {
   type SendLogFilters,
   type TemplateUpdateInput,
 } from "./core";
-import { NOTIFICATION_TEMPLATES, sampleTemplateParams, TEMPLATE_CATEGORY_ORDER, TEMPLATE_NAMES } from "./templates";
+import { canSendEmail, NOTIFICATION_TEMPLATES, sampleTemplateParams, TEMPLATE_CATEGORY_ORDER, TEMPLATE_NAMES } from "./templates";
 import { FIELD_LABELS, MissingNotificationDataError, renderTemplate, UnknownTemplateVariableError, validateTemplateCopy } from "./render";
 import type { LearnerListOptions, LearnerListResult } from "./core";
 import type { NotificationChannel, NotificationCopy, NotificationLanguage, NotificationLogEntry, NotificationTemplate } from "./types";
@@ -312,7 +312,7 @@ export async function emitCatalogueNotification(input: CatalogueNotificationInpu
   const template = (await listTemplates()).find((item) => item.id === input.templateId);
   if (!template) return { created: false, reason: "unknown_template", channels: [] };
   const requested = input.channels || template.channels;
-  const channels = requested.filter((channel) => template.channels.includes(channel));
+  const channels = requested.filter(channel => template.channels.includes(channel) && (channel !== "email" || canSendEmail(template)));
   // Every P0 catalogue template carries an in-app message; it anchors the
   // frozen row. A caller asking for email only is a programming error.
   if (!channels.includes("in_app")) return { created: false, reason: "invalid_template", channels };

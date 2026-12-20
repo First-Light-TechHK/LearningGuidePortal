@@ -21,7 +21,7 @@ export async function GET(request: Request) {
 
 /**
  * PUT /api/integration/notifications/templates
- * { id, operator, expectedUpdatedAt?, enabled?, en?, zh? }
+ * { id, operator, expectedUpdatedAt?, enabled?, emailEnabled?, en?, zh? }
  * Convenience form of PUT /templates/:id.
  */
 export async function PUT(request: Request) {

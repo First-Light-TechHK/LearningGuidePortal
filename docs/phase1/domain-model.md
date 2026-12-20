@@ -285,3 +285,11 @@ The session owns an optional `pendingReschedule` value (PostgreSQL `live_session
 After commit, coalesced wake-ups start the move worker and, when needed, the separate reminder mail dispatcher. A periodic scan and startup recovery cover restarts. The notification store tracks the current move per session so a delayed writer cannot supersede a later withdrawal. Only confirmed pre-delivery connection failures qualify for another mail attempt.
 
 The worker claims a generation with an expiring lease, releases the database transaction before external work and checks ownership again before settling. The catalogue event key identifies a move per recipient or a reminder per recipient and start. Successful work leaves the queue. The next move supersedes outstanding work. An expired, cancelled or superseded session cannot authorize a new delivery. SMTP delivery runs through the existing notification scheduler and rechecks the current booking.
+
+## 课程署名和通知渠道（2026-12-18）
+
+课程每种语言单独保存可选的 `professorName`。教授姓名、学习资料授权方、课程提供的功能分别维护。未填姓名时不显示署名，不采用其他语言或旧的全局教授字段。姓名不占功能条数，也不改变顺序。缺少姓名的旧快照可继续读取。
+
+订阅类的 `enabled` 和 `locked` 保持原义。`SUB_RENEWAL_SUCCESS` 与 `SUB_UPGRADE_SUCCESS` 各有一个独立的 `emailEnabled`，初始为 `false`。英文和中文使用同一事件开关，文案分开保存。只对事件入库时允许的成功邮件保存变量和当时的中英文邮件文案。领取和实际发送时再次核对开关，按学员的当前语言取出原文案。缺少该快照的历史成功消息不补发。开关发生变化时取消该模板尚未发出的待办，重新开启不追补历史。邮件服务已接收的邮件无法撤回。站内信不受邮件开关影响，Stripe 收据按原规则运行。
+
+成功通知依赖本次账期已经生效且尚未结束。仅补记历史发票、已由新订阅替代、退款或已停止服务的事件，不能单凭发票状态生成续费成功通知。通知判断复用已有权益处理结果，不改订单和权益的写入条件。
