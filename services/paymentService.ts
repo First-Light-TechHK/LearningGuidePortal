@@ -103,6 +103,15 @@ export function checkoutRequestOrigin(request: Request) {
 }
 
 export async function startPayment(user: ProductUser, body: CheckoutRequest, request: Request, trial = false) {
+  const started = performance.now();
+  try {
+    return await preparePayment(user, body, request, trial);
+  } finally {
+    console.info(JSON.stringify({ type: "payment.checkout_prepare", durationMs: Math.round(performance.now() - started) }));
+  }
+}
+
+async function preparePayment(user: ProductUser, body: CheckoutRequest, request: Request, trial: boolean) {
   const mode = paymentMode();
   if (!["demo", "stripe"].includes(mode) || (isProductionEnvironment() && mode !== "stripe")) throw new PaymentError("payment_unavailable", 503);
   if (mode === "stripe" && !runtimeConfiguration().payment.configured) throw new PaymentError("payment_unavailable", 503);

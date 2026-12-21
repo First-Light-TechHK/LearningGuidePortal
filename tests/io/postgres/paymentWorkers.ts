@@ -118,6 +118,12 @@ async function main(): Promise<Record<string, unknown>> {
         };
       }
       const event = checkoutEvent();
+      if (process.env.LG_IO_CREDIT_INVOICE) {
+        event.action = "credit_upgrade";
+        event.invoiceId = process.env.LG_IO_CREDIT_INVOICE;
+        event.amountMinor = 6000;
+        event.currency = "usd";
+      }
       const outcome = await store.applyVerifiedStripeEvent(event);
       // Re-read the committed aggregate so every delivery reports the SAME
       // identity the accepted one created (O_CREAT lock files live in each

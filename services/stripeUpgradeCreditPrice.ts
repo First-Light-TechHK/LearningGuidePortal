@@ -12,18 +12,22 @@ export function validateUpgradeCoupon(coupon: Stripe.Coupon, months: 6 | 12, pro
     || process.env.STRIPE_SANDBOX === "1" && coupon.livemode) throw new PaymentError("price_unavailable", 503);
 }
 
-export async function resolveUpgradeCredit(input: { sourceOrderId: string; subscriptionId: string; customerId: string; sourcePriceId: string; paidAmountMinor: number; price: StripePriceSnapshot }): Promise<StripeUpgradeCredit> {
+export async function resolveUpgradeCredit(input: { sourceOrderId: string; subscriptionId: string; customerId: string; sourcePriceId: string; paidAmountMinor: number; price: StripePriceSnapshot }, freshTarget?: Stripe.Price): Promise<StripeUpgradeCredit> {
   const { price } = input, stripe = getStripe();
   const couponId = process.env[price.termMonths === 6 ? "STRIPE_COUPON_UPGRADE_SIX_MONTHS" : "STRIPE_COUPON_UPGRADE_ONE_YEAR"]?.trim();
   if (!couponId) throw new PaymentError("price_unavailable", 503);
   try {
-    const target = await stripe.prices.retrieve(price.stripePriceId);
+    // Only the quote builder has a fresh Price. Confirmation rechecks all three objects.
+    const [target, coupon, source] = await Promise.all([
+      freshTarget ?? stripe.prices.retrieve(price.stripePriceId),
+      stripe.coupons.retrieve(couponId, { expand: ["applies_to"] }),
+      stripe.subscriptions.retrieve(input.subscriptionId, { expand: ["latest_invoice"] }),
+    ]);
+    if (target.id !== price.stripePriceId || coupon.id !== couponId) throw new PaymentError("price_unavailable", 503);
     validateSubscriptionPrice(target, price.termMonths);
     const productId = stripeIdentity(target.product);
     if (!productId || target.unit_amount !== (price.termMonths === 6 ? 9900 : 19800) || target.unit_amount !== price.amountMinor) throw new PaymentError("price_unavailable", 503);
-    const coupon = await stripe.coupons.retrieve(couponId, { expand: ["applies_to"] });
     validateUpgradeCoupon(coupon, price.termMonths, productId);
-    const source = await stripe.subscriptions.retrieve(input.subscriptionId, { expand: ["latest_invoice"] });
     assertStripeEnvironment(source);
     const item = source.items.data[0];
     const latest = typeof source.latest_invoice === "string" ? await stripe.invoices.retrieve(source.latest_invoice) : source.latest_invoice;

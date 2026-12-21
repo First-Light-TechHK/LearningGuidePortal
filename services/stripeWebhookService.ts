@@ -12,6 +12,44 @@ import { webhookEnvironment, type CheckWebhookEnvironment } from "./stripeWebhoo
 const identifier = (value: string | { id: string } | null | undefined) => typeof value === "string" ? value : value?.id;
 const iso = (value: number | null | undefined) => value ? new Date(value * 1000).toISOString() : undefined;
 
+// Only the initial, already fulfilled purchase can omit Checkout recovery. The invoice
+// still goes through its own reconciliation, including refunds and duplicate handling.
+async function alreadyFulfilled(session: Stripe.Checkout.Session, subscription: Stripe.Subscription, invoice: Stripe.Invoice) {
+  const meta = session.metadata, line = invoice.lines?.data?.[0];
+  const customer = identifier(subscription.customer);
+  if (invoice.billing_reason !== "subscription_create" || invoice.status !== "paid" || invoice.currency !== "usd"
+    || session.mode !== "subscription" || session.status !== "complete" || session.payment_status !== "paid"
+    || !meta?.orderId || meta.app !== "learning_guide" || subscription.metadata.orderId !== meta.orderId
+    || !customer || identifier(session.customer) !== customer || identifier(invoice.customer) !== customer
+    || identifier(session.subscription) !== subscription.id || identifier(session.invoice) !== invoice.id
+    || subscription.status !== "active" || subscription.items.has_more || subscription.items.data.length !== 1
+    || !line || invoice.lines.has_more || invoice.lines.data.length !== 1) return false;
+  const data = await readProductData();
+  const order = data.orders.find(item => item.id === meta.orderId);
+  const price = order?.price?.stripePriceId;
+  if (!order || order.paymentMode !== "stripe" || order.status !== "paid" || !price
+    || order.userId !== meta.userId || order.planId !== meta.planId || order.quoteId !== meta.quoteId
+    || order.stripeCheckoutSessionId !== session.id || order.stripeSubscriptionId !== subscription.id
+    || order.stripeInvoiceId && order.stripeInvoiceId !== invoice.id
+    || order.currency !== invoice.currency || session.currency !== order.currency
+    || session.amount_total !== order.amountMinor || invoice.amount_paid !== order.amountMinor
+    || line.pricing?.price_details?.price !== price || subscription.items.data[0].price.id !== price
+    || !line.period?.start || !line.period.end || order.servicePeriodStart !== iso(line.period.start) || order.servicePeriodEnd !== iso(line.period.end)
+    || order.stripeEnvironment && order.stripeEnvironment !== meta.environment) return false;
+  if (order.kind === "upgrade") {
+    if (!order.upgradeCredit || order.upgradeCancellation?.state !== "completed" || order.stripeInvoiceId !== invoice.id
+      || meta.kind !== "upgrade_credit" || meta.source_order_id !== order.upgradeCredit.sourceOrderId
+      || meta.source_subscription_id !== order.upgradeCredit.sourceStripeSubscriptionId
+      || order.upgradeCredit.customerId !== customer || session.total_details?.amount_discount !== order.upgradeCredit.creditMinor
+      || invoice.total_discount_amounts?.reduce((sum, discount) => sum + discount.amount, 0) !== order.upgradeCredit.creditMinor) return false;
+  } else if (order.kind !== "purchase" || meta.kind !== "purchase") return false;
+  const local = data.subscriptions.find(item => item.stripeSubscriptionId === subscription.id);
+  return Boolean(local && local.userId === order.userId && local.planId === order.planId && local.stripeCustomerId === customer
+    && local.state === "active" && !local.supersededBy && !local.terminatedByRefundOrderId
+    && data.entitlements.some(item => item.sourceOrderId === order.id && item.subscriptionId === local.id
+      && item.userId === order.userId && item.state === "active"));
+}
+
 async function closeStaleUpgrades(categoryBuyerId: string | undefined) {
   if (categoryBuyerId && !await closeUpgradesAfterSecondCategory(categoryBuyerId)) throw new Error("Pending upgrade payment could not be closed yet.");
 }
@@ -79,6 +117,7 @@ export async function processStripeWebhook(rawBody: string, signature: string) {
       }
       throw new Error("Invoice is not available yet.");
     }
+    if (invoice.id !== incoming.id) throw new Error("Invoice identity mismatch.");
     const foreignInvoice = await route.check(invoice);
     if (foreignInvoice) return foreignInvoice;
     const upgraded = await reconcileStripeUpgradeInvoice(event, invoice);
@@ -88,6 +127,7 @@ export async function processStripeWebhook(rawBody: string, signature: string) {
     const subscriptionId = identifier(invoice.parent?.subscription_details?.subscription) || identifier(legacy.subscription);
     if (!subscriptionId) return { ignored: true };
     const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+    if (subscription.id !== subscriptionId) throw new Error("Subscription identity mismatch.");
     const foreignSubscription = subscription.metadata.app === "learning_guide" ? await route.check(subscription) : await route.subscription(subscription);
     if (foreignSubscription) return foreignSubscription;
     if (subscription.metadata.app !== "learning_guide") return processLegacyPayment(event, invoice.status === "paid" ? subscriptionId : undefined);
@@ -96,9 +136,19 @@ export async function processStripeWebhook(rawBody: string, signature: string) {
     if (!sessions.data[0]) throw new Error("Checkout not available yet.");
     const foreignCheckout = await route.check(sessions.data[0]);
     if (foreignCheckout) return foreignCheckout;
-    const checkout = await reconcileCheckout({ id: "checkout:" + sessions.data[0].id, type: "checkout.session.completed" }, sessions.data[0].id, route.check);
-    if ("reason" in checkout && checkout.reason === "different_environment") return checkout;
-    if (invoice.currency !== "usd") throw new Error("Invoice currency mismatch.");
+    const session = sessions.data[0];
+    if (invoice.currency !== "usd" || identifier(session.subscription) !== subscriptionId
+      || invoice.customer && identifier(invoice.customer) !== identifier(subscription.customer)) throw new Error("Invoice identity mismatch.");
+    if (invoice.billing_reason === "subscription_create" && invoice.status === "paid" && session.metadata?.kind !== "trial_activation"
+      && (session.invoice && identifier(session.invoice) !== invoice.id || session.amount_total !== invoice.amount_paid)) {
+      throw new Error("Initial invoice identity mismatch.");
+    }
+    const settled = event.type === "invoice.paid" && !sessions.has_more && await alreadyFulfilled(session, subscription, invoice);
+    if (!settled) {
+      const checkout = await reconcileCheckout({ id: "checkout:" + session.id, type: "checkout.session.completed" }, session.id, route.check);
+      if ("reason" in checkout && checkout.reason === "different_environment") return checkout;
+    }
+    console.info(JSON.stringify({ type: "payment.invoice_review", checkoutRecovered: !settled }));
     const line = invoice.lines.data.find(item => item.pricing?.price_details?.price === subscription.items.data[0]?.price.id) || invoice.lines.data[0];
     if (!line || invoice.lines.has_more) throw new Error("Invoice period unavailable.");
     const paymentIntentId = identifier(legacy.payment_intent) || (invoice.status === "paid" ? (await stripe.invoicePayments.list({ invoice: invoice.id, status: "paid", limit: 10 })).data

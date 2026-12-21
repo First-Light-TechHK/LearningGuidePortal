@@ -62,6 +62,7 @@ async function subscriptionCheckout(input: SubscriptionCheckoutInput, trial: boo
   const scopeType = input.scopeType || (input.courseId === "*" ? "everything" : "course");
   const metadata = { app: "learning_guide", kind: trial ? "trial_activation" : "purchase", orderId: input.orderId, userId: input.userId, quoteId: input.quoteId, planId: input.planId, priceId: input.price.stripePriceId, courseId: input.courseId, scopeType, scopeId: input.scopeId || input.courseId,
     ...(input.stripeEnvironment && { environment: input.stripeEnvironment }) };
+  const started = performance.now();
   const session = await getStripe().checkout.sessions.create({
     mode: "subscription", ...sandboxCheckoutOptions(),
     locale: input.locale === "zh-CN" ? "zh" : "en-GB",
@@ -72,6 +73,7 @@ async function subscriptionCheckout(input: SubscriptionCheckoutInput, trial: boo
     success_url: input.origin + "/" + input.locale + "/account/my-learning/subscription?orderId=" + encodeURIComponent(input.orderId),
     cancel_url: input.origin + "/" + input.locale + "/portal/subscription/confirmation?quoteId=" + encodeURIComponent(input.quoteId),
   }, { idempotencyKey: "learning-guide-checkout-" + input.orderId });
+  console.info(JSON.stringify({ type: "payment.checkout_created", kind: trial ? "trial" : "purchase", durationMs: Math.round(performance.now() - started) }));
   if (!session.url) throw new PaymentError("payment_unavailable", 502);
   return { id: session.id, url: session.url };
 }

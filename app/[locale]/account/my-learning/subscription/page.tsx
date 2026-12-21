@@ -21,16 +21,23 @@ export default async function SubscriptionPage({ params, searchParams }: { param
     redirect(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(returnTo)}`);
   }
 
+  const started = performance.now();
   const overview = await getSubscriptionOverview(user.id);
   const selectedOrder = selected ? overview.orders.find(order => order.id === selected) : undefined;
+  const paymentReturn = selectedOrder?.paymentMode === "stripe" && selectedOrder.kind !== "trial_activation";
+  if (paymentReturn) {
+    console.info(JSON.stringify({ type: "payment.return_read", status: selectedOrder.status, durationMs: Math.round(performance.now() - started) }));
+    if (selectedOrder.status === "pending") redirect(subscriptionOrdersPath(locale, selected) + "&confirm=1");
+  }
   if (selectedOrder && selectedOrder.status !== "paid" && selectedOrder.status !== "refunded") redirect(subscriptionOrdersPath(locale, selected));
-  const orders = await presentSubscriptionOrders(overview.orders.filter(order => order.status !== "pending"));
+  const orders = await presentSubscriptionOrders(overview.orders.filter(order => order.status !== "pending"), paymentReturn);
   const messages = getMessages(locale);
   return <main className="portal-page portal-account-page subscription-design-page">
     <PortalHeader locale={locale} active="my-learning" signedIn displayName={user.nickname} avatarUrl={user.avatarPath ? "/api/my-learning/avatar" : undefined} />
     <AccountNav locale={locale} copy={messages.account} />
     <section className="portal-section portal-section-first">
       <h1>{messages.account.subscription}</h1>
+      {paymentReturn && selectedOrder.status === "paid" && <p role="status" className="portal-success">{messages.orderManagement.success}</p>}
       <p className="subscription-page-intro">{messages.subscriptionDesign.intro}</p>
       <SubscriptionManager initialSubscriptions={overview.subscriptions} initialOrders={orders} locale={locale} copy={{ ...messages.learning, title: messages.learning.subscription }} />
     </section>

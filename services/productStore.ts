@@ -24,7 +24,7 @@ import { previewStripeUpgrade } from "./stripeUpgradeProration";
 import { resolveLegacyUpgradeSourcePrice } from "./stripeUpgradeSource";
 import { isBusinessEmail, normaliseEmail } from "@/lib/emailValidation";
 import { configuredStripePrice } from "./stripePrices";
-import { resolveSubscriptionPrice } from "./stripePriceService";
+import { readSubscriptionPrice, resolveSubscriptionPrice } from "./stripePriceService";
 import { isDeepStrictEqual } from "node:util";
 import { hasIndependentEmailBindingHistory } from "@/repositories/emailBindingRepository";
 import type { EmailBindingResult } from "@/contracts/emailBinding";
@@ -1506,9 +1506,9 @@ export async function createUpgradeQuote(userId: string, subscriptionId: string)
     subscriptionId: source.stripeSubscriptionId, customerId: source.stripeCustomerId, amountMinor: original.amountMinor, currency: original.currency,
   }) : undefined);
   if (!sourcePriceId) throw new PaymentError("upgrade_unavailable");
-  const price = await resolveSubscriptionPrice(preliminary.target.id);
+  const { price: target, snapshot: price } = await readSubscriptionPrice(preliminary.target.id);
   const upgradeCredit = await resolveUpgradeCredit({ sourceOrderId: preliminary.paidOrder.id, subscriptionId: source.stripeSubscriptionId,
-    customerId: source.stripeCustomerId, sourcePriceId, paidAmountMinor: preliminary.paidOrder.amountMinor, price });
+    customerId: source.stripeCustomerId, sourcePriceId, paidAmountMinor: preliminary.paidOrder.amountMinor, price }, target);
   return editData(data => {
     const current = upgradeCalculation(data, userId, subscriptionId);
     if (current.paidOrder.id !== upgradeCredit.sourceOrderId || current.source.stripeSubscriptionId !== upgradeCredit.sourceStripeSubscriptionId
