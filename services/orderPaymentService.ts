@@ -2,8 +2,9 @@ import type Stripe from "stripe";
 import { OrderManagementError, type ManagedOrder, type OrderAction, type OrderActionResult, type PaymentReview } from "@/contracts/order-management";
 import { PaymentError } from "@/contracts/payment";
 import { getStripe } from "./stripeClient";
+import { readOrderStatus } from "@/repositories/learnerReads";
 import { validateCreditCheckoutIdentity } from "./stripeCreditUpgradePayment";
-import { reconcileStripeCheckout } from "./stripeCheckoutPayment";
+import { reconcileRetrievedCheckout, reconcileStripeCheckout, retrieveCheckoutForFulfilment } from "./stripeCheckoutPayment";
 import { reconcileStripeUpgradeInvoice, validateInvoice } from "./stripeUpgradePayment";
 import { getOrderForUser, listOrdersForUser, recordOrderPaymentReview, updateDemoOrderStatus, attachStripeUpgradeInvoice,
   listPendingUpgradesAfterSecondCategory, listStripeCheckoutConflicts, matchesStripeCheckoutQuote,
@@ -30,6 +31,42 @@ export function projectManagedOrder(order: OwnedOrder): ManagedOrder {
 
 export async function listManagedOrders(userId: string) {
   return (await listOrdersForUser(userId)).map(projectManagedOrder);
+}
+
+export async function returnOrderStatus(userId: string, orderId: string) {
+  if (!/^[a-zA-Z0-9_-]{1,160}$/.test(orderId)) throw new OrderManagementError("invalid_request", 400);
+  const order = await readOrderStatus(userId, orderId);
+  if (!order) throw new OrderManagementError("not_found", 404);
+  return order;
+}
+
+// Coalesce only concurrent learner checks. Never cache a completed Stripe response
+// or throttle signed deliveries, operator actions, cancellations or internal recovery.
+const checks = new Map<string, { since: number; pending?: Promise<OrderActionResult> }>();
+const learners = new Map<string, number[]>();
+const checkWindowMs = 10000;
+export function checkLearnerOrder(userId: string, orderId: string) {
+  const key = JSON.stringify([userId, orderId]);
+  const existing = checks.get(key);
+  if (existing?.pending) return existing.pending;
+  const now = performance.now();
+  const attempts = (learners.get(userId) ?? []).filter(time => time > now - checkWindowMs);
+  if ((existing && now - existing.since < 1500) || attempts.length >= 8 || checks.size >= 4096) {
+    throw new OrderManagementError("payment_unavailable", 429);
+  }
+  attempts.push(now);
+  learners.set(userId, attempts);
+  const entry: { since: number; pending?: Promise<OrderActionResult> } = { since: now };
+  entry.pending = manageOrderPayment(userId, orderId, "check").finally(() => {
+    entry.pending = undefined;
+    if (performance.now() - now >= checkWindowMs && checks.get(key) === entry) checks.delete(key);
+  });
+  checks.set(key, entry);
+  setTimeout(() => {
+    if (checks.get(key) === entry && !entry.pending) checks.delete(key);
+    if (learners.get(userId) === attempts) learners.delete(userId);
+  }, checkWindowMs).unref();
+  return entry.pending;
 }
 
 function hostedUrl(value: string | null | undefined, kind: "checkout" | "invoice") {
@@ -137,7 +174,9 @@ export async function manageOrderPayment(userId: string, orderId: string, action
       }
     } else if (order.stripeCheckoutSessionId) {
       const stripe = getStripe();
-      let session = await stripe.checkout.sessions.retrieve(order.stripeCheckoutSessionId, { expand: ["line_items", "payment_intent"] });
+      const fulfilmentCheck = action === "check" && (order.kind === "purchase" || Boolean(order.upgradeCredit));
+      let session = fulfilmentCheck ? await retrieveCheckoutForFulfilment(order.stripeCheckoutSessionId)
+        : await stripe.checkout.sessions.retrieve(order.stripeCheckoutSessionId, { expand: ["line_items", "payment_intent"] });
       validateCheckout(order, session);
       review.providerStatus = session.status;
       review.expiresAt = deadline(session.expires_at);
@@ -156,8 +195,12 @@ export async function manageOrderPayment(userId: string, orderId: string, action
         } else if (action === "resume") checkoutUrl = hostedUrl(session.url, "checkout");
       } else review.state = session.status === "complete" && session.payment_status !== "unpaid" ? "synchronising" : "processing";
       try {
-        const result = await reconcileStripeCheckout({ id: `order-review:${order.id}:${session.id}:${session.status}:${session.payment_status}`, type: "order.checkout.retrieved" }, session.id);
-        if ("categoryBuyerId" in result) categoryBuyerId = result.categoryBuyerId;
+        const event = { id: `order-review:${order.id}:${session.id}:${session.status}:${session.payment_status}`, type: "order.checkout.retrieved" };
+        // A still-open Session can change while checking a payment attempt or cancelling.
+        const result = fulfilmentCheck && session.status === "complete" && session.payment_status === "paid"
+          ? await reconcileRetrievedCheckout(event, session)
+          : await reconcileStripeCheckout(event, session.id);
+        if ("categoryBuyerId" in result && typeof result.categoryBuyerId === "string") categoryBuyerId = result.categoryBuyerId;
       } catch {
         if (session.status !== "complete" || session.payment_status === "unpaid") throw new IdentityMismatch();
         review.state = "synchronising"; review.reason = "fulfilment_pending";

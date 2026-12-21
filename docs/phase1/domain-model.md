@@ -1,5 +1,9 @@
 # Phase 1：数据设计
 
+正金额购买和抵扣升级要求服务端查到 `complete` 且 `paid`。免付款状态只适用于原零金额试用。报价和付款确认分别读取当次 Stripe 数据，禁止跨请求复用已完成的查单结果。升级先在原事务内更新新旧权益并保存取消任务，提交后继续核实并取消原订阅，失败沿用持久化重试。初始发票与已履约订单、关联订阅、当前权益和本次 Stripe 数据完全匹配时可跳过重复 Checkout 核对，发票本身仍独立入账。迟到、证据不全或取消待重试时继续完整核对，身份或金额冲突不得授权。无数据结构变更。
+
+共享 Stripe 测试账户下，首次准备普通购买或升级支付时把服务端环境保存到订单 JSON 的可选字段 `ProductOrder.stripeEnvironment`。新建订阅的 Checkout 和 Subscription 使用相同的 `metadata.environment`。已保存回跳地址的历史请求不补写参数，以便沿用原 Stripe 幂等键。原订阅按比例升级保留原归属。无需迁移数据库或改写历史 Stripe 对象。
+
 Course learning mode and recovery (2026-12-17). `User.courseLearningModeRevisions` holds a separate numeric revision per Course and access context. A missing entry means zero, including records created before this change. Every explicit choice increments the matching revision even when the selected mode is unchanged. The server compares the revision read with the authenticated User against the one inside the write transaction. Preference, revision and any matching Study record update together. Different courses and preview or entitled contexts do not invalidate each other.
 
 Text Lesson preview limit (2026-11-30): a published public first Lesson has at most one readable numbered point in preview. A text 1.1 may be delivered in full, PDF 1.1 stays locked, and later points carry only outline metadata. A stored textPointCount of zero continues to disable the text preview. Unnumbered legacy bodies keep a half-body preview. The live Course Entitlement still determines full access. No persisted fields change.

@@ -1,5 +1,5 @@
 import { currentProductUser } from "@/services/productAuth";
-import { manageOrderPayment } from "@/services/orderPaymentService";
+import { checkLearnerOrder, manageOrderPayment } from "@/services/orderPaymentService";
 import { checkoutRequestOrigin } from "@/services/paymentService";
 import { orderManagementFailure, orderManagementResponse } from "@/services/orderManagementHttp";
 import { OrderManagementError, parseOrderAction } from "@/contracts/order-management";
@@ -14,6 +14,8 @@ export async function POST(request: Request, context: { params: Promise<{ orderI
     const { action } = parseOrderAction(await request.json());
     const { orderId } = await context.params;
     if (!/^[a-zA-Z0-9_-]{1,160}$/.test(orderId)) throw new OrderManagementError("invalid_request", 400);
-    return orderManagementResponse({ ok: true, data: await manageOrderPayment(user.id, orderId, action, { locale }) });
+    const data = action === "check" ? await checkLearnerOrder(user.id, orderId)
+      : await manageOrderPayment(user.id, orderId, action, { locale });
+    return orderManagementResponse({ ok: true, data });
   } catch (error) { return orderManagementFailure(error, locale); }
 }

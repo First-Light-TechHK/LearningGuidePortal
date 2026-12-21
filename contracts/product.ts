@@ -166,7 +166,19 @@ export type ProductQuote = {
   expiresAt: string;
   createdAt: string;
 };
+export type StripeSandboxEnvironment = "LOCAL" | "DEV" | "SIT" | "UAT" | "SANDBOX";
+
 export type ProductOrder = {
+  refundOperation?: {
+    id: string;
+    chargeId: string;
+    subscriptionId: string;
+    grantIds: string[];
+    startedAt: string;
+    leaseUntil: string;
+    completedAt?: string;
+    stopRenewal: boolean;
+  };
   paidAt?: string;
   refundConfirmedAt?: string;
   refundedAmountMinor?: number;
@@ -183,6 +195,7 @@ export type ProductOrder = {
   price?: StripePriceSnapshot;
   planSnapshot?: ProductPlan;
   checkoutOrigin?: string;
+  stripeEnvironment?: StripeSandboxEnvironment;
   checkoutLocale?: Locale;
   id: string;
   userId: string;
@@ -209,6 +222,7 @@ export type ProductOrder = {
 };
 export type ProductOrderActivity = { id: string; orderId: string; operatorId: string; actorRole?: "learner" | "operator"; deduplicationKey?: string; action: "refund" | "confirm_refund" | "resynchronise" | "check_payment" | "resume_payment" | "cancel_payment"; result: "succeeded" | "failed" | "processing"; reason: string | null; providerReference: string | null; createdAt: string; previousStatus?: "paid"; newStatus?: "paid" | "refunded"; accessResult?: "revoked" | "failed" };
 export type ProductSubscription = {
+  terminatedByRefundOrderId?: string;
   supersededBy?: string;
   id: string;
   userId: string;

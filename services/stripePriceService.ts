@@ -31,6 +31,10 @@ export async function resolveUpgradePrice(termMonths: 6 | 12): Promise<StripePri
 }
 
 export async function resolveSubscriptionPrice(planId: string): Promise<StripePriceSnapshot> {
+  return (await readSubscriptionPrice(planId)).snapshot;
+}
+
+export async function readSubscriptionPrice(planId: string) {
   const mapping = subscriptionPrices.find(item => item.id === planId);
   const lookupKey = mapping && process.env[mapping.env]?.trim();
   if (!mapping || !lookupKey) throw new PaymentError("price_unavailable", 503);
@@ -39,7 +43,8 @@ export async function resolveSubscriptionPrice(planId: string): Promise<StripePr
     if (result.data.length !== 1) throw new PaymentError("price_unavailable", 503);
     const price = result.data[0];
     validateSubscriptionPrice(price, mapping.termMonths);
-    return { stripePriceId: price.id, lookupKey, amountMinor: price.unit_amount!, currency: "usd", termMonths: mapping.termMonths, ...stripeProductPresentation(price) };
+    const snapshot: StripePriceSnapshot = { stripePriceId: price.id, lookupKey, amountMinor: price.unit_amount!, currency: "usd", termMonths: mapping.termMonths, ...stripeProductPresentation(price) };
+    return { price, snapshot };
   } catch (error) {
     if (error instanceof PaymentError) throw error;
     // Never expose provider URLs, request bodies or credentials to the browser.

@@ -24,8 +24,10 @@ for (const [name, value] of Object.entries(parseEnv(localEnv))) process.env[name
 if (process.env.STRIPE_SANDBOX !== "1" || !process.env.STRIPE_SECRET_KEY?.startsWith("sk_test_")) throw new Error("Stripe Sandbox test key required.");
 const smoke = process.argv.includes("--smoke");
 const paymentE2e = process.argv.includes("--payment-e2e");
+const dev = process.argv.includes("--dev");
 const unpaidOnly = process.argv.includes("--unpaid-only");
 if (smoke && paymentE2e) throw new Error("Choose one Sandbox verification mode.");
+if (dev && (smoke || paymentE2e)) throw new Error("--dev is for interactive local Sandbox testing.");
 if (unpaidOnly && !paymentE2e) throw new Error("--unpaid-only requires --payment-e2e.");
 if (paymentE2e && !unpaidOnly && !process.env.STRIPE_COUPON_UPGRADE_SIX_MONTHS) throw new Error("Configure the six-month Sandbox upgrade Coupon.");
 const port = Number(process.env.STRIPE_LOCAL_PORT || 3014);
@@ -88,12 +90,12 @@ try {
     temporary = await mkdtemp(path.join(tmpdir(), "lg-stripe-local-"));
     process.chdir(temporary);
   }
-  app = next({ dev: false, dir: repo, hostname: "127.0.0.1", port });
+  app = next({ dev, dir: repo, hostname: "127.0.0.1", port });
   await app.prepare();
   const handler = app.getRequestHandler();
   server = http.createServer((req, res) => handler(req, res));
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(port, "127.0.0.1", resolve); });
-  console.log(JSON.stringify({ ready: true, origin, webhook: `${origin}/api/payment/webhook`, isolatedData: smoke || paymentE2e, environmentFileChanged: false }));
+  console.log(JSON.stringify({ ready: true, origin, webhook: `${origin}/api/payment/webhook`, source: dev ? "development" : "production-build", isolatedData: smoke || paymentE2e, environmentFileChanged: false }));
   if (paymentE2e) {
     stripe = new Stripe(process.env.STRIPE_SECRET_KEY, { maxNetworkRetries: 1, timeout: 15000 });
     const { verifyStripePaymentFlows } = await import("./verify-stripe-payment-flows.mjs");

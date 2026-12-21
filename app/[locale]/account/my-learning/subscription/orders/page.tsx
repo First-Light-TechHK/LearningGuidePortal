@@ -9,22 +9,25 @@ import { subscriptionOrdersPath } from "@/lib/subscriptionOrdersPath";
 import { listManagedOrders } from "@/services/orderPaymentService";
 import { currentProductUser } from "@/services/productAuth";
 
-export default async function SubscriptionOrdersPage({ params, searchParams }: { params: Promise<{ locale: string }>; searchParams: Promise<{ orderId?: string | string[] }> }) {
+export default async function SubscriptionOrdersPage({ params, searchParams }: { params: Promise<{ locale: string }>; searchParams: Promise<{ orderId?: string | string[]; confirm?: string }> }) {
   const locale = localeFrom((await params).locale);
-  const { orderId } = await searchParams;
+  const { orderId, confirm } = await searchParams;
   const selected = typeof orderId === "string" && orderId ? orderId : undefined;
   const user = await currentProductUser();
   if (!user) redirect(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(subscriptionOrdersPath(locale, selected))}`);
 
   const orders = await listManagedOrders(user.id);
   const selectedOrder = selected ? orders.find(order => order.id === selected) : undefined;
-  if (selectedOrder?.status === "paid" || selectedOrder?.status === "refunded") redirect(`/${locale}/account/my-learning/subscription`);
+  const paymentReturn = confirm === "1" && selectedOrder && selectedOrder.kind !== "trial_activation";
+  if (selectedOrder?.status === "paid" || selectedOrder?.status === "refunded") {
+    redirect(`/${locale}/account/my-learning/subscription` + (paymentReturn ? `?orderId=${encodeURIComponent(selectedOrder.id)}` : ""));
+  }
   const messages = getMessages(locale);
   return <main className="portal-page portal-account-page subscription-design-page">
     <PortalHeader locale={locale} active="my-learning" signedIn displayName={user.nickname} avatarUrl={user.avatarPath ? "/api/my-learning/avatar" : undefined} />
     <AccountNav locale={locale} copy={messages.account} />
     <div className="portal-section portal-section-first">
-      <PendingOrders initialOrders={orders} locale={locale} returnOrderId={selectedOrder?.id} />
+      <PendingOrders key={`${selectedOrder?.id}-${paymentReturn}`} initialOrders={orders} locale={locale} returnOrderId={selectedOrder?.id} confirmPayment={paymentReturn && selectedOrder.status === "pending"} />
     </div>
     <PortalFooter locale={locale} />
   </main>;

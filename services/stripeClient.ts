@@ -1,5 +1,6 @@
 import { PaymentError, type StripePriceSnapshot } from "@/contracts/payment";
 import Stripe from "stripe";
+import type { StripeSandboxEnvironment } from "@/contracts/product";
 import { configuredStripePrice, validateStripePrice } from "./stripePrices";
 
 let stripe: Stripe | null = null;
@@ -40,6 +41,7 @@ export async function getSubscriptionPaymentUrl(subscriptionId: string, customer
 }
 
 export type SubscriptionCheckoutInput = {
+  stripeEnvironment?: StripeSandboxEnvironment;
   origin: string; locale: "en-GB" | "zh-CN"; userEmail: string | null;
   orderId: string; userId: string; quoteId: string; planId: string; courseId: string;
   planName: string; amountMinor: number; currency: string; termMonths: number;
@@ -58,7 +60,9 @@ function checkoutEmail(value: string | null) {
 async function subscriptionCheckout(input: SubscriptionCheckoutInput, trial: boolean) {
   if (!input.price?.stripePriceId) throw new PaymentError("price_unavailable", 503);
   const scopeType = input.scopeType || (input.courseId === "*" ? "everything" : "course");
-  const metadata = { app: "learning_guide", kind: trial ? "trial_activation" : "purchase", orderId: input.orderId, userId: input.userId, quoteId: input.quoteId, planId: input.planId, priceId: input.price.stripePriceId, courseId: input.courseId, scopeType, scopeId: input.scopeId || input.courseId };
+  const metadata = { app: "learning_guide", kind: trial ? "trial_activation" : "purchase", orderId: input.orderId, userId: input.userId, quoteId: input.quoteId, planId: input.planId, priceId: input.price.stripePriceId, courseId: input.courseId, scopeType, scopeId: input.scopeId || input.courseId,
+    ...(input.stripeEnvironment && { environment: input.stripeEnvironment }) };
+  const started = performance.now();
   const session = await getStripe().checkout.sessions.create({
     mode: "subscription", ...sandboxCheckoutOptions(),
     locale: input.locale === "zh-CN" ? "zh" : "en-GB",
@@ -69,6 +73,7 @@ async function subscriptionCheckout(input: SubscriptionCheckoutInput, trial: boo
     success_url: input.origin + "/" + input.locale + "/account/my-learning/subscription?orderId=" + encodeURIComponent(input.orderId),
     cancel_url: input.origin + "/" + input.locale + "/portal/subscription/confirmation?quoteId=" + encodeURIComponent(input.quoteId),
   }, { idempotencyKey: "learning-guide-checkout-" + input.orderId });
+  console.info(JSON.stringify({ type: "payment.checkout_created", kind: trial ? "trial" : "purchase", durationMs: Math.round(performance.now() - started) }));
   if (!session.url) throw new PaymentError("payment_unavailable", 502);
   return { id: session.id, url: session.url };
 }
@@ -76,6 +81,7 @@ export const createHostedCheckout = (input: SubscriptionCheckoutInput) => subscr
 export const createHostedTrialCheckout = (input: SubscriptionCheckoutInput) => subscriptionCheckout(input, true);
 
 export async function createHostedUpgradeCheckout(input: {
+  stripeEnvironment?: StripeSandboxEnvironment;
   upgradePriceId: string;
   origin: string;
   locale: "en-GB" | "zh-CN";
@@ -90,7 +96,8 @@ export async function createHostedUpgradeCheckout(input: {
   currency: string;
 }) {
   const email = checkoutEmail(input.userEmail);
-  const metadata = { app: "learning_guide", kind: "upgrade", orderId: input.orderId, userId: input.userId, quoteId: input.quoteId, planId: input.planId, sourceSubscriptionId: input.sourceSubscriptionId };
+  const metadata = { app: "learning_guide", kind: "upgrade", orderId: input.orderId, userId: input.userId, quoteId: input.quoteId, planId: input.planId, sourceSubscriptionId: input.sourceSubscriptionId,
+    ...(input.stripeEnvironment && { environment: input.stripeEnvironment }) };
   const session = await getStripe().checkout.sessions.create({
     mode: "payment", ...sandboxCheckoutOptions(),
     customer_email: email,

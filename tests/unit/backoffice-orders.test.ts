@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
+import { stop } from "esbuild";
 import type Stripe from "stripe";
 import type { ProductEntitlement, ProductOrder, ProductSubscription } from "../../services/productStore";
 import { COURSE_ID, PLAN_ID, writeProductData } from "./helpers/my-learning";
@@ -16,6 +17,7 @@ let directory: string;
 let store: typeof import("../../services/productStore");
 let list: typeof import("../../app/api/integration/orders/route");
 let action: typeof import("../../app/api/integration/orders/[id]/confirm-refund/route");
+let preview: typeof import("../../app/api/integration/orders/[id]/refund-preview/route");
 let detail: typeof import("../../app/api/integration/orders/[id]/route");
 let receipt: typeof import("../../app/api/integration/orders/[id]/receipt/route");
 let webhook: typeof import("../../app/api/payment/webhook/route");
@@ -31,6 +33,7 @@ before(async () => {
   store = await import("../../services/productStore");
   list = await import("../../app/api/integration/orders/route");
   action = await import("../../app/api/integration/orders/[id]/confirm-refund/route");
+  preview = await import("../../app/api/integration/orders/[id]/refund-preview/route");
   detail = await import("../../app/api/integration/orders/[id]/route");
   receipt = await import("../../app/api/integration/orders/[id]/receipt/route");
   webhook = await import("../../app/api/payment/webhook/route");
@@ -38,6 +41,7 @@ before(async () => {
 });
 
 after(async () => {
+  if (process.platform === "win32") await stop();
   process.chdir(originalCwd);
   process.env = environment;
   if (directory && path.dirname(directory) === tmpdir()) await rm(directory, { recursive: true, force: true });
@@ -54,7 +58,7 @@ function order(id: string, subscriptionId = "sub_active", start = date(-1), end 
 
 function subscription(id: string, paidOrder: ProductOrder): ProductSubscription {
   return {
-    id, stripeSubscriptionId: paidOrder.stripeSubscriptionId, userId: paidOrder.userId, planId: paidOrder.planId,
+    id, stripeSubscriptionId: paidOrder.stripeSubscriptionId, stripeCustomerId: "cus_owner", userId: paidOrder.userId, planId: paidOrder.planId,
     courseId: COURSE_ID, state: "active", source: "purchase", validFrom: paidOrder.servicePeriodStart!,
     validTo: paidOrder.servicePeriodEnd!, cancelAtPeriodEnd: false, scope: "course", scopeId: COURSE_ID,
   };
@@ -89,8 +93,54 @@ function request(suffix = "", bearer?: string, body?: object) {
 }
 
 const params = (id: string) => ({ params: Promise.resolve({ id }) });
-const confirm = (id: string, operatorId = "employee-fixture") =>
-  action.POST(request(`/${id}/confirm-refund`, token, { operatorId }), params(id));
+const inspect = (id: string) => preview.POST(request("/preview", token, { operatorId: "employee-fixture" }), params(id));
+const confirm = async (id: string, operatorId = "employee-fixture", revision?: string) =>
+  action.POST(request(`/${id}/confirm-refund`, token, { operatorId, revision: revision || (await (await inspect(id)).json()).revision || "0".repeat(64) }), params(id));
+
+function mockPayment(orders: ProductOrder[]) {
+  const current = orders[orders.length - 1];
+  const state = { amounts: [[7800, "succeeded"]] as [number, string][], cancelCalls: 0, remote: "active", fail: "", customer: "cus_owner",
+    invoice: current.stripeInvoiceId, outstanding: false, wrongCurrency: false, reads: 0, advanceAt: 0,
+    beforeCancel: async () => {} };
+  const owner = { customer: "cus_owner", livemode: false, metadata: {}, currency: "usd" };
+  const sub = () => ({ ...owner, id: current.stripeSubscriptionId, customer: state.customer, latest_invoice: state.invoice,
+    collection_method: "charge_automatically", status: state.remote, items: { data: [{
+      price: { id: current.price?.stripePriceId }, current_period_start: Date.parse(current.servicePeriodStart!) / 1000, current_period_end: Date.parse(current.servicePeriodEnd!) / 1000,
+    }] } });
+  stripe.invoices.retrieve = (async (id: string) => {
+    if (state.fail === "read") throw new Error("offline");
+    const source = orders.find(item => item.stripeInvoiceId === id)!;
+    return { ...owner, id, status: "paid", amount_paid: 7800, parent: { subscription_details: { subscription: current.stripeSubscriptionId } },
+      lines: { data: [{ pricing: { price_details: { price: source.price?.stripePriceId } },
+        period: { start: Date.parse(source.servicePeriodStart!) / 1000, end: Date.parse(source.servicePeriodEnd!) / 1000 } }] } };
+  }) as unknown as typeof stripe.invoices.retrieve;
+  stripe.invoicePayments.list = (async ({ invoice }: { invoice: string }) => ({
+    data: [{ status: "paid", amount_paid: 7800, currency: "usd", invoice,
+      payment: { payment_intent: orders.find(item => item.stripeInvoiceId === invoice)?.stripePaymentIntentId } }],
+  })) as unknown as typeof stripe.invoicePayments.list;
+  stripe.paymentIntents.retrieve = (async (id: string) => ({ ...owner, id, status: "succeeded", amount_received: 7800,
+    latest_charge: { ...owner, id: "ch_" + id, payment_intent: id, paid: true, captured: true, amount: 7800 } })) as unknown as typeof stripe.paymentIntents.retrieve;
+  stripe.refunds.list = (async ({ charge }: { charge: string }) => ({ data: state.amounts.map(([amount, status], i) => ({
+    id: "re_" + i, status, amount, currency: state.wrongCurrency ? "eur" : "usd", charge,
+  })) })) as unknown as typeof stripe.refunds.list;
+  stripe.subscriptions.retrieve = (async () => {
+    if (++state.reads === state.advanceAt) state.invoice = "in_new";
+    return sub();
+  }) as unknown as typeof stripe.subscriptions.retrieve;
+  stripe.invoices.list = (async () => ({ data: state.outstanding ? [{}] : [] })) as unknown as typeof stripe.invoices.list;
+  stripe.invoiceItems.list = (async () => ({ data: [] })) as unknown as typeof stripe.invoiceItems.list;
+  stripe.subscriptions.cancel = (async (id: string, options: unknown) => {
+    assert.equal(id, current.stripeSubscriptionId);
+    assert.deepEqual(options, { invoice_now: false, prorate: false });
+    state.cancelCalls++;
+    await state.beforeCancel();
+    if (state.fail === "cancel") throw new Error("cancel failed");
+    state.remote = "canceled";
+    if (state.fail === "lost") throw new Error("response lost");
+    return sub();
+  }) as unknown as typeof stripe.subscriptions.cancel;
+  return state;
+}
 
 test("only the orders token can list payments; composed filters use actual payment dates and omit raw provider references", async () => {
   const paid = order("paid-order");
@@ -119,9 +169,10 @@ test("signed Checkout attempts appear in BackOffice and allow a same-order retry
     price: { stripePriceId: "price_attempt", lookupKey: "price_attempt", amountMinor: 7800, currency: "usd", termMonths: 6 } };
   await seed([pending]);
   const metadata = { app: "learning_guide", orderId: pending.id, userId: pending.userId, quoteId: pending.quoteId, planId: pending.planId };
-  const paidSubscription = { id: "sub_attempt", status: "active", items: { data: [{ current_period_start: seconds, current_period_end: seconds + 86400 }] } };
+  const paidSubscription = { id: "sub_attempt", customer: "cus_attempt", status: "active", items: {
+    data: [{ price: { id: pending.price!.stripePriceId }, current_period_start: seconds, current_period_end: seconds + 86400 }] } };
   const session = { id: pending.stripeCheckoutSessionId, livemode: false, status: "open", payment_status: "unpaid", mode: "subscription",
-    amount_total: pending.amountMinor, currency: "usd", metadata, payment_intent: null as string | null,
+    amount_total: pending.amountMinor, currency: "usd", metadata, customer: paidSubscription.customer, payment_intent: null as string | null,
     line_items: { has_more: false, data: [{ quantity: 1, price: { id: pending.price!.stripePriceId } }] },
     url: "https://checkout.stripe.com/c/pay/cs_attempt", subscription: null as typeof paidSubscription | null };
   const intent = { id: "pi_attempt", livemode: false, amount: pending.amountMinor, currency: "usd", status: "requires_payment_method",
@@ -255,6 +306,7 @@ test("order category filters group different plans and prefer the purchase snaps
 
 test("a signed Stripe refund leaves the order paid until staff confirmation; retry revokes only the selected grant", async () => {
   const paid = order("selected");
+  const remote = mockPayment([paid]);
   const other = order("other", "sub_other");
   const active = subscription("subscription-selected", paid);
   const unrelated = subscription("subscription-other", other);
@@ -272,10 +324,12 @@ test("a signed Stripe refund leaves the order paid until staff confirmation; ret
     const legacy = await import("../../services/operatorOrderService");
     const user = (await store.readProductData()).users[0];
     await assert.rejects(() => legacy.actOnOperatorOrder({ ...user, role: "operator" }, { action: "refund", orderId: paid.id }), { status: 409 });
-    const results = await Promise.all([confirm(paid.id), confirm(paid.id, "employee-second")]);
-    assert.deepEqual(results.map(response => response.status), [200, 200]);
-    const confirmations = await Promise.all(results.map(response => response.json()));
-    assert.deepEqual(confirmations.map(item => item.duplicate).sort(), [false, true]);
+    const { revision } = await (await inspect(paid.id)).json();
+    const results = await Promise.all([confirm(paid.id, "first", revision), confirm(paid.id, "employee-second", revision)]);
+    assert.ok(results.some(response => response.status === 200));
+    assert.ok(results.every(response => [200, 409].includes(response.status)));
+    assert.equal((await (await confirm(paid.id, "first", revision)).json()).duplicate, true);
+    assert.equal(remote.cancelCalls, 1);
     assert.equal(providerRefunds, 0);
   } finally {
     stripe.refunds.create = originalRefund;
@@ -306,8 +360,10 @@ test("confirming a prior billing period preserves the current period and a late 
   const old = order("old-period", "sub_active", date(-75), date(-4));
   const current = order("current-period", "sub_active", old.servicePeriodEnd!, date(30));
   const active = subscription("subscription-current", current);
+  const remote = mockPayment([old, current]);
   await seed([old, current], [active], [grant("current-grant", active)]);
   assert.equal((await confirm(old.id)).status, 200);
+  assert.equal(remote.cancelCalls, 0);
   assert.equal((await store.checkEntitlement(old.userId, COURSE_ID)).allowed, true);
   assert.equal((await confirm(current.id)).status, 200);
   assert.equal((await store.checkEntitlement(old.userId, COURSE_ID)).allowed, false);
@@ -327,7 +383,8 @@ test("confirming a prior billing period preserves the current period and a late 
   const next = await store.readProductData();
   const newOrder = next.orders.find(item => item.stripeInvoiceId === "in_next_period");
   assert.ok(newOrder);
-  assert.equal(next.entitlements.find(item => item.state === "active")?.sourceOrderId, newOrder.id);
+  assert.equal(next.entitlements.some(item => item.state === "active"), false);
+  assert.equal(newOrder.exceptionCode, "status_mismatch");
   assert.equal(next.orders.find(item => item.id === current.id)?.status, "refunded");
 });
 
@@ -335,6 +392,7 @@ test("ambiguous historical access keeps the order and permissions intact until a
   const left = order("ambiguous-left");
   const right = { ...left, id: "ambiguous-right", quoteId: "quote_ambiguous_right", stripeInvoiceId: "in_other", stripePaymentIntentId: "pi_other" };
   const active = subscription("subscription-unknown", left);
+  mockPayment([left]);
   await seed([left, right], [active], [grant("ambiguous-grant", active)]);
   const response = await confirm(left.id);
   assert.equal(response.status, 409);
@@ -345,7 +403,171 @@ test("ambiguous historical access keeps the order and permissions intact until a
   assert.equal(failed.orderActivities[0].accessResult, "failed");
   failed.entitlements[0].sourceOrderId = left.id;
   await writeProductData(failed);
+  assert.equal((await confirm(left.id)).status, 409);
+  failed.orders[1].stripeSubscriptionId = "sub_other";
+  await writeProductData(failed);
   assert.equal((await confirm(left.id)).status, 200);
+});
+
+test("a new invoice after the claim prevents cancellation and leaves the grant intact", async () => {
+  const paid = order("race");
+  const active = subscription("sub-local", paid);
+  const remote = mockPayment([paid]);
+  await seed([paid], [active], [grant("g", active, paid.id)]);
+  remote.advanceAt = 3;
+  assert.equal((await confirm(paid.id)).status, 503);
+  assert.equal(remote.cancelCalls, 0);
+  assert.equal((await store.readProductData()).entitlements[0].state, "active");
+});
+
+test("cancellation arriving before commit, late Checkout and failed renewal cannot reopen access", async () => {
+  const paid = order("webhook-first");
+  paid.stripeCheckoutSessionId = "cs_original";
+  paid.price = { stripePriceId: "price_attempt", lookupKey: "price_attempt", amountMinor: 7800, currency: "usd", termMonths: 6 };
+  const active = subscription("sub-local", paid);
+  const remote = mockPayment([paid]);
+  await seed([paid], [active], [grant("g", active)]);
+  remote.beforeCancel = async () => {
+    await assert.rejects(store.prepareSubscriptionChange(paid.userId, { action: "resume", subscriptionId: active.id }), { code: "change_pending" });
+    await store.applyVerifiedStripeEvent({ id: "evt_cancel_first", type: "customer.subscription.deleted", action: "subscription",
+      subscriptionId: paid.stripeSubscriptionId!, status: "canceled" });
+  };
+  assert.equal((await confirm(paid.id)).status, 200);
+  stripe.checkout.sessions.retrieve = (async () => ({
+    id: paid.stripeCheckoutSessionId, status: "complete", payment_status: "paid", mode: "subscription", amount_total: 7800, currency: "usd",
+    subscription: paid.stripeSubscriptionId, invoice: paid.stripeInvoiceId, metadata: { app: "learning_guide", orderId: paid.id,
+      userId: paid.userId, quoteId: paid.quoteId, planId: paid.planId }, line_items: { has_more: false, data: [{ quantity: 1, price: { id: "price_attempt" } }] },
+  })) as unknown as typeof stripe.checkout.sessions.retrieve;
+  const payload = JSON.stringify({ id: "evt_late_checkout", type: "checkout.session.completed", livemode: false, data: { object: { id: paid.stripeCheckoutSessionId } } });
+  const signature = stripe.webhooks.generateTestHeaderString({ payload, secret: signingSecret });
+  assert.equal((await webhook.POST(new Request("http://localhost/api/payment/webhook", { method: "POST", body: payload, headers: { "stripe-signature": signature } }))).status, 200);
+  await store.applyVerifiedStripeEvent({ id: "evt_late_failure", type: "invoice.payment_failed", status: "open", action: "invoice",
+    subscriptionId: paid.stripeSubscriptionId!, invoiceId: "in_late_failed", billingReason: "subscription_cycle", amountDueMinor: 7800,
+    currency: "usd", periodStart: paid.servicePeriodEnd!, periodEnd: date(90) });
+  const data = await store.readProductData();
+  assert.equal(data.subscriptions[0].state, "expired");
+  assert.equal(data.entitlements[0].state, "revoked");
+  assert.equal(remote.cancelCalls, 1);
+});
+
+test("refunding history cannot suppress a subsequent valid renewal", async () => {
+  const old = order("previous", "sub_active", date(-70), date(-5));
+  const paid = order("ongoing", "sub_active", old.servicePeriodEnd!, date(30));
+  const active = subscription("ongoing", paid);
+  const remote = mockPayment([old, paid]);
+  await seed([old, paid], [active], [grant("g", active, paid.id)]);
+  assert.equal((await confirm(old.id)).status, 200);
+  const end = date(60);
+  await store.applyVerifiedStripeEvent({ id: "evt_future_renewal", type: "invoice.paid", action: "invoice", subscriptionId: "sub_active",
+    invoiceId: "in_new_cycle", status: "paid", amountMinor: 7800, currency: "usd", periodStart: paid.servicePeriodEnd!, periodEnd: end });
+  const data = await store.readProductData();
+  assert.equal(remote.cancelCalls, 0);
+  assert.equal(data.subscriptions[0].validTo, end);
+  assert.equal(data.entitlements[0].state, "active");
+  assert.equal(data.entitlements[0].sourceOrderId, data.orders.find(item => item.stripeInvoiceId === "in_new_cycle")?.id);
+});
+
+test("preview reports only successful money and a direct confirmation cannot bypass Stripe", async () => {
+  const paid = order("verification");
+  const active = subscription("sub-local", paid);
+  const remote = mockPayment([paid]);
+  await seed([paid], [active], [grant("g", active, paid.id)]);
+  const { revision } = await (await inspect(paid.id)).json();
+  assert.equal((await action.POST(request("/confirm", token, { operatorId: "editor" }), params(paid.id))).status, 400);
+  assert.equal((await preview.POST(request("/preview", "wrong", { operatorId: "editor" }), params(paid.id))).status, 401);
+  for (const [refunds, result, amount] of [
+    [[], "none", 0], [[[7800, "pending"]], "pending", 0], [[[7800, "failed"]], "failed", 0],
+    [[[3000, "succeeded"]], "partial", 3000], [[[3000, "succeeded"], [4800, "pending"]], "pending", 3000],
+  ] as [[number, string][], string, number][]) {
+    remote.amounts = refunds;
+    assert.deepEqual(await (await inspect(paid.id)).json(), { amountMinor: 7800, refundedMinor: amount, result });
+    assert.equal((await confirm(paid.id, "editor", revision)).status, 409);
+  }
+  remote.amounts = [[3000, "succeeded"], [4800, "succeeded"]];
+  remote.fail = "read";
+  assert.equal((await confirm(paid.id, "editor", revision)).status, 503);
+  remote.fail = "";
+  remote.customer = "other";
+  assert.equal((await inspect(paid.id)).status, 409);
+  remote.customer = "cus_owner";
+  remote.outstanding = true;
+  assert.equal((await inspect(paid.id)).status, 409);
+  remote.outstanding = false;
+  remote.wrongCurrency = true;
+  assert.notEqual((await inspect(paid.id)).status, 200);
+  remote.wrongCurrency = false;
+  remote.invoice = "in_next";
+  assert.equal((await confirm(paid.id, "editor", revision)).status, 409);
+  remote.invoice = paid.stripeInvoiceId;
+  assert.equal(remote.cancelCalls, 0);
+  assert.equal((await store.readProductData()).entitlements[0].state, "active");
+  assert.equal((await confirm(paid.id)).status, 200);
+  assert.equal(remote.cancelCalls, 1);
+});
+
+test("Checkout-only orders resolve the original invoice, count each page once and skip an already cancelled subscription", async () => {
+  const paid = order("checkout-only");
+  const active = subscription("sub-local", paid);
+  const remote = mockPayment([paid]);
+  remote.remote = "canceled";
+  await seed([{ ...paid, stripeCheckoutSessionId: "cs_paid", stripeInvoiceId: null, stripePaymentIntentId: null }],
+    [active], [grant("g", active, paid.id)]);
+  stripe.checkout.sessions.retrieve = (async () => ({
+    id: "cs_paid", status: "complete", payment_status: "paid", amount_total: 7800, currency: "usd", livemode: false,
+    subscription: paid.stripeSubscriptionId, customer: "cus_owner", invoice: paid.stripeInvoiceId, metadata: { orderId: paid.id },
+  })) as unknown as typeof stripe.checkout.sessions.retrieve;
+  let repeat = true;
+  stripe.refunds.list = (async ({ charge, starting_after }: { charge: string; starting_after?: string }) => ({
+    data: [{ charge, id: !starting_after || repeat ? "re_1" : "re_2", status: "succeeded", amount: 3900, currency: "usd" }],
+    has_more: !starting_after,
+  })) as unknown as typeof stripe.refunds.list;
+  assert.notEqual((await inspect(paid.id)).status, 200);
+  repeat = false;
+  assert.equal((await (await inspect(paid.id)).json()).impact, "revoke");
+  assert.equal((await confirm(paid.id)).status, 200);
+  const data = await store.readProductData();
+  assert.equal(data.orders[0].stripePaymentIntentId, paid.stripePaymentIntentId);
+  assert.equal(data.orders[0].stripeInvoiceId, paid.stripeInvoiceId);
+  assert.equal(data.entitlements[0].state, "revoked");
+  assert.equal(remote.cancelCalls, 0);
+});
+
+test("a lost cancellation response resumes from persisted progress without a second cancellation", async () => {
+  const paid = order("recover");
+  const active = subscription("sub-local", paid);
+  const remote = mockPayment([paid]);
+  await seed([paid], [active], [grant("g", active, paid.id)]);
+  for (const fail of ["cancel", "lost"]) {
+    remote.fail = fail;
+    assert.equal((await confirm(paid.id)).status, 503);
+    assert.equal((await store.readProductData()).entitlements[0].state, "active");
+    assert.equal((await (await detail.GET(request("/recover", token), params(paid.id))).json()).refundFollowUp, "retry");
+  }
+  assert.equal((await confirm(paid.id)).status, 200);
+  assert.equal(remote.cancelCalls, 2);
+  const data = await store.readProductData();
+  assert.equal(data.entitlements[0].state, "revoked");
+  assert.ok(data.orders[0].refundOperation?.completedAt);
+  assert.equal(data.subscriptions[0].state, "expired");
+});
+
+test("legacy expired subscriptions can be corrected, upgrades and changed periods cannot be blindly cancelled", async () => {
+  const paid = order("repair");
+  const active = subscription("sub-local", paid);
+  const remote = mockPayment([paid]);
+  await seed([{ ...paid, kind: "upgrade" }], [active], [grant("g", active, paid.id)]);
+  assert.equal((await inspect(paid.id)).status, 409);
+  await seed([paid], [active], [grant("g", active, paid.id)]);
+  const { revision } = await (await inspect(paid.id)).json();
+  const next = order("new-paid", "sub_active", paid.servicePeriodEnd!, date(90));
+  await seed([paid, next], [active], [grant("g", active, paid.id)]);
+  assert.equal((await confirm(paid.id, "editor", revision)).status, 409);
+  assert.equal(remote.cancelCalls, 0);
+  await seed([{ ...paid, status: "refunded", refundConfirmedAt: date(-1) }], [{ ...active, state: "expired" }],
+    [{ ...grant("g", active, paid.id), state: "revoked" }]);
+  assert.equal((await (await inspect(paid.id)).json()).impact, "repair");
+  assert.equal((await confirm(paid.id)).status, 200);
+  assert.equal(remote.cancelCalls, 1);
 });
 
 test("legacy Stripe renewals reuse a failed order and ignore a late failure", async () => {
