@@ -78,9 +78,13 @@ The combined launcher keeps the application and CLI on the same in-memory signin
 ```sh
 npm run build
 npm run stripe:local
+# Run Portal source and the same real listener without using a production build.
+npm run stripe:local -- --dev
 # Isolated real forwarding probe: expires an unpaid Checkout; no card/charge.
 npm run stripe:local -- --smoke
 ```
+
+To test in the actual local BackOffice, build the BackOffice client and server first, then run `node scripts/local-tutor-feedback.mjs --stripe --dev` from Portal. It starts the BackOffice on its configured local port and runs the current Portal source with a real Stripe CLI listener and the existing local Portal data. Use a verified local learner to start Checkout from Portal and look up the order in BackOffice.
 
 Use `STRIPE_CLI_PATH` when the official Stripe CLI binary is not on PATH, and `STRIPE_LOCAL_PORT` to override 3014. Do not run the normal launcher and smoke probe on the same port simultaneously. The normal launcher uses existing local data; `--smoke` uses disposable data. The listener includes Checkout completion/async success/async failure/expiry, invoice.paid/payment_failed/voided, and customer.subscription.updated/deleted. CLI secrets differ from registered endpoint secrets. The original separate-process approach below requires matching the application's signing secret to the listener secret.
 
