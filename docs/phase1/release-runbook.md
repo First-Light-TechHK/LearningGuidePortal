@@ -1,5 +1,24 @@
 # Phase 1：发布和上线运行手册
 
+## BackOffice 订单退款核验
+
+1. 核对 Portal 与 BackOffice 的订单集成令牌和目标环境。先发布 Portal，再发布 BackOffice 服务端和前端。旧客户端缺少核验版本，切换期间不能确认退款。
+2. 在隔离测试环境用同一学生的两份独立订阅验收。无退款、部分退款、退款处理中均不能确认。全额退款后预检不改变数据，确认后核对 Stripe 对应订阅已取消、本单已退款、仅本单授权撤销、另一份仍可用。核对历史周期时保证当前订阅继续有效。
+3. 确认超时或结果未知时先查看原订单，重新核验并继续处理。切勿再次退款。核对 Stripe 的原账单、退款合计、订阅状态与本地操作记录。升级、重复付款或归属无法确认的记录交由人工核对。
+4. 如需回滚，暂停退款确认，保留订单与操作记录。代码回滚无法恢复已取消的 Stripe 订阅。逐笔核对未完成操作，不自动重订或重新扣款。
+
+## Stripe 付款回跳验收
+
+分开记录普通购买、半年和全年抵扣升级。核对 `payment.checkout_prepare`（含创建前校验）、`payment.checkout_created`（创建请求）、`payment.checkout_retrieved`、`payment.upgrade_retrieved`、`payment.upgrade_committed` 及 `payment.invoice_review`。阶段可能重叠，禁止相加作为用户等待时间。仅记录受控字段，不保存支付载荷、凭证或完整跳转链接。验证状态查询只返回本人单笔 ID 和状态，重复核对合并或返回 429，发票先到可补偿，错配、超时和非付款状态均不得放行。用新建隔离数据库执行并发测试，禁止在共享库运行清表用例。
+
+在隔离测试环境分别验证 Webhook 先到、回跳先到、查单慢于 Webhook、异步未付、退款及多标签重复查单。对照 Stripe 投递和服务器的 `payment.webhook`、`payment.checkout_retrieved`、`payment.checkout_committed`、`payment.return_read` 耗时，在浏览器保留 Network 记录和 Performance trace，查看订单列表的 Server-Timing 与 `payment.return_confirmation`。按同一笔测试订单核对实际入账、订阅和权益仅一次，不能用事件创建时间代替事务提交时间。
+
+分别统计回跳请求开始到已付款首屏、回跳到订阅更新可见、订单查询的 P95，并记录样本量。建议目标分别为 1 秒、2 秒、200 毫秒。延迟支付单独记录。未核实时不显示成功，不用浏览器传入的参数开通权限。若发生错误授权、重复权益或回跳循环，回退应用版本并按已有流程核对订单。
+
+## 共享 Stripe 测试账户
+
+先跑[本地签名验证](stripe-sandbox.md#shared-sandbox-webhooks)。按各环境现有发布流程核对实际部署版本、测试模式和独立签名密钥。以同一事件 ID 比对 Stripe Workbench 的投递结果和各站的订单、订阅与权限。尚未部署的站点可能继续返回 400。若所属站点误忽略、发生跨站写入或合法付款未到账，暂停推广并按该环境既有流程回退版本。保留事件 ID，核对付款和权益后仅对缺失记录在对应端点重送并检查幂等性。
+
 ## Bilingual course delivery and reporting (2026-12-13)
 
 1. Build and test Portal first. Pin the reviewed Portal commit in Admin's `scripts/production-integration/portal.sha`. The paired job checks both language projections, publication limits and historical reads.
