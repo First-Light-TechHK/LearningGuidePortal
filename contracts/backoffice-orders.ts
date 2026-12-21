@@ -1,6 +1,15 @@
 export const backofficeOrderStatuses = ["paid", "processing", "failed", "refunded"] as const;
 export type BackofficeOrderStatus = typeof backofficeOrderStatuses[number];
 
+export type RefundImpact = "cancel" | "revoke" | "historical" | "repair" | "record";
+export type RefundPreview = {
+  amountMinor: number;
+  refundedMinor: number;
+  result: "none" | "pending" | "partial" | "failed" | "full";
+  impact?: RefundImpact;
+  revision?: string;
+};
+
 export type BackofficeOrder = {
   id: string;
   studentEmail: string | null;
@@ -17,6 +26,7 @@ export type BackofficeOrder = {
 };
 
 export type BackofficeOrderDetail = BackofficeOrder & {
+  refundFollowUp?: "retry" | "check";
   stripeInvoiceId: string | null;
   stripePaymentIntentId: string | null;
   receiptAvailable: boolean;
@@ -52,6 +62,12 @@ const problemStatuses = {
   order_not_found: 404,
   order_not_paid: 409,
   access_unresolved: 409,
+  refund_changed: 409,
+  refund_unverified: 409,
+  refund_review: 409,
+  refund_in_progress: 409,
+  refund_incomplete: 503,
+  refund_unavailable: 503,
   receipt_unavailable: 404,
   integration_disabled: 503,
   orders_unavailable: 503,

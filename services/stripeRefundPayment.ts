@@ -44,18 +44,30 @@ export async function reconcileStripeRefund(event: Stripe.Event, check: CheckWeb
   }
   // An Invoice/Checkout may still be in flight; do not acknowledge and lose its refund.
   if (orders.length !== 1) throw new Error("Refund order not available yet.");
+  const { refundedAmountMinor } = await successfulRefunds(stripe, charge);
+  return applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "refund", orderId: orders[0].id,
+    paymentIntentId, chargeId, amountMinor: charge.amount, currency: charge.currency, refundedAmountMinor });
+}
+
+export async function successfulRefunds(stripe: Stripe, charge: Stripe.Charge) {
+  const chargeId = charge.id;
   let refundedAmountMinor = 0, cursor: string | undefined;
+  let pending = false, failed = false;
+  const seen = new Set<string>();
   for (;;) {
     const page = await stripe.refunds.list({ charge: chargeId, limit: 100, ...(cursor ? { starting_after: cursor } : {}) });
     for (const refund of page.data) {
       if (identity(refund.charge) !== chargeId || refund.currency !== charge.currency || !Number.isSafeInteger(refund.amount) || refund.amount < 0) throw new Error("Refund identity mismatch.");
+      if (seen.has(refund.id) || (refund.payment_intent && identity(refund.payment_intent) !== identity(charge.payment_intent))) throw new Error("Refund identity mismatch.");
+      seen.add(refund.id);
       if (refund.status === "succeeded") refundedAmountMinor += refund.amount;
+      else if (refund.status === "failed" || refund.status === "canceled") failed = true;
+      else pending = true;
     }
     if (!page.has_more) break;
     const next = page.data.at(-1)?.id;
     if (!next || next === cursor) throw new Error("Refund page unavailable.");
     cursor = next;
   }
-  return applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "refund", orderId: orders[0].id,
-    paymentIntentId, chargeId, amountMinor: charge.amount, currency: charge.currency, refundedAmountMinor });
+  return { refundedAmountMinor, pending, failed };
 }
