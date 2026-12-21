@@ -236,6 +236,9 @@ test("all eight lookup keys produce the correct subscription period and server p
     expect(result.quote.price?.termMonths).toBe(mapping.termMonths);
     const call = requests.at(-1)!;
     expect(call.input.mode).toBe("subscription");
+    expect(result.order.stripeEnvironment).toBe("LOCAL");
+    expect(call.input.metadata?.environment).toBe("LOCAL");
+    expect(call.input.subscription_data?.metadata?.environment).toBe("LOCAL");
     expect(call.input.line_items).toEqual([{ price: "price_" + mapping.id, quantity: 1 }]);
     expect(call.input.customer_email).toBeUndefined();
     expect(call.input.managed_payments).toEqual({ enabled: false });
@@ -281,6 +284,22 @@ test("wrong yearly interval, inactive, metered and missing prices fail closed", 
   }
   catalog.set("science-pc-12", entry);
   await expect(prices.resolveSubscriptionPrice("untrusted-client-price")).rejects.toMatchObject({ code: "price_unavailable" });
+});
+
+test("retry after a pre-marker Checkout request preserves the original Stripe parameters", async () => {
+  const buyer = await user();
+  const { quote } = await store.createQuote(buyer.id, "science-pc-6");
+  const { order } = await store.createPendingStripeOrder(buyer.id, quote.id);
+  await store.editProductData(data => {
+    const old = data.orders.find(item => item.id === order.id)!;
+    old.checkoutOrigin = "https://payment.example.test";
+    old.checkoutLocale = "en-GB";
+  });
+  await payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request());
+  const call = requests.at(-1)!;
+  expect(call.options?.idempotencyKey).toBe("learning-guide-checkout-" + order.id);
+  expect(call.input.metadata).not.toHaveProperty("environment");
+  expect(call.input.subscription_data?.metadata).not.toHaveProperty("environment");
 });
 
 test("duplicate clicks reuse one Checkout and quotes cannot be used by another account", async () => {
@@ -361,6 +380,50 @@ test("verified payment fulfils once; wrong amount and price retry without consum
   expect((await send("checkout.session.completed", "evt_retry", session.id)).status).toBe(200);
   expect((await send("checkout.session.async_payment_succeeded", "evt_second", session.id)).status).toBe(200);
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions).toHaveLength(1);
+});
+
+test("one paid Checkout and Invoice reach five receivers, only the owner fulfils on replay", async () => {
+  const file = path.join(directory, "data/knowledge_system/learning_guide/product.json");
+  const otherSite = JSON.stringify(await store.readProductData());
+  const result = await checkout();
+  const { session, subscription, start, end } = paidSession(result.order);
+  subscription.metadata = session.metadata!;
+  const invoice = { id: "in_shared", parent: { subscription_details: { subscription: subscription.id, metadata: subscription.metadata } },
+    currency: "usd", amount_paid: result.order.amountMinor, status: "paid", billing_reason: "subscription_create",
+    lines: { has_more: false, data: [{ period: { start, end }, pricing: { price_details: { price: result.order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice;
+  invoices.set(invoice.id, invoice);
+  const owner = await readFile(file, "utf8");
+  const events = [["invoice.paid", invoice], ["checkout.session.completed", session]] as const;
+  async function deliver() {
+    for (const [type, object] of events) {
+      const payload = JSON.stringify({ id: "evt_shared_" + object.id, type, livemode: false, data: { object } });
+      const signature = stripe.webhooks.generateTestHeaderString({ payload, secret: process.env.STRIPE_WEBHOOK_SECRET! });
+      const response = await webhook.POST(new Request("https://payment.example.test/api/payment/webhook", {
+        method: "POST", body: payload, headers: { "stripe-signature": signature } }));
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      if (process.env.STORAGE_BACKEND === "fs") expect(body).toEqual({ ok: true, ignored: true, reason: "different_environment" });
+      else expect(body.ignored).not.toBe(true);
+    }
+  }
+  try {
+    await writeFile(file, otherSite);
+    for (const receiver of ["DEV", "SIT", "UAT", "SANDBOX"]) {
+      Object.assign(process.env, { APP_ENV: receiver, STORAGE_BACKEND: "fs", STRIPE_WEBHOOK_SECRET: "whsec_fixture_" + receiver });
+      await deliver();
+      expect(await readFile(file, "utf8")).toBe(otherSite);
+    }
+  } finally {
+    Object.assign(process.env, { APP_ENV: "DEV", STORAGE_BACKEND: "local", STRIPE_WEBHOOK_SECRET: secret });
+    await writeFile(file, owner);
+  }
+  await deliver();
+  await deliver();
+  const overview = await store.getLearningOverview(result.buyer.id);
+  expect(overview.orders).toHaveLength(1);
+  expect(overview.orders[0].status).toBe("paid");
+  expect(overview.subscriptions).toHaveLength(1);
+  expect(overview.entitlements).toHaveLength(1);
 });
 
 test("invoice before checkout, renewals and cancellation reconcile using current Stripe state", async () => {
@@ -1393,6 +1456,8 @@ for (const months of [6, 12] as const) test(`credit upgrade ${months}m creates a
     discounts: [{ coupon: months === 6 ? "coupon39" : "coupon78" }] });
   expect(requests.at(-1)!.input.allow_promotion_codes).toBeUndefined();
   expect(requests.at(-1)!.input.subscription_data?.trial_period_days).toBeUndefined();
+  expect(requests.at(-1)!.input.metadata?.environment).toBe("LOCAL");
+  expect(requests.at(-1)!.input.subscription_data?.metadata?.environment).toBe("LOCAL");
   expect(creditCancellations.length).toBe(before);
   const repeat = await payment.startPayment(result.buyer, { quoteId: quote.id, consents: consent }, request());
   expect(repeat.order.id).toBe(pending.order.id);

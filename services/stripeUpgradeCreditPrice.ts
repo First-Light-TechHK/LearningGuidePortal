@@ -2,6 +2,7 @@ import type Stripe from "stripe";
 import { PaymentError, type StripePriceSnapshot } from "@/contracts/payment";
 import type { StripeUpgradeCredit } from "@/contracts/stripe-upgrade";
 import { getStripe } from "./stripeClient";
+import { assertStripeEnvironment } from "./stripeSandboxEnvironment";
 import { validateSubscriptionPrice } from "./stripePriceService";
 import { stripeIdentity } from "./stripeUpgradeProration";
 
@@ -23,6 +24,7 @@ export async function resolveUpgradeCredit(input: { sourceOrderId: string; subsc
     const coupon = await stripe.coupons.retrieve(couponId, { expand: ["applies_to"] });
     validateUpgradeCoupon(coupon, price.termMonths, productId);
     const source = await stripe.subscriptions.retrieve(input.subscriptionId, { expand: ["latest_invoice"] });
+    assertStripeEnvironment(source);
     const item = source.items.data[0];
     const latest = typeof source.latest_invoice === "string" ? await stripe.invoices.retrieve(source.latest_invoice) : source.latest_invoice;
     if (source.id !== input.subscriptionId || stripeIdentity(source.customer) !== input.customerId || source.status !== "active"

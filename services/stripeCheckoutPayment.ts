@@ -2,12 +2,14 @@ import type Stripe from "stripe";
 import type { CheckoutPaymentAttempt } from "@/contracts/payment";
 import { applyVerifiedStripeEvent, stripeOrderContext, assertStripeUpgradeAllowed, listPendingStripeCategoryCheckouts } from "./productStore";
 import { getStripe } from "./stripeClient";
+import { assertStripeEnvironment } from "./stripeSandboxEnvironment";
+import type { CheckWebhookEnvironment } from "./stripeWebhookEnvironment";
 import { reconcileCreditUpgradeCheckout } from "./stripeCreditUpgradePayment";
 
 const identifier = (value: string | { id: string } | null | undefined) => typeof value === "string" ? value : value?.id;
 const iso = (value: number | null | undefined) => value ? new Date(value * 1000).toISOString() : undefined;
 
-export async function reconcileStripeCheckoutAttempt(event: Stripe.PaymentIntentPaymentFailedEvent | Stripe.PaymentIntentProcessingEvent) {
+export async function reconcileStripeCheckoutAttempt(event: Stripe.PaymentIntentPaymentFailedEvent | Stripe.PaymentIntentProcessingEvent, check: CheckWebhookEnvironment) {
   const stripe = getStripe();
   const incoming = event.data.object;
   const { data: sessions } = await stripe.checkout.sessions.list({ payment_intent: incoming.id, limit: 2 });
@@ -15,6 +17,8 @@ export async function reconcileStripeCheckoutAttempt(event: Stripe.PaymentIntent
   if (candidates.length === 0) return { ignored: true };
   if (candidates.length !== 1) throw new Error("Ambiguous Checkout payment attempt.");
   const candidate = candidates[0];
+  const foreign = await check(candidate);
+  if (foreign) return foreign;
   const orderId = candidate.metadata?.orderId;
   if (!orderId) return { ignored: true };
   const context = await stripeOrderContext(orderId);
@@ -25,6 +29,8 @@ export async function reconcileStripeCheckoutAttempt(event: Stripe.PaymentIntent
     stripe.checkout.sessions.retrieve(candidate.id, { expand: ["line_items"] }),
     stripe.paymentIntents.retrieve(incoming.id),
   ]);
+  const ignored = await check(session) || await check(intent);
+  if (ignored) return ignored;
   const metadata = session.metadata;
   const line = session.line_items?.data[0];
   const sessionIntent = identifier(session.payment_intent);
@@ -61,9 +67,13 @@ export async function reconcileStripeCheckoutAttempt(event: Stripe.PaymentIntent
     checkoutAttempt: attempt, previousCheckoutAttemptId: order.checkoutPaymentAttempt?.eventId });
 }
 
-export async function reconcileStripeCheckout(event: { id: string; type: string; created?: number }, sessionId: string) {
+export async function reconcileStripeCheckout(event: { id: string; type: string; created?: number }, sessionId: string, check?: CheckWebhookEnvironment) {
   const stripe = getStripe();
   const session = await stripe.checkout.sessions.retrieve(sessionId, { expand: ["line_items", "subscription"] });
+  if (check) {
+    const ignored = await check(session);
+    if (ignored) return ignored;
+  } else assertStripeEnvironment(session);
   if (session.metadata?.app !== "learning_guide") return { ignored: true };
   const context = await stripeOrderContext(session.metadata.orderId);
   if (!context) throw new Error("Order is not available yet.");
@@ -96,6 +106,7 @@ export async function reconcileStripeCheckout(event: { id: string; type: string;
     if (session.mode !== "payment" || session.payment_status !== "paid" || !context.source?.stripeSubscriptionId) throw new Error("Invalid upgrade payment.");
     await assertStripeUpgradeAllowed(order.id);
     subscription = await stripe.subscriptions.retrieve(context.source.stripeSubscriptionId);
+    assertStripeEnvironment(subscription);
     if (identifier(subscription.customer) !== context.source.stripeCustomerId || subscription.items.data.length !== 1) throw new Error("Upgrade subscription mismatch.");
     // Keep the existing renewal anchor; Checkout collects only the price difference.
     if (subscription.items.data[0].price.id !== order.price.stripePriceId) {
@@ -107,6 +118,7 @@ export async function reconcileStripeCheckout(event: { id: string; type: string;
     if (!subscriptionId) throw new Error("Checkout subscription missing.");
     subscription = typeof session.subscription === "object" && session.subscription ? session.subscription : await stripe.subscriptions.retrieve(subscriptionId);
   }
+  assertStripeEnvironment(subscription);
   if (subscription.items.data.length !== 1) throw new Error("Unexpected subscription items.");
   const item = subscription.items.data[0];
   let periodStart = iso(item.current_period_start);
@@ -114,6 +126,7 @@ export async function reconcileStripeCheckout(event: { id: string; type: string;
   let paidAt = iso(event.created);
   if (!upgrade && order.kind !== "trial_activation" && session.invoice) {
     const initialInvoice = typeof session.invoice === "string" ? await stripe.invoices.retrieve(session.invoice) : session.invoice;
+    assertStripeEnvironment(initialInvoice);
     const line = initialInvoice.lines.data.find(item => item.pricing?.price_details?.price === order.price!.stripePriceId);
     if (!line || initialInvoice.lines.has_more) throw new Error("Initial invoice period unavailable.");
     periodStart = iso(line.period.start);

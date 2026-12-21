@@ -1,4 +1,5 @@
 import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
+import { stripeSandboxEnvironment } from "./stripeSandboxEnvironment";
 import type { Locale, ProductUser, ProductLesson, ProductCourse, ProductPlan, ProductQuote, ProductOrder, ProductOrderActivity, ProductSubscription, ProductEntitlement, ProductStudyRecord, ProductStudyEvent, ProductConversationMessage, ProductConversation, ProductNotification, ProductData } from "@/contracts/product";
 import { lessonPreviewLimit, previewVideoAllowed } from "@/lib/lessonVideoSegments";
 import { lessonBookmarkInput, LessonBookmarkError } from "@/contracts/lesson-bookmark";
@@ -2025,6 +2026,12 @@ export async function prepareStripeCheckout(userId: string, orderId: string, ori
       assertPlanPurchaseAllowed(data, userId, plan);
     }
     if (order.status === "pending" && order.kind === "upgrade") upgradeCalculation(data, userId, order.sourceSubscriptionId || "", Boolean(order.upgradeProration));
+    const environment = stripeSandboxEnvironment();
+    if (order.stripeEnvironment && order.stripeEnvironment !== environment) throw new PaymentError("payment_unavailable", 503);
+    // Older attempts must resend exactly the original parameters under the same Stripe idempotency key.
+    if (environment && order.status === "pending" && !order.checkoutOrigin && !order.stripeCheckoutSessionId && order.kind !== "trial_activation") {
+      order.stripeEnvironment = environment;
+    }
     order.checkoutOrigin ||= origin;
     order.checkoutLocale ||= locale;
     return order;

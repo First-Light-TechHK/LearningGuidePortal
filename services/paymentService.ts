@@ -163,7 +163,7 @@ export async function startPayment(user: ProductUser, body: CheckoutRequest, req
     if (session.url) return { order, checkoutUrl: session.url };
   }
   const input = { origin: order.checkoutOrigin!, locale: order.checkoutLocale!, userEmail: user.email, orderId: order.id, userId: user.id, quoteId: order.quoteId, planId: pending.plan.id, courseId: pending.plan.courseId, scopeType: pending.plan.scope, scopeId: pending.plan.scopeId || pending.plan.category, planName: pending.plan.name, amountMinor: price.amountMinor, currency: price.currency, termMonths: price.termMonths, price };
-  const session = trial ? await createHostedTrialCheckout(input) : await createHostedCheckout(input);
+  const session = trial ? await createHostedTrialCheckout(input) : await createHostedCheckout({ ...input, stripeEnvironment: order.stripeEnvironment });
   await attachStripeCheckoutSession(user.id, order.id, session.id);
   return { order: { ...order, stripeCheckoutSessionId: session.id }, checkoutUrl: session.url };
 }

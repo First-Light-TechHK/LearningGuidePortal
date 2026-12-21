@@ -166,6 +166,8 @@ export type ProductQuote = {
   expiresAt: string;
   createdAt: string;
 };
+export type StripeSandboxEnvironment = "LOCAL" | "DEV" | "SIT" | "UAT" | "SANDBOX";
+
 export type ProductOrder = {
   paidAt?: string;
   refundConfirmedAt?: string;
@@ -183,6 +185,7 @@ export type ProductOrder = {
   price?: StripePriceSnapshot;
   planSnapshot?: ProductPlan;
   checkoutOrigin?: string;
+  stripeEnvironment?: StripeSandboxEnvironment;
   checkoutLocale?: Locale;
   id: string;
   userId: string;
