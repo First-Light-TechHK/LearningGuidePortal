@@ -7,6 +7,7 @@ import { parseEnv } from "node:util";
 import Stripe from "stripe";
 import next from "next";
 import { applyLocalPortalIntegrations } from "./local-integration-env.mjs";
+import { localStripeMetadata } from "./local-stripe-metadata.mjs";
 
 // One process keeps the app and CLI on the same ephemeral signing secret.
 // Both verification modes use disposable local data.
@@ -111,7 +112,7 @@ try {
     if (!reference) throw new Error("Everything six-month Price is not configured.");
     const price = reference.startsWith("price_") ? await stripe.prices.retrieve(reference) : (await stripe.prices.list({ active: true, lookup_keys: [reference], limit: 2 })).data[0];
     if (!price || price.livemode) throw new Error("A test recurring Price is required.");
-    probe = await stripe.checkout.sessions.create({ mode: "subscription", line_items: [{ price: price.id, quantity: 1 }], metadata: { app: "local_webhook_transport_probe" },
+    probe = await stripe.checkout.sessions.create({ mode: "subscription", line_items: [{ price: price.id, quantity: 1 }], metadata: localStripeMetadata(origin, { app: "local_webhook_transport_probe" }),
       managed_payments: { enabled: false }, adaptive_pricing: { enabled: false }, success_url: origin, cancel_url: origin });
     await stripe.checkout.sessions.expire(probe.id);
     let actualEvent;

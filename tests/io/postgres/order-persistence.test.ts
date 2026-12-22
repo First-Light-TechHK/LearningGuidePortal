@@ -73,6 +73,7 @@ function paymentEnv(extra: Record<string, string>) {
     DATA_S3_BUCKET: "lg-io-bucket",
     STORAGE_BACKEND: "postgresql",
     PAYMENT_MODE: "demo",
+    STRIPE_SANDBOX: "1",
     APP_ENV: "DEV",
     ...extra
   };
@@ -146,6 +147,9 @@ beforeEach(async () => {
 async function seedPaidPurchase(store: ProductStore) {
   const user = await seedUser(store);
   const order = await store.createPendingStripeTrialOrder(user.id, PLAN_ID);
+  await store.editProductData(data => {
+    data.orders.find(row => row.id === order.order.id)!.stripeEnvironment = "SIT";
+  });
   const sessionId = uniqueId("cs");
   const subscriptionRef = uniqueId("sub");
   await store.attachStripeCheckoutSession(user.id, order.order.id, sessionId);
@@ -207,6 +211,8 @@ test("operator refund then a renewal invoice.paid records the money but never re
   assert.equal(renewal.entitlementState, "revoked", "the renewal invoice must not flip the revoked entitlement back");
 
   const afterRenewal = await assertNoRevival({ userId: seeded.user.id, orderId: seeded.orderId, subscriptionRef: seeded.subscriptionRef, recordedInvoiceIds: [invoiceId] });
+  assert.equal((await store.readProductData()).orders.find(row => row.stripeInvoiceId === invoiceId)?.stripeEnvironment, "SIT");
+  assert.equal(await countScalar("SELECT count(*) FROM orm_rows WHERE table_name = 'orders' AND payload->>'stripeInvoiceId' = $1 AND payload->>'stripeEnvironment' = 'SIT'", [invoiceId]), 1);
 
   // orm_rows mirrors the durable rows the payment proofs assert on.
   assert.equal(await countScalar("SELECT count(*) FROM orm_rows WHERE table_name = 'orders' AND id = $1 AND payload->>'status' = 'refunded'", [seeded.orderId]), 1, "orm_rows mirrors the refunded order");

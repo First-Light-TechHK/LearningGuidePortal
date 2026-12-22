@@ -7,7 +7,7 @@ import { backofficeOrderIntegrationEnabled } from "./runtimeConfig";
 import { reconcileStripeCheckout, reconcileStripeCheckoutAttempt } from "./stripeCheckoutPayment";
 import { reconcileStripeRefund } from "./stripeRefundPayment";
 import { closeUpgradesAfterSecondCategory } from "./orderPaymentService";
-import { webhookEnvironment, type CheckWebhookEnvironment } from "./stripeWebhookEnvironment";
+import { webhookEnvironment, type CheckWebhookEnvironment, type WebhookTrace } from "./stripeWebhookEnvironment";
 
 const identifier = (value: string | { id: string } | null | undefined) => typeof value === "string" ? value : value?.id;
 const iso = (value: number | null | undefined) => value ? new Date(value * 1000).toISOString() : undefined;
@@ -68,11 +68,12 @@ async function processLegacyPayment(event: Stripe.Event, subscriptionId?: string
   return result;
 }
 
-export async function processStripeWebhook(rawBody: string, signature: string) {
+export async function processStripeWebhook(rawBody: string, signature: string, trace?: WebhookTrace) {
   const secret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
   if (!secret) throw new Error("Webhook unavailable.");
   const stripe = getStripe();
   const event = stripe.webhooks.constructEvent(rawBody, signature, secret);
+  if (trace) Object.assign(trace, { eventId: event.id, eventType: event.type });
   if (process.env.STRIPE_SANDBOX === "1" && event.livemode) throw new Error("Live events are not allowed in this sandbox.");
   // Reset Sandbox objects remain quarantined when old events are delivered after local cleanup.
   let localSnapshot;
@@ -89,7 +90,7 @@ export async function processStripeWebhook(rawBody: string, signature: string) {
   // In the manual workflow the Dashboard is the refund authority.
   if (refund && backofficeOrderIntegrationEnabled()) return { ignored: true, manualRefundConfirmation: true };
   if (!refund && !/^(checkout\.session\.|invoice\.|payment_intent\.|customer\.subscription\.)/.test(event.type)) return { ignored: true };
-  const route = webhookEnvironment(event, localSnapshot);
+  const route = webhookEnvironment(localSnapshot, trace);
   const ignored = await route.check(event.data.object);
   if (ignored) return ignored;
   const object = event.data.object as unknown as { metadata?: Record<string, string> };

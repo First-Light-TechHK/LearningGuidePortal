@@ -1,6 +1,7 @@
 import { PaymentError, type StripePriceSnapshot } from "@/contracts/payment";
 import Stripe from "stripe";
 import type { StripeSandboxEnvironment } from "@/contracts/product";
+import { optionalStripeSandboxEnvironment } from "./stripeSandboxEnvironment";
 import { configuredStripePrice, validateStripePrice } from "./stripePrices";
 
 let stripe: Stripe | null = null;
@@ -126,7 +127,11 @@ export async function retrieveCheckoutState(sessionId: string) {
   return { stripeStatus: stripeStatus as "paid" | "processing" | "failed" | "canceled", checkoutSessionId: session.id, paymentIntentId: paymentIntent, subscriptionId: subscription, customerId: customer, paymentStatus: session.payment_status, sessionStatus: session.status };
 }
 
-export async function createFullRefund(paymentIntentId: string) {
-  const refund = await getStripe().refunds.create({ payment_intent: paymentIntentId });
+export async function createFullRefund(paymentIntentId: string, order?: { id: string; stripeEnvironment?: StripeSandboxEnvironment }) {
+  const params: Stripe.RefundCreateParams = { payment_intent: paymentIntentId };
+  if (order?.stripeEnvironment && optionalStripeSandboxEnvironment() === order.stripeEnvironment) {
+    params.metadata = { app: "learning_guide", orderId: order.id, environment: order.stripeEnvironment };
+  }
+  const refund = await getStripe().refunds.create(params);
   return { id: refund.id, status: refund.status || "unknown" };
 }

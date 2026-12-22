@@ -2,6 +2,10 @@
 
 ## Shared sandbox webhooks
 
+每次 HTTP 投递查看一条 `payment.webhook` 日志。按验签后的 `eventId`、`eventType` 对照 Stripe Workbench，检查 `sourceEnvironment`、`receiverEnvironment`、`environmentSource`、`decision`、`httpStatus`、`durationMs` 和 `errorCode`。未验签时事件信息为空。来源未知时记录 `unknown_environment`，单独保留实际处理结果。跨站投递仍会显示在各接收端，明确属于其他环境且无本地绑定时返回 200 和 `different_environment`。
+
+本地启动器在校验测试密钥和回环地址后，为 Smoke Checkout、测试 Invoice、Invoice Item 和 Refund 添加 `environment=LOCAL`。连通性探针保留 `app=local_webhook_transport_probe`。旧版主动退款只在订单环境与当前沙盒一致时附加应用名、订单 ID 和环境。Dashboard 人工退款仍按原流程核验。
+
 设置 `STRIPE_SANDBOX=1` 后，服务端从 `APP_ENV` 确定接收环境。DEV 配合 `STORAGE_BACKEND=local` 表示 LOCAL。云端 DEV 对应 www 和裸域。SIT、UAT、SANDBOX 分别对应同名子域。请求 Host、浏览器参数和 Stripe 测试密钥不决定订单归属。每个端点继续使用自己的签名密钥。
 
 新建订阅时写入 Checkout 和 Subscription 的 `metadata.environment`。Invoice 兼容 `parent.subscription_details.metadata` 和旧的 `subscription_details.metadata`。旧数据可通过关联订阅及 Checkout 的原始成功或取消地址识别，校验域名、路径和订单或报价 ID。本地绑定与外部标记冲突时保留错误响应。缺少归属证据时继续走原业务校验，禁止仅凭找不到订单判断为外站。相同环境下的多个本地实例无法用此标记互相区分。
