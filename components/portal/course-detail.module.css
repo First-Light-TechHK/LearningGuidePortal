@@ -8,9 +8,7 @@
 .heroCopy { position: relative; width: min(1200px, calc(100% - 80px)); margin: 0 auto; padding: 48px 0; }
 .page .tag { display: inline-flex; align-items: center; justify-content: center; min-width: 128px; min-height: 32px; margin: 0; padding: 4px 10px; background: #246bfd; border-radius: 6px; font-size: 14px; font-weight: 500; }
 .page .hero h1 { margin: 34px 0 27px; color: #fff; font-size: 48px; font-weight: 500; line-height: 1.21; }
-.page .summary, .learningLanguage { color: #f1f5f9; }
-.page .summary { max-width: 811px; margin: 0; font-size: 16px; line-height: 1.21; }
-.learningLanguage { margin: 16px 0 0; font-size: 16px; }
+.page .summary { color: #f1f5f9; max-width: 811px; margin: 0; font-size: 16px; line-height: 1.21; }
 .body { width: min(1280px, calc(100% - 80px)); margin: 33px auto 100px; display: grid; grid-template-columns: minmax(0, 870fr) minmax(0, 390fr); align-items: start; gap: 20px; }
 .mainColumn, .aside { display: grid; gap: 20px; min-width: 0; }
 .card { padding: 30px; background: #fff; border-radius: 12px; box-shadow: 0 1px 3px rgb(0 0 0 / 10%), 0 1px 2px -1px rgb(0 0 0 / 10%); }

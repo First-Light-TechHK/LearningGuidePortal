@@ -28,7 +28,7 @@ async function checkCoverContrast(hero: Locator, file: string) {
         .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
       return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     };
-    return ["[data-course-title]", "[data-course-title] + p", "[data-course-learning-language]"].map(selector => {
+    return ["[data-course-title]", "[data-course-title] + p"].map(selector => {
       // Sample the rendered overlay in the empty top margin, then composite the browser's text colour on it.
       ctx.drawImage(image, 4, 4, 1, 1, 0, 0, 1, 1);
       const background = luminance();
@@ -114,6 +114,7 @@ test("course detail hides the plan card for entitled learners and retains purcha
         context.user = fixture.user;
         const html = renderToStaticMarkup(await render({ params: Promise.resolve({ locale, slug: COURSE_ID }) }));
         await page.locator("#root").evaluate((element, html) => { element.innerHTML = html; }, html);
+        assert.doesNotMatch(await page.locator("section:has([data-course-title])").innerText(), /Taught in |授课语言/);
         const expected = fixtureCourse.detailByLanguage[locale];
         for (const text of [expected.shortDescription, expected.overview, ...expected.outcomes])
           assert.equal(await page.getByText(text, { exact: true }).count(), 1);

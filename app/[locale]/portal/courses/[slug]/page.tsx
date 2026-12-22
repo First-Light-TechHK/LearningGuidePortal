@@ -9,7 +9,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getMessages } from "@/lib/i18n/messages";
-import { isLocale, localeFrom } from "@/lib/i18n/config";
+import { localeFrom } from "@/lib/i18n/config";
 import { fillCount } from "@/lib/i18n/count";
 import { catalogueCategories } from "@/lib/catalogueCategories";
 import { courseCategoryPlan, courseDurationParts, coursePrimaryLessonId } from "@/lib/courseDetailPresentation";
@@ -68,7 +68,6 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const copy = messages.portal;
   const detail = messages.courseDetailDesign;
   const identity = page.identity;
-  const learningLanguage = course?.learningLanguages?.length === 1 ? course.learningLanguages[0] : undefined;
   const trackLabel = catalogueCategories(portal.categories, course ? [course] : [], course?.origin === "admin")
     .find(category => category.id === identity?.track)?.labels[locale] ?? identity?.track;
   const { summary, outcomes } = localizedCourseCopy(course ?? undefined, locale, "detail");
@@ -127,9 +126,6 @@ export default async function CourseDetailPage({ params, searchParams }: {
             <p className={styles.tag} data-course-track={identity.track}>{trackLabel}</p>
             <h1 data-course-title={identity.title}>{identity.title}</h1>
             <p className={styles.summary}>{summary}</p>
-            {learningLanguage && learningLanguage !== locale && isLocale(learningLanguage) && (
-              <p className={styles.learningLanguage} data-course-learning-language={learningLanguage}>{detail.taughtIn[learningLanguage]}</p>
-            )}
           </div>
         </section>
         {page.pageState === "withdrawn" ? (
