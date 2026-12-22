@@ -150,6 +150,13 @@ function studyHistoryFor(data: LearningView, userId: string, course: ProductCour
     });
 }
 
+function inheritedStripeEnvironment(source: ProductOrder | ProductSubscription, previous?: ProductSubscription) {
+  const environment = source.stripeEnvironment;
+  if (!environment || process.env.STRIPE_SANDBOX !== "1" || (previous?.stripeEnvironment && previous.stripeEnvironment !== environment)) return {};
+  if ("paymentMode" in source ? source.paymentMode !== "stripe" : source.source !== "purchase") return {};
+  return { stripeEnvironment: environment };
+}
+
 function subscriptionForPlan(userId: string, plan: ProductPlan, source: ProductSubscription["source"], validFrom: string, validTo: string, extra: Partial<ProductSubscription> = {}): ProductSubscription {
   const scope = planScope(plan);
   return { id: id("subscription"), userId, planId: plan.id, courseId: plan.courseId, state: "active", source, validFrom, validTo, cancelAtPeriodEnd: false, scope: scope.scope, scopeId: scope.scopeId, device: plan.device, ...extra };
@@ -1610,7 +1617,7 @@ function fulfilUpgrade(data: ProductData, userId: string, order: ProductOrder, t
   order.failureReason = null;
   const validFrom = order.upgradeProration ? new Date(order.upgradeProration.periodStart * 1000).toISOString() : now();
   const validTo = order.upgradeProration ? new Date(order.upgradeProration.periodEnd * 1000).toISOString() : source.validTo;
-  const subscription = subscriptionForPlan(userId, targetPlan, "purchase", validFrom, validTo, { stripeSubscriptionId: order.stripeSubscriptionId || null, stripeCustomerId: source.stripeCustomerId || null });
+  const subscription = subscriptionForPlan(userId, targetPlan, "purchase", validFrom, validTo, { ...inheritedStripeEnvironment(order, source), stripeSubscriptionId: order.stripeSubscriptionId || null, stripeCustomerId: source.stripeCustomerId || null });
   order.servicePeriodStart = subscription.validFrom;
   order.servicePeriodEnd = subscription.validTo;
   const entitlement = entitlementForPlan(userId, targetPlan, "purchase", subscription.validTo, subscription.id, order.id);
@@ -1879,7 +1886,7 @@ function recordFailedStripeRenewal(data: ProductData, subscription: ProductSubsc
     || typeof failure.amountDueMinor !== "number" || !Number.isSafeInteger(failure.amountDueMinor) || failure.amountDueMinor <= 0) return;
   const plan = data.plans.find(item => item.id === subscription.planId);
   if (!plan) throw new Error("Plan not found.");
-  data.orders.unshift({ id: id("order"), userId: subscription.userId, planId: plan.id, planSnapshot: plan,
+  data.orders.unshift({ ...inheritedStripeEnvironment(subscription), id: id("order"), userId: subscription.userId, planId: plan.id, planSnapshot: plan,
     quoteId: `invoice_${failure.invoiceId}`, amountMinor: failure.amountDueMinor, currency: "usd", status: "failed",
     paymentMode: "stripe", kind: "purchase", stripeSubscriptionId: subscription.stripeSubscriptionId,
     stripeInvoiceId: failure.invoiceId, stripePaymentIntentId: failure.paymentIntentId || null,
@@ -1926,7 +1933,7 @@ export async function applyStripePaidInvoice(input: { subscriptionId: string; in
       initialOrder.lastSyncedAt = now();
       return initialOrder;
     }
-    const order: ProductOrder = invoiceOrder ?? { id: id("order"), userId: subscription.userId, planId: plan.id, quoteId: `invoice_${input.invoiceId}`, amountMinor: input.amountMinor, currency: plan.currency, status: "paid", paymentMode: "stripe", kind: "purchase", stripeCheckoutSessionId: null, stripeSubscriptionId: input.subscriptionId, stripeInvoiceId: input.invoiceId, createdAt: now() };
+    const order: ProductOrder = invoiceOrder ?? { ...inheritedStripeEnvironment(subscription), id: id("order"), userId: subscription.userId, planId: plan.id, quoteId: `invoice_${input.invoiceId}`, amountMinor: input.amountMinor, currency: plan.currency, status: "paid", paymentMode: "stripe", kind: "purchase", stripeCheckoutSessionId: null, stripeSubscriptionId: input.subscriptionId, stripeInvoiceId: input.invoiceId, createdAt: now() };
     Object.assign(order, { status: "paid", amountMinor: input.amountMinor, servicePeriodStart: start, servicePeriodEnd: end,
       stripePaymentIntentId: input.paymentIntentId || null, lastStripeStatus: "paid", lastSyncedAt: now(), paidAt: input.paidAt });
     const renewalApplied = entitlement && !subscription.supersededBy && !refunded && periodIsCurrent;
@@ -2062,7 +2069,7 @@ function grantPurchaseAccess(data: ProductData, userId: string, plan: ProductPla
   order.stripeSubscriptionId = stripeSubscriptionId || order.stripeSubscriptionId || null;
   order.stripePaymentIntentId = stripePaymentIntentId || order.stripePaymentIntentId || null;
   const validFrom = now();
-  const subscription = subscriptionForPlan(userId, plan, "purchase", validFrom, addMonths(validFrom, plan.termMonths), { stripeSubscriptionId: stripeSubscriptionId || null, stripeCustomerId: stripeCustomerId || null });
+  const subscription = subscriptionForPlan(userId, plan, "purchase", validFrom, addMonths(validFrom, plan.termMonths), { ...inheritedStripeEnvironment(order), stripeSubscriptionId: stripeSubscriptionId || null, stripeCustomerId: stripeCustomerId || null });
   order.servicePeriodStart = subscription.validFrom;
   order.servicePeriodEnd = subscription.validTo;
   const entitlement = entitlementForPlan(userId, plan, "purchase", subscription.validTo, subscription.id, order.id);
@@ -2249,9 +2256,16 @@ export async function getLearningOverview(userId: string, requestedLanguage?: "e
   return (await readLearningSnapshot(userId, requestedLanguage, true)).overview;
 }
 
+export function publicSubscription(subscription: ProductSubscription | null) {
+  if (!subscription?.stripeEnvironment) return subscription;
+  const copy = { ...subscription };
+  delete copy.stripeEnvironment;
+  return copy;
+}
+
 function subscriptionSummary(data: SubscriptionView, at: Date) {
   const subscriptions = data.subscriptions.map(subscription => ({
-    ...subscription,
+    ...publicSubscription(subscription)!,
     state: ["active", "cancel_at_period_end", "grace"].includes(subscription.state) && new Date(subscription.validTo) <= at
       ? "expired" as const : subscription.state,
     plan: data.plans.find(plan => plan.id === subscription.planId) || null,
@@ -2473,7 +2487,7 @@ export async function listOperatorOrders(filters?: { search?: string; status?: s
     ...order,
     userEmail: data.users.find((user) => user.id === order.userId)?.email || order.userId,
     plan: data.plans.find((plan) => plan.id === order.planId) || null,
-    subscription: data.subscriptions.find((subscription) => subscription.userId === order.userId && subscription.planId === order.planId && subscription.source === "purchase") || null,
+    subscription: publicSubscription(data.subscriptions.find((subscription) => subscription.userId === order.userId && subscription.planId === order.planId && subscription.source === "purchase") || null),
     activities: data.orderActivities.filter((activity) => activity.orderId === order.id),
   })).sort((left, right) => right.createdAt.localeCompare(left.createdAt));
 }
@@ -3094,7 +3108,7 @@ function reconcileStripeInvoiceInData(data: ProductData, event: VerifiedStripeEv
         subscription.source = "purchase";
       }
       const initial = event.billingReason === "subscription_create" ? data.orders.find(item => item.stripeSubscriptionId === event.subscriptionId && item.kind === "purchase" && !item.stripeInvoiceId) : undefined;
-      const paid: ProductOrder = invoiceOrder || initial || { id: id("order"), userId: subscription.userId, planId: subscription.planId, quoteId: "invoice_" + event.invoiceId, amountMinor: event.amountMinor!, currency: "usd", status: "paid", paymentMode: "stripe", kind: "purchase", stripeSubscriptionId: event.subscriptionId, createdAt: now() };
+      const paid: ProductOrder = invoiceOrder || initial || { ...(wasTrial ? {} : inheritedStripeEnvironment(subscription)), id: id("order"), userId: subscription.userId, planId: subscription.planId, quoteId: "invoice_" + event.invoiceId, amountMinor: event.amountMinor!, currency: "usd", status: "paid", paymentMode: "stripe", kind: "purchase", stripeSubscriptionId: event.subscriptionId, createdAt: now() };
       if (paid.status === "failed") {
         paid.status = "paid";
         paid.stripePaymentIntentId = null;
@@ -3231,7 +3245,7 @@ export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
         const plan = order.planSnapshot || data.plans.find(item => item.id === order.planId);
         if (!plan || plan.scope !== "everything") throw new Error("Upgrade plan mismatch.");
         const target = subscriptionForPlan(order.userId, plan, "purchase", event.periodStart, event.periodEnd,
-          { stripeSubscriptionId: event.subscriptionId, stripeCustomerId: event.customerId });
+          { ...inheritedStripeEnvironment(order, source), stripeSubscriptionId: event.subscriptionId, stripeCustomerId: event.customerId });
         source.state = "expired";
         source.supersededBy = target.id;
         source.cancelAtPeriodEnd = true;
@@ -3290,7 +3304,7 @@ export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
           subscription = data.subscriptions.find(item => item.stripeSubscriptionId === event.subscriptionId && item.state !== "expired");
         } else {
           order.status = "paid";
-          subscription = subscriptionForPlan(order.userId, plan, event.trial ? "trial" : "purchase", event.periodStart, event.periodEnd, { stripeSubscriptionId: event.subscriptionId, stripeCustomerId: event.customerId });
+          subscription = subscriptionForPlan(order.userId, plan, event.trial ? "trial" : "purchase", event.periodStart, event.periodEnd, { ...(event.trial ? {} : inheritedStripeEnvironment(order)), stripeSubscriptionId: event.subscriptionId, stripeCustomerId: event.customerId });
           data.subscriptions.unshift(subscription);
           data.entitlements.push(entitlementForPlan(order.userId, plan, subscription.source, event.periodEnd, subscription.id, event.trial ? undefined : order.id));
           if (event.trial) {
