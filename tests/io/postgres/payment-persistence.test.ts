@@ -208,6 +208,7 @@ test("distinct webhook and review identities race on the same paid purchase and 
       const planSnapshot = withPlanAiPoints(data.plans).find(plan => plan.id === (upgrading ? "everything-pc-6" : "european-humanities-pc-6"));
       assert.ok(planSnapshot);
       data.orders.push({ id: orderId, userId: user.id, paymentMode: "stripe", kind: upgrading ? "upgrade" : "purchase",
+        stripeEnvironment: "UAT",
         planId: planSnapshot.id, planSnapshot, quoteId: uniqueId("quote"),
         amountMinor: upgrading ? 6000 : 3900, currency: "usd", createdAt: periodStart, status: "pending",
         stripeCheckoutSessionId: sessionId, sourceSubscriptionId: source?.id,
@@ -215,7 +216,7 @@ test("distinct webhook and review identities race on the same paid purchase and 
           customerId, sourcePriceId: "price_source", sourcePeriodEnd: Date.parse(periodEnd) / 1000, couponId: "coupon39",
           productId: "prod_all", listAmountMinor: 9900, creditMinor: 3900, amountDueMinor: 6000 } : undefined });
     });
-    const env = paymentEnv({ LG_IO_ORDER: orderId, LG_IO_SESSION: sessionId, LG_IO_CUSTOMER: customerId,
+    const env = paymentEnv({ STRIPE_SANDBOX: "1", LG_IO_ORDER: orderId, LG_IO_SESSION: sessionId, LG_IO_CUSTOMER: customerId,
       LG_IO_SUBSCRIPTION: subscriptionId, LG_IO_PERIOD_START: periodStart, LG_IO_PERIOD_END: periodEnd,
       LG_IO_PAYMENT_INTENT: uniqueId("pi"), LG_IO_CREDIT_INVOICE: upgrading ? invoiceId : "" });
     const outcomes = await runWorkers([
@@ -232,6 +233,8 @@ test("distinct webhook and review identities race on the same paid purchase and 
     const current = data.subscriptions.filter(row => row.userId === user.id && row.state === "active");
     assert.equal(current.length, 1);
     assert.equal(current[0].id, active[0].subscriptionId);
+    assert.equal(current[0].stripeEnvironment, "UAT");
+    assert.equal(await countScalar("SELECT count(*) FROM orm_rows WHERE table_name = 'subscriptions' AND id = $1 AND payload->>'stripeEnvironment' = 'UAT'", [current[0].id]), 1);
     const paid = data.orders.find(row => row.id === active[0].sourceOrderId);
     assert.equal(paid?.planSnapshot?.id, current[0].planId);
     assert.equal(paid?.planSnapshot?.aiPoints, upgrading ? 1500 : 500);

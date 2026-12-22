@@ -1,11 +1,20 @@
 import type Stripe from "stripe";
-import type { ProductData } from "@/contracts/product";
+import type { ProductData, StripeSandboxEnvironment } from "@/contracts/product";
 import { readProductData } from "./productStore";
 import { getStripe } from "./stripeClient";
 import { stripeEnvironmentEvidence } from "./stripeSandboxEnvironment";
 
-export function webhookEnvironment(event: Stripe.Event, localSnapshot?: ProductData) {
-  const { receiver, references, inspect } = stripeEnvironmentEvidence();
+export type WebhookTrace = {
+  eventId?: string;
+  eventType?: string;
+  sourceEnvironment?: StripeSandboxEnvironment;
+  environmentSource?: string;
+};
+
+export function webhookEnvironment(localSnapshot?: ProductData, trace?: WebhookTrace) {
+  const { receiver, references, inspect } = stripeEnvironmentEvidence((sourceEnvironment, environmentSource) => {
+    if (trace) Object.assign(trace, { sourceEnvironment, environmentSource });
+  });
   let snapshot = localSnapshot;
   let checkedCount = -1, bound = false;
   async function locallyBound() {
@@ -27,7 +36,6 @@ export function webhookEnvironment(event: Stripe.Event, localSnapshot?: ProductD
     const local = await locallyBound();
     if (!source || source === receiver) return;
     if (local) throw new Error("Stripe local binding mismatch.");
-    console.info("Stripe webhook", { eventId: event.id, type: event.type, receiver, source, decision: "different_environment" });
     return { ignored: true, reason: "different_environment" } as const;
   }
 

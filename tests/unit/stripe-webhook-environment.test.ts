@@ -39,7 +39,19 @@ after(async () => {
   await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-test("signed Checkout delivery across five receivers only updates the owning order", async () => {
+function captureLogs(t: import("node:test").TestContext) {
+  const logs: Record<string, unknown>[] = [];
+  t.mock.method(console, "info", (message: string) => {
+    if (typeof message === "string" && message.startsWith("{")) {
+      const entry = JSON.parse(message);
+      if (entry.type === "payment.webhook") logs.push(entry);
+    }
+  });
+  return logs;
+}
+
+test("signed Checkout delivery across five receivers only updates the owning order", async t => {
+  const logs = captureLogs(t);
   const data = JSON.parse(await readFile(file, "utf8"));
   for (const receiver of receivers) {
     receiveAt(receiver);
@@ -51,6 +63,14 @@ test("signed Checkout delivery across five receivers only updates the owning ord
       const before = await readFile(file, "utf8");
       const response = await send("checkout.session.expired", checkout(source));
       assert.equal(response.status, 200, source + " -> " + receiver);
+      assert.equal(logs.length, 1);
+      const entry = logs.pop()!;
+      assert.ok(Number(entry.durationMs) >= 0);
+      assert.deepEqual(entry, {
+        type: "payment.webhook", eventId: "evt_checkout.session.expired_cs_" + source, eventType: "checkout.session.expired",
+        receiverEnvironment: receiver, sourceEnvironment: source, environmentSource: "checkout_metadata",
+        decision: source === receiver ? "processed" : "different_environment", httpStatus: 200, errorCode: null, durationMs: entry.durationMs,
+      });
       const after = await readFile(file, "utf8");
       if (source !== receiver) {
         assert.deepEqual(await response.json(), { ok: true, ignored: true, reason: "different_environment" });
@@ -58,6 +78,8 @@ test("signed Checkout delivery across five receivers only updates the owning ord
       } else {
         assert.equal(JSON.parse(after).orders[0].status, "canceled");
         assert.equal(JSON.parse(after).stripeEvents.length, 1);
+        assert.equal((await send("checkout.session.expired", checkout(source))).status, 200);
+        assert.equal(logs.pop()?.decision, "duplicate");
       }
     }
   }
@@ -78,17 +100,20 @@ function historic(origin: string) {
     cancel_url: origin + "/zh-CN/portal/subscription/confirmation?quoteId=oldq" };
 }
 
-test("historical Checkout uses exact return origins, including both DEV aliases", async () => {
+test("historical Checkout uses exact return origins, including both DEV aliases", async t => {
+  const logs = captureLogs(t);
   const origins = ["http://127.0.0.1:3014", "http://localhost:3014", "http://[::1]:3014", "https://www.ilovelearningguide.com",
     "https://ilovelearningguide.com", "https://sit.ilovelearningguide.com", "https://uat.ilovelearningguide.com", "https://sandbox.ilovelearningguide.com"];
   for (const origin of origins) {
     receiveAt(origin.includes("sit.") ? "DEV" : "SIT");
     await expectIgnored("checkout.session.completed", historic(origin));
+    assert.equal(logs.at(-1)?.environmentSource, "checkout_return_url");
   }
   receiveAt("DEV");
   const old = historic("https://uat.ilovelearningguide.com");
   const legacy = { ...old, metadata: { ...old.metadata, app: undefined } };
   await expectIgnored("checkout.session.completed", legacy);
+  assert.equal(logs.at(-1)?.sourceEnvironment, "UAT");
   for (const origin of ["https://www.ilovelearningguide.com", "https://ilovelearningguide.com", "https://uat.ilovelearningguide.com.example.org",
     "https://uat.ilovelearningguide.com:8443", "https://user@uat.ilovelearningguide.com", "http://uat.ilovelearningguide.com"]) {
     const session = historic(origin);
@@ -123,7 +148,8 @@ test("invoice snapshots, subscription, PaymentIntent and refund trace back to th
   await expectIgnored("charge.refunded", { id: "ch_old" });
 });
 
-test("invalid signatures, live events, conflicting records, same-environment missing orders and provider errors are not acknowledged", async () => {
+test("invalid signatures, live events, conflicting records, same-environment missing orders and provider errors are not acknowledged", async t => {
+  const logs = captureLogs(t);
   receiveAt("DEV");
   const type = "checkout.session.completed", foreign = checkout("UAT");
   const data = JSON.parse(await readFile(file, "utf8"));
@@ -132,19 +158,92 @@ test("invalid signatures, live events, conflicting records, same-environment mis
   await writeFile(file, JSON.stringify(data));
   const before = await readFile(file, "utf8");
   assert.equal((await send(type, foreign, false, "whsec_wrong")).status, 400);
+  assert.equal(logs[0].eventId, null);
+  assert.equal(logs[0].eventType, null);
+  assert.equal(logs[0].sourceEnvironment, null);
+  assert.equal(logs[0].decision, "invalid_signature");
   assert.equal((await send(type, foreign, true)).status, 400);
   assert.equal((await send(type, checkout("UNKNOWN"))).status, 400);
   assert.equal((await send(type, { ...foreign, id: "cs_bound" })).status, 400);
+  assert.equal(logs.at(-1)?.decision, "environment_mismatch");
   assert.equal((await send(type, { ...checkout("DEV"), id: "cs_copied" })).status, 400);
   assert.equal((await send(type, { ...foreign, payment_intent: "pi_bound" })).status, 400);
   assert.equal((await send(type, { ...foreign, subscription: "sub_bound" })).status, 400);
   assert.equal((await send(type, { ...foreign, subscription: { id: "sub_other", metadata: checkout("SIT").metadata } })).status, 400);
   Object.assign(stripe.checkout.sessions, { retrieve: async () => checkout("DEV") });
   assert.equal((await send(type, checkout("DEV"))).status, 400);
+  assert.equal(logs.at(-1)?.decision, "invalid_request");
   Object.assign(stripe.checkout.sessions, { retrieve: async () => { throw new Error("offline"); } });
   assert.equal((await send(type, checkout("DEV"))).status, 500);
+  assert.equal(logs.at(-1)?.decision, "processing_failed");
+  assert.equal(logs.at(-1)?.errorCode, "payment_sync_failed");
+  assert.doesNotMatch(JSON.stringify(logs), /offline|whsec_|sk_test_|orderId|userId|signature=/);
   process.env.STRIPE_SANDBOX = "0";
   try { assert.equal((await send(type, foreign)).status, 500); }
   finally { process.env.STRIPE_SANDBOX = "1"; }
   assert.equal(await readFile(file, "utf8"), before);
+});
+
+test("webhook summaries isolate concurrent requests, unknown sources and early exits", async t => {
+  receiveAt("LOCAL");
+  const logs = captureLogs(t);
+  const secret = process.env.STRIPE_WEBHOOK_SECRET, token = process.env.PORTAL_ORDERS_TOKEN;
+  const before = await readFile(file, "utf8");
+  try {
+    const empty = () => new Request("http://localhost/api/payment/webhook", { method: "POST" });
+    assert.equal((await post(empty())).status, 400);
+    delete process.env.STRIPE_WEBHOOK_SECRET;
+    assert.equal((await post(empty())).status, 503);
+    process.env.STRIPE_WEBHOOK_SECRET = secret;
+    process.env.PORTAL_ORDERS_TOKEN = "test-fixture";
+    await send("refund.created", { id: "re_unknown" });
+    await writeFile(file, JSON.stringify({ ...JSON.parse(before), orders: [], stripeResetReferences: { sessions: ["cs_reset"], subscriptions: [], invoices: [] } }));
+    await send("checkout.session.expired", { id: "cs_reset" });
+    assert.deepEqual(logs.map(log => [log.decision, log.httpStatus]), [
+      ["invalid_signature", 400], ["webhook_unavailable", 503], ["manual_refund_confirmation", 200], ["reset_ignored", 200],
+    ]);
+    assert.equal(logs[2].sourceEnvironment, null);
+    assert.equal(logs[2].environmentSource, "unknown_environment");
+    await Promise.all(["SIT", "UAT"].map(environment => send("invoice.paid", {
+      id: "in_" + environment, parent: { subscription_details: { metadata: checkout(environment).metadata } }, customer_email: "private@example.test",
+    })));
+    assert.equal(logs.length, 6);
+    for (const source of ["SIT", "UAT"]) {
+      const entry = logs.find(log => log.eventId === "evt_invoice.paid_in_" + source);
+      assert.equal(entry?.sourceEnvironment, source);
+      assert.equal(entry?.environmentSource, "subscription_metadata");
+      assert.equal(entry?.decision, "different_environment");
+    }
+    assert.doesNotMatch(JSON.stringify(logs), /private|example.test|whsec_|test-fixture/);
+  } finally {
+    if (token === undefined) delete process.env.PORTAL_ORDERS_TOKEN;
+    else process.env.PORTAL_ORDERS_TOKEN = token;
+    process.env.STRIPE_WEBHOOK_SECRET = secret;
+    await writeFile(file, before);
+  }
+});
+
+test("logging failures leave successful and rejected webhook responses unchanged", async t => {
+  receiveAt("DEV");
+  t.mock.method(console, "info", () => { throw new Error("logger unavailable"); });
+  await expectIgnored("checkout.session.completed", checkout("UAT"));
+  const invalid = await send("checkout.session.completed", checkout("UAT"), false, "whsec_wrong");
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(await invalid.json(), { ok: false, code: "invalid_signature" });
+});
+
+test("historical or conflicting orders keep the original refund parameters", async t => {
+  receiveAt("DEV");
+  const { createFullRefund } = await import("../../services/stripeClient");
+  const calls: unknown[] = [];
+  t.mock.method(stripe.refunds, "create", (params: unknown) => {
+    calls.push(params);
+    return { id: "re_fixture", status: "pending" };
+  });
+  await createFullRefund("pi_fixture", { id: "o" });
+  await createFullRefund("pi_fixture", { id: "o", stripeEnvironment: "SIT" });
+  process.env.STRIPE_SANDBOX = "0";
+  try { await createFullRefund("pi_fixture", { id: "o", stripeEnvironment: "DEV" }); }
+  finally { process.env.STRIPE_SANDBOX = "1"; }
+  assert.deepEqual(calls, Array(3).fill({ payment_intent: "pi_fixture" }));
 });

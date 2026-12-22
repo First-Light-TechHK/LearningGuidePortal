@@ -17,7 +17,7 @@ export async function actOnOperatorOrder(actor: ProductUser, input: { orderId: s
   if (backofficeOrderIntegrationEnabled()) throw new OrderManagementError("invalid_request", 409);
   if (order.status !== "paid" || !order.stripePaymentIntentId) throw new OrderManagementError("invalid_request", 400);
   try {
-    const refund = await createFullRefund(order.stripePaymentIntentId);
+    const refund = await createFullRefund(order.stripePaymentIntentId, order);
     if (refund.status !== "succeeded" && refund.status !== "pending") throw new Error("Refund unavailable.");
     if (refund.status === "pending") {
       await recordOrderActivity({ orderId: order.id, operatorId: actor.id, action: "refund", result: "processing", reason: input.reason || null, providerReference: refund.id });

@@ -1,5 +1,7 @@
 # Phase 1：七份 PRD 实施地图
 
+Stripe 共享沙盒第二阶段覆盖购买及升级订阅、成功与失败续费、旧版主动退款、Webhook 环境日志和本地测试对象。回归入口包括 `tests/unit/stripe-webhook-environment.test.ts`、`tests/integration/stripe-payment.spec.ts` 和 `tests/io/postgres/` 下的支付及订单持久化测试。详见 [沙盒验证](stripe-sandbox.md)。
+
 Stripe 付款回跳（购买、升级）：订阅页只读取本人订单。已付款时优先使用订单快照和本地商品展示数据，待确认时转至订单页。`confirm=1` 只选择确认视图。前端并行观察本人单笔订单状态和受保护的主动核对，30 秒后保留手动核对。普通购买与补差价升级均复用本次服务端查询，保留独立的价格、折扣、归属与支付状态验证。实现见 `services/orderPaymentService.ts`、`stripeCheckoutPayment.ts`、`stripeCreditUpgradePayment.ts` 和 `stripeWebhookService.ts`。验证见 `subscription-order-routes.test.ts`、`pending-orders-page.test.ts`、`stripe-payment.spec.ts`、`payment-persistence.test.ts` 和[回跳验收](release-runbook.md#stripe-付款回跳验收)。
 
 Payment Management 拆分同一 Stripe 测试账户下的 Webhook 归属。LOCAL、DEV、SIT、UAT、SANDBOX 对已验签且明确属于其他环境的通知返回 200，只有所属环境处理订单、订阅和权限。保留人工退款确认流程。验证见 [共享沙盒](stripe-sandbox.md#shared-sandbox-webhooks)。

@@ -237,6 +237,7 @@ export type ProductSubscription = {
   scopeId?: string | null;
   device?: "pc" | "mobile";
   graceEndsAt?: string | null;
+  stripeEnvironment?: StripeSandboxEnvironment;
   stripeSubscriptionId?: string | null;
   stripeCustomerId?: string | null;
   cancelReasonCode?: "low_usage" | "too_expensive" | "content" | "website" | "other" | null;
