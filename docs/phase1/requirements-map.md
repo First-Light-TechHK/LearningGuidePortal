@@ -1,5 +1,15 @@
 # Phase 1：七份 PRD 实施地图
 
+Registration & Authentication 登录入口：邮箱页显示「登录」，左上角使用 Portal 共用 Logo。邮箱和密码两步的「创建账号」链接进入同语言注册页，并保留原来的返回地址。实现见 `app/[locale]/portal/sign-in/page.tsx`、`AuthEntryForm.tsx` 和 `app/portal-design.css`。中英文回归见 `tests/e2e/E2E-B1-visitor-auth.spec.ts`。
+
+My Learning 文本续读：有正式学习权限的文本课时重新打开时，`services/lessonEntryPolicy.ts` 选择有效书签，`useLessonBookmarks` 恢复到原来位于阅读区顶部的行。屏宽改变时，`lib/readingTextPosition.ts` 找到保存的字符在新排版中的位置。旧书签恢复到段首，无有效书签时从课时开头进入。已完成的课时也可续读。验证见 `tests/unit/lesson-bookmarks-page.test.ts`、`lesson-course-return-page.test.ts` 和 `lesson-bookmarks-api.test.ts`。
+
+Stripe 共享沙盒第二阶段覆盖购买及升级订阅、成功与失败续费、旧版主动退款、Webhook 环境日志和本地测试对象。回归入口包括 `tests/unit/stripe-webhook-environment.test.ts`、`tests/integration/stripe-payment.spec.ts` 和 `tests/io/postgres/` 下的支付及订单持久化测试。详见 [沙盒验证](stripe-sandbox.md)。
+
+Stripe 付款回跳（购买、升级）：订阅页只读取本人订单。已付款时优先使用订单快照和本地商品展示数据，待确认时转至订单页。`confirm=1` 只选择确认视图。前端并行观察本人单笔订单状态和受保护的主动核对，30 秒后保留手动核对。普通购买与补差价升级均复用本次服务端查询，保留独立的价格、折扣、归属与支付状态验证。实现见 `services/orderPaymentService.ts`、`stripeCheckoutPayment.ts`、`stripeCreditUpgradePayment.ts` 和 `stripeWebhookService.ts`。验证见 `subscription-order-routes.test.ts`、`pending-orders-page.test.ts`、`stripe-payment.spec.ts`、`payment-persistence.test.ts` 和[回跳验收](release-runbook.md#stripe-付款回跳验收)。
+
+Payment Management 拆分同一 Stripe 测试账户下的 Webhook 归属。LOCAL、DEV、SIT、UAT、SANDBOX 对已验签且明确属于其他环境的通知返回 200，只有所属环境处理订单、订阅和权限。保留人工退款确认流程。验证见 [共享沙盒](stripe-sandbox.md#shared-sandbox-webhooks)。
+
 Course learning mode and recovery (2026-12-17). The Course entry chooser and the Lesson switcher use `useLearningModeRequest` to release controls after five seconds and cancel work on navigation. The server rejects cancelled and superseded choices. Test coverage includes `post-purchase-mode-entry-page`, `course-mode-position-page` and real PUT ordering in `admin-study-withdrawal`. After a text bookmark conflict, reading gestures and chapter selection can resume saving while passive reflow and modifier keys cannot. `lesson-bookmark-integration-page` covers both outcomes. `admin-course-media-proxy` covers localized historical rows and the ownership check for media.
 
 Renewal reminder D-30 (2026-12-16, owner request): `services/notifications/templates.ts` adds a locked bilingual D-30 template beside D-5. When first seeded, the new row copies the saved D-5 content and settings, using a separate BackOffice display name and a 30-day trigger and scheduling window. `services/notifications/scheduler.ts` keeps independent daily markers and billing-period event keys for D-30 and D-5. BackOffice receives the additional row through the existing Portal notification-template API; no API shape or database schema change.
@@ -514,7 +524,7 @@ WeChat website login is implemented in `contracts/wechat.ts`, `services/wechatOA
 | Registration & Authentication | `/sign-in`、`/sign-up`、`/verify-email`、`/reset-password`、`/api/auth/*` | User Registration、User Authentication、SES、Google、WeChat | User、Account、Session、Verification Token、Password Reset Token | Email 注册/验证/登录/重置；provider subject 识别身份；Google 验证邮箱关联；微信首次登录经邮箱验证及明确确认关联已有账号；不按昵称合并 |
 | Subscription Management | `/pricing`、`/subscription/confirm`、`/my-learning/subscription` | Subscription Management、Rule Engine、Process Engine | Plan、Price、Subscription、Entitlement、Trial | 四种 plan、6/12 month term、Trial Active/Canceled、Active Subscription、Cancel at Period End、Payment Grace、Expired 的状态和 CTA 可重复计算 |
 | Payment Management | `/api/payment/webhook`、Backoffice Payment Management | Payment Management、Stripe Hosted Checkout、Stripe Customer Portal、Process Engine | Payment Gateway、Payment Attempt、Stripe Event | raw body 验签；event id 去重；同步订单/付款/订阅/权限；三天 trial 通过 Checkout payment-method collection；不在页面或浏览器提前开通 |
-| Order Management | BackOffice Order Management V1.6 | Order Management、Payment Management、Entitlement | Order、Order Activity、Entitlement | Backoffice 的 Order 列表、筛选、详情和收据通过 `/api/integration/orders` 读取。`Paid` 表示支付成功，订阅到期时保留。续费失败按 Stripe Invoice ID 记录，重试成功时更新同一笔订单。Stripe 全额退款由运营在 Dashboard 完成；BackOffice 确认只更新本地订单、撤销本单权限并记审计。Portal 既有操作入口用于尚未接入 V1.6 的环境。 |
+| Order Management | BackOffice Order Management V1.6 | Order Management、Payment Management、Entitlement | Order、Order Activity、Entitlement | Backoffice 的 Order 列表、筛选、详情和收据通过 `/api/integration/orders` 读取。`Paid` 表示支付成功，订阅到期时保留。续费失败按 Stripe Invoice ID 记录，重试成功时更新同一笔订单。运营在 Dashboard 退款，Portal 在预检和确认时核验全额退款。当前周期先停对应 Stripe 订阅再撤本单授权，历史周期保留后续订阅。审计和中断重试见 `modules/order-management/backofficeRefund.ts` 和 `tests/unit/backoffice-orders.test.ts`。 |
 | My Learning | `/my-learning`、`/my-learning/subscription`、`/my-learning/notifications`、`/my-learning/settings`、`/my-learning/help` | My Learning、Study、Subscription Management、User Registration | Study Record、Study Event、Notification、User、Subscription、Order、Payment Attempt | Overview 只列已开始课程，包含完成/过期历史；进度为 0–100 整数；通知逐条已读；昵称、语言和密码规则生效；订阅页显示付款记录并提供成功付款的收据入口 |
 | Visitor / Trial | Public First Lesson、sign-in/pricing/trial return | Visitor / Trial、Purchase、Subscription Management、Payment Management | Trial、Trial Activation Order、Entitlement、Subscription | 游客可看公开首课；Trial Activation 使用 Stripe payment-method setup 和 USD 0 order；取消立即移除 trial entitlement；原试用窗口内可恢复但不延长 |
 
@@ -808,3 +818,10 @@ These rules supersede the old timed exhibit bubble and the removal of inline exh
 - **0462**. Operators may link text or a picture to one exhibit in the same lesson. Readers can open that exhibit and return to their reading position. Linked pictures show a white Explore more pill with a hand icon in the lower right. The entire picture opens the exhibit. Unlinked pictures retain their ordinary behaviour. Preview access includes only references in the rendered excerpt. Older block cards remain readable.
 - **0463**. Course details show the licensor as the first provided item only when the matching locale contains a nonblank value. Neither the professor nor an alternate language supplies a missing licensor. The hero omits the old collaboration credit.
 - **0464**. A lesson can have multiple application questions in each content language. Learners can resume questions independently. Disabling the test hides the entry while preserving authored questions. Reordering preserves their IDs. Removing a question removes its contribution to current progress without deleting past records.
+
+## 课程署名和可选邮件（2026-12-18）
+
+| 使用场景 | 实现 | 回归 |
+| --- | --- | --- |
+| 编辑课程，发布，学员按界面语言查看教授姓名，清空后重新发布 | Admin 的课程信息与版本快照，Portal 的 `lib/adminCourseAdapter.ts`、`components/portal/CourseProvides.tsx` | `tests/unit/admin-course-adapter.test.ts`、`admin-course-mirror.test.ts`、`course-detail-access-page.test.ts` |
+| 运营分别配置续费成功、升级成功邮件，保留必发站内信 | Admin 系统通知编辑页，Portal 的 `services/notifications/{templates,core,render,email}.ts` 与通知集成接口 | `tests/unit/notification-optional-mail.test.ts`、`notification-templates.test.ts`，含旧模板及实际邮件任务入口 |

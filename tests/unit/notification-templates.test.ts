@@ -23,7 +23,7 @@ test("notification catalogue has 14 templates, grouped 8/1/1/4", () => {
   assert.deepEqual(counts, { subscription: 8, support: 1, course: 1, study_group: 4 });
 });
 
-test("subscription templates are locked on; only renewal and live-session notifications carry email", () => {
+test("subscription templates are locked on; optional success emails default to off", () => {
   for (const id of subscriptionIds) {
     const template = NOTIFICATION_TEMPLATES.find((item) => item.id === id);
     assert.ok(template, id);
@@ -32,7 +32,7 @@ test("subscription templates are locked on; only renewal and live-session notifi
     assert.equal(template.channels.includes("in_app"), true, id);
   }
   const emailTemplates = NOTIFICATION_TEMPLATES.filter((item) => item.channels.includes("email")).map((item) => item.id);
-  assert.deepEqual(emailTemplates.sort(), ["LIVE_SESSION_REMINDER", "SUB_RENEWAL_FAILED", "SUB_RENEWAL_REMINDER", "SUB_RENEWAL_REMINDER_D30"].sort());
+  assert.deepEqual(emailTemplates.sort(), ["SUB_RENEWAL_SUCCESS", "SUB_UPGRADE_SUCCESS", "LIVE_SESSION_REMINDER", "SUB_RENEWAL_FAILED", "SUB_RENEWAL_REMINDER", "SUB_RENEWAL_REMINDER_D30"].sort());
   for (const template of NOTIFICATION_TEMPLATES) {
     assert.ok(template.en.title?.trim(), `${template.id} has an English title`);
     assert.ok(template.en.message?.trim(), `${template.id} has an English message`);

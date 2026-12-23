@@ -2,6 +2,7 @@ import type Stripe from "stripe";
 import { PaymentError, type StripePriceSnapshot } from "@/contracts/payment";
 import type { StripeUpgradeProration } from "@/contracts/stripe-upgrade";
 import { getStripe } from "./stripeClient";
+import { assertStripeEnvironment } from "./stripeSandboxEnvironment";
 import { validateSubscriptionPrice } from "./stripePriceService";
 
 export const stripeIdentity = (value: string | { id: string } | null | undefined) => typeof value === "string" ? value : value?.id;
@@ -22,6 +23,7 @@ export async function previewStripeUpgrade(input: { subscriptionId: string; cust
     validateSubscriptionPrice(target, input.price.termMonths);
     if (target.unit_amount !== input.price.amountMinor || target.currency !== input.price.currency) throw new PaymentError("quote_expired");
     const subscription = await stripe.subscriptions.retrieve(input.subscriptionId, { expand: ["latest_invoice"] });
+    assertStripeEnvironment(subscription);
     const item = subscription.items.data[0];
     if (stripeIdentity(subscription.customer) === input.customerId && subscription.pending_update) throw new PaymentError("upgrade_in_progress");
     const latest = typeof subscription.latest_invoice === "string" ? await stripe.invoices.retrieve(subscription.latest_invoice) : subscription.latest_invoice;

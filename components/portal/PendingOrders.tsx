@@ -11,7 +11,99 @@ import { subscriptionOrdersPath } from "@/lib/subscriptionOrdersPath";
 import type { ManagedOrder, OrderAction, OrderActionResult } from "@/contracts/order-management";
 import styles from "./pending-orders.module.css";
 
-export function PendingOrders({ initialOrders, locale, returnOrderId }: { initialOrders: ManagedOrder[]; locale: "en-GB" | "zh-CN"; returnOrderId?: string }) {
+type OrderProps = { initialOrders: ManagedOrder[]; locale: "en-GB" | "zh-CN"; returnOrderId?: string; confirmPayment?: boolean };
+
+export function PendingOrders(props: OrderProps) {
+  const selected = props.initialOrders.find(order => order.id === props.returnOrderId);
+  if (props.confirmPayment && selected?.status === "pending") return <PaymentConfirmation {...props} selected={selected} />;
+  return <OrderList {...props} />;
+}
+
+function PaymentConfirmation({ selected, ...props }: OrderProps & { selected: ManagedOrder }) {
+  const { locale, initialOrders } = props;
+  const text = getMessages(locale).orderManagement;
+  const [state, setState] = useState<ManagedOrder["state"]>("unverified");
+  const [recovery, setRecovery] = useState<ManagedOrder | null>(null);
+  const id = selected.id;
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const started = performance.now();
+    let reading = false, checking = false;
+    let latest: ManagedOrder = { ...selected, state: "unverified", reason: null, canResume: false, canCancel: false };
+    const listUrl = `/api/my-learning/orders?locale=${locale}&orderId=${encodeURIComponent(id)}`;
+    const checkUrl = `/api/my-learning/orders/${encodeURIComponent(id)}?locale=${locale}`;
+
+    function finish(order: ManagedOrder) {
+      if (signal.aborted) return;
+      controller.abort();
+      performance.measure?.("payment.return_confirmation", { start: started });
+      if (order.status === "paid" || order.status === "refunded") {
+        window.location.replace(`/${locale}/account/my-learning/subscription?orderId=${encodeURIComponent(id)}`);
+      } else setRecovery(order);
+    }
+
+    async function poll(provider: boolean) {
+      if (signal.aborted || (provider ? checking : reading)) return;
+      if (provider) checking = true;
+      else reading = true;
+      try {
+        const response = await fetch(provider ? checkUrl : listUrl, provider ? {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "check" }), signal,
+        } : { cache: "no-store", signal });
+        if (signal.aborted) return;
+        if (response.status === 401) {
+          controller.abort();
+          window.location.assign(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(subscriptionOrdersPath(locale, id))}`);
+          return;
+        }
+        if (!response.ok) throw new Error();
+        const body = await response.json() as { data?: { orders?: Pick<ManagedOrder, "id" | "status">[]; order?: ManagedOrder } };
+        const status = body.data?.orders?.find(item => item.id === id)?.status;
+        const order = provider ? body.data?.order : status && status !== "pending"
+          ? { ...latest, status, state: status, canResume: false, canCancel: false } : undefined;
+        if (signal.aborted || order?.id !== id) return;
+        // Local pending reviews may predate Checkout. Only a fresh provider check can restore payment actions.
+        if (order.status !== "pending" || (provider && order.state === "awaiting_payment")) return finish(order);
+        if (provider) {
+          latest = order;
+          setState(order.state);
+        }
+      } catch {
+        if (provider && !signal.aborted) {
+          latest = { ...latest, state: "unavailable", reason: "provider_unavailable" };
+          setState("unavailable");
+        }
+      } finally {
+        if (provider) checking = false;
+        else reading = false;
+      }
+    }
+
+    // A slow Stripe check must never block a local read that can see a committed Webhook.
+    const timers = [0, 3000, 10000, 20000].map(ms => setTimeout(() => void poll(true), ms));
+    // Leave time for the subscription page to render after a late commit.
+    for (let ms = 300; ms < 30000; ms += ms < 6000 ? 300 : ms < 10000 ? 1000 : 2000) {
+      timers.push(setTimeout(() => void poll(false), ms));
+    }
+    timers.push(setTimeout(() => finish({ ...latest, canResume: false, canCancel: false }), 30000));
+    signal.addEventListener("abort", () => timers.forEach(clearTimeout), { once: true });
+    return () => controller.abort();
+  }, [id, locale, selected]);
+
+  if (recovery) return <>
+    {recovery.status === "pending" && recovery.state !== "awaiting_payment" && <p role="status">{text.stillChecking}</p>}
+    <OrderList {...props} initialOrders={initialOrders.map(order => order.id === id ? recovery : order)} />
+  </>;
+  return <section className={styles.orders} role="status">
+    <div className={`${styles.card} ${styles.confirmation}`}>
+      <h1>{state === "unverified" ? text.confirming : text.states[state]}</h1>
+      <p>{state === "unavailable" ? text.stillChecking : text.confirmingHint}</p>
+    </div>
+  </section>;
+}
+
+function OrderList({ initialOrders, locale, returnOrderId, confirmPayment }: OrderProps) {
   const [orders, setOrders] = useState(initialOrders), [busyId, setBusyId] = useState("");
   const [error, setError] = useState(""), [notice, setNotice] = useState("");
   const [cancelId, setCancelId] = useState<string | null>(null);
@@ -47,7 +139,7 @@ export function PendingOrders({ initialOrders, locale, returnOrderId }: { initia
   useEffect(() => {
     const controller = new AbortController();
     // Bound automatic provider work; every remaining order keeps its own check action.
-    const candidates = latest.current.filter(order => order.status === "pending" && !checked.current.has(order.id))
+    const candidates = latest.current.filter(order => order.status === "pending" && !checked.current.has(order.id) && !(confirmPayment && order.id === returnOrderId))
       .sort((a, b) => Number(b.id === returnOrderId) - Number(a.id === returnOrderId)).slice(0, 5);
     // Defer startup so StrictMode's setup/cleanup rehearsal cannot consume the queue.
     const start = setTimeout(() => { void (async () => { for (const order of candidates) {
@@ -57,9 +149,9 @@ export function PendingOrders({ initialOrders, locale, returnOrderId }: { initia
       if (result) checked.current.add(order.id);
     } })(); }, 0);
     return () => { clearTimeout(start); controller.abort(); };
-  }, [returnOrderId, run]);
+  }, [confirmPayment, returnOrderId, run]);
   useEffect(() => {
-    if (!returnOrderId) return;
+    if (!returnOrderId || confirmPayment) return;
     let attempts = 0;
     const timer = setInterval(() => {
       const current = latest.current.find(order => order.id === returnOrderId);
@@ -67,7 +159,7 @@ export function PendingOrders({ initialOrders, locale, returnOrderId }: { initia
       if (current.state === "processing" || current.state === "synchronising" || current.state === "unverified") void run(current.id, "check", true);
     }, 2000);
     return () => clearInterval(timer);
-  }, [returnOrderId, run]);
+  }, [confirmPayment, returnOrderId, run]);
   useEffect(() => {
     if (returnOrderId) document.getElementById(`order-${returnOrderId}`)?.scrollIntoView({ block: "center" });
   }, [returnOrderId]);

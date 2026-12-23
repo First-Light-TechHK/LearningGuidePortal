@@ -73,14 +73,9 @@ test("course details wait for an explicit Lesson entry before showing the choose
     }
     if (!user) {
       const opposite = locale === "en-GB" ? "zh-CN" : "en-GB";
-      state.learningLanguages = [opposite];
-      const expected = locale === "en-GB" ? "Taught in Chinese" : "授课语言：英语";
-      const localized = JSON.stringify(await render());
-      assert.ok(localized.includes(JSON.stringify(expected)), expected);
-      assert.ok(localized.includes(`"data-course-learning-language":"${opposite}"`));
-      for (const languages of [[locale], [locale, opposite], []]) {
+      for (const languages of [[opposite], [locale], [locale, opposite], []]) {
         state.learningLanguages = languages;
-        assert.doesNotMatch(JSON.stringify(await render()), /data-course-learning-language/);
+        assert.doesNotMatch(JSON.stringify(await render()), /data-course-learning-language|Taught in |授课语言/);
       }
       state.learningLanguages = [];
     }

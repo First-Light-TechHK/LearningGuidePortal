@@ -7,15 +7,15 @@ import { useRouter } from "next/navigation";
 import type { CourseEntrySnapshot, CoursePageResponse } from "@/contracts/course-page";
 import { isCourseLearningMode } from "@/contracts/course-learning-mode";
 
-/** Reconcile history-restored course actions with the current server Study record. */
-export function CourseDetailSync({ locale, slug, snapshot, courseId, syncEnabled = true }: { locale: Locale; slug: string; snapshot: CourseEntrySnapshot; courseId?: string; syncEnabled?: boolean }) {
+/** Reconcile a restored course with its published edition and, for learners, Study state. */
+export function CourseDetailSync({ locale, slug, snapshot, courseId, syncMode = "study" }: { locale: Locale; slug: string; snapshot: CourseEntrySnapshot; courseId?: string; syncMode?: "study" | "publication" }) {
   useReportingPageView(courseId);
   const router = useRouter();
-  const { pageState, cta, actionLessonId, progress, openedLearningPointCount, bookmarkRevision = 0, preferredMode = null } = snapshot;
+  const { publishedVersionId, pageState, cta, actionLessonId, progress, openedLearningPointCount, bookmarkRevision = 0, preferredMode = null } = snapshot;
   const continuationKey = JSON.stringify([...(snapshot.continuableLessonIds || [])].sort());
   const completionKey = JSON.stringify([...(snapshot.completedLessonIds || [])].sort());
   useEffect(() => {
-    if (!syncEnabled) return;
+    if (syncMode === "publication" && !publishedVersionId) return;
     let controller: AbortController | undefined, refreshRequested = false, disposed = false, pending = false;
     let restoreTimer: ReturnType<typeof setTimeout> | undefined;
     const coursePath = window.location.pathname;
@@ -45,7 +45,9 @@ export function CourseDetailSync({ locale, slug, snapshot, courseId, syncEnabled
           || typeof current.openedLearningPointCount !== "number"
           || (current.preferredMode != null && !isCourseLearningMode(current.preferredMode))
           || !(current.bookmarkRevision === undefined || typeof current.bookmarkRevision === "number" && Number.isFinite(current.bookmarkRevision) && current.bookmarkRevision >= 0)) return;
-        if (current.pageState !== pageState || current.cta !== cta || current.actionLessonId !== actionLessonId
+        const republished = typeof current.publishedVersionId === "string" && current.publishedVersionId.trim() !== ""
+          && current.publishedVersionId !== publishedVersionId;
+        if (republished || current.pageState !== pageState || current.cta !== cta || current.actionLessonId !== actionLessonId
           || current.progress !== progress || current.openedLearningPointCount !== openedLearningPointCount
           || (current.bookmarkRevision ?? 0) !== bookmarkRevision
           || (current.preferredMode ?? null) !== preferredMode
@@ -73,6 +75,8 @@ export function CourseDetailSync({ locale, slug, snapshot, courseId, syncEnabled
         for (const timer of retries) clearTimeout(timer);
         retries.clear();
         void check();
+        // A visitor has no pending Study write, so one restoration check suffices.
+        if (syncMode === "publication") return;
         // A departing Lesson's keepalive bookmark save may finish after the first read.
         for (const delay of [300, 1200]) {
           const timer = setTimeout(() => { retries.delete(timer); void check(); }, delay);
@@ -81,7 +85,7 @@ export function CourseDetailSync({ locale, slug, snapshot, courseId, syncEnabled
       }, 75);
     };
     // Initial entry needs one validation, without restoration's delayed rechecks.
-    void check();
+    if (syncMode === "study") void check();
     const onRestore = (event: PageTransitionEvent) => { if (event.persisted) restore(); };
     const onVisible = () => { if (document.visibilityState === "visible") restore(); };
     window.addEventListener("pageshow", onRestore);
@@ -98,6 +102,6 @@ export function CourseDetailSync({ locale, slug, snapshot, courseId, syncEnabled
       window.removeEventListener("focus", restore);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [locale, slug, pageState, cta, actionLessonId, progress, openedLearningPointCount, bookmarkRevision, preferredMode, continuationKey, completionKey, router, syncEnabled]);
+  }, [locale, slug, publishedVersionId, pageState, cta, actionLessonId, progress, openedLearningPointCount, bookmarkRevision, preferredMode, continuationKey, completionKey, router, syncMode]);
   return null;
 }

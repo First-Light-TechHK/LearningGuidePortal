@@ -8,6 +8,7 @@ import type {
 import { historicalSubscriptionCopy, inboxCopies, localizedSubscriptionSnapshotBody, renderInbox, subscriptionInboxBody } from "./inboxCopy";
 import { formatRelativeTime } from "./format";
 import {
+  copyForLanguage,
   FIELD_LABELS,
   localiseLink,
   MissingNotificationDataError,
@@ -17,7 +18,7 @@ import {
   validateTemplateCopy,
   type TemplateValidationIssue,
 } from "./render";
-import { isNotificationTemplateId, NOTIFICATION_TEMPLATES, TEMPLATE_NAMES, templateSeedRows } from "./templates";
+import { canSendEmail, EMAIL_FIELDS, hasOptionalEmail, isNotificationTemplateId, NOTIFICATION_TEMPLATES, TEMPLATE_NAMES, templateSeedRows, withEmailDefaults } from "./templates";
 import type {
   LearnerNotificationItem,
   NotificationAuditEntry,
@@ -69,7 +70,11 @@ export function ensureNotificationTemplatesInData(data: ProductData): string[] {
   const added: string[] = [];
   const currentD5 = templates.find((item) => item.id === "SUB_RENEWAL_REMINDER");
   for (const row of templateSeedRows(currentD5)) {
-    if (templates.some((item) => item.id === row.id)) continue;
+    const position = templates.findIndex(item => item.id === row.id);
+    if (position >= 0) {
+      templates[position] = withEmailDefaults(templates[position], row);
+      continue;
+    }
     templates.push(row);
     added.push(row.id);
   }
@@ -82,7 +87,12 @@ export function ensureNotificationTemplatesInOrm(orm: MigrationOrm): string[] {
   const added: string[] = [];
   const currentD5 = table.findById("SUB_RENEWAL_REMINDER");
   for (const row of templateSeedRows(currentD5)) {
-    if (table.findById(row.id)) continue;
+    const current = table.findById(row.id);
+    if (current) {
+      const next = withEmailDefaults(current, row);
+      if (next !== current) table.update(row.id, next);
+      continue;
+    }
     table.insert(row);
     added.push(row.id);
   }
@@ -109,6 +119,7 @@ export type TemplateIssue = {
 export type TemplateUpdateInput = {
   id: string;
   enabled?: boolean;
+  emailEnabled?: boolean;
   en?: NotificationCopy;
   zh?: NotificationCopy;
   expectedUpdatedAt?: string | null;
@@ -145,7 +156,7 @@ function issueMessage(issue: TemplateValidationIssue, channel: NotificationChann
   }
   if (issue.code === "missing_required" && language === "en") return `English ${label.toLowerCase()} is required.`;
   if (issue.code === "zh_incomplete" || issue.code === "missing_required") {
-    return `${label} is required. Fill in every required Chinese field, or clear the Chinese copy.`;
+    return `${label} is required. Complete the required Chinese fields for this channel or clear its Chinese copy.`;
   }
   return `${label} is invalid.`;
 }
@@ -202,6 +213,10 @@ export function updateTemplateInData(data: ProductData, input: TemplateUpdateInp
   if (input.enabled !== undefined && typeof input.enabled !== "boolean") {
     return { ok: false, code: "validation_failed", message: "enabled must be a boolean.", issues: [] };
   }
+  const optional = hasOptionalEmail(template.id);
+  if (input.emailEnabled !== undefined && (!optional || typeof input.emailEnabled !== "boolean")) {
+    return { ok: false, code: "validation_failed", message: "Email delivery cannot be configured with this value.", issues: [] };
+  }
   if (template.locked && input.enabled === false) {
     return { ok: false, code: "locked", message: "Subscription notifications are always on and cannot be switched off." };
   }
@@ -214,13 +229,25 @@ export function updateTemplateInData(data: ProductData, input: TemplateUpdateInp
     };
   }
 
-  const en = input.en === undefined ? undefined : normaliseCopy(input.en);
-  const zh = input.zh === undefined ? undefined : normaliseCopy(input.zh);
+  function savedCopy(value: NotificationCopy | undefined, previous: NotificationCopy) {
+    if (value === undefined) return;
+    const next = normaliseCopy(value);
+    // Clients predating the email editor send only in-app copy. A current
+    // editor explicitly includes emailEnabled, even when clearing Chinese.
+    if (optional && input.emailEnabled === undefined && !EMAIL_FIELDS.some(key => key in value)) {
+      for (const key of EMAIL_FIELDS) if (previous[key] !== undefined) next[key] = previous[key];
+    }
+    return next;
+  }
+  const en = savedCopy(input.en, template.en);
+  const zh = savedCopy(input.zh, template.zh);
   const enabled = input.enabled ?? template.enabled;
-  const englishToValidate = en ?? (enabled && !template.enabled ? template.en : undefined);
+  const enablingEmail = input.emailEnabled === true && !template.emailEnabled;
+  const englishToValidate = en ?? ((enabled && !template.enabled) || enablingEmail ? template.en : undefined);
+  const chineseToValidate = zh ?? (enablingEmail ? template.zh : undefined);
   const issues = [
     ...(englishToValidate ? validateLanguageCopy(template, "en", englishToValidate, enabled) : []),
-    ...(zh ? validateLanguageCopy(template, "zh", zh, enabled) : []),
+    ...(chineseToValidate ? validateLanguageCopy(template, "zh", chineseToValidate, enabled) : []),
   ];
   if (issues.length) {
     return { ok: false, code: "validation_failed", message: issues[0].message, issues };
@@ -228,18 +255,27 @@ export function updateTemplateInData(data: ProductData, input: TemplateUpdateInp
 
   const copyChanged = en !== undefined || zh !== undefined;
   const action = copyChanged ? "template_saved" : "template_toggled";
-  const before = copyChanged
-    ? { enabled: template.enabled, en: template.en, zh: template.zh }
-    : { enabled: template.enabled };
+  const snapshot = () => ({
+    enabled: template.enabled,
+    ...(optional ? { emailEnabled: template.emailEnabled } : {}),
+    ...(copyChanged ? { en: template.en, zh: template.zh } : {}),
+  });
+  const before = snapshot();
   if (input.enabled !== undefined) template.enabled = input.enabled;
+  if (input.emailEnabled !== undefined && input.emailEnabled !== template.emailEnabled) {
+    // Closing the channel cancels outstanding payloads. Reopening it must
+    // never backfill a pre-upgrade row or revive an old claim.
+    for (const item of data.notifications) {
+      if (item.templateId !== template.id) continue;
+      clearPendingEmail(notificationEmailRow(item));
+    }
+    template.emailEnabled = input.emailEnabled;
+  }
   if (en !== undefined) template.en = en;
   if (zh !== undefined) template.zh = zh;
   template.updatedAt = now;
   template.updatedBy = input.operator;
-  const after = copyChanged
-    ? { enabled: template.enabled, en: template.en, zh: template.zh }
-    : { enabled: template.enabled };
-  appendAudit(template, action, input.operator, now, before, after);
+  appendAudit(template, action, input.operator, now, before, snapshot());
   return { ok: true, template };
 }
 
@@ -327,12 +363,28 @@ export type CreateNotificationInput = {
  */
 export type NotificationEmailState = {
   params?: Record<string, unknown>;
+  /** Only editable mail fields. Delivery policy, recipient and locale remain live. */
+  emailCopy?: Record<NotificationLanguage, Pick<NotificationCopy, typeof EMAIL_FIELDS[number]>>;
   emailClaimedAt?: string;
 };
 export type NotificationEmailRow = ProductNotification & NotificationEmailState;
 
 export function notificationEmailRow(notification: ProductNotification): NotificationEmailRow {
   return notification as NotificationEmailRow;
+}
+
+export function clearPendingEmail(row: NotificationEmailRow) {
+  delete row.params;
+  delete row.emailCopy;
+  delete row.emailClaimedAt;
+}
+
+function freezeEmailCopy(template: NotificationTemplate): NotificationEmailState["emailCopy"] {
+  const fields = ({ subject, emailBody, emailButtonText }: NotificationCopy) => ({ subject, emailBody, emailButtonText });
+  const en = fields(copyForLanguage(template, "en", "email"));
+  // An empty translation must still fall back to English after a later edit.
+  const zh = copyForLanguage(template, "zh", "email") === template.zh ? fields(template.zh) : {};
+  return { en, zh };
 }
 
 export type CreateNotificationResult =
@@ -488,10 +540,11 @@ export function createNotificationInData(data: ProductData, input: CreateNotific
     const copy = notification.copies[locale];
     if (copy?.buttonLink) copy.buttonLink = liveSessionInboxLink(template.id, input.sessionId, copy.buttonLink, locale === "zh-CN" ? "zh" : "en");
   }
-  if (!input.isTest && template.channels.includes("email") && input.freezeEmailParams !== false) {
-    // Frozen variable values for the deferred email channel. Only the three
-    // P0 email templates carry this; in-app-only rows stay as they are.
-    notificationEmailRow(notification).params = { ...input.params };
+  if (!input.isTest && canSendEmail(template) && input.freezeEmailParams !== false) {
+    // Only events eligible at creation enter the deferred email queue.
+    const row = notificationEmailRow(notification);
+    row.params = { ...input.params };
+    if (hasOptionalEmail(template.id)) row.emailCopy = freezeEmailCopy(template);
   }
   const log = appendLog(data, {
     ...(replaceable ? {} : {analyticsEvent: "message_created" as const}), category: notification.category, language: notification.language,

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -8,10 +7,8 @@ import { build } from "esbuild";
 import { chromium } from "playwright";
 import type { CoursewareCard, CoursewareQuestion, CoursewareState, CoursewareSuggestion } from "../../contracts/courseware";
 
-const samplePath = "../交互式组件/ST-Slider/ST-Slider.html";
-
-test("Tutor renders the real ST-Slider, submits its operation and restores two isolated cards", { skip: !existsSync(samplePath) }, async () => {
-  const html = await readFile(samplePath, "utf8");
+test("Tutor submits slider state, isolates experiment cards and handles deleted courseware", async (t) => {
+  const html = await readFile("tests/fixtures/courseware/slider.html", "utf8");
   const manifest = JSON.parse(html.match(/<script id="courseware-manifest" type="application\/json">([\s\S]*?)<\/script>/)![1]) as CoursewareCard["reference"]["manifest"];
   const reference: CoursewareCard["reference"] = {
     id: "shark-tuna", releaseId: "version-lesson-1", versionId: "v1", label: "v1",
@@ -104,11 +101,20 @@ test("Tutor renders the real ST-Slider, submits its operation and restores two i
     return res.end([{ delta: text }, ...(card ? [{ courseware: card }] : []), ...(suggestion ? [{ coursewareSuggestion: suggestion }] : []), { done: true }].map((event) => JSON.stringify(event) + "\n").join(""));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const browser = await chromium.launch();
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const browser = await chromium.launch({ args: ["--mute-audio"] });
   try {
     const page = await browser.newPage({ viewport: { width: 430, height: 900 } });
-    await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
-    await page.waitForLoadState("networkidle");
+    await Promise.all([
+      page.waitForResponse((res) => res.ok() && new URL(res.url()).pathname === "/api/ai-tutor"),
+      page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}`),
+    ]);
+    const saved = (instance: string, value: number) => page.waitForResponse((response) => {
+      const req = response.request();
+      if (!response.ok() || req.method() !== "PUT" || new URL(req.url()).pathname !== "/api/courseware") return false;
+      const body = req.postDataJSON();
+      return body.instanceId === instance && body.state?.inputs?.initialSharks === value;
+    });
     async function ask(question: string) {
       await page.locator("textarea").fill(question);
       await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -118,40 +124,47 @@ test("Tutor renders the real ST-Slider, submits its operation and restores two i
     await first.locator("#sharks").waitFor();
     await page.getByRole("button", { name: "Ask about this experiment" }).waitFor();
     await first.locator("#time").press("End");
-    await first.locator("#sharks").evaluate((node: HTMLInputElement) => {
-      node.value = "60";
-      node.dispatchEvent(new Event("input", { bubbles: true }));
-      node.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await Promise.all([
+      saved("card-1", 60),
+      first.locator("#sharks").evaluate((node: HTMLInputElement) => {
+        node.value = "60";
+        node.dispatchEvent(new Event("input", { bubbles: true }));
+        node.dispatchEvent(new Event("change", { bubbles: true }));
+      }),
+    ]);
     await page.getByRole("button", { name: "Expand experiment" }).click();
     assert.equal(await first.locator("#sharks").inputValue(), "60");
     await ask("What changed?");
     await page.getByText("The initial shark count changed.").waitFor();
+    assert.equal(captured?.instanceId, "card-1");
     assert.equal(captured?.state.inputs.initialSharks, 60);
     assert.ok(Math.abs(Number(captured?.state.outputs.tunaRate) - (-2)) < 1e-9);
     assert.deepEqual(captured?.state.actions.at(-2), { type: "changeInput", field: "initialSharks", source: "student", before: 30, after: 60 });
     assert.equal(captured?.state.actions.at(-1)?.type, "timeReset");
     await ask("Open another experiment");
     const second = page.frameLocator('iframe[src*="/card-2/"]');
-    await second.locator("#sharks").waitFor();
+    await second.locator("#sharksOut").getByText("30", { exact: true }).waitFor();
     assert.equal(await second.locator("#sharks").inputValue(), "30");
     await page.getByRole("region", { name: manifest.title }).nth(1).getByRole("button", { name: "Ask about this experiment" }).click();
     await ask("Suggest values");
     const apply = page.getByRole("button", { name: "Apply suggested values" });
     await apply.waitFor();
+    assert.equal(captured?.instanceId, "card-2");
     assert.equal(await second.locator("#sharks").inputValue(), "30");
-    await apply.click();
+    await Promise.all([saved("card-2", 45), apply.click()]);
     await second.locator("#sharksOut").getByText("45", { exact: true }).waitFor();
     assert.equal(await first.locator("#sharks").inputValue(), "60");
     await page.waitForFunction(() => document.querySelectorAll("iframe").length === 2);
-    const until = Date.now() + 3000;
-    while (conversation.coursewareStates["card-1"]?.inputs.initialSharks !== 60 && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 30));
-    assert.equal(conversation.coursewareStates["card-1"]?.inputs.initialSharks, 60);
+    assert.equal(conversation.coursewareStates["card-1"].inputs.initialSharks, 60);
+    assert.equal(conversation.coursewareStates["card-2"].inputs.initialSharks, 45);
     await page.reload();
     await page.getByRole("button", { name: "Open experiment" }).first().click();
     await first.locator("#sharks").waitFor();
     await first.locator("#sharksOut").getByText("60", { exact: true }).waitFor();
     assert.equal(await first.locator("#sharks").inputValue(), "60");
+    await page.getByRole("button", { name: "Open experiment" }).click();
+    await second.locator("#sharksOut").getByText("45", { exact: true }).waitFor();
+    assert.equal(await second.locator("#sharks").inputValue(), "45");
     deleted = true;
     await page.reload();
     await page.getByRole("button", { name: "Open experiment" }).first().click();
@@ -159,6 +172,5 @@ test("Tutor renders the real ST-Slider, submits its operation and restores two i
     assert.equal(await page.locator('iframe[src*="/card-1/"]').count(), 0);
   } finally {
     await browser.close();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

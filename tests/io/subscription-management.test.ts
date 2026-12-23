@@ -12,7 +12,8 @@ test("Stripe cancellation retains access/end date and recovers a lost response w
     const { quote } = await store.createQuote(buyer.id, "science-pc-6"), purchased = await store.completeDemoCheckout(buyer.id, quote.id);
     let data = await readProductData();
     const source = data.subscriptions.find((s: { id: string }) => s.id === purchased.subscription.id);
-    Object.assign(source, { stripeSubscriptionId: "sub_cancel", stripeCustomerId: "cus_cancel" }); await writeProductData(data);
+    assert.equal(source.stripeEnvironment, undefined);
+    Object.assign(source, { stripeEnvironment: "LOCAL", stripeSubscriptionId: "sub_cancel", stripeCustomerId: "cus_cancel" }); await writeProductData(data);
     process.env.PAYMENT_MODE = "stripe"; process.env.STRIPE_SECRET_KEY = "sk_test_cancel_fixture";
     const { getStripe } = await import("../../services/stripeClient"), stripe = getStripe();
     const remote = { id: "sub_cancel", customer: "cus_cancel", status: "active", cancel_at_period_end: false };
@@ -38,7 +39,11 @@ test("Stripe cancellation retains access/end date and recovers a lost response w
     assert.equal(data.notifications.filter((n: { userId: string; title: string }) => n.userId === buyer.id && n.title === "Subscription updated").length, 1);
     const session = await store.createSession(buyer.id); setCookie(SESSION_COOKIE, session.token);
     const route = await import("../../app/api/subscription/route");
-    assert.equal((await route.POST(jsonRequest("POST", "http://localhost/api/subscription", input))).status, 200);
+    const response = await route.POST(jsonRequest("POST", "http://localhost/api/subscription", input));
+    assert.equal(response.status, 200);
+    assert.equal("stripeEnvironment" in (await response.json()).subscription, false);
+    assert.equal("stripeEnvironment" in (await (await route.GET()).json()).subscriptions[0], false);
+    assert.equal(saved.stripeEnvironment, "LOCAL");
     assert.equal(calls.length, 2);
     for (const invalid of [{ ...input, reasonCode: "unknown" }, { ...input, reasonText: "x".repeat(501) }, { action: "cancel" }, null]) {
       assert.equal((await route.POST(jsonRequest("POST", "http://localhost/api/subscription", invalid))).status, 400);
@@ -51,7 +56,10 @@ test("Stripe cancellation retains access/end date and recovers a lost response w
     assert.equal(resumed.status, 200); assert.equal((await resumed.json()).subscription.validTo, source.validTo); assert.equal(calls.length, 3);
     assert.deepEqual(calls[2].input, { cancel_at_period_end: false }); assert.notEqual(calls[2].key, calls[0].key);
     await route.POST(jsonRequest("POST", "http://localhost/api/subscription", { subscriptionId: source.id, action: "resume" })); assert.equal(calls.length, 3);
-    data = await readProductData(); data.subscriptions.find((s: { id: string }) => s.id === source.id).state = "expired"; await writeProductData(data);
+    data = await readProductData();
+    const persisted = data.subscriptions.find((s: { id: string }) => s.id === source.id);
+    assert.equal(persisted.stripeEnvironment, "LOCAL");
+    persisted.state = "expired"; await writeProductData(data);
     assert.equal((await route.POST(jsonRequest("POST", "http://localhost/api/subscription", input))).status, 400); assert.equal(calls.length, 3);
     assert.equal((await route.POST(jsonRequest("POST", "http://localhost/api/subscription", { subscriptionId: source.id, action: "resume" }))).status, 400); assert.equal(calls.length, 3);
   } finally { await stop(); await restore(); }

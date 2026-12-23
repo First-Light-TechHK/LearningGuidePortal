@@ -1,5 +1,15 @@
 # Phase 1：API contract
 
+`POST /api/study/bookmarks` 的文本书签可附带 `textOffset` 和 `lineOffsetPx`，分别记录正文块内的 UTF-16 字符偏移和阅读区上沿相对该字符所在行的 CSS 像素偏移。两项都是整数，`lineOffsetPx` 需要同时提供 `textOffset`。沿用现有 GET、版本及幂等校验，同一事件的定位字段必须一致。仅含 `paragraphId` 的旧请求继续有效。
+
+`GET/POST /api/subscription`、学习中心订阅摘要和运营订单中的嵌套订阅不返回内部 `stripeEnvironment`。Webhook 环境日志仅供服务端排查，不改变 HTTP 响应、验签或重试规则。
+
+购买与升级回跳使用 `GET /api/my-learning/orders?orderId=<id>`。仅在登录账户内查询，返回 `{ok:true,data:{orders:[{id,status}]}}`，私有且禁止缓存。缺少登录态返回 401，格式错误返回 400，订单不存在或属于其他账户统一返回 404。不带 `orderId` 时保留原有订单列表协议。GET 不调用 Stripe，也不授予权益。
+
+`POST /api/my-learning/orders/:orderId` 的 `check` 继续校验登录态、Origin 和订单归属。同一进程内相同账户、相同订单共享进行中的核对。单笔核对启动间隔至少 1.5 秒，单账户 10 秒最多启动 8 次，达到上限返回 429。前端保持待确认并继续本地观察。多实例之间由原事务和唯一约束保证履约幂等。Webhook、内部补偿、取消与继续付款不复用这项限流。
+
+`POST /api/payment/webhook` 在 `STRIPE_SANDBOX=1` 下先验证原始请求和当前端点签名。明确属于其他环境且未命中本地绑定时返回 HTTP 200 和 `{"ok":true,"ignored":true,"reason":"different_environment"}`，不写入已处理事件。签名错误、Live 事件和归属冲突返回 400。无法确定来源时保留原有业务校验与错误响应。仅从服务端配置、Stripe 对象及本地记录判定归属。
+
 Course learning mode and recovery (2026-12-17). `PUT /api/courses/:courseId/learning-mode` keeps the existing request body. The server checks cancellation and a 4.5 second write budget after verifying the course and again inside the transaction. HTTP 408 `request_expired` indicates cancellation or deadline expiry. HTTP 409 `stale_mode` indicates another choice committed first for the same User, Course and access context. Keep the current Lesson available on either error. A deliberate retry reads a fresh revision. HTTP 409 `access_changed` continues to refresh access.
 
 Admin lesson projection (2026-12-13). A lesson or video learning point title and an exhibit title may contain up to 255 UTF-16 code units. An exhibit description may contain 5,000 and its optional source may contain 2,000. New publications report invalid copy by field and language. Historical Admin labels beyond these limits are shortened with a visible ellipsis when displayed. Media URLs, identity checks, HTML and payload limits remain unchanged. The learner can load a preview thumbnail only for an exhibit included in that preview.
@@ -531,7 +541,7 @@ Feedback 使用显式配置的 `TUTOR_FEEDBACK_BACKOFFICE_URL`。该地址留空
 
 ## BackOffice Order Management V1.6
 
-BackOffice 员工会话访问 `GET /api/orders`、`GET /api/orders/:id`、`GET /api/orders/:id/receipt` 和 `POST /api/orders/:id/confirm-refund`。读取要求 Order 的 VIEW 权限，确认要求 EDIT_EXISTING。服务器从员工会话取得操作者，向 Portal 的 `/api/integration/orders` 同名路径转发。列表查询参数为 `search`、`status`、`product`、UTC 支付日 `from/to`、`page/pageSize`。成功收据请求从 BackOffice 重定向到经校验的 Stripe 托管 URL。
+BackOffice 员工会话访问 `GET /api/orders`、`GET /api/orders/:id`、`GET /api/orders/:id/receipt`、`POST /api/orders/:id/refund-preview` 和 `POST /api/orders/:id/confirm-refund`。读取要求 Order 的 VIEW 权限，核验和确认要求 EDIT_EXISTING。服务器从员工会话取得操作者，向 Portal 的 `/api/integration/orders` 同名路径转发。列表查询参数为 `search`、`status`、`product`、UTC 支付日 `from/to`、`page/pageSize`。成功收据请求从 BackOffice 重定向到经校验的 Stripe 托管 URL。
 
 订单列表项的 `purchaseScope` 为所购分类、全站包或无法确认范围的 `null`。Portal 使用订单快照，缺少快照时回查方案。`product=category:<分类规范名称>` 在分页前匹配所购分类，`product=scope:everything` 匹配所有全站包方案，同时支持既有套餐 ID。BackOffice 从课程目录为订单列表附加四个已确认的一级分类选项，目录读取失败时返回 `categories: null`，订单列表和全站包筛选仍可使用。
 
@@ -541,7 +551,9 @@ BackOffice 员工会话访问 `GET /api/orders`、`GET /api/orders/:id`、`GET /
 
 本地旧订单缺少 `paidAt` 时，可从 Portal 根目录运行 `node --env-file=.env.local --require ./scripts/register-tsconfig-paths.cjs --import tsx scripts/backfill-local-stripe-paid-at.ts` 预览。核对后加 `--apply` 写入。脚本仅接受本地 DEV Stripe Sandbox，按已关联的测试 Invoice 核对订阅、币种、金额和实际支付时间，写入前备份受影响记录。
 
-确认以运营已经在 Stripe Dashboard 完成全额退款为前提。Portal 在现有聚合事务中保存订单状态、撤权和审计；重复请求返回相同的当前状态。无法唯一识别历史权限来源时返回 `409 access_unresolved`，订单和权限可在查明后重试。后续独立付款周期、其他订单授权与历史收据分别保留。集成契约见 `contracts/backoffice-orders.ts`。
+运营先在 Stripe Dashboard 退款。打开退款弹窗时才执行预检，返回原实付金额 `amountMinor`、成功退款合计 `refundedMinor` 和核验结果 `none/pending/failed/partial/full`。这些结果只用于弹窗。仅核实全额退款且作用范围明确时返回 `impact` 和 `revision`。确认时提交 `{ revision }`，Portal 重新核验。支付、周期、权限归属不明确时返回 409，Stripe 不可用时返回 503。
+
+当前周期先记录操作，再立即取消对应 Stripe 订阅（不另开票、不按比例结算）。确认已取消后才在本地事务中更新订单、撤销本单授权并写审计。已结束的历史周期只处理原订单，保留后续独立付款、其他授权和收据。已完成的重复确认返回 `duplicate`。详情字段 `refundFollowUp` 为 `retry` 时重新核验并继续处理，为 `check` 时可核对旧人工确认记录。集成契约见 `contracts/backoffice-orders.ts`。
 
 ## Admin course video segments
 
@@ -576,3 +588,10 @@ The Admin fields below are optional on earlier published snapshots. They require
 - Subscription queries join the viewer's plans, subscriptions and orders. Personal cards read one snapshot, calculate expiry at read time and only inspect studied syllabuses. Neither read persists expiry or enters the product writer queue.
 - A consenting reporting client sends the opening UUID in `x-reporting-event` on GET /api/reporting/events. The returned `x-reporting-context` binds POST retries to that opening, viewer and Hong Kong day. POST rechecks consent, access, event data and course membership. Legacy clients can still submit once without the header. The browser makes at most three attempts with one event ID and keeps no durable browsing queue. A 409 stops a changed-context or cross-day delivery. Temporary verification failure returns 503. Identical event IDs count at most once.
 - A published public preview is limited to the first public lesson. Hidden records without current enrolment are not distinguishable from absent rows to analytics. A private lesson needs a current grant. An unreachable group course verifier reports 503 rather than a permanent withdrawal.
+
+## 课程署名与可选邮件（2026-12-18）
+
+- Admin 课程详情的 `detailByLanguage[locale].professorName` 为可选字符串。客户端按当前语言读取并去除两端空白。缺失、空值及非字符串均隐藏。
+- `GET /api/integration/notifications/templates` 中，只有续费成功和升级成功模板提供布尔型 `emailEnabled`。渠道列表表示可配置的渠道。对于这两项，只有保存为 `true` 才会向学员发送产品邮件。
+- `PUT /api/integration/notifications/templates/:id` 和带 `id` 的集合 PUT 接受 `emailEnabled`、`en`、`zh` 和 `expectedUpdatedAt`。省略开关会保留原值。旧客户端仅发送站内信字段时保留原邮件文案。邮件使用 `subject`、`emailBody`、`emailButtonText`，中英文分别编辑，中文留空时该渠道使用英文。保存成功后返回更新的 `template`。
+- 非布尔开关、给其他模板传入该开关、关闭锁定模板或变量无效均返回 400。过期版本返回 409。操作者来自后台登录会话。发送测试只使用操作员邮箱，不开启学员投递。

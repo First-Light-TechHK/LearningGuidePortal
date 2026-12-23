@@ -5,7 +5,11 @@ import { updateTemplate } from "@/services/notifications/service";
 export async function putTemplateResponse(request: Request, id: string, body: Record<string, unknown>) {
   const operator = operatorFrom(request, body);
   if (!operator) return missingOperatorResponse();
+  if ("emailEnabled" in body && typeof body.emailEnabled !== "boolean") {
+    return notificationJson({ ok: false, code: "validation_failed", error: "emailEnabled must be a boolean." }, 400);
+  }
   const result = await updateTemplate({
+    ...(typeof body.emailEnabled === "boolean" ? { emailEnabled: body.emailEnabled } : {}),
     id,
     operator,
     ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),

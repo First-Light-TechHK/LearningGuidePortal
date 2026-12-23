@@ -38,6 +38,22 @@ function collection(name: Collection, predicate: string, projection = "item") {
 }
 
 const required = dataMigrations.map(migration => migration.id);
+const orderStatus = `${source} SELECT ${collection("orders", "item->>'userId' = $3 AND item->>'id' = $4",
+  "json_build_object('id', item->'id', 'userId', item->'userId', 'status', item->'status')")}
+  FROM snapshot WHERE json_typeof(orders) = 'array'`;
+
+export async function readOrderStatus(userId: string, orderId: string) {
+  if (persistenceEnabled()) {
+    type Row = Pick<ProductData["orders"][number], "id" | "userId" | "status">;
+    const { rows } = await query<{ orders: Row[] }>(orderStatus, [required, ["orders", "doc:orders"], userId, orderId]);
+    if (rows.length) {
+      const [row] = rows[0].orders;
+      return rows[0].orders.length === 1 && row.userId === userId && row.id === orderId ? { id: row.id, status: row.status } : null;
+    }
+  }
+  const order = (await ensureProductData()).orders.find(row => row.userId === userId && row.id === orderId);
+  return order ? { id: order.id, status: order.status } : null;
+}
 const profile = `${source} SELECT ${collection("users", "item->>'id' = $3")} FROM snapshot`;
 const displayNames = `${source} SELECT ${collection(
   "users", "item->>'id' = ANY($3::text[])", "json_build_object('id', item->'id', 'nickname', item->'nickname')"

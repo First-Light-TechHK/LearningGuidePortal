@@ -148,3 +148,16 @@ test("old blank English reminders render the shipped channel default without ove
   assert.deepEqual(historical.en, {});
   assert.deepEqual(historical.zh, {});
 });
+
+test("subscription email formats variables in the chosen copy language without changing source data", () => {
+  const renewal = notificationTemplate("SUB_RENEWAL_SUCCESS");
+  const params = { plan_name: "Everything · 12 months", renewal_amount: 14900, new_valid_to: "2027-11-16T10:00:00.000Z" };
+  const input = { channel: "email" as const, locale: "zh-CN", params };
+  assert.match(renderTemplate(renewal, input).body, /全部课程 · 12 个月/);
+  assert.match(renderTemplate({ ...renewal, zh: {} }, input).body, /Everything · 12 months/);
+  assert.equal(params.plan_name, "Everything · 12 months");
+  const upgrade = renderTemplate(notificationTemplate("SUB_UPGRADE_SUCCESS"), {
+    ...input, params: { new_valid_to: params.new_valid_to, old_scope_name: "Science", new_scope_name: "Everything" },
+  });
+  assert.match(upgrade.body, /科学.*全部课程/);
+});

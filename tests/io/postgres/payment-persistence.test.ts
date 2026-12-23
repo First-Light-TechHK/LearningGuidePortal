@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureSchema, getPool } from "../../../services/persistence/db";
+import { withPlanAiPoints } from "../../../services/planAiPoints";
 import type { VerifiedStripeEvent } from "../../../contracts/payment";
 import { closePool, countScalar, requireDatabaseUrl, rows, runWorkers, workerResult } from "./harness";
 
@@ -166,6 +167,9 @@ test("two processes delivering the same Stripe webhook event apply it once", asy
   assert.equal(await countScalar("SELECT count(*) FROM product_payment_keys WHERE kind = 'event' AND external_id = $1", [eventId]), 1, "exactly one product_payment_keys event row");
   const storedOrder = data.orders.find((item) => item.id === order.order.id);
   assert.equal(storedOrder?.status, "paid", "the raced order must be paid");
+  const { readOrderStatus } = await import("../../../repositories/learnerReads");
+  assert.deepEqual(await readOrderStatus(user.id, order.order.id), { id: order.order.id, status: "paid" });
+  assert.equal(await readOrderStatus("another_account", order.order.id), null);
   const subscriptions = data.subscriptions.filter((item) => item.userId === user.id && item.planId === PLAN_ID);
   assert.equal(subscriptions.length, 1, "exactly one subscription for user+plan");
   assert.equal(subscriptions[0].source, "purchase", "the checkout created the purchase subscription");
@@ -187,6 +191,58 @@ test("two processes delivering the same Stripe webhook event apply it once", asy
   const entitlementsAfter = after3.entitlements.filter((item) => item.userId === user.id && item.state === "active");
   assert.equal(entitlementsAfter.length, 1, "redelivery must not add an entitlement");
   assert.equal(entitlementsAfter[0].validTo, periodEnd, "redelivery must not change the entitlement validTo");
+});
+
+test("distinct webhook and review identities race on the same paid purchase and credit upgrade", async () => {
+  const store = await loadProductStore();
+  const user = await seedUser(store);
+  const periodStart = new Date().toISOString(), periodEnd = new Date(Date.now() + 180 * 86400000).toISOString();
+  const customerId = uniqueId("cus"), sourceId = uniqueId("sub"), targetId = uniqueId("sub");
+  const category = uniqueId("purchase"), upgrade = uniqueId("upgrade");
+  for (const upgrading of [false, true]) {
+    const orderId = upgrading ? upgrade : category, sessionId = uniqueId("cs"), invoiceId = uniqueId("in");
+    const subscriptionId = upgrading ? targetId : sourceId;
+    await store.editProductData(data => {
+      const source = data.subscriptions.find(sub => sub.stripeSubscriptionId === sourceId);
+      if (upgrading) assert.ok(source);
+      const planSnapshot = withPlanAiPoints(data.plans).find(plan => plan.id === (upgrading ? "everything-pc-6" : "european-humanities-pc-6"));
+      assert.ok(planSnapshot);
+      data.orders.push({ id: orderId, userId: user.id, paymentMode: "stripe", kind: upgrading ? "upgrade" : "purchase",
+        stripeEnvironment: "UAT",
+        planId: planSnapshot.id, planSnapshot, quoteId: uniqueId("quote"),
+        amountMinor: upgrading ? 6000 : 3900, currency: "usd", createdAt: periodStart, status: "pending",
+        stripeCheckoutSessionId: sessionId, sourceSubscriptionId: source?.id,
+        upgradeCredit: upgrading ? { strategy: "new_subscription_credit", sourceOrderId: category, sourceStripeSubscriptionId: sourceId,
+          customerId, sourcePriceId: "price_source", sourcePeriodEnd: Date.parse(periodEnd) / 1000, couponId: "coupon39",
+          productId: "prod_all", listAmountMinor: 9900, creditMinor: 3900, amountDueMinor: 6000 } : undefined });
+    });
+    const env = paymentEnv({ STRIPE_SANDBOX: "1", LG_IO_ORDER: orderId, LG_IO_SESSION: sessionId, LG_IO_CUSTOMER: customerId,
+      LG_IO_SUBSCRIPTION: subscriptionId, LG_IO_PERIOD_START: periodStart, LG_IO_PERIOD_END: periodEnd,
+      LG_IO_PAYMENT_INTENT: uniqueId("pi"), LG_IO_CREDIT_INVOICE: upgrading ? invoiceId : "" });
+    const outcomes = await runWorkers([
+      { mode: "payment-webhook-event", env: { ...env, LG_IO_EVENT_ID: uniqueId("evt") } },
+      { mode: "payment-webhook-event", env: { ...env, LG_IO_EVENT_ID: "order-review:" + orderId } },
+    ], { workerFile: PAYMENT_WORKER_FILE, perWorkerCwd: true });
+    for (const worker of outcomes) assert.equal(worker.exitCode, 0, worker.stderr);
+    const data = await store.readProductData();
+    assert.equal(data.orders.filter(row => row.id === orderId && row.status === "paid").length, 1);
+    assert.equal(data.subscriptions.filter(row => row.stripeSubscriptionId === subscriptionId).length, 1);
+    const active = data.entitlements.filter(row => row.userId === user.id && row.state === "active");
+    assert.equal(active.length, 1);
+    assert.equal(active[0].sourceOrderId, orderId);
+    const current = data.subscriptions.filter(row => row.userId === user.id && row.state === "active");
+    assert.equal(current.length, 1);
+    assert.equal(current[0].id, active[0].subscriptionId);
+    assert.equal(current[0].stripeEnvironment, "UAT");
+    assert.equal(await countScalar("SELECT count(*) FROM orm_rows WHERE table_name = 'subscriptions' AND id = $1 AND payload->>'stripeEnvironment' = 'UAT'", [current[0].id]), 1);
+    const paid = data.orders.find(row => row.id === active[0].sourceOrderId);
+    assert.equal(paid?.planSnapshot?.id, current[0].planId);
+    assert.equal(paid?.planSnapshot?.aiPoints, upgrading ? 1500 : 500);
+    if (upgrading) {
+      assert.equal(data.orders.find(row => row.id === orderId)?.upgradeCancellation?.state, "pending");
+      assert.equal(data.notifications.filter(row => row.userId === user.id && row.title === "Upgrade successful").length, 1);
+    }
+  }
 });
 
 test("two processes completing the same demo order return one subscription and one entitlement", async () => {

@@ -6,6 +6,11 @@
 .heading > strong { font-size:18px; line-height:24px; }
 .list { display:grid; gap:16px; }
 .card { min-width:0; padding:24px; border:1px solid #dbe3f0; border-radius:10px; background:#fff; scroll-margin-top:90px; }
+.confirmation h1 { display:flex; align-items:center; gap:12px; margin:0; font-size:18px; line-height:26px; font-weight:600; }
+.confirmation h1::before { content:""; flex:none; width:18px; height:18px; border:2px solid #dbe3f0; border-top-color:#1660d8; border-radius:50%; }
+.confirmation p { margin:10px 0 0; color:#475569; font-size:14px; line-height:22px; }
+@media (prefers-reduced-motion:no-preference) { .confirmation h1::before { animation:checking 1s linear infinite; } }
+@keyframes checking { to { transform:rotate(360deg); } }
 .status { display:block; font-size:14px; line-height:22px; }
 .card[data-state=awaiting_payment] .status { color:#b26b05; }
 .card[data-state=unavailable] .status,.card[data-state=failed] .status { color:#b42318; }

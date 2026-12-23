@@ -124,8 +124,6 @@ button.auth-provider-icon { padding:0; border:0; background:transparent; color:i
 .portal-auth-entry-page .portal-header-inner { width:100%; min-height:64px; gap:48px; }
 .portal-auth-entry-page .portal-brand { font-size:22px; }
 .portal-auth-entry-page .portal-brand span:last-child { white-space:nowrap; }
-.portal-auth-entry-page .portal-brand-mark img { display:none; }
-.portal-auth-entry-page .portal-brand-mark::before { content:'◇'; color:#111827; font-size:25px; font-weight:400; }
 .portal-auth-entry-page .portal-nav a { min-height:64px; }
 .portal-auth-entry-page .portal-auth-stage { display:flex; width:100%; min-height:calc(100vh - 64px); align-items:center; justify-content:center; padding:64px 20px; background:linear-gradient(rgb(0 0 0 / 40%),rgb(0 0 0 / 40%)),url('/portal/figma-signin-hero.png') center / cover no-repeat; }
 .portal-auth-entry-page .portal-auth-card { display:flex; width:min(440px,100%); flex-direction:column; gap:24px; padding:40px; border-radius:16px; background:#fff; box-shadow:0 8px 16px rgb(0 0 0 / 18%); transform:none; }
@@ -148,7 +146,7 @@ button.auth-provider-icon { padding:0; border:0; background:transparent; color:i
 .portal-auth-entry-page .auth-provider-signin .auth-provider-divider::before,.portal-auth-entry-page .auth-provider-signin .auth-provider-divider::after { display:block; height:1px; flex:1; background:url('/portal/figma-signin-divider.svg') center / 100% 1px no-repeat; }
 .portal-auth-entry-page .auth-provider-signin .auth-provider-links { display:grid; grid-template-columns:minmax(0,1fr); justify-content:stretch; gap:12px; margin:0; }
 .portal-auth-entry-page .auth-provider-signin .auth-provider-button { height:44px; color:#111827; }
-.portal-auth-entry-page .auth-entry-back { display:block; color:#1d6bff; font-size:13.5px; line-height:20px; font-weight:600; text-align:center; text-decoration:underline; }
+.portal-auth-entry-page .auth-entry-create-account { display:block; color:#1d6bff; font-size:13.5px; line-height:20px; font-weight:600; text-align:center; text-decoration:underline; }
 .auth-entry-terms { margin:0; color:#9ca3af; font-size:11px; line-height:1.4; text-align:center; }
 .auth-entry-terms a { color:#4b5563; text-decoration:underline; }
 @media(max-width:640px) { .portal-auth-entry-page .portal-header { padding:0 20px; } .portal-auth-entry-page .portal-header-inner { min-height:62px; gap:8px 16px; } .portal-auth-entry-page .portal-nav a { min-height:28px; } .portal-auth-entry-page .portal-auth-stage { min-height:calc(100vh - 62px); padding:32px 16px; } .portal-auth-entry-page .portal-auth-card { padding:28px 24px; gap:20px; } .auth-entry-title h1 { font-size:24px; line-height:29px; } }

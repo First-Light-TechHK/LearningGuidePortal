@@ -50,6 +50,8 @@ export type NotificationTemplate = {
   /** Subscription templates are always on and cannot be disabled in the BackOffice. */
   locked: boolean;
   enabled: boolean;
+  /** Present only for optional Learning Guide mail. In-app delivery stays locked on. */
+  emailEnabled?: boolean;
   /** Read-only operator copy: what triggers the message. */
   triggerText: string;
   /** Read-only operator copy: who receives it. */

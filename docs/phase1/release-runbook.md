@@ -1,5 +1,28 @@
 # Phase 1：发布和上线运行手册
 
+## Stripe 共享沙盒验收
+
+无需新增配置或迁移。逐站核对运行版本和各自签名密钥，再按 [沙盒验证](stripe-sandbox.md) 对照同一事件 ID。归属站应只有一笔入账，其他已更新站点应记录 200 和 `different_environment`，订单及权益保持不变。400 时检查验签、本地绑定和身份冲突，500 时检查上游查询，503 时检查 Webhook 配置。回退沿用前版代码，保留已写入的可选字段。
+
+## BackOffice 订单退款核验
+
+1. 核对 Portal 与 BackOffice 的订单集成令牌和目标环境。先发布 Portal，再发布 BackOffice 服务端和前端。旧客户端缺少核验版本，切换期间不能确认退款。
+2. 在隔离测试环境用同一学生的两份独立订阅验收。无退款、部分退款、退款处理中均不能确认。全额退款后预检不改变数据，确认后核对 Stripe 对应订阅已取消、本单已退款、仅本单授权撤销、另一份仍可用。核对历史周期时保证当前订阅继续有效。
+3. 确认超时或结果未知时先查看原订单，重新核验并继续处理。切勿再次退款。核对 Stripe 的原账单、退款合计、订阅状态与本地操作记录。升级、重复付款或归属无法确认的记录交由人工核对。
+4. 如需回滚，暂停退款确认，保留订单与操作记录。代码回滚无法恢复已取消的 Stripe 订阅。逐笔核对未完成操作，不自动重订或重新扣款。
+
+## Stripe 付款回跳验收
+
+分开记录普通购买、半年和全年抵扣升级。核对 `payment.checkout_prepare`（含创建前校验）、`payment.checkout_created`（创建请求）、`payment.checkout_retrieved`、`payment.upgrade_retrieved`、`payment.upgrade_committed` 及 `payment.invoice_review`。阶段可能重叠，禁止相加作为用户等待时间。仅记录受控字段，不保存支付载荷、凭证或完整跳转链接。验证状态查询只返回本人单笔 ID 和状态，重复核对合并或返回 429，发票先到可补偿，错配、超时和非付款状态均不得放行。用新建隔离数据库执行并发测试，禁止在共享库运行清表用例。
+
+在隔离测试环境分别验证 Webhook 先到、回跳先到、查单慢于 Webhook、异步未付、退款及多标签重复查单。对照 Stripe 投递和服务器的 `payment.webhook`、`payment.checkout_retrieved`、`payment.checkout_committed`、`payment.return_read` 耗时，在浏览器保留 Network 记录和 Performance trace，查看订单列表的 Server-Timing 与 `payment.return_confirmation`。按同一笔测试订单核对实际入账、订阅和权益仅一次，不能用事件创建时间代替事务提交时间。
+
+分别统计回跳请求开始到已付款首屏、回跳到订阅更新可见、订单查询的 P95，并记录样本量。建议目标分别为 1 秒、2 秒、200 毫秒。延迟支付单独记录。未核实时不显示成功，不用浏览器传入的参数开通权限。若发生错误授权、重复权益或回跳循环，回退应用版本并按已有流程核对订单。
+
+## 共享 Stripe 测试账户
+
+先跑[本地签名验证](stripe-sandbox.md#shared-sandbox-webhooks)。按各环境现有发布流程核对实际部署版本、测试模式和独立签名密钥。以同一事件 ID 比对 Stripe Workbench 的投递结果和各站的订单、订阅与权限。尚未部署的站点可能继续返回 400。若所属站点误忽略、发生跨站写入或合法付款未到账，暂停推广并按该环境既有流程回退版本。保留事件 ID，核对付款和权益后仅对缺失记录在对应端点重送并检查幂等性。
+
 ## Bilingual course delivery and reporting (2026-12-13)
 
 1. Build and test Portal first. Pin the reviewed Portal commit in Admin's `scripts/production-integration/portal.sha`. The paired job checks both language projections, publication limits and historical reads.
@@ -29,7 +52,9 @@ Lesson navigation and bookmark smoke (2026-11-19): in both locales prepare a new
 
 My Learning Course detail navigation smoke (2026-12-03): in en-GB and zh-CN, use a signed-in learner with access to a multi-Lesson Course. Complete the first Lesson before saving a bookmark. Verify My Learning shows Continue learning alongside the first unfinished Lesson. Click the button and verify the localized Course detail URL and that Course Curriculum lists every Lesson, with the first marked Completed. Save a text or video checkpoint and check that My Learning shows the current LP. Complete every Lesson, click Review course, and verify the same Course detail URL and complete curriculum. No migration is required.
 
-Text checkpoint and payment smoke (2026-11-18): in both locales, read inside LP 2.2, reopen at its title, return with the Course breadcrumb and confirm the saved 2.2 paragraph and revision survive. Repeat while the reading save is in flight, then settle in LP 2.1 and confirm that deliberate rereading saves 2.1. Run the bookmark page/API regressions, local `smoke:product` and the local demo E2E project. For real PAY-01–07 acceptance, use the assisted [Stripe Sandbox verification](stripe-sandbox.md#assisted-payment-flow-verification). Confirm actual Checkout and webhook outcomes in the configured test environment before release.
+Sign-in entry smoke. In `en-GB` and `zh-CN`, open the email and password steps on desktop and phone widths. Check that the top-left Portal logo loads and the heading reads Sign in or 登录. Click Create an account or 创建账号 and confirm it opens the registration form in the same locale with the original `returnTo`.
+
+Text checkpoint and payment smoke. In both locales, use a subscribed account and scroll until the reading toolbar cuts across a wrapped paragraph within LP 2.2. Return with the Course breadcrumb and reopen the Lesson from the curriculum. Verify the same line and vertical position at the top of the reading area and confirm the bookmark revision stays the same. Reopen at a narrower width and check the original text still appears at the top. Check that a legacy paragraph-only bookmark opens at the start of the paragraph. Repeat with a completed Lesson and with a reading save still in flight. Scroll back into LP 2.1 and confirm that deliberate rereading saves the new position. Run the bookmark page/API regressions, local `smoke:product` and the local demo E2E project. For real PAY-01–07 acceptance, use the assisted [Stripe Sandbox verification](stripe-sandbox.md#assisted-payment-flow-verification). Confirm actual Checkout and webhook outcomes in the configured test environment before release.
 
 Overview request-scheduling smoke (2026-11-17): in en-GB/zh-CN open/reload signed-in My Learning Overview and verify one initial `/api/my-learning/overview` read. Delay responses beyond 1.6s and confirm no timer-driven cancellation. Return from a Lesson using Back/BFCache, change tab visibility/focus, and verify bounded coalesced rechecks still update mode, Lesson/content/bookmark/card membership. A slow read must finish before one queued read begins; detected changes/account changes/401 must stop the old cycle after one refresh. Leave/unmount while a read is pending and verify cancellation with no late refresh. HTTP/network/invalid responses retain the current cards without endless retries. No API/service/data migration change; authenticated target smoke pending.
 
@@ -872,3 +897,10 @@ Verify Admin and Portal together before enabling publication of multi-video cont
 1. Check the additive migration 033 or equivalent bootstrap and the partial due index. Confirm the Node server starts its reschedule worker. Existing sessions need no backfill.
 2. In an isolated environment, plan attendance, move a future session, drop its acknowledgement and retry. Check the time from a second member and restart the server before the next sweep. Verify exactly one current move notice per eligible planner and no stale reminder. Use an isolated mail sink only.
 3. Check `study_group.reschedule_failed`, `study_group.reschedule_retry` and notification job outcomes separately. A saved change and an email delivery have separate outcomes. If rolling back to a build without the worker, drain or record pending changes first, retain the column and index, and verify delivery after recovery.
+
+## 课程署名与可选邮件验收（2026-12-18）
+
+1. 先核验 Portal 支持两个邮件开关、旧模板升级与任务处理。Admin 部署时先执行 `20261218000100_course_professor_name` 可空列迁移，再启动新版服务与编辑页。发布期间两个开关都保持关闭。
+2. 用隔离课程分别验证双语署名、单语署名、清空后再发布和旧快照回滚。确认授权方、六条功能与顺序保持原值。
+3. 在隔离环境使用模拟通知事件和拦截邮件的测试传输。分别保存两种成功模板，检查重开、冲突、不同语言及邮件回退。验证关闭时只有站内信，开启后新事件才有邮件，重放和并发消费不会多发，关闭再开启不补历史。勿用真实付款或生产收件人。
+4. 出现异常先分别关闭两项邮件并回读确认。已交给邮件服务的投递无法撤回。保留可空列和模板数据，旧客户端省略教授姓名或邮件字段时仍应保留原配置。无需变更 Stripe 收据设置。

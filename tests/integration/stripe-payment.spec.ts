@@ -174,8 +174,13 @@ test("signed refund callbacks synchronise only successful full refunds and retry
   stripe.refunds.list = (async (input: { starting_after?: string }) => ({ data: input.starting_after ? refunds.slice(1) : refunds.slice(0, 1), has_more: !input.starting_after && refunds.length > 1 })) as unknown as typeof stripe.refunds.list;
   stripe.refunds.retrieve = (async () => refunds[1]) as unknown as typeof stripe.refunds.retrieve;
   try {
-    stripe.refunds.create = (async () => ({ id: "re_pending_operator", status: "pending" })) as unknown as typeof stripe.refunds.create;
+    const requests: Stripe.RefundCreateParams[] = [];
+    stripe.refunds.create = (async (input: Stripe.RefundCreateParams) => {
+      requests.push(input);
+      return { id: "re_pending_operator", status: "pending" };
+    }) as unknown as typeof stripe.refunds.create;
     const pending = await actOnOperatorOrder({ ...result.buyer, role: "operator", status: "active" }, { orderId: result.order.id, action: "refund" });
+    expect(requests).toEqual([{ payment_intent: session.payment_intent, metadata: { app: "learning_guide", orderId: result.order.id, environment: "LOCAL" } }]);
     expect(pending.order?.status).toBe("paid");
     expect((await store.checkEntitlement(result.buyer.id, "epicureanism")).allowed).toBe(true);
     expect((await send("charge.refunded", "evt_refund_invalid_signature", charge.id, "invalid")).status).toBe(400);
@@ -236,6 +241,9 @@ test("all eight lookup keys produce the correct subscription period and server p
     expect(result.quote.price?.termMonths).toBe(mapping.termMonths);
     const call = requests.at(-1)!;
     expect(call.input.mode).toBe("subscription");
+    expect(result.order.stripeEnvironment).toBe("LOCAL");
+    expect(call.input.metadata?.environment).toBe("LOCAL");
+    expect(call.input.subscription_data?.metadata?.environment).toBe("LOCAL");
     expect(call.input.line_items).toEqual([{ price: "price_" + mapping.id, quantity: 1 }]);
     expect(call.input.customer_email).toBeUndefined();
     expect(call.input.managed_payments).toEqual({ enabled: false });
@@ -263,6 +271,15 @@ test("subscription records use purchased product imagery and term, including leg
   const { productName, productImage, ...legacyPrice } = result.order.price!;
   const legacy = await presentSubscriptionOrders([{ ...overview.orders[0], price: legacyPrice }]);
   expect(legacy[0].presentation).toEqual(orders[0].presentation);
+  const retrieve = stripe.prices.retrieve;
+  let remoteReads = 0;
+  stripe.prices.retrieve = (async () => { remoteReads++; throw new Error("Offline"); }) as typeof retrieve;
+  try {
+    const instant = await presentSubscriptionOrders([{ ...overview.orders[0], price: legacyPrice }], true);
+    expect(remoteReads).toBe(0);
+    expect(instant[0].presentation.name).toBeTruthy();
+    expect(instant[0].presentation.image).toBeTruthy();
+  } finally { stripe.prices.retrieve = retrieve; }
   const localFallback = await presentSubscriptionOrders([{
     ...overview.orders[0],
     plan: { name: "Science", scope: "category", scopeId: "Science", termMonths: 6 },
@@ -281,6 +298,22 @@ test("wrong yearly interval, inactive, metered and missing prices fail closed", 
   }
   catalog.set("science-pc-12", entry);
   await expect(prices.resolveSubscriptionPrice("untrusted-client-price")).rejects.toMatchObject({ code: "price_unavailable" });
+});
+
+test("retry after a pre-marker Checkout request preserves the original Stripe parameters", async () => {
+  const buyer = await user();
+  const { quote } = await store.createQuote(buyer.id, "science-pc-6");
+  const { order } = await store.createPendingStripeOrder(buyer.id, quote.id);
+  await store.editProductData(data => {
+    const old = data.orders.find(item => item.id === order.id)!;
+    old.checkoutOrigin = "https://payment.example.test";
+    old.checkoutLocale = "en-GB";
+  });
+  await payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request());
+  const call = requests.at(-1)!;
+  expect(call.options?.idempotencyKey).toBe("learning-guide-checkout-" + order.id);
+  expect(call.input.metadata).not.toHaveProperty("environment");
+  expect(call.input.subscription_data?.metadata).not.toHaveProperty("environment");
 });
 
 test("duplicate clicks reuse one Checkout and quotes cannot be used by another account", async () => {
@@ -348,6 +381,80 @@ test("webhook signature and unpaid sessions never grant access", async () => {
   expect((await store.getLearningOverview(result.buyer.id)).entitlements).toHaveLength(0);
 });
 
+test("a paid purchase uses one expanded retrieval per check or webhook and no provider read after commit", async () => {
+  const { buyer, order } = await checkout();
+  const { session, start, end } = paidSession(order);
+  session.invoice = { id: "in_expanded", status_transitions: { paid_at: start }, lines: { has_more: false, data: [
+    { period: { start, end }, pricing: { price_details: { price: order.price!.stripePriceId } } },
+  ] } } as Stripe.Invoice;
+  const original = stripe.checkout.sessions.retrieve, invoice = stripe.invoices.retrieve, subscription = stripe.subscriptions.retrieve;
+  const reads: string[][] = [];
+  let extraReads = 0;
+  stripe.checkout.sessions.retrieve = (async (id: string, params: Stripe.Checkout.SessionRetrieveParams) => {
+    reads.push(params.expand || []);
+    return sessions.get(id);
+  }) as typeof original;
+  stripe.invoices.retrieve = (async () => { extraReads++; throw new Error("Unexpected Invoice read"); }) as typeof invoice;
+  stripe.subscriptions.retrieve = (async () => { extraReads++; throw new Error("Unexpected Subscription read"); }) as typeof subscription;
+  try {
+    const check = () => orderPayments.manageOrderPayment(buyer.id, order.id, "check");
+    expect((await check()).order.status).toBe("paid");
+    expect(reads).toHaveLength(1);
+    expect((await check()).order.status).toBe("paid");
+    expect(reads).toHaveLength(1);
+    expect((await send("checkout.session.completed", "evt_expanded", session.id)).status).toBe(200);
+    expect(reads).toEqual(Array(2).fill(["line_items", "subscription", "invoice"]));
+    expect(extraReads).toBe(0);
+    const overview = await store.getLearningOverview(buyer.id);
+    expect(overview.entitlements).toHaveLength(1);
+    expect(overview.subscriptions).toHaveLength(1);
+  } finally {
+    stripe.checkout.sessions.retrieve = original;
+    stripe.invoices.retrieve = invoice;
+    stripe.subscriptions.retrieve = subscription;
+  }
+});
+
+test("incomplete expanded invoice falls back to verified lines and concurrent checks cannot duplicate access", async () => {
+  const { buyer, order } = await checkout();
+  const { session, start, end } = paidSession(order);
+  session.invoice = { id: "in_fallback", lines: { has_more: true, data: [] } } as unknown as Stripe.Invoice;
+  const check = () => orderPayments.manageOrderPayment(buyer.id, order.id, "check");
+  expect((await check()).order.state).toBe("synchronising");
+  expect((await store.getLearningOverview(buyer.id)).entitlements).toHaveLength(0);
+  invoices.set(session.invoice.id, { id: session.invoice.id, lines: { has_more: false, data: [
+    { period: { start, end }, pricing: { price_details: { price: order.price!.stripePriceId } } },
+  ] } } as Stripe.Invoice);
+  const [response, first, second] = await Promise.all([send("checkout.session.completed", "evt_fallback", session.id), check(), check()]);
+  expect(response.status).toBe(200);
+  expect([first.order.status, second.order.status]).toEqual(["paid", "paid"]);
+  const overview = await store.getLearningOverview(buyer.id);
+  expect(overview.subscriptions).toHaveLength(1);
+  expect(overview.entitlements).toHaveLength(1);
+});
+
+test("positive purchases reject no-payment, stale signatures, mismatched currency and wrong subscription owner", async () => {
+  const { order, buyer } = await checkout();
+  const { session, subscription } = paidSession(order);
+  const type = "checkout.session.completed", id = "evt_security";
+  const payload = JSON.stringify({ id, type, data: { object: { id: session.id } } });
+  const stale = stripe.webhooks.generateTestHeaderString({ payload, secret, timestamp: Math.floor(Date.now() / 1000) - 7200 });
+  expect((await send(type, id, session.id, stale)).status).toBe(400);
+  session.payment_status = "no_payment_required";
+  expect((await send(type, id, session.id)).status).toBe(400);
+  session.payment_status = "paid";
+  session.currency = "gbp";
+  expect((await send(type, id, session.id)).status).toBe(400);
+  session.currency = "usd";
+  const customer = subscription.customer;
+  subscription.customer = "cus_wrong";
+  expect((await send(type, id, session.id)).status).toBe(400);
+  expect((await store.getLearningOverview(buyer.id)).entitlements).toHaveLength(0);
+  subscription.customer = customer;
+  expect((await send(type, id, session.id)).status).toBe(200);
+  expect((await store.getLearningOverview(buyer.id)).entitlements).toHaveLength(1);
+});
+
 test("verified payment fulfils once; wrong amount and price retry without consuming event", async () => {
   const result = await checkout();
   const { session } = paidSession(result.order);
@@ -363,6 +470,111 @@ test("verified payment fulfils once; wrong amount and price retry without consum
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions).toHaveLength(1);
 });
 
+test("purchases retain the originating sandbox, while unmarked orders stay unmarked", async () => {
+  try {
+    for (const environment of ["LOCAL", "DEV", "SIT", "UAT", "SANDBOX", undefined]) {
+      Object.assign(process.env, { APP_ENV: environment === "LOCAL" || !environment ? "DEV" : environment,
+        STORAGE_BACKEND: environment === "LOCAL" || !environment ? "local" : "fs", STRIPE_SANDBOX: environment ? "1" : "0" });
+      const result = await checkout();
+      const { session, subscription, end } = paidSession(result.order);
+      expect(session.metadata?.environment).toBe(environment);
+      expect(requests.at(-1)?.input.subscription_data?.metadata?.environment).toBe(environment);
+      expect(result.order.stripeEnvironment).toBe(environment);
+      process.env.STRIPE_SANDBOX = "1";
+      expect((await send("checkout.session.completed", "evt_purchase_" + session.id, session.id)).status).toBe(200);
+      const data = await store.readProductData();
+      const created = data.subscriptions.find(item => item.stripeSubscriptionId === subscription.id);
+      expect(created).toBeDefined();
+      expect(created?.stripeEnvironment).toBe(environment);
+      expect((await store.getLearningOverview(result.buyer.id)).subscriptions[0]).not.toHaveProperty("stripeEnvironment");
+      expect((await store.listOperatorOrders({ search: result.order.id }))[0].subscription).not.toHaveProperty("stripeEnvironment");
+      if (!environment) {
+        const id = "in_historical";
+        invoices.set(id, { id, parent: { subscription_details: { subscription: subscription.id } }, currency: "usd",
+          amount_paid: result.order.amountMinor, status: "paid", billing_reason: "subscription_cycle",
+          lines: { has_more: false, data: [{ period: { start: end, end: end + 180 * 86400 }, pricing: { price_details: { price: result.order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice);
+        expect((await send("invoice.paid", "evt_historical", id)).status).toBe(200);
+        const renewed = (await store.readProductData()).orders.find(order => order.stripeInvoiceId === id);
+        expect(renewed?.status).toBe("paid");
+        expect(renewed).not.toHaveProperty("stripeEnvironment");
+      }
+    }
+  } finally {
+    Object.assign(process.env, { APP_ENV: "DEV", STORAGE_BACKEND: "local", STRIPE_SANDBOX: "1" });
+  }
+});
+
+test("one paid Checkout and Invoice reach five receivers, only the owner fulfils on replay", async () => {
+  const file = path.join(directory, "data/knowledge_system/learning_guide/product.json");
+  const otherSite = JSON.stringify(await store.readProductData());
+  const result = await checkout();
+  const { session, subscription, start, end } = paidSession(result.order);
+  subscription.metadata = session.metadata!;
+  const invoice = { id: "in_shared", parent: { subscription_details: { subscription: subscription.id, metadata: subscription.metadata } },
+    currency: "usd", amount_paid: result.order.amountMinor, status: "paid", billing_reason: "subscription_create",
+    lines: { has_more: false, data: [{ period: { start, end }, pricing: { price_details: { price: result.order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice;
+  invoices.set(invoice.id, invoice);
+  const owner = await readFile(file, "utf8");
+  const events = [["invoice.paid", invoice], ["checkout.session.completed", session]] as const;
+  async function deliver() {
+    for (const [type, object] of events) {
+      const payload = JSON.stringify({ id: "evt_shared_" + object.id, type, livemode: false, data: { object } });
+      const signature = stripe.webhooks.generateTestHeaderString({ payload, secret: process.env.STRIPE_WEBHOOK_SECRET! });
+      const response = await webhook.POST(new Request("https://payment.example.test/api/payment/webhook", {
+        method: "POST", body: payload, headers: { "stripe-signature": signature } }));
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      if (process.env.STORAGE_BACKEND === "fs") expect(body).toEqual({ ok: true, ignored: true, reason: "different_environment" });
+      else expect(body.ignored).not.toBe(true);
+    }
+  }
+  try {
+    await writeFile(file, otherSite);
+    for (const receiver of ["DEV", "SIT", "UAT", "SANDBOX"]) {
+      Object.assign(process.env, { APP_ENV: receiver, STORAGE_BACKEND: "fs", STRIPE_WEBHOOK_SECRET: "whsec_fixture_" + receiver });
+      await deliver();
+      expect(await readFile(file, "utf8")).toBe(otherSite);
+    }
+  } finally {
+    Object.assign(process.env, { APP_ENV: "DEV", STORAGE_BACKEND: "local", STRIPE_WEBHOOK_SECRET: secret });
+    await writeFile(file, owner);
+  }
+  await deliver();
+  await deliver();
+  const overview = await store.getLearningOverview(result.buyer.id);
+  expect(overview.orders).toHaveLength(1);
+  expect(overview.orders[0].status).toBe("paid");
+  expect(overview.subscriptions).toHaveLength(1);
+  expect(overview.entitlements).toHaveLength(1);
+});
+
+test("purchase invoice skips only a fully matched Checkout and still records payment, altered evidence cannot change the order", async () => {
+  const { order, buyer } = await checkout();
+  const { session, subscription, start, end } = paidSession(order);
+  subscription.metadata = session.metadata!;
+  const invoice = { id: "in_matched", customer: session.customer, parent: { subscription_details: { subscription: subscription.id } },
+    status: "paid", billing_reason: "subscription_create", amount_paid: order.amountMinor, currency: "usd",
+    lines: { has_more: false, data: [{ period: { start, end }, pricing: { price_details: { price: order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice;
+  invoices.set(invoice.id, invoice);
+  session.invoice = invoice;
+  expect((await send("checkout.session.completed", "evt_paid_first", session.id)).status).toBe(200);
+  const retrieve = stripe.checkout.sessions.retrieve;
+  let lookups = 0;
+  stripe.checkout.sessions.retrieve = (async (id: string) => { lookups++; return sessions.get(id); }) as typeof retrieve;
+  try {
+    invoice.amount_paid++;
+    expect((await send("invoice.paid", "evt_matched", invoice.id)).status).toBe(400);
+    invoice.amount_paid--;
+    expect((await send("invoice.paid", "evt_matched", invoice.id)).status).toBe(200);
+    expect(lookups).toBe(0);
+    expect((await store.getOrderForUser(buyer.id, order.id))?.stripeInvoiceId).toBe(invoice.id);
+    session.invoice = null;
+    expect((await send("invoice.paid", "evt_recheck", invoice.id)).status).toBe(200);
+    expect(lookups).toBe(1);
+    expect((await store.getLearningOverview(buyer.id)).entitlements).toHaveLength(1);
+  } finally { stripe.checkout.sessions.retrieve = retrieve; }
+});
+
 test("invoice before checkout, renewals and cancellation reconcile using current Stripe state", async () => {
   const result = await checkout();
   const { session, subscription, start, end } = paidSession(result.order);
@@ -370,10 +582,18 @@ test("invoice before checkout, renewals and cancellation reconcile using current
   invoices.set(invoice.id, invoice);
   expect((await send("invoice.paid", "evt_invoice_first", invoice.id)).status).toBe(200);
   expect((await send("checkout.session.completed", "evt_checkout_late", session.id)).status).toBe(200);
+  expect((await store.readProductData()).subscriptions.find(s => s.stripeSubscriptionId === subscription.id)).toMatchObject({ stripeEnvironment: "LOCAL" });
+  expect((await store.getSubscriptionOverview(result.buyer.id)).subscriptions[0]).not.toHaveProperty("stripeEnvironment");
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions).toHaveLength(1);
   const renewed = { ...invoice, id: "in_renew", billing_reason: "subscription_cycle", lines: { ...invoice.lines, data: [{ ...invoice.lines.data[0], period: { start: end, end: end + 180 * 86400 } }] } } as Stripe.Invoice;
   invoices.set(renewed.id, renewed);
   expect((await send("invoice.paid", "evt_renew", renewed.id)).status).toBe(200);
+  expect((await store.readProductData()).orders.find(o => o.stripeInvoiceId === renewed.id)).toMatchObject({ stripeEnvironment: "LOCAL" });
+  const next = { ...renewed, id: "in_renew_next", lines: { ...renewed.lines, data: [{ ...renewed.lines.data[0],
+    period: { start: end + 180 * 86400, end: end + 360 * 86400 } }] } } as Stripe.Invoice;
+  invoices.set(next.id, next);
+  for (const id of ["evt_renew_next", "evt_renew_next_repeat"]) expect((await send("invoice.paid", id, next.id)).status).toBe(200);
+  expect((await store.readProductData()).orders.filter(o => o.stripeInvoiceId === next.id)).toMatchObject([{ stripeEnvironment: "LOCAL", status: "paid" }]);
   subscription.cancel_at_period_end = true;
   expect((await send("customer.subscription.updated", "evt_cancel", subscription.id)).status).toBe(200);
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions[0].cancelAtPeriodEnd).toBe(true);
@@ -403,6 +623,7 @@ test("failed renewal retains one order through retries and recovery restores acc
   expect(first.state).toBe("grace");
   const renewalOrders = async () => (await store.readProductData()).orders.filter(order => order.stripeInvoiceId === "in_failed");
   const [failed] = await renewalOrders();
+  expect(failed).toMatchObject({ stripeEnvironment: "LOCAL" });
   expect(failed).toMatchObject({ status: "failed", amountMinor: result.order.amountMinor });
   expect(failed.paidAt).toBeUndefined();
   expect((await store.readProductData()).entitlements.some(item => item.sourceOrderId === failed.id)).toBe(false);
@@ -421,6 +642,7 @@ test("failed renewal retains one order through retries and recovery restores acc
   expect((await send("invoice.paid", "evt_recovery", "in_failed")).status).toBe(200);
   expect((await send("invoice.payment_failed", "evt_stale_after_payment", "in_failed")).status).toBe(200);
   const recovered = await renewalOrders();
+  expect(recovered[0]).toMatchObject({ stripeEnvironment: "LOCAL" });
   expect(recovered).toHaveLength(1);
   expect(recovered[0]).toMatchObject({ id: failed.id, status: "paid", paidAt: new Date(end * 1000).toISOString() });
   expect((await store.readProductData()).entitlements.some(item => item.sourceOrderId === failed.id && item.state === "active")).toBe(true);
@@ -1210,7 +1432,7 @@ async function recoveryRoutes(state: { user: Awaited<ReturnType<typeof user>> | 
       b.onResolve({ filter: /(?:services\/(?:productAuth|orderPaymentService|orderManagementHttp|paymentService)|contracts\/order-management)$/ }, args => ({ path: args.path, namespace: "fixture" }));
       b.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ contents:
         args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.orderRecoveryApi.state.user}" :
-        args.path.endsWith("orderPaymentService") ? "export const listManagedOrders=(...a)=>globalThis.orderRecoveryApi.service.listManagedOrders(...a),manageOrderPayment=(...a)=>globalThis.orderRecoveryApi.service.manageOrderPayment(...a)" :
+        args.path.endsWith("orderPaymentService") ? "export const {listManagedOrders,manageOrderPayment,returnOrderStatus,checkLearnerOrder}=globalThis.orderRecoveryApi.service" :
         args.path.endsWith("orderManagementHttp") ? "export const orderManagementResponse=(...a)=>globalThis.orderRecoveryApi.http.orderManagementResponse(...a),orderManagementFailure=(...a)=>globalThis.orderRecoveryApi.http.orderManagementFailure(...a)" :
         args.path.endsWith("order-management") ? "export const OrderManagementError=globalThis.orderRecoveryApi.contract.OrderManagementError,parseOrderAction=globalThis.orderRecoveryApi.contract.parseOrderAction" :
         "export const checkoutRequestOrigin=(...a)=>globalThis.orderRecoveryApi.payment.checkoutRequestOrigin(...a)" }));
@@ -1238,9 +1460,13 @@ test("account order APIs cover list/check/resume/cancel in both locales with pri
       expect((await invoke({ action: "check" }, undefined, "../bad")).status).toBe(400);
       const listed = await list.GET(new Request(url)); expect(listed.headers.get("Cache-Control")).toContain("no-store"); expect(listed.headers.get("Vary")).toContain("Cookie");
       expect((await listed.json()).data.orders).toHaveLength(1);
+      const status = () => list.GET(new Request(url + "&orderId=" + result.order.id));
+      expect((await (await status()).json()).data.orders).toEqual([{ id: result.order.id, status: "pending" }]);
       const checked = await invoke({ action: "check" }); expect(checked.status).toBe(200); expect((await checked.json()).data.order.canResume).toBe(true);
+      expect((await invoke({ action: "check" })).status).toBe(429);
       expect((await (await invoke({ action: "resume" })).json()).data.checkoutUrl).toBe(session.url);
       state.user = await user(); expect((await invoke({ action: "cancel" })).status).toBe(404); expect(session.status).toBe("open");
+      expect((await status()).status).toBe(404);
       state.user = result.buyer; expect((await (await invoke({ action: "cancel" })).json()).data.order.status).toBe("canceled");
       expect((await invoke({ action: "cancel" })).status).toBe(200);
       state.user = null;
@@ -1382,6 +1608,63 @@ function paidCredit(order: Awaited<ReturnType<typeof checkout>>["order"]) {
   return { ...remote, invoice };
 }
 
+test("upgrade checks coalesce, use one Checkout, verify invoice and do not replay a completed upgrade on invoice delivery", async () => {
+  const src = await creditSource();
+  const priceRead = stripe.prices.retrieve, checkoutRead = stripe.checkout.sessions.retrieve;
+  const subRead = stripe.subscriptions.retrieve, invoiceRead = stripe.invoices.retrieve, paymentsRead = stripe.invoicePayments.list;
+  let prices = 0, checkouts = 0, targetReads = 0, invoicesRead = 0, payments = 0;
+  try {
+    stripe.prices.retrieve = (async (id: string) => { prices++; return priceRead.call(stripe.prices, id); }) as typeof priceRead;
+    const { quote } = await productStore.createUpgradeQuote(src.buyer.id, src.source.id);
+    expect(prices).toBe(0);
+    const { order } = await payment.startPayment(src.buyer, { quoteId: quote.id, consents: consent }, request());
+    expect(prices).toBe(1);
+    const paid = paidCredit(order);
+    stripe.checkout.sessions.retrieve = (async (id: string) => { checkouts++; return sessions.get(id); }) as typeof checkoutRead;
+    stripe.subscriptions.retrieve = (async (id: string) => { if (id === paid.subscription.id) targetReads++; return subscriptions.get(id); }) as typeof subRead;
+    stripe.invoices.retrieve = (async (id: string) => { invoicesRead++; return invoices.get(id); }) as typeof invoiceRead;
+    stripe.invoicePayments.list = (async () => { payments++; return { data: [] }; }) as unknown as typeof paymentsRead;
+    const results = await Promise.all(Array.from({ length: 10 }, () => orderPayments.checkLearnerOrder(src.buyer.id, order.id)));
+    expect(results.every(item => item.order.status === "paid")).toBe(true);
+    expect({ checkouts, targetReads, invoicesRead, payments }).toEqual({ checkouts: 1, targetReads: 0, invoicesRead: 1, payments: 1 });
+    expect((await send("invoice.paid", "evt_credit_settled", paid.invoice.id)).status).toBe(200);
+    expect(checkouts).toBe(1);
+    expect((await store.getLearningOverview(src.buyer.id)).entitlements.filter(item => item.state === "active")).toHaveLength(1);
+    expect((await store.readProductData()).stripeEvents.some(item => item.id === "evt_credit_settled")).toBe(true);
+  } finally {
+    stripe.prices.retrieve = priceRead;
+    stripe.checkout.sessions.retrieve = checkoutRead;
+    stripe.subscriptions.retrieve = subRead;
+    stripe.invoices.retrieve = invoiceRead;
+    stripe.invoicePayments.list = paymentsRead;
+  }
+});
+
+test("upgrade rejects a mismatched discount and a failed payment lookup without canceling the source", async () => {
+  const src = await creditSource();
+  const { quote } = await productStore.createUpgradeQuote(src.buyer.id, src.source.id);
+  const { order } = await payment.startPayment(src.buyer, { quoteId: quote.id, consents: consent }, request());
+  const paid = paidCredit(order), original = stripe.invoicePayments.list;
+  paid.session.invoice = paid.invoice;
+  const discounts = paid.invoice.discounts;
+  paid.invoice.discounts = [{ source: { coupon: "coupon_wrong" } }] as Stripe.Invoice["discounts"];
+  expect((await send("checkout.session.completed", "evt_credit_guard", paid.session.id)).status).toBe(400);
+  paid.invoice.discounts = discounts;
+  try {
+    stripe.invoicePayments.list = (async () => { throw new Error("provider timeout"); }) as unknown as typeof original;
+    expect((await send("checkout.session.completed", "evt_credit_guard", paid.session.id)).status).toBe(500);
+    expect((await store.getOrderForUser(src.buyer.id, order.id))?.status).toBe("pending");
+    expect(src.subscription.status).toBe("active");
+  } finally { stripe.invoicePayments.list = original; }
+  const [delivery, check] = await Promise.all([send("checkout.session.completed", "evt_credit_guard", paid.session.id),
+    orderPayments.checkLearnerOrder(src.buyer.id, order.id)]);
+  expect(delivery.status).toBe(200);
+  expect(check.order.status).toBe("paid");
+  const data = await store.readProductData();
+  expect(data.entitlements.filter(item => item.sourceOrderId === order.id)).toHaveLength(1);
+  expect(data.notifications.filter(item => item.userId === src.buyer.id && item.title === "Upgrade successful")).toHaveLength(1);
+});
+
 for (const months of [6, 12] as const) test(`credit upgrade ${months}m creates a new subscription with full once-only credit and cancels only after paid`, async () => {
   const result = await creditSource(months);
   const { quote } = await productStore.createUpgradeQuote(result.buyer.id, result.source.id);
@@ -1393,6 +1676,8 @@ for (const months of [6, 12] as const) test(`credit upgrade ${months}m creates a
     discounts: [{ coupon: months === 6 ? "coupon39" : "coupon78" }] });
   expect(requests.at(-1)!.input.allow_promotion_codes).toBeUndefined();
   expect(requests.at(-1)!.input.subscription_data?.trial_period_days).toBeUndefined();
+  expect(requests.at(-1)!.input.metadata?.environment).toBe("LOCAL");
+  expect(requests.at(-1)!.input.subscription_data?.metadata?.environment).toBe("LOCAL");
   expect(creditCancellations.length).toBe(before);
   const repeat = await payment.startPayment(result.buyer, { quoteId: quote.id, consents: consent }, request());
   expect(repeat.order.id).toBe(pending.order.id);
@@ -1400,6 +1685,7 @@ for (const months of [6, 12] as const) test(`credit upgrade ${months}m creates a
   expect((await send("invoice.paid", "evt_credit_first_" + months, paid.invoice.id)).status).toBe(200);
   const overview = await store.getLearningOverview(result.buyer.id);
   const target = overview.subscriptions.find(s => s.stripeSubscriptionId === paid.subscription.id)!;
+  expect((await store.readProductData()).subscriptions.find(s => s.id === target.id)).toMatchObject({ stripeEnvironment: "LOCAL" });
   expect(target.state).toBe("active");
   expect(target.validTo).toBe(new Date(paid.end * 1000).toISOString());
   expect(paid.end).toBeGreaterThan(result.subscription.items.data[0].current_period_end);

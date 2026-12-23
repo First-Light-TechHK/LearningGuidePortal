@@ -1,5 +1,25 @@
 # Stripe sandbox configuration and verification
 
+## Shared sandbox webhooks
+
+每次 HTTP 投递查看一条 `payment.webhook` 日志。按验签后的 `eventId`、`eventType` 对照 Stripe Workbench，检查 `sourceEnvironment`、`receiverEnvironment`、`environmentSource`、`decision`、`httpStatus`、`durationMs` 和 `errorCode`。未验签时事件信息为空。来源未知时记录 `unknown_environment`，单独保留实际处理结果。跨站投递仍会显示在各接收端，明确属于其他环境且无本地绑定时返回 200 和 `different_environment`。
+
+本地启动器在校验测试密钥和回环地址后，为 Smoke Checkout、测试 Invoice、Invoice Item 和 Refund 添加 `environment=LOCAL`。连通性探针保留 `app=local_webhook_transport_probe`。旧版主动退款只在订单环境与当前沙盒一致时附加应用名、订单 ID 和环境。Dashboard 人工退款仍按原流程核验。
+
+设置 `STRIPE_SANDBOX=1` 后，服务端从 `APP_ENV` 确定接收环境。DEV 配合 `STORAGE_BACKEND=local` 表示 LOCAL。云端 DEV 对应 www 和裸域。SIT、UAT、SANDBOX 分别对应同名子域。请求 Host、浏览器参数和 Stripe 测试密钥不决定订单归属。每个端点继续使用自己的签名密钥。
+
+新建订阅时写入 Checkout 和 Subscription 的 `metadata.environment`。Invoice 兼容 `parent.subscription_details.metadata` 和旧的 `subscription_details.metadata`。旧数据可通过关联订阅及 Checkout 的原始成功或取消地址识别，校验域名、路径和订单或报价 ID。本地绑定与外部标记冲突时保留错误响应。缺少归属证据时继续走原业务校验，禁止仅凭找不到订单判断为外站。相同环境下的多个本地实例无法用此标记互相区分。
+
+在 Portal 根目录可以离线运行以下 PowerShell 命令。测试使用临时文件、模拟 Stripe 查询和 Stripe SDK 测试签名，无需启动站点或 Stripe CLI。
+
+```powershell
+node.exe --max-old-space-size=1000 --import tsx --require ./scripts/register-tsconfig-paths.cjs --test --test-concurrency=1 tests/unit/stripe-webhook-environment.test.ts
+```
+
+Windows 上使用工作区规定的内存护栏启动以上命令。检查五个接收环境的过期事件矩阵。归属站点更新订单并记录一次事件，其他站点返回 200 和 `different_environment` 且数据不变。再运行支付集成测试，核对购买、账单、重复投递和升级。
+
+部署后在实际已配置的测试端点验证一次新付款和一次历史事件。以相同事件 ID 分别检查 Checkout 和 Invoice 的投递记录。所属环境返回 200 且仅开通一次，其他接收环境返回 200 和 `different_environment`。重送同一事件时不应新增订单或重复授权。旧的失败记录仍保留在 Workbench 历史中。
+
 ## Scope
 
 This configuration uses Stripe test keys. Local development uses local storage; the AWS DEV site uses its existing PostgreSQL and S3 storage. No live Stripe price, live subscription or account-wide Managed Payments setting was changed.
@@ -62,9 +82,13 @@ The combined launcher keeps the application and CLI on the same in-memory signin
 ```sh
 npm run build
 npm run stripe:local
+# Run Portal source and the same real listener without using a production build.
+npm run stripe:local -- --dev
 # Isolated real forwarding probe: expires an unpaid Checkout; no card/charge.
 npm run stripe:local -- --smoke
 ```
+
+To test in the actual local BackOffice, build the BackOffice client and server first, then run `node scripts/local-tutor-feedback.mjs --stripe --dev` from Portal. It starts the BackOffice on its configured local port and runs the current Portal source with a real Stripe CLI listener and the existing local Portal data. Use a verified local learner to start Checkout from Portal and look up the order in BackOffice.
 
 Use `STRIPE_CLI_PATH` when the official Stripe CLI binary is not on PATH, and `STRIPE_LOCAL_PORT` to override 3014. Do not run the normal launcher and smoke probe on the same port simultaneously. The normal launcher uses existing local data; `--smoke` uses disposable data. The listener includes Checkout completion/async success/async failure/expiry, invoice.paid/payment_failed/voided, and customer.subscription.updated/deleted. CLI secrets differ from registered endpoint secrets. The original separate-process approach below requires matching the application's signing secret to the listener secret.
 

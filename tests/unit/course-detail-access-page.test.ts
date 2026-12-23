@@ -28,7 +28,7 @@ async function checkCoverContrast(hero: Locator, file: string) {
         .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
       return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     };
-    return ["[data-course-title]", "[data-course-title] + p", "[data-course-learning-language]"].map(selector => {
+    return ["[data-course-title]", "[data-course-title] + p"].map(selector => {
       // Sample the rendered overlay in the empty top margin, then composite the browser's text colour on it.
       ctx.drawImage(image, 4, 4, 1, 1, 0, 0, 1, 1);
       const background = luminance();
@@ -49,7 +49,7 @@ test("course detail hides the plan card for entitled learners and retains purcha
   const root = process.cwd(), output = path.join(root, "test-results/course-detail-access");
   await mkdir(output, { recursive: true });
   const bundle = await build({ stdin: { contents: 'export { default } from "./app/[locale]/portal/courses/[slug]/page"; export { CatalogueCourseCard } from "./components/portal/CatalogueCourseCard";', resolveDir: root, loader: "tsx" }, bundle: true, write: false, outfile: path.join(output, "page.cjs"), platform: "node", format: "cjs", jsx: "automatic", external: ["react", "react/jsx-runtime"], loader: { ".css": "local-css" }, plugins: [{ name: "page-context", setup(b) {
-    b.onResolve({ filter: /^(next\/|@\/services\/|@\/components\/portal\/(PortalHeader|PortalFooter|StreamedContent|CourseThumbnail|CourseLearningModeDialog|CourseDetailSync)$)/ }, args => args.path === "@/services/courseCoverSigning" ? undefined : ({ path: args.path, namespace: "context" }));
+    b.onResolve({ filter: /^(next\/|@\/services\/|@\/components\/portal\/(PortalHeader|PortalFooter|StreamedContent|CourseLearningModeDialog|CourseDetailSync)$)/ }, args => args.path === "@/services/courseCoverSigning" ? undefined : ({ path: args.path, namespace: "context" }));
     b.onLoad({ filter: /.*/, namespace: "context" }, args => ({ loader: "tsx", resolveDir: root, contents:
       args.path.endsWith("productStore") ? "export const getPortalContent=()=>globalThis.courseCardTest.store.getPortalContent();export const getLessonBookmarks=(...a)=>globalThis.courseCardTest.store.getLessonBookmarks(...a);export const getCoursePage=(...a)=>globalThis.courseCardTest.store.getCoursePage(...a);export const isHiddenAdminCourse=async()=>false;export const getProductCourse=(...a)=>globalThis.courseCardTest.store.getProductCourse(...a);export const getCourseLearningMode=(...a)=>globalThis.courseCardTest.store.getCourseLearningMode(...a);export const listPlans=(...a)=>globalThis.courseCardTest.store.listPlans(...a);"
       : args.path.endsWith("productAuth") ? "export const currentProductUser=async()=>globalThis.courseCardTest.user;"
@@ -58,7 +58,6 @@ test("course detail hides the plan card for entitled learners and retains purcha
       : args.path === "next/image" ? "import React from 'react';export default function Image({unoptimized,...p}){return <img {...p}/>;}"
       : args.path === "next/link" ? "import React from 'react';export default function Link({prefetch,...p}){return <a {...p}/>;}"
       : args.path.endsWith("StreamedContent") ? "export const StreamedContent=({children})=>children;"
-      : args.path.endsWith("CourseThumbnail") ? "import React from 'react';export const CourseThumbnail=({src,title})=><img src={src} alt={title}/>;"
       : `export const ${args.path.split("/").pop()}=()=>null;` }));
   } }] });
   const compiled = bundle.outputFiles.find(file => file.path.endsWith(".cjs"))!;
@@ -71,7 +70,7 @@ test("course detail hides the plan card for entitled learners and retains purcha
     return `@font-face{font-family:Inter;font-style:normal;font-weight:${weight};src:url(data:font/woff2;base64,${font.toString('base64')}) format('woff2')}`;
   }))).join('');
   const { restore } = await isolate("lg-course-detail-access-");
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ["--mute-audio"] });
   try {
     const store = await import("../../services/productStore");
     const context = { store, user: null as Awaited<ReturnType<typeof verifiedUser>> | null };
@@ -86,8 +85,8 @@ test("course detail hides the plan card for entitled learners and retains purcha
     const snapshot = await readProductData();
     const fixtureCourse=snapshot.courses.find((course:{id:string})=>course.id===COURSE_ID);
     fixtureCourse.detailByLanguage = {
-      "en-GB": { licensor: "Example University · " + "A".repeat(140), shortDescription: "Short introduction", overview: "The full overview", outcomes: ["English outcome"], features: ["English benefit"] },
-      "zh-CN": { licensor: "示例大学（教育研究院）", shortDescription: "中文简介", overview: "完整中文概览", outcomes: ["中文学习目标"], features: [] },
+      "en-GB": { licensor: "Example University", professorName: "Ada Lee", shortDescription: "Short introduction", overview: "The full overview", outcomes: ["English outcome"], features: ["Videos", "Exhibits", "Study assistant", "Exercises", "Readings", "Two languages"] },
+      "zh-CN": { licensor: "示例大学（教育研究院）", professorName: "李老师", shortDescription: "中文简介", overview: "完整中文概览", outcomes: ["中文学习目标"], features: [] },
     };
     fixtureCourse.sections[0].lessons.push({...structuredClone(fixtureCourse.sections[0].lessons[0]),id:'unstarted-fixture',title:'Unstarted fixture lesson',isPublic:false});
     for (const row of [...snapshot.subscriptions, ...snapshot.entitlements].filter(row => row.userId === expired.id)) row.validTo = "2020-01-01T00:00:00Z";
@@ -115,12 +114,14 @@ test("course detail hides the plan card for entitled learners and retains purcha
         context.user = fixture.user;
         const html = renderToStaticMarkup(await render({ params: Promise.resolve({ locale, slug: COURSE_ID }) }));
         await page.locator("#root").evaluate((element, html) => { element.innerHTML = html; }, html);
+        assert.doesNotMatch(await page.locator("section:has([data-course-title])").innerText(), /Taught in |授课语言/);
         const expected = fixtureCourse.detailByLanguage[locale];
         for (const text of [expected.shortDescription, expected.overview, ...expected.outcomes])
           assert.equal(await page.getByText(text, { exact: true }).count(), 1);
         const provides = page.locator("aside section").first().locator("li");
-        assert.equal(await provides.count(), 1 + expected.features.length, "the licensor and exactly the published features");
-        if (expected.features.length) assert.equal(await provides.last().textContent(), expected.features[0]);
+        assert.deepEqual(await provides.allTextContents(), [
+          copy.licensedFrom + expected.licensor, copy.professor + expected.professorName, ...expected.features,
+        ], "the two localized credits do not replace or reorder any of the six features");
         const category = fixtureCourse.category;
         const label = (await store.getPortalContent()).categories.find(item => item.id === category)!.labels[locale];
         assert.equal(await page.locator("[data-course-track]").textContent(), label);
@@ -154,6 +155,26 @@ test("course detail hides the plan card for entitled learners and retains purcha
           if (fixture.name === "course") await page.screenshot({ path: path.join(output, `${locale}-${width}.png`), fullPage: true });
         }
       }
+      // Removing either credit on a new publication must not bring back the
+      // old teaching metadata, the other language or an empty label.
+      context.user = null;
+      const original = creditCourse.detailByLanguage[locale];
+      const creditRows = page.locator("aside section").first().locator("li");
+      const longName = "A".repeat(150);
+      for (const [values, rows] of [
+        [{ professorName: "   ", licensor: longName }, [copy.licensedFrom + longName]],
+        [{ professorName: " " + longName + " ", licensor: null }, [copy.professor + longName]],
+        [{ professorName: null, licensor: null }, []],
+      ] as const) {
+        creditCourse.detailByLanguage[locale] = { ...original, ...values };
+        await writeProductData(creditData);
+        const html = renderToStaticMarkup(await render({ params: Promise.resolve({ locale, slug: COURSE_ID }) }));
+        await page.locator("#root").evaluate((element, html) => { element.innerHTML = html; }, html);
+        assert.deepEqual(await creditRows.allTextContents(), [...rows, ...original.features]);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+      }
+      creditCourse.detailByLanguage[locale] = original;
+      await writeProductData(creditData);
       context.user = owner;await openLearningPoint(store, owner.id, PRIVATE_LP, `card-resume-${locale}`);
       await page.locator("#root").evaluate((element, html) => { element.innerHTML = html; }, renderToStaticMarkup(await render({ params: Promise.resolve({ locale, slug: COURSE_ID }) })));
       assert.equal(await page.locator('[data-course-plan-status]').count(), 0, 'learning history does not restore the hidden card');
@@ -248,6 +269,7 @@ test("course detail hides the plan card for entitled learners and retains purcha
       for(const outcome of modeling.outcomes!)assert.equal(await page.getByText(outcome,{exact:true}).count(),1);
       const credit = page.locator('li').filter({ hasText: copy.licensedFrom });
       assert.equal(await credit.count(), 0, 'no credit or placeholder for legacy courses');
+      assert.equal(await page.getByText(copy.professor, { exact: true }).count(), 0);
       for (const feature of modeling.features!) {
         assert.equal(await page.getByText(feature, { exact: true }).count(), feature === 'AI-guided deep comprehension' ? 0 : 1);
       }

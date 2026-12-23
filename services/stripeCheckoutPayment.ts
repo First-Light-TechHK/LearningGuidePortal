@@ -2,12 +2,14 @@ import type Stripe from "stripe";
 import type { CheckoutPaymentAttempt } from "@/contracts/payment";
 import { applyVerifiedStripeEvent, stripeOrderContext, assertStripeUpgradeAllowed, listPendingStripeCategoryCheckouts } from "./productStore";
 import { getStripe } from "./stripeClient";
+import { assertStripeEnvironment } from "./stripeSandboxEnvironment";
+import type { CheckWebhookEnvironment } from "./stripeWebhookEnvironment";
 import { reconcileCreditUpgradeCheckout } from "./stripeCreditUpgradePayment";
 
 const identifier = (value: string | { id: string } | null | undefined) => typeof value === "string" ? value : value?.id;
 const iso = (value: number | null | undefined) => value ? new Date(value * 1000).toISOString() : undefined;
 
-export async function reconcileStripeCheckoutAttempt(event: Stripe.PaymentIntentPaymentFailedEvent | Stripe.PaymentIntentProcessingEvent) {
+export async function reconcileStripeCheckoutAttempt(event: Stripe.PaymentIntentPaymentFailedEvent | Stripe.PaymentIntentProcessingEvent, check: CheckWebhookEnvironment) {
   const stripe = getStripe();
   const incoming = event.data.object;
   const { data: sessions } = await stripe.checkout.sessions.list({ payment_intent: incoming.id, limit: 2 });
@@ -15,6 +17,8 @@ export async function reconcileStripeCheckoutAttempt(event: Stripe.PaymentIntent
   if (candidates.length === 0) return { ignored: true };
   if (candidates.length !== 1) throw new Error("Ambiguous Checkout payment attempt.");
   const candidate = candidates[0];
+  const foreign = await check(candidate);
+  if (foreign) return foreign;
   const orderId = candidate.metadata?.orderId;
   if (!orderId) return { ignored: true };
   const context = await stripeOrderContext(orderId);
@@ -25,6 +29,8 @@ export async function reconcileStripeCheckoutAttempt(event: Stripe.PaymentIntent
     stripe.checkout.sessions.retrieve(candidate.id, { expand: ["line_items"] }),
     stripe.paymentIntents.retrieve(incoming.id),
   ]);
+  const ignored = await check(session) || await check(intent);
+  if (ignored) return ignored;
   const metadata = session.metadata;
   const line = session.line_items?.data[0];
   const sessionIntent = identifier(session.payment_intent);
@@ -61,13 +67,32 @@ export async function reconcileStripeCheckoutAttempt(event: Stripe.PaymentIntent
     checkoutAttempt: attempt, previousCheckoutAttemptId: order.checkoutPaymentAttempt?.eventId });
 }
 
-export async function reconcileStripeCheckout(event: { id: string; type: string; created?: number }, sessionId: string) {
+type CheckoutEvent = { id: string; type: string; created?: number };
+
+export async function retrieveCheckoutForFulfilment(sessionId: string) {
+  const started = performance.now();
+  const session = await getStripe().checkout.sessions.retrieve(sessionId, { expand: ["line_items", "subscription", "invoice"] });
+  if (session.id !== sessionId) throw new Error("Checkout identity mismatch.");
+  console.info(JSON.stringify({ type: "payment.checkout_retrieved", durationMs: Math.round(performance.now() - started) }));
+  return session;
+}
+
+export async function reconcileStripeCheckout(event: CheckoutEvent, sessionId: string, check?: CheckWebhookEnvironment) {
+  return reconcileRetrievedCheckout(event, await retrieveCheckoutForFulfilment(sessionId), check);
+}
+
+// Only reuse a fresh server-side retrieval, never a browser or webhook payload.
+export async function reconcileRetrievedCheckout(event: CheckoutEvent, session: Stripe.Checkout.Session, check?: CheckWebhookEnvironment) {
   const stripe = getStripe();
-  const session = await stripe.checkout.sessions.retrieve(sessionId, { expand: ["line_items", "subscription"] });
+  const sessionId = session.id;
+  if (check) {
+    const ignored = await check(session);
+    if (ignored) return ignored;
+  } else assertStripeEnvironment(session);
   if (session.metadata?.app !== "learning_guide") return { ignored: true };
   const context = await stripeOrderContext(session.metadata.orderId);
   if (!context) throw new Error("Order is not available yet.");
-  if (context.order.upgradeCredit) return reconcileCreditUpgradeCheckout(event, sessionId);
+  if (context.order.upgradeCredit) return reconcileCreditUpgradeCheckout(event, session, context.order);
   const { order } = context;
   if (session.metadata.userId !== order.userId || session.metadata.quoteId !== order.quoteId || session.metadata.planId !== order.planId
     || (order.stripeCheckoutSessionId && order.stripeCheckoutSessionId !== session.id)) throw new Error("Checkout identity mismatch.");
@@ -86,16 +111,26 @@ export async function reconcileStripeCheckout(event: { id: string; type: string;
     await applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "processing_checkout", orderId: order.id, attemptedAt: iso(event.created) });
     return { pending: true };
   }
-  if (session.status !== "complete" || !["paid", "no_payment_required"].includes(session.payment_status)) return { pending: true };
+  if (session.status !== "complete") return { pending: true };
+  if (session.payment_status !== "paid" && !(order.kind === "trial_activation" && order.amountMinor === 0 && session.payment_status === "no_payment_required")) {
+    throw new Error("Checkout payment status mismatch.");
+  }
   if (!order.price || session.currency !== order.currency || session.amount_total !== order.amountMinor) throw new Error("Checkout amount mismatch.");
   const lines = session.line_items;
   if (!lines || lines.has_more || lines.data.length !== 1 || lines.data[0].quantity !== 1) throw new Error("Checkout items mismatch.");
+  if (order.status === "refunded" && order.refundConfirmedAt && order.kind === "purchase"
+    && order.stripeCheckoutSessionId === session.id && order.stripeSubscriptionId && order.stripeSubscriptionId === identifier(session.subscription)
+    && session.mode === "subscription" && session.payment_status === "paid" && lines.data[0].price?.id === order.price.stripePriceId
+    && (!order.stripeInvoiceId || order.stripeInvoiceId === identifier(session.invoice))) {
+    return { duplicate: true };
+  }
   let subscription: Stripe.Subscription;
   if (upgrade) {
     if (order.upgradePrice && (lines.data[0].price?.id !== order.upgradePrice.stripePriceId || order.amountMinor !== order.upgradePrice.amountMinor)) throw new Error("Upgrade price mismatch.");
     if (session.mode !== "payment" || session.payment_status !== "paid" || !context.source?.stripeSubscriptionId) throw new Error("Invalid upgrade payment.");
     await assertStripeUpgradeAllowed(order.id);
     subscription = await stripe.subscriptions.retrieve(context.source.stripeSubscriptionId);
+    assertStripeEnvironment(subscription);
     if (identifier(subscription.customer) !== context.source.stripeCustomerId || subscription.items.data.length !== 1) throw new Error("Upgrade subscription mismatch.");
     // Keep the existing renewal anchor; Checkout collects only the price difference.
     if (subscription.items.data[0].price.id !== order.price.stripePriceId) {
@@ -105,25 +140,50 @@ export async function reconcileStripeCheckout(event: { id: string; type: string;
     if (session.mode !== "subscription" || lines.data[0].price?.id !== order.price.stripePriceId) throw new Error("Checkout price mismatch.");
     const subscriptionId = identifier(session.subscription);
     if (!subscriptionId) throw new Error("Checkout subscription missing.");
-    subscription = typeof session.subscription === "object" && session.subscription ? session.subscription : await stripe.subscriptions.retrieve(subscriptionId);
+    const expanded = typeof session.subscription === "string" ? null : session.subscription;
+    if (expanded) assertStripeEnvironment(expanded);
+    const item = expanded?.items?.data?.[0];
+    subscription = expanded?.customer && expanded.status && !expanded.items?.has_more && item?.price?.id
+      && item.current_period_start && item.current_period_end ? expanded : await stripe.subscriptions.retrieve(subscriptionId);
+    if (subscription.id !== subscriptionId) throw new Error("Checkout subscription identity mismatch.");
   }
-  if (subscription.items.data.length !== 1) throw new Error("Unexpected subscription items.");
+  assertStripeEnvironment(subscription);
+  if (subscription.items.has_more || subscription.items.data.length !== 1) throw new Error("Unexpected subscription items.");
   const item = subscription.items.data[0];
+  if (order.kind === "purchase" && order.status === "pending" &&
+    (identifier(subscription.customer) !== identifier(session.customer) || !identifier(subscription.customer)
+      || item.price.id !== order.price.stripePriceId || subscription.status !== "active")) {
+    throw new Error("Checkout subscription mismatch.");
+  }
   let periodStart = iso(item.current_period_start);
   let periodEnd = iso(order.kind === "trial_activation" ? subscription.trial_end : item.current_period_end);
   let paidAt = iso(event.created);
   if (!upgrade && order.kind !== "trial_activation" && session.invoice) {
-    const initialInvoice = typeof session.invoice === "string" ? await stripe.invoices.retrieve(session.invoice) : session.invoice;
+    const expanded = typeof session.invoice === "string" ? null : session.invoice;
+    if (expanded) assertStripeEnvironment(expanded);
+    const invoiceId = identifier(session.invoice)!;
+    const complete = expanded?.lines?.data?.length && !expanded.lines.has_more &&
+      expanded.lines.data.every(line => line.pricing?.price_details?.price && line.period?.start && line.period.end);
+    const initialInvoice = expanded && complete ? expanded : await stripe.invoices.retrieve(invoiceId);
+    if (initialInvoice.id !== invoiceId
+      || (initialInvoice.customer && identifier(initialInvoice.customer) !== identifier(subscription.customer))
+      || (initialInvoice.parent?.subscription_details?.subscription && identifier(initialInvoice.parent.subscription_details.subscription) !== subscription.id)
+      || (initialInvoice.currency && initialInvoice.currency !== order.currency)
+      || (initialInvoice.status && initialInvoice.status !== "paid")
+      || (initialInvoice.amount_paid != null && initialInvoice.amount_paid !== order.amountMinor)) throw new Error("Initial invoice identity mismatch.");
+    if (initialInvoice !== expanded) assertStripeEnvironment(initialInvoice);
     const line = initialInvoice.lines.data.find(item => item.pricing?.price_details?.price === order.price!.stripePriceId);
-    if (!line || initialInvoice.lines.has_more) throw new Error("Initial invoice period unavailable.");
+    if (!line || initialInvoice.lines.has_more || !line.period?.start || !(line.period.end > line.period.start)) throw new Error("Initial invoice period unavailable.");
     periodStart = iso(line.period.start);
     periodEnd = iso(line.period.end);
     paidAt = iso(initialInvoice.status_transitions?.paid_at) ?? paidAt;
   }
+  const started = performance.now();
   const result = await applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "checkout", orderId: order.id, sessionId: session.id,
     subscriptionId: subscription.id, customerId: identifier(subscription.customer), paymentIntentId: identifier(session.payment_intent),
     trial: order.kind === "trial_activation", subscriptionStatus: subscription.status, cancelAtPeriodEnd: subscription.cancel_at_period_end,
     periodStart, periodEnd, paidAt });
+  console.info(JSON.stringify({ type: "payment.checkout_committed", source: event.type, durationMs: Math.round(performance.now() - started) }));
   return context.plan?.scope === "category" && order.kind === "purchase"
     ? { ...result, categoryBuyerId: order.userId } : result;
 }

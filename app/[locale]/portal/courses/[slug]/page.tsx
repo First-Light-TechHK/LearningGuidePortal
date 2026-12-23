@@ -9,7 +9,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getMessages } from "@/lib/i18n/messages";
-import { isLocale, localeFrom } from "@/lib/i18n/config";
+import { localeFrom } from "@/lib/i18n/config";
 import { fillCount } from "@/lib/i18n/count";
 import { catalogueCategories } from "@/lib/catalogueCategories";
 import { courseCategoryPlan, courseDurationParts, coursePrimaryLessonId } from "@/lib/courseDetailPresentation";
@@ -68,7 +68,6 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const copy = messages.portal;
   const detail = messages.courseDetailDesign;
   const identity = page.identity;
-  const learningLanguage = course?.learningLanguages?.length === 1 ? course.learningLanguages[0] : undefined;
   const trackLabel = catalogueCategories(portal.categories, course ? [course] : [], course?.origin === "admin")
     .find(category => category.id === identity?.track)?.labels[locale] ?? identity?.track;
   const { summary, outcomes } = localizedCourseCopy(course ?? undefined, locale, "detail");
@@ -93,7 +92,20 @@ export default async function CourseDetailPage({ params, searchParams }: {
   return (
     <main className={`portal-page ${styles.page}`} data-page-state={page.pageState} data-course-cta={page.cta || "none"} data-access-state={page.accessState}>
       <StreamedContent>
-      {course && (user || page.pageState === "available") && <CourseDetailSync locale={locale} slug={slug} courseId={page.pageState === "available" ? course.id : undefined} syncEnabled={Boolean(user)} snapshot={{ bookmarkRevision: page.bookmarkRevision, preferredMode: page.preferredMode, pageState: page.pageState, cta: page.cta, actionLessonId: page.actionLessonId, progress: page.progress, openedLearningPointCount: page.openedLearningPointCount, continuableLessonIds: page.syllabus.filter(lesson => lesson.continuable).map(lesson => lesson.lessonId), completedLessonIds: page.syllabus.filter(lesson => lesson.completed).map(lesson => lesson.lessonId) }}/>}
+      {course && (user || page.pageState === "available") && <CourseDetailSync
+        locale={locale} slug={slug} courseId={page.pageState === "available" ? course.id : undefined}
+        syncMode={user ? "study" : "publication"}
+        snapshot={{
+          // Match the edition rendered by CourseProvides, even if a publication
+          // landed between the parallel page and detail reads.
+          publishedVersionId: course.adminPublishedVersionId,
+          bookmarkRevision: page.bookmarkRevision, preferredMode: page.preferredMode,
+          pageState: page.pageState, cta: page.cta, actionLessonId: page.actionLessonId,
+          progress: page.progress, openedLearningPointCount: page.openedLearningPointCount,
+          continuableLessonIds: page.syllabus.filter(lesson => lesson.continuable).map(lesson => lesson.lessonId),
+          completedLessonIds: page.syllabus.filter(lesson => lesson.completed).map(lesson => lesson.lessonId),
+        }}
+      />}
       <PortalHeader locale={locale} active="courses" signedIn={Boolean(user)} displayName={user?.nickname} avatarUrl={user?.avatarPath ? "/api/my-learning/avatar" : undefined} serverUserId={user?.id ?? null} />
       {page.pageState === "failed" || !identity ? (
         <section className="portal-section portal-section-first" data-course-failed="true">
@@ -114,9 +126,6 @@ export default async function CourseDetailPage({ params, searchParams }: {
             <p className={styles.tag} data-course-track={identity.track}>{trackLabel}</p>
             <h1 data-course-title={identity.title}>{identity.title}</h1>
             <p className={styles.summary}>{summary}</p>
-            {learningLanguage && learningLanguage !== locale && isLocale(learningLanguage) && (
-              <p className={styles.learningLanguage} data-course-learning-language={learningLanguage}>{detail.taughtIn[learningLanguage]}</p>
-            )}
           </div>
         </section>
         {page.pageState === "withdrawn" ? (

@@ -10,6 +10,37 @@ useLocalStore();
 
 const PASSWORD = "Passw0rd!123";
 
+for (const [locale, heading, createAccount] of [["en-GB", "Sign in", "Create an account"], ["zh-CN", "登录", "创建账号"]] as const) {
+  test(`sign-in shows the Portal logo and links to registration (${locale})`, async ({ page }) => {
+    const messages = getMessages(locale);
+    const source = `/${locale}/portal/courses?category=science#courses`;
+    const returnTo = encodeURIComponent(source);
+    const signIn = `/${locale}/portal/sign-in?returnTo=${returnTo}`;
+    const signUp = `/${locale}/portal/sign-up?returnTo=${returnTo}`;
+    await page.addInitScript(() => localStorage.setItem("learning-guide-cookie-preference", "essential"));
+
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const entry of [signIn, `${signIn}&step=password`]) {
+        await page.goto(entry);
+        const logo = page.locator("header .portal-brand-mark img");
+        await expect(logo).toBeVisible();
+        await expect.poll(() => logo.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+        await expect(page.locator("header .portal-brand")).toHaveAttribute("href", `/${locale}/portal`);
+
+        const card = page.locator(".portal-auth-card");
+        await expect(card.getByRole("heading", { level: 1 })).toHaveText(heading);
+        await expect(card.getByText(messages.auth.backToPortal, { exact: true })).toHaveCount(0);
+        const registration = card.getByRole("link", { name: createAccount, exact: true });
+        await expect(registration).toHaveAttribute("href", signUp);
+        await registration.click();
+        await expect(page).toHaveURL(url => url.pathname === `/${locale}/portal/sign-up` && url.searchParams.get("returnTo") === source);
+        await expect(page.getByRole("heading", { name: messages.auth.signUpTitle, exact: true })).toBeVisible();
+      }
+    }
+  });
+}
+
 test("header sign-in returns to the source page including query and hash", async ({ page }) => {
   const source = "/en-GB/portal/courses?category=science&sort=title#courses";
   await page.route("**/api/auth/check-email", route => route.fulfill({ json: { ok: true, data: { exists: true, pending: false } } }));
