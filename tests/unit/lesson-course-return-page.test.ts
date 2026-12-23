@@ -8,7 +8,7 @@ import { isolate, setCookie, SESSION_COOKIE } from "../io/harness";
 import { lessonBookmarkContext } from "../../services/lessonBookmarkPolicy";
 import { resolveLessonEntry } from "../../services/lessonEntryPolicy";
 
-test("Course detail sees the latest checkpoint and reopening the Lesson restores the saved paragraph", async () => {
+test("Course detail sees the latest checkpoint and reopening the Lesson restores the saved reading position", async () => {
   const root = process.cwd();
   const bundle = await build({
     stdin: { resolveDir: root, loader: "tsx", contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {PreviewLessonView} from './components/portal/PreviewLessonView';window.mount=props=>createRoot(document.getElementById('root')).render(<PreviewLessonView {...props}/>);` },
@@ -124,7 +124,8 @@ test("Course detail sees the latest checkpoint and reopening the Lesson restores
         await mount();
         const barHeight = await page.locator("[data-reading-toolbar]").evaluate(element => element.getBoundingClientRect().height);
         const paragraphTop = await paragraphAt(1, 3).evaluate(element => element.getBoundingClientRect().top);
-        assert.ok(Math.abs(paragraphTop - barHeight - 12) < 3, "reentry restores the saved paragraph below the reading toolbar");
+        assert.equal(typeof latest.textOffset, "number");
+        assert.ok(Math.abs(paragraphTop - barHeight + 2) < 3, "reentry restores the original reading position at the toolbar");
         await page.evaluate(() => window.scrollTo(0, 0));
         await breadcrumb.click();
         await page.waitForURL(courseUrl);

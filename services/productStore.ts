@@ -2,7 +2,7 @@ import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
 import { stripeSandboxEnvironment } from "./stripeSandboxEnvironment";
 import type { Locale, ProductUser, ProductLesson, ProductCourse, ProductPlan, ProductQuote, ProductOrder, ProductOrderActivity, ProductSubscription, ProductEntitlement, ProductStudyRecord, ProductStudyEvent, ProductConversationMessage, ProductConversation, ProductNotification, ProductData } from "@/contracts/product";
 import { lessonPreviewLimit, previewVideoAllowed } from "@/lib/lessonVideoSegments";
-import { lessonBookmarkInput, LessonBookmarkError } from "@/contracts/lesson-bookmark";
+import { lessonBookmarkInput, LessonBookmarkError, sameLessonBookmarkPosition } from "@/contracts/lesson-bookmark";
 import { lessonBookmarkSnapshot, localizedStudyPosition, resolveBookmarkLp, studyBookmarkSlots } from "./lessonBookmarkPolicy";
 import { PaymentError, type VerifiedStripeEvent, type PlanPurchaseAvailability } from "@/contracts/payment";
 import { BackofficeOrderProblem } from "@/contracts/backoffice-orders";
@@ -3506,7 +3506,7 @@ export async function saveLessonBookmark(userId: string, body: unknown) {
     const lessonBookmarks = languageBookmarks?.[input.lessonId];
     const previous = lessonBookmarks?.[input.mode];
     if (previous?.clientEventId === input.clientEventId) {
-      if (previous.contentId !== input.contentId || previous.contentVersion !== input.contentVersion || previous.positionMs !== input.positionMs || previous.paragraphId !== input.paragraphId) throw new LessonBookmarkError("event_conflict", 409);
+      if (previous.contentVersion !== input.contentVersion || !sameLessonBookmarkPosition(previous, input)) throw new LessonBookmarkError("event_conflict", 409);
       return previous;
     }
     const lessonRevision = Object.values(lessonBookmarks || {}).reduce((total, item) => total + item.revision, 0);

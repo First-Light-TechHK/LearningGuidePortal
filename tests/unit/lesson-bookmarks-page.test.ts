@@ -3,14 +3,14 @@ import { test } from "node:test";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 
-test("video checkpoints every 30 seconds and on pause; text restores the visible paragraph; preview saves nothing", async () => {
+test("video checkpoints every 30 seconds and on pause; text restores the visible line after reflow; preview saves nothing", async () => {
   const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
     import React,{useRef} from 'react'; import {createRoot} from 'react-dom/client'; import {flushSync} from 'react-dom';
     import {useLessonBookmarks} from './components/portal/useLessonBookmarks';
     function Harness(p){const root=useRef(null);const resume=useLessonBookmarks({root,courseId:'course',lessonId:p.lessonId||'lesson',mode:p.mode,enabled:p.enabled!==false,ownerId:'owner',initial:p.initial,contents:[],restorePolicy:p.restorePolicy,onRestoreContent:()=>{}});
       window.flushBookmark=resume.flush;
       return <div ref={root} style={{paddingTop:80}}>{p.mode==='video'?<video className="la-lesson-video" data-bookmark-content-id="v1"/>:
-      <div data-text-reader data-bookmark-ready="true" style={{overflowY:'visible'}}><section data-text-point-id="t1"><div className="la-prose">{Array.from({length:12},(_,i)=><p key={i} data-paragraph={i} style={{height:160,margin:0}}>Paragraph {i}</p>)}</div></section></div>}
+      <div data-text-reader data-bookmark-ready="true" style={{overflowY:'visible'}}><section data-text-point-id="t1"><div className="la-prose">{Array.from({length:12},(_,i)=><p key={i} data-paragraph={i} style={{minHeight:160,margin:0,lineHeight:'24px'}}>{i===5?<>{'Reading the first part of a long paragraph. '.repeat(20)}<strong data-line-marker="first">First marker</strong>{' More words for reflow at different widths. '.repeat(20)}<strong data-line-marker="second">Second marker</strong>{' More words after the markers. '.repeat(10)}</>:<>Paragraph {i}</>}</p>)}</div></section></div>}
       <output>{JSON.stringify(resume.bookmarks)}</output>{resume.error&&<div role="alert">Save failed</div>}</div>}
     const root=createRoot(document.getElementById('root'));window.mount=p=>flushSync(()=>root.render(<Harness key={p.key} {...p}/>));`,
   }, bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' } });
@@ -48,16 +48,56 @@ test("video checkpoints every 30 seconds and on pause; text restores the visible
     fail = false; await page.evaluate(() => (window as any).flushBookmark());
     assert.equal(requests.at(-1).clientEventId, failedId, "failed writes retry idempotently");
     await mount({ key: "text", mode: "text" }); await page.clock.runFor(100);
-    await page.locator('[data-paragraph="5"]').evaluate(element => window.scrollTo(0, element.getBoundingClientRect().top + window.scrollY + 20));
-    await page.clock.runFor(1000); await page.evaluate(() => (window as any).flushBookmark());
+    const paragraph = page.locator('[data-paragraph="5"]');
+    const readLine = async (marker: string) => {
+      await paragraph.locator(`[data-line-marker="${marker}"]`).evaluate(element => {
+        window.scrollTo(0, element.getBoundingClientRect().top + window.scrollY + 4);
+      });
+      await page.clock.runFor(1000);
+      await page.evaluate(() => (window as any).flushBookmark());
+    };
+    await readLine("first");
     assert.equal(requests.at(-1).paragraphId, "t1:paragraph:5");
-    const text = { ...requests.at(-1), revision: 1, updatedAt: new Date().toISOString(), lpNumber: "1.1" };
+    const first = requests.at(-1);
+    await readLine("second");
+    const second = requests.at(-1);
+    assert.equal(second.paragraphId, first.paragraphId);
+    assert.ok(first.textOffset > 0 && second.textOffset > first.textOffset, "scrolling within a paragraph advances its character offset");
+    const text = { ...second, revision: 2, updatedAt: new Date().toISOString(), lpNumber: "1.1" };
+    const savedScroll = await page.evaluate(() => scrollY);
     await mount({ key: "away", mode: "video" });
     await page.evaluate(() => window.scrollTo(0, 0));
     await mount({ key: "text-restored", mode: "text", initial: { ...initial, bookmarks: { lesson: { text } } } });
     await page.clock.runFor(100);
-    assert.ok(Math.abs(await page.locator('[data-paragraph="5"]').evaluate(element => element.getBoundingClientRect().top) - 12) < 2);
+    assert.ok(Math.abs(await page.evaluate(() => scrollY) - savedScroll) <= 1, "same layout restores the original position within the line");
     await page.evaluate(() => (window as any).flushBookmark());
+    await mount({ key: "away-before-reflow", mode: "video" });
+    await page.setViewportSize({ width: 390, height: 680 });
+    await page.waitForFunction(() => window.innerWidth === 390);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await mount({ key: "text-reflowed", mode: "text", initial: { ...initial, bookmarks: { lesson: { text } } } });
+    await page.clock.runFor(100);
+    const reflowedLine = await paragraph.evaluate((element, index: number) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        if (index >= node.length) { index -= node.length; continue; }
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + 1);
+        return range.getBoundingClientRect().top;
+      }
+      throw new Error("Saved character is missing from the paragraph");
+    }, text.textOffset);
+    assert.ok(Math.abs(reflowedLine + text.lineOffsetPx) <= 1, "the saved character's line stays at the reader top after wrapping");
+    const legacyText = { mode: "text", contentId: text.contentId, paragraphId: text.paragraphId, contentVersion: text.contentVersion, revision: text.revision };
+    await mount({ key: "legacy-text", mode: "text", initial: { ...initial, bookmarks: { lesson: { text: legacyText } } } });
+    await page.clock.runFor(100);
+    assert.ok(Math.abs(await paragraph.evaluate(element => element.getBoundingClientRect().top) - 12) < 2, "an older bookmark still restores the paragraph beginning");
+    await paragraph.evaluate(element => window.scrollTo(0, scrollY + element.getBoundingClientRect().top - 8));
+    await page.clock.runFor(1000);
+    await page.evaluate(() => (window as any).flushBookmark());
+    assert.equal(requests.at(-1).paragraphId, "t1:paragraph:5", "spacing after the previous paragraph belongs to the next visible text line");
+    assert.equal(requests.at(-1).textOffset, 0);
     await mount({ key: "text-lp", mode: "text", restorePolicy: "lp", initial: { ...initial, bookmarks: { lesson: { text } } } });
     await page.clock.runFor(100);
     assert.ok(Math.abs(await page.locator('[data-text-point-id="t1"]').evaluate(element => element.getBoundingClientRect().top) - 12) < 2, "text resumes at the LP heading");

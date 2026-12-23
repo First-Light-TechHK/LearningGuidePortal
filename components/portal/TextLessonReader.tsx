@@ -77,7 +77,10 @@ export function TextLessonReader({ contents, body, locale, lessonNumber, initial
         initialized.current = true;
         element.dataset.bookmarkReady = "true";
         if (getComputedStyle(element).overflowY === "visible") {
-          if (target && (navigationRequest || target !== sections[0])) window.scrollTo({ top: window.scrollY + target.getBoundingClientRect().top - readingTargetTop(element, target) - 12, behavior: "auto" });
+          if (target && (navigationRequest || target !== sections[0])) {
+            const targetTop = target.getBoundingClientRect().top;
+            window.scrollTo({ top: window.scrollY + targetTop - readingTargetTop(element, targetTop) - 12, behavior: "auto" });
+          }
         } else {
           element.scrollTo({ top: !target || target === sections[0] ? 0 : element.scrollTop + target.getBoundingClientRect().top - element.getBoundingClientRect().top - element.clientTop - 12, behavior: "auto" });
         }

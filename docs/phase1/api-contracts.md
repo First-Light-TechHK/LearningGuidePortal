@@ -1,5 +1,7 @@
 # Phase 1：API contract
 
+`POST /api/study/bookmarks` 的文本书签可附带 `textOffset` 和 `lineOffsetPx`，分别记录正文块内的 UTF-16 字符偏移和阅读区上沿相对该字符所在行的 CSS 像素偏移。两项都是整数，`lineOffsetPx` 需要同时提供 `textOffset`。沿用现有 GET、版本及幂等校验，同一事件的定位字段必须一致。仅含 `paragraphId` 的旧请求继续有效。
+
 `GET/POST /api/subscription`、学习中心订阅摘要和运营订单中的嵌套订阅不返回内部 `stripeEnvironment`。Webhook 环境日志仅供服务端排查，不改变 HTTP 响应、验签或重试规则。
 
 购买与升级回跳使用 `GET /api/my-learning/orders?orderId=<id>`。仅在登录账户内查询，返回 `{ok:true,data:{orders:[{id,status}]}}`，私有且禁止缓存。缺少登录态返回 401，格式错误返回 400，订单不存在或属于其他账户统一返回 404。不带 `orderId` 时保留原有订单列表协议。GET 不调用 Stripe，也不授予权益。

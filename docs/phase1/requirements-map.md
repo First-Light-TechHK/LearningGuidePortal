@@ -1,6 +1,6 @@
 # Phase 1：七份 PRD 实施地图
 
-My Learning 知识点续读：有正式学习权限的文本课时重新打开时，`services/lessonEntryPolicy.ts` 用有效书签恢复到已保存的段落。已完成的课时也可续读。无有效书签时从课时开头进入。中英文回归见 `tests/unit/lesson-course-return-page.test.ts`，入口规则见 `tests/unit/lesson-entry-policy.test.ts`。
+My Learning 文本续读：有正式学习权限的文本课时重新打开时，`services/lessonEntryPolicy.ts` 选择有效书签，`useLessonBookmarks` 恢复到原来位于阅读区顶部的行。屏宽改变时，`lib/readingTextPosition.ts` 找到保存的字符在新排版中的位置。旧书签恢复到段首，无有效书签时从课时开头进入。已完成的课时也可续读。验证见 `tests/unit/lesson-bookmarks-page.test.ts`、`lesson-course-return-page.test.ts` 和 `lesson-bookmarks-api.test.ts`。
 
 Stripe 共享沙盒第二阶段覆盖购买及升级订阅、成功与失败续费、旧版主动退款、Webhook 环境日志和本地测试对象。回归入口包括 `tests/unit/stripe-webhook-environment.test.ts`、`tests/integration/stripe-payment.spec.ts` 和 `tests/io/postgres/` 下的支付及订单持久化测试。详见 [沙盒验证](stripe-sandbox.md)。
 

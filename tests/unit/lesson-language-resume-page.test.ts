@@ -59,7 +59,7 @@ test("both locale directions reload the same Lesson and current mode checkpoint,
       assert.ok(Math.abs(await page.locator('video').evaluate(video=>(video as HTMLVideoElement).currentTime)-57.123)<.001,'locale reload retains exact milliseconds');
     }else{
       assert.equal(snapshot.bookmarks.lesson.text!.paragraphId,'t2:paragraph:3');
-      await page.waitForFunction(()=>Math.abs(document.querySelector('[data-paragraph="t2:3"]')!.getBoundingClientRect().top-60)<3);
+      await page.waitForFunction(()=>Math.abs(document.querySelector('[data-paragraph="t2:3"]')!.getBoundingClientRect().top-46)<3);
     }
     await page.close();
   }} finally { await browser.close(); }

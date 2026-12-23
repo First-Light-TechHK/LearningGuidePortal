@@ -70,3 +70,15 @@ test("a late acknowledgement preserves a newer position attached to the same req
   assert.equal(oldPage.clearIfRequest(request), false);
   assert.deepEqual(oldPage.read()?.latest, { contentId: "b", positionMs: 3400 });
 });
+
+test("a late acknowledgement preserves a newer line within the same paragraph", () => {
+  const storage = memoryStorage();
+  const queue = createLessonBookmarkSyncStorage("lesson-key", () => storage);
+  const request = { courseId: "course", lessonId: "lesson", mode: "text" as const, language: "en-GB" as const,
+    contentVersion: "v1", contentId: "a", paragraphId: "a:paragraph:2", textOffset: 17, lineOffsetPx: 1,
+    expectedRevision: 0, expectedLessonRevision: 0, clientEventId: "first-line" };
+  const latest = { contentId: request.contentId, paragraphId: request.paragraphId, textOffset: 28, lineOffsetPx: 4 };
+  queue.rememberRequest(request, latest);
+  assert.equal(queue.clearIfRequest(request), false);
+  assert.deepEqual(queue.read()?.latest, latest);
+});
