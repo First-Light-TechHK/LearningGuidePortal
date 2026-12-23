@@ -278,7 +278,6 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
             if (getComputedStyle(reader).overflowY === "visible") window.scrollBy(0, target.getBoundingClientRect().top - headerTop - 12);
             else reader.scrollTop += target.getBoundingClientRect().top - reader.getBoundingClientRect().top - 12;
           }
-          // Initial positioning shows the LP heading while retaining the saved paragraph.
           restored = true;
           // Sticky sidebar limits settle after the compact bar appears. Ignore that layout
           // adjustment just like the initial programmatic LP/paragraph restoration.
