@@ -34,16 +34,16 @@ test("position in the lesson and the preview boundary use the same segment offse
   assert.equal(previewVideoAllowed({...a, videoSegment:undefined, startSeconds:8},8),false);
   assert.equal(previewVideoAllowed(c,8),false);
 });
-test("syllabus and course mode selector both use the destination language", () => {
+test("a missing content mode falls back to the default language while the mode selector matches the outline", () => {
   const id = "f67f625d-74d0-4a0a-b4fa-5fa6cc13d928";
   const en = [{...clip("a",0),url:`/api/portal/v1/media/${id}/assets/first`}];
   const zh = [{id:"zh", type:"text",mode:"lecture",title:"中文",html:"<p>文</p>",nodes:[]}];
   const course = toProductCourseDetail({id,defaultContentLanguage:"en-GB",sections:[{lessons:[{
     id:"lesson",title:"Lesson",contents:en,mediaByLanguage:{"en-GB":{contents:en,durationSeconds:5},"zh-CN":{contents:zh,durationSeconds:null}}
   }]}]}, "2026-12-07");
-  for (const [locale, mode] of [["zh-CN","text"],["en-GB","video"],["zh-CN","text"]] as const) {
-    assert.deepEqual(previewLessonOutline(course,locale,true)[0].modes,[mode]);
-    assert.deepEqual(availableCourseLearningModes(course,locale),[mode]);
+  for (const [locale, modes] of [["zh-CN",["video","text"]],["en-GB",["video"]],["zh-CN",["video","text"]]] as const) {
+    assert.deepEqual(previewLessonOutline(course,locale,true)[0].modes,[...modes]);
+    assert.deepEqual(availableCourseLearningModes(course,locale),[...modes]);
   }
 });
 

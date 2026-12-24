@@ -102,13 +102,25 @@ test("lesson links to the course's own static figures work", () => {
   const html = sanitiseRichHtml('<a href="' + local + '">Source</a>', "alpha");
   assert.ok(html.includes('href="' + local + '"'));
 });
-test("a one-shot initial playback request ends when changing language", () => {
-  const { href } = lessonLanguageHref(
-    "/en-GB/account/learn/alpha",
-    "lessonId=two&modeSwitch=1&autoplay=1&viewMode=video",
-    "zh-CN",
+test("language links preserve ordinary queries while the visitor trial resumes without stale playback", () => {
+  // Design A §7.1 removes the learning-page language switch; BRIEF #15 keeps
+  // the visitor trial flow, where switching language is a resume, not a click on Play.
+  assert.equal(
+    lessonLanguageHref(
+      "/en-GB/portal/courses/alpha",
+      "lessonId=two&modeSwitch=1&autoplay=1&viewMode=video",
+      "zh-CN",
+    ),
+    "/zh-CN/portal/courses/alpha?lessonId=two&modeSwitch=1&autoplay=1&viewMode=video",
   );
-  assert.equal(href, "/zh-CN/account/learn/alpha?lessonId=two&resume=1");
+  assert.equal(
+    lessonLanguageHref(
+      "/en-GB/portal/courses/alpha/public-lesson",
+      "lessonId=two&modeSwitch=1&autoplay=1&viewMode=video&contentId=old",
+      "zh-CN",
+    ),
+    "/zh-CN/portal/courses/alpha/public-lesson?lessonId=two&resume=1",
+  );
 });
 test("a published lesson summary follows the selected media language", () => {
   const detail = toProductCourseDetail(

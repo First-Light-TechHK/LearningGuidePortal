@@ -103,7 +103,7 @@ test("Course detail sees the latest checkpoint and reopening the Lesson restores
         const writing = page.waitForRequest(request => new URL(request.url()).pathname === "/api/study/bookmarks");
         await scrollToParagraph(1, 3);
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
-        // Clicking the real link scrolls the page back up before the reading debounce finishes.
+        // Clicking the real link scrolls the page back up; the click flush still saves the buffered reading position.
         await breadcrumb.click();
         const position = (await writing).postDataJSON();
         assert.equal(position.contentId, points[1].id);
@@ -133,8 +133,10 @@ test("Course detail sees the latest checkpoint and reopening the Lesson restores
         assert.deepEqual(await readBookmark(), latest);
 
         await mount();
-        const reread = page.waitForResponse(response => new URL(response.url()).pathname === "/api/study/bookmarks" && response.ok());
         await scrollToParagraph(0, 6);
+        const reread = page.waitForResponse(response => new URL(response.url()).pathname === "/api/study/bookmarks" && response.ok());
+        // Text reading saves on leave (not on scroll), so flush the new paragraph explicitly.
+        await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
         await reread;
         latest = await readBookmark();
         assert.equal(latest.lpNumber, "2.1", "intentional reading of an earlier point updates the bookmark");
@@ -149,6 +151,7 @@ test("Course detail sees the latest checkpoint and reopening the Lesson restores
       if (mode === "text") {
         const failed = page.waitForResponse(response => new URL(response.url()).pathname === "/api/study/bookmarks" && response.status() === 503);
         await scrollToParagraph(1, 6);
+        await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
         await failed;
         assert.equal(await page.locator('[data-reading-toolbar] :is([role="alert"],[role="status"],button)').count(), 0);
       }

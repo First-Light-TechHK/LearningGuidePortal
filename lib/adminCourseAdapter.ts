@@ -1,5 +1,5 @@
 import { fitPublishedCopy, rewriteInlineImages } from "@/contracts/lesson-delivery";
-import { localeFrom } from "@/lib/i18n/config";
+import { isLocale, localeFrom } from "@/lib/i18n/config";
 import { lessonPreviewLimit, parseVideoSegmentIdentity } from "@/lib/lessonVideoSegments";
 import type { LessonAssessments } from "@/contracts/lesson-resources";
 import type { LessonContent, LessonNode } from "@/contracts/lesson-content";
@@ -38,6 +38,11 @@ function stringValue(value: unknown): string | undefined {
 function nonEmptyString(value: unknown): string | undefined {
   const text = stringValue(value)?.trim();
   return text ? text : undefined;
+}
+
+function nonBlankString(value: unknown): string | undefined {
+  const text = stringValue(value);
+  return text !== undefined && text.trim().length > 0 ? text : undefined;
 }
 
 function finiteNumber(value: unknown): number | null {
@@ -242,27 +247,31 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number, selected?
   }));
   const durationSeconds = finiteNumber(payload.durationSeconds);
   const lessonTitle = nonEmptyString(payload.title) ?? `Lesson ${index + 1}`;
-  const mapContents = (value: unknown, language?: string): LessonContent[] => {
+  const mapContents = (value: unknown, language?: string): { points: LessonContent[]; invalid: boolean } => {
+    if (value === undefined) return { points: [], invalid: false };
+    if (!Array.isArray(value)) return { points: [], invalid: true };
     const points: LessonContent[] = [];
-    for (const [i, raw] of list(value).entries()) {
+    for (const [i, raw] of value.entries()) {
       const point = mapContent(adminCourseId, raw, i, lessonTitle, language);
       // Dropping a point shifts a positional preview boundary. Keep other
       // editions usable but never promote the next point into this preview.
-      if (!point) return [];
+      if (!point) return { points: [], invalid: true };
       points.push(point);
     }
-    return points;
+    return { points, invalid: false };
   };
   const mediaByLanguage = Object.fromEntries(Object.entries(payload.mediaByLanguage || {}).map(([language, variant]) => {
-    if (!isObject(variant) || Array.isArray(variant)) return [language, { contents: [], durationSeconds: null }];
+    if (!isObject(variant) || Array.isArray(variant)) return [language, { contents: [], durationSeconds: null, contentsInvalid: true }];
     const hasVideoCutoff = Object.prototype.hasOwnProperty.call(variant, "videoCutoffSeconds");
     const hasTextCutoffFields = Object.prototype.hasOwnProperty.call(variant, "textCutoffLearningPointId") || Object.prototype.hasOwnProperty.call(variant, "textCutoffCode");
     const hasTextCutoff = Boolean(nonEmptyString(variant.textCutoffLearningPointId) || nonEmptyString(variant.textCutoffCode));
     const variantDuration = finiteNumber(variant.durationSeconds);
+    const mappedContents = mapContents(variant.contents, language);
     return [language, {
       ...(typeof variant.summary === "string" ? { summary: variant.summary } : {}),
       ...(isObject(variant.resources) ? { exploration: publishedResources(variant.resources, adminCourseId, language) } : {}),
-      contents: mapContents(variant.contents, language),
+      contents: mappedContents.points,
+      ...(mappedContents.invalid ? { contentsInvalid: true } : {}),
       durationSeconds: variantDuration,
       ...(isPublic && (hasVideoCutoff || hasTextCutoffFields) ? {
         ...(hasVideoCutoff ? { videoCutoffSeconds: variant.videoCutoffSeconds ?? null } : {}),
@@ -288,7 +297,7 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number, selected?
     videoDurationSeconds: durationSeconds,
     isPublic,
     ...(preview ? { preview } : {}),
-    contents: mapContents(payload.contents),
+    contents: mapContents(payload.contents).points,
     ...(Object.keys(assessmentByLanguage).length ? { assessmentByLanguage } : {}),
     ...(Object.keys(mediaByLanguage).length ? { mediaByLanguage } : {}),
   };
@@ -299,47 +308,146 @@ export function lessonEditionLanguage(lesson: ProductLesson | undefined, default
   return localeFrom(requestedLanguage && lesson?.mediaByLanguage?.[requestedLanguage] ? requestedLanguage : defaultLanguage);
 }
 
-/** Selects a language variant while retaining old default-only projections. */
-export function lessonForLanguage<T extends ProductLesson>(lesson: T, language: string, defaultLanguage?: string): T {
+type LessonMediaVariant = NonNullable<ProductLesson["mediaByLanguage"]>[string];
+
+function usableMediaVariant(value: unknown): value is LessonMediaVariant {
+  return isObject(value) && value.contentsInvalid !== true && Array.isArray(value.contents)
+    && value.contents.every(item => Boolean(item) && typeof item === "object");
+}
+
+function hasOwn(value: object, key: string) {
+  return Object.prototype.hasOwnProperty.call(value, key);
+}
+
+function variantHasTextCutoffFields(variant: LessonMediaVariant) {
+  return hasOwn(variant, "textCutoffLearningPointId") || hasOwn(variant, "textCutoffCode");
+}
+
+/** Selects a language variant while retaining old default-only projections.
+ * `displayLanguage` optionally separates translated lesson metadata (title and
+ * summary) from the effective language used for study contents and previews. */
+export function lessonForLanguage<T extends ProductLesson>(lesson: T, language: string, defaultLanguage?: string, displayLanguage?: string): T {
   const media = lesson.mediaByLanguage;
-  const variant = media && Object.prototype.hasOwnProperty.call(media, language) ? media[language] : media?.[defaultLanguage || ""];
   const definitions = lesson.assessmentByLanguage;
-  const definition = definitions && Object.prototype.hasOwnProperty.call(definitions, language)
-    ? definitions[language] : definitions?.[defaultLanguage || ""] ?? lesson.assessments;
+  const assessmentLanguages = Array.from(new Set([language, defaultLanguage || "", "en-GB"].filter(Boolean)));
+  const rawAssessments: unknown[] = [];
+  for (const assessmentLanguage of assessmentLanguages) {
+    if (definitions && hasOwn(definitions, assessmentLanguage) && definitions[assessmentLanguage] !== undefined) {
+      rawAssessments.push(definitions[assessmentLanguage]);
+    }
+  }
   // Only an entirely absent definition denotes the legacy sample questions.
-  const assessments = definition === undefined ? undefined : mapAssessment(definition) ?? { knowledge: [], application: null };
+  if (!rawAssessments.length && lesson.assessments !== undefined) rawAssessments.push(lesson.assessments);
+  const mappedAssessments = rawAssessments.map(raw => mapAssessment(raw) ?? { knowledge: [], application: null });
+  const assessments = rawAssessments.length ? {
+    knowledge: mappedAssessments.find(candidate => candidate.knowledge.length)?.knowledge ?? [],
+    application: mappedAssessments.find(candidate => candidate.application)?.application ?? null,
+  } : undefined;
+  const metadataLanguage = displayLanguage || language;
   const localizedLesson = {
     ...lesson,
-    title: localizedTitle(lesson.title, lesson.titlesByLanguage, language),
+    title: localizedTitle(lesson.title, lesson.titlesByLanguage, metadataLanguage),
     body: stringValue(lesson.body) ?? "",
     summary: stringValue(lesson.summary),
     ...(assessments ? { assessments } : {}),
   };
+
+  const mediaLanguages = Array.from(new Set([
+    language,
+    ...(defaultLanguage ? [defaultLanguage] : []),
+    ...(isLocale(language) ? ["en-GB"] : []),
+  ]));
+  const requestedVariant = media && hasOwn(media, language) ? media[language] : undefined;
+  const defaultVariant = defaultLanguage && media && hasOwn(media, defaultLanguage) ? media[defaultLanguage] : undefined;
+  const primaryVariant = requestedVariant !== undefined ? requestedVariant : defaultVariant;
   // Never shift an authored preview boundary by dropping a malformed
   // learning point. Quarantine just this edition, including its body fallback.
-  const contents = variant ? variant.contents : lesson.contents;
-  if (variant === null || (variant && !Array.isArray(contents)) ||
-      (contents !== undefined && (!Array.isArray(contents) || contents.some(item => !item || typeof item !== "object")))) {
+  if (primaryVariant !== undefined && !usableMediaVariant(primaryVariant)) {
     return { ...localizedLesson, contents: [], body: "" };
   }
-  if (!variant) return localizedLesson;
-  const hasVideoCutoff = Object.prototype.hasOwnProperty.call(variant, "videoCutoffSeconds");
-  const hasTextCutoff = Object.prototype.hasOwnProperty.call(variant, "textCutoffLearningPointId") || Object.prototype.hasOwnProperty.call(variant, "textCutoffCode");
+  const variantEntries = mediaLanguages.flatMap(mediaLanguage => {
+    if (!media || !hasOwn(media, mediaLanguage)) return [];
+    const variant = media[mediaLanguage];
+    return usableMediaVariant(variant) ? [[mediaLanguage, variant] as const] : [];
+  });
+  if (!variantEntries.length) return localizedLesson;
+
+  const metadataVariant = metadataLanguage !== language && media && hasOwn(media, metadataLanguage)
+    ? media[metadataLanguage] : undefined;
+  const metadataSummary = metadataVariant && usableMediaVariant(metadataVariant)
+    ? nonBlankString(metadataVariant.summary) : undefined;
+  const summary = metadataSummary ?? variantEntries.map(([, variant]) => nonBlankString(variant.summary)).find(Boolean)
+    ?? localizedLesson.summary;
+  const exploration = variantEntries.map(([, variant]) => variant.exploration).find(value => value !== undefined)
+    ?? localizedLesson.exploration;
+  const matchesCategory = (content: LessonContent, category: "video" | "text") =>
+    category === "video" ? content.type === "video" : content.type === "text" || content.type === "pdf";
+  const pickGroup = (category: "video" | "text") => {
+    const candidates: { items: LessonContent[]; variant?: LessonMediaVariant }[] = variantEntries.map(([, variant]) => ({
+      items: variant.contents.filter(content => matchesCategory(content, category)),
+      variant,
+    }));
+    const legacyItems = Array.isArray(lesson.contents)
+      ? lesson.contents.filter(content => matchesCategory(content, category)) : [];
+    if (legacyItems.length) candidates.push({ items: legacyItems });
+    return candidates.find(candidate => candidate.items.some(content => content.active !== false)) ?? { items: [] as LessonContent[] };
+  };
+  const videoGroup = pickGroup("video");
+  const textGroup = pickGroup("text");
+  const contents = [...videoGroup.items, ...textGroup.items];
+
+  const firstNumericDuration = variantEntries.find(([, variant]) => typeof variant.durationSeconds === "number")?.[1].durationSeconds;
+  const legacyDuration = typeof lesson.videoDurationSeconds === "number" ? lesson.videoDurationSeconds : null;
+  const durationSeconds = videoGroup.variant
+    ? videoGroup.variant.durationSeconds ?? firstNumericDuration ?? legacyDuration
+    : videoGroup.items.length ? legacyDuration : firstNumericDuration ?? legacyDuration;
+  const durationMinutes = durationSeconds === null ? 0 : Math.max(0, Math.ceil(durationSeconds / 60));
+
+  const hasPreview = Boolean(lesson.preview) || variantEntries.some(([, variant]) =>
+    Boolean(variant.preview) || hasOwn(variant, "videoCutoffSeconds") || variantHasTextCutoffFields(variant));
+  let preview: ProductLesson["preview"];
+  if (hasPreview) {
+    const rawVideoLimit = variantEntries.reduce<number | undefined>((found, [, variant]) => {
+      if (found !== undefined) return found;
+      if (!hasOwn(variant, "videoCutoffSeconds")) return undefined;
+      return nonNegativeInteger(variant.videoCutoffSeconds);
+    }, undefined);
+    const previewVideoLimit = variantEntries.reduce<number | undefined>((found, [, variant]) => {
+      if (found !== undefined) return found;
+      if (hasOwn(variant, "videoCutoffSeconds")) return undefined;
+      return nonNegativeInteger(variant.preview?.videoLimitSeconds);
+    }, undefined);
+    const rawTextPointCount = variantEntries.reduce<number | undefined>((found, [, variant]) => {
+      if (found !== undefined) return found;
+      if (!variantHasTextCutoffFields(variant)) return undefined;
+      return nonEmptyString(variant.textCutoffLearningPointId) || nonEmptyString(variant.textCutoffCode) ? 1 : undefined;
+    }, undefined);
+    const previewTextPointCount = variantEntries.reduce<number | undefined>((found, [, variant]) => {
+      if (found !== undefined) return found;
+      const count = nonNegativeInteger(variant.preview?.textPointCount);
+      return count !== undefined && count > 0 ? count : undefined;
+    }, undefined);
+    const legacyVideoLimit = nonNegativeInteger(lesson.preview?.videoLimitSeconds);
+    const legacyTextPointCount = nonNegativeInteger(lesson.preview?.textPointCount);
+    const baseVariant = variantEntries[0]?.[1];
+    const basePreview = baseVariant?.preview;
+    const baseTextPointCount = baseVariant && !variantEntries.some(([, variant]) => variantHasTextCutoffFields(variant))
+      ? nonNegativeInteger(basePreview?.textPointCount) : undefined;
+    preview = {
+      ...(lesson.preview || basePreview),
+      videoLimitSeconds: rawVideoLimit ?? previewVideoLimit ?? legacyVideoLimit ?? lessonPreviewLimit(),
+      textPointCount: rawTextPointCount ?? previewTextPointCount ?? legacyTextPointCount ?? baseTextPointCount ?? 1,
+    };
+  }
   return {
     ...localizedLesson,
-    summary: stringValue(variant.summary) ?? localizedLesson.summary,
-    ...(variant.exploration ? { exploration: variant.exploration } : {}),
-    contents: variant.contents,
-    videoDurationSeconds: variant.durationSeconds,
-    durationMinutes: variant.durationSeconds === null ? 0 : Math.max(0, Math.ceil(variant.durationSeconds / 60)),
-    ...((variant.preview || lesson.preview) ? {
-      preview: {
-        ...(variant.preview || lesson.preview),
-        ...(hasVideoCutoff ? { videoLimitSeconds: nonNegativeInteger(variant.videoCutoffSeconds) ?? lessonPreviewLimit() } : {}),
-        ...(hasTextCutoff ? { textPointCount: variant.preview?.textPointCount ?? 0 } : {}),
-      },
-    } : {}),
-  };
+    summary: summary ?? localizedLesson.summary,
+    ...(exploration !== undefined ? { exploration } : {}),
+    contents,
+    videoDurationSeconds: durationSeconds,
+    durationMinutes,
+    ...(preview ? { preview } : {}),
+  } as T;
 }
 
 function mapSection(adminCourseId: string, raw: unknown, index: number, selected?: ReadonlySet<string>): ProductSection | null {

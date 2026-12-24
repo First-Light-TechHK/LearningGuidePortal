@@ -64,7 +64,9 @@ test("submission survives disconnects, competing workers, a deferred tutor and s
       }
       const input = JSON.parse(String(init.body));
       assert.equal(input.teachingVersion, "teaching.v1");
+      assert.equal(input.locale, "en-GB", "evaluation and tutor feedback follow the lesson's effective language");
       if (String(url).includes("/tutor?")) {
+        assert.equal(input.uiLocale, "zh-CN", "tutor interface copy remains the site language");
         if (limited) return Response.json({ error: { code: "AI_USER_RATE_LIMITED", details: { retryAfterMs: 3456 } } }, { status: 429 });
         assert.equal(input.teaching.scope, "private-scope");
         assert.equal(input.assessment.dimensions.length, 2);
@@ -293,6 +295,7 @@ test("published course pins source across publication, basic mode, replay and tu
         const data = url.pathname.endsWith("/courses") ? [summary] : {
           ...summary, defaultContentLanguage:version === "v3" ? "zh-CN" : "en-GB", learningLanguages:["en-GB","zh-CN"],
           sections:[{id:"all",title:"Lessons",lessons:[{id:lessonId,title:"First",contents:[],
+            mediaByLanguage:{"en-GB":{durationSeconds:60,contents:[{id:"published-video",type:"video",mode:"lecture",url:`/api/portal/v1/media/${id}/assets/published-video`,nodes:[]}]}},
             assessmentByLanguage:{"en-GB":{knowledge:[],application}}}]}]
         };
         return Promise.resolve(Response.json({success:true,data}));

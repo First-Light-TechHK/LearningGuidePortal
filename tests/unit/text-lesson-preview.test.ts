@@ -100,6 +100,17 @@ test("text preview caps configured and default access at 1.1 and preserves entit
   assert.deepEqual(configured.textPreview, projection.textPreview);
 });
 
+test("an empty projected previewHtml never marks authored text as a readable full point", () => {
+  const source: LessonContent = {
+    ...points[0], id: "zh-text", title: "中文文本",
+    html: "<h1>第一节</h1><p>正文内容</p>", previewHtml: "",
+  };
+  const preview = buildTextLessonPreview({ body: "", contents: [source], preview: { textPointCount: 1, videoLimitSeconds: 30 } }, "course", false);
+  assert.equal(preview.textPreview?.points["zh-text"], "locked");
+  assert.deepEqual(preview.contents[0], { id: "zh-text", title: "中文文本", type: "text", mode: "lecture", nodes: [] });
+  assert.doesNotMatch(JSON.stringify(preview), /正文内容/);
+});
+
 test("a sole numbered text point is complete, legacy bodies keep half-text, and PDF 1.1 stays locked", () => {
   const sole = buildTextLessonPreview({ body: "", contents: [points[0]] }, "course", false);
   assert.equal(sole.contents[0].html, points[0].html);

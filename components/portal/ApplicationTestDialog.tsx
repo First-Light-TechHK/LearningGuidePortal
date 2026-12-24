@@ -16,7 +16,7 @@ import styles from "./application-test-dialog.module.css";
 import { ApplicationReport } from "./ApplicationReport";
 import { ApplicationTutor } from "./ApplicationTutor";
 
-export function ApplicationTestDialog({ progressReport, tutorEndpoint, locale, lessonNumber, lessonTitle, onBack, onDone, onNextLesson, onKnowledgeTest, knowledgeCompleted = false, entrySource = "lesson", initialAnswer = "", initialView = "answer", initialAttempt, onAttemptChange, onSubmitAnswer, onEvaluationComplete, saveMessage, saveFailed, onRetrySave, question, onEvaluateAnswer, initialResult, submissionState, onRevise, onCheckStatus, requestReference, draftConflict, evaluationFailureReason }: { question?: ApplicationQuestion; tutorEndpoint?: string;
+export function ApplicationTestDialog({ progressReport, tutorEndpoint, locale, learningLanguage, lessonNumber, lessonTitle, onBack, onDone, onNextLesson, onKnowledgeTest, knowledgeCompleted = false, entrySource = "lesson", initialAnswer = "", initialView = "answer", initialAttempt, onAttemptChange, onSubmitAnswer, onEvaluationComplete, saveMessage, saveFailed, onRetrySave, question, onEvaluateAnswer, initialResult, submissionState, onRevise, onCheckStatus, requestReference, draftConflict, evaluationFailureReason }: { question?: ApplicationQuestion; tutorEndpoint?: string;
   progressReport?: AssessmentProgress & {evaluationId:string};
   evaluationFailureReason?: AssessmentFailureReason;
   submissionState?: "pending" | "failed" | "unknown"; onRevise?: (answer: string) => void;
@@ -24,7 +24,7 @@ export function ApplicationTestDialog({ progressReport, tutorEndpoint, locale, l
   requestReference?: string;
   draftConflict?: { serverAnswer: string; pending: boolean; onRefresh: () => void; onKeepLocal: () => void; onUseSaved: () => void };
   onEvaluateAnswer?: (answer: string) => Promise<ApplicationAssessmentResult | null>; initialResult?: ApplicationAssessmentResult;
-  locale: Locale; lessonNumber: string; lessonTitle?: string; onBack: () => void; onDone: () => void;
+  locale: Locale; learningLanguage?: Locale; lessonNumber: string; lessonTitle?: string; onBack: () => void; onDone: () => void;
   onNextLesson?: () => void; onKnowledgeTest?: () => void; knowledgeCompleted?: boolean;
   entrySource?: ApplicationTestEntrySource;
   initialAnswer?: string; initialView?: "answer" | "result"; initialAttempt?: ApplicationTestAttempt;
@@ -32,7 +32,7 @@ export function ApplicationTestDialog({ progressReport, tutorEndpoint, locale, l
   onSubmitAnswer?: (answer: string) => Promise<void>; onEvaluationComplete?: (answer: string) => Promise<void>; saveMessage?: string; saveFailed?: boolean; onRetrySave?: () => void;
 }) {
   const copy = getMessages(locale).applicationTest, common = getMessages(locale).knowledgeTest;
-  const sample = question ? { ...question, strengths: "", improvement: "" } : getApplicationTestSample(locale);
+  const sample = question ? { ...question, strengths: "", improvement: "" } : getApplicationTestSample(learningLanguage ?? locale);
   const [attempt, setAttempt] = useState<ApplicationTestAttempt>(() => {
     const initial = initialAttempt || { answer: initialAnswer, phase: initialView, startedAt: null };
     return onEvaluateAnswer || onEvaluationComplete ? initial : resolveApplicationAttempt(initial, Date.now());

@@ -18,6 +18,7 @@ import { isCourseLearningMode } from "@/contracts/course-learning-mode";
 import { courseExploration, lessonAssessmentAvailability } from "@/lib/lessonResources";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
 import { lessonForLanguage } from "@/lib/adminCourseAdapter";
+import { lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
 import { localizedTitle } from "@/lib/courseTitles";
 import { lessonSupplements, previewRecommendations } from "@/services/lessonSupplements";
 
@@ -27,13 +28,16 @@ export default async function PublicLessonPage({ params, searchParams }: { param
   const { locale: rawLocale, slug } = await params;
   const locale = localeFrom(rawLocale);
   const user = await currentProductUser();
-  const session = await readLessonSession(slug, user?.id, locale);
+  const { lessonId: requestedLesson, viewMode, contentId, resume, modeSwitch, autoplay } = await searchParams;
+  const session = requestedLesson
+    ? await readLessonSession(slug, user?.id, locale, requestedLesson)
+    : await readLessonSession(slug, user?.id, locale, undefined, { entryLesson: "public" });
   if (session.status === "unavailable") return <LessonAccessProblem locale={locale} error={{ status: 503 }} />;
   if (session.status !== "available") notFound();
   const { course, bookmarkSnapshot, mode: courseMode, preferredMode: preferredCourseMode } = session;
-  const { lessonId: requestedLesson, viewMode, contentId, resume, modeSwitch, autoplay } = await searchParams;
   const previewLesson = course ? publicFirstLesson(course) : null;
-  const localizedPreviewLesson = previewLesson && course ? lessonForLanguage(previewLesson, locale, course.defaultContentLanguage) : null;
+  const learningLanguage = previewLesson && course ? lessonEffectiveLanguage(course, previewLesson, locale) : locale;
+  const localizedPreviewLesson = previewLesson && course ? lessonForLanguage(previewLesson, learningLanguage, course.defaultContentLanguage, locale) : null;
   const lesson = requestedLesson ? (requestedLesson === previewLesson?.id ? localizedPreviewLesson : null) : localizedPreviewLesson;
   if (!course || course.status !== "published" || !lesson) notFound();
   if (!user) {
@@ -46,9 +50,9 @@ export default async function PublicLessonPage({ params, searchParams }: { param
     if (autoplay === "1") query.set("autoplay", "1");
     redirect(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(`/${locale}/portal/courses/${course.id}/public-lesson${query.size ? `?${query}` : ""}`)}`);
   }
-  if (session.entitled && !courseMode && availableCourseLearningModes(course, locale).length > 1) redirect(`/${locale}/portal/courses/${encodeURIComponent(course.id)}?lessonEntry=${encodeURIComponent(lesson.id)}`);
+  if (session.entitled && !courseMode && availableCourseLearningModes(course, learningLanguage).length > 1) redirect(`/${locale}/portal/courses/${encodeURIComponent(course.id)}?lessonEntry=${encodeURIComponent(lesson.id)}`);
   const record = session.completion;
-  const entry = bookmarkSnapshot ? resolveLessonEntry({ lessonId: lesson.id, snapshot: bookmarkSnapshot, completed: Boolean(record?.completedLessonIds.includes(lesson.id)), courseMode, preferredCourseMode, availableModes: lessonLearningModes(lesson), languageContinuation: resume === "1", switchingMode: modeSwitch === "1", requestedMode: isCourseLearningMode(viewMode) ? viewMode : null }) : { preferredMode: preferredCourseMode || (isCourseLearningMode(viewMode) ? viewMode : courseMode), initialContentId: contentId || null, bookmarkRestore: "position" as const };
+  const entry = bookmarkSnapshot ? resolveLessonEntry({ lessonId: lesson.id, snapshot: bookmarkSnapshot, completed: Boolean(record?.completedLessonIds.includes(lesson.id)), courseMode, preferredCourseMode, preferredLanguageMode: preferredCourseMode, availableModes: lessonLearningModes(lesson), languageContinuation: resume === "1", switchingMode: modeSwitch === "1", requestedMode: isCourseLearningMode(viewMode) ? viewMode : null }) : { preferredMode: preferredCourseMode || (isCourseLearningMode(viewMode) ? viewMode : courseMode), initialContentId: contentId || null, bookmarkRestore: "position" as const };
   const trialGate: TrialGate | undefined = session.entitled ? undefined : {
     pricingHref: `/${locale}/subscription?courseId=${encodeURIComponent(course.id)}`,
     recommendations: previewRecommendations(course, locale, courseImageFor),
@@ -60,7 +64,7 @@ export default async function PublicLessonPage({ params, searchParams }: { param
   const poster = courseImageFor(course.slug);
   const posterResource = signCourseCover(course.cover || course.thumbnailPath || poster, poster);
   return <main className="portal-page portal-public-lesson-page">
-    <PortalHeader locale={locale} active="courses" signedIn={Boolean(user)} displayName={user?.nickname} avatarUrl={user?.avatarPath ? "/api/my-learning/avatar" : undefined} />
-    <PreviewLessonView {...entry} preferredCourseMode={preferredCourseMode} autoPlayVideo={resume !== "1" && autoplay === "1" && entry.preferredMode === "video"} bookmarkSnapshot={bookmarkSnapshot} bookmarkOwnerId={session.entitled ? user.id : undefined} mediaContents={media?.enriched} posterResource={posterResource} explorationData={session.entitled ? signExplorationMedia(courseExploration(course, locale)) : undefined} assessmentAvailability={lessonAssessmentAvailability(lesson)} textPreview={preview.textPreview} completedContentIds={record?.completedContentIds || []} key={`${locale}:${lesson.id}`} locale={locale} courseId={course.id} courseTitle={localizedTitle(course.title, course.titlesByLanguage, locale)} category={course.category || ""} description={lesson.summary?.trim() || ""} lesson={{ id: lesson.id, title: lesson.title, body: preview.body, durationMinutes: lesson.durationMinutes, contents, preview: lesson.preview }} outline={previewLessonOutline(course, locale, session.entitled)} poster={poster} trialGate={trialGate} initialCompleted={Boolean(record?.completedLessonIds.includes(lesson.id))} entitled={session.entitled} {...lessonSupplements(course, lesson.id, session.entitled)} nextHref={session.entitled ? nextLessonHref(locale, course.id, course.sections.flatMap(section => section.lessons), lesson.id) : null} />
+    {session.entitled ? null : <PortalHeader locale={locale} active="courses" signedIn={Boolean(user)} displayName={user?.nickname} avatarUrl={user?.avatarPath ? "/api/my-learning/avatar" : undefined} />}
+    <PreviewLessonView {...entry} preferredCourseMode={preferredCourseMode} autoPlayVideo={resume !== "1" && autoplay === "1" && entry.preferredMode === "video"} bookmarkSnapshot={bookmarkSnapshot} bookmarkOwnerId={session.entitled ? user.id : undefined} mediaContents={media?.enriched} posterResource={posterResource} explorationData={session.entitled ? signExplorationMedia(courseExploration(course, learningLanguage)) : undefined} assessmentAvailability={lessonAssessmentAvailability(lesson)} textPreview={preview.textPreview} completedContentIds={record?.completedContentIds || []} key={`${locale}:${lesson.id}`} locale={locale} learningLanguage={learningLanguage} courseId={course.id} courseTitle={localizedTitle(course.title, course.titlesByLanguage, locale)} category={course.category || ""} description={lesson.summary?.trim() || ""} lesson={{ id: lesson.id, title: lesson.title, body: preview.body, durationMinutes: lesson.durationMinutes, contents, preview: lesson.preview }} outline={previewLessonOutline(course, locale, session.entitled)} poster={poster} trialGate={trialGate} initialCompleted={Boolean(record?.completedLessonIds.includes(lesson.id))} entitled={session.entitled} {...lessonSupplements(course, lesson.id, session.entitled)} nextHref={session.entitled ? nextLessonHref(locale, course.id, course.sections.flatMap(section => section.lessons), lesson.id) : null} learningHeader={session.entitled} />
   </main>;
 }

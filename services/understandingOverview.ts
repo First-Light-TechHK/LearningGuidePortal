@@ -3,6 +3,7 @@ import { listLessonAssessments } from "@/repositories/lessonAssessmentRepository
 import { assessmentContext, assessmentStorageLanguage, assessmentVariant, assessmentWasCompleted, summariseAssessment } from "./lessonAssessmentService";
 import { lessonAssessmentAvailability } from "@/lib/lessonResources";
 import { localizedTitle } from "@/lib/courseTitles";
+import { lessonOrdinal } from "@/lib/courseSyllabus";
 
 export async function getUnderstandingOverview(userId: string, courseId: string, locale?: string): Promise<UnderstandingOverviewDisplay> {
   const { course } = await assessmentContext(userId, courseId);
@@ -45,8 +46,9 @@ export async function getUnderstandingOverview(userId: string, courseId: string,
     if (available.application) { total++; if (applicationCompleted) completed++; }
     const state = (available.knowledge > 0 || available.application) &&
       (!available.knowledge || knowledgeCompleted) && (!available.application || applicationCompleted) ? "completed" : "current";
+    const ordinal = lessonOrdinal(source, index);
     return {
-      id: lesson.id, number: String(index + 1).padStart(2, "0"),
+      id: lesson.id, number: typeof ordinal === "number" ? String(ordinal).padStart(2, "0") : ordinal,
       title: locale ? localizedTitle(lesson.title, lesson.titlesByLanguage, locale) : lesson.title,
       state, knowledge, application
     } as UnderstandingOverviewDisplay["lessons"][number];

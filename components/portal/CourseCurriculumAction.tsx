@@ -16,5 +16,5 @@ export function CourseCurriculumAction({ lesson, href, className, copy, cta, act
   const primaryTarget = primaryLessonId === undefined ? (lesson.completed ? null : actionLessonId) : primaryLessonId;
   const primary = entitled && lesson.lessonId === primaryTarget;
   if (!lesson.openable || !href) return <button type="button" className={className} disabled>{label}</button>;
-  return <Link prefetch={false} className={className} href={href} data-course-primary={primary ? "true" : "false"} data-course-cta-link={entitled ? "continue_learning" : cta === "continue_preview" ? "continue_preview" : "start_preview"}><span>{label}</span>{entitled && !primary && <span aria-hidden="true"> ›</span>}</Link>;
+  return <Link prefetch={false} className={className} href={href} data-course-primary={primary ? "true" : "false"} data-course-cta-link={entitled ? "continue_learning" : cta === "continue_preview" ? "continue_preview" : "start_preview"}><span>{label}</span>{entitled && <span aria-hidden="true"> ›</span>}</Link>;
 }

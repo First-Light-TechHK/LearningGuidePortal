@@ -9,10 +9,15 @@ import type { LessonPreviewConfiguration } from "@/contracts/lesson-resources";
 export function buildTextLessonPreview(lesson: { contents?: LessonContent[]; body: string; preview?: LessonPreviewConfiguration }, courseId: string, entitled: boolean, mirror?: { origin?: string; adminCourseId?: string }): { contents: LessonContent[]; body: string; textPreview?: TextLessonPreview } {
   const authored = lesson.contents;
   const malformed = authored != null && (!Array.isArray(authored) || authored.some(item => !item || typeof item !== "object"));
+  const emptyPreviewIds = new Set<string>();
   // Reject the malformed projection without falling back to an ungated body.
   const source = (malformed ? [] : authored || []).map(({ previewHtml, ...content }) => {
     if (entitled || content.type !== "text") return content;
     if (previewHtml !== undefined) {
+      const emptyPreview = previewHtml === null || (typeof previewHtml === "string" && previewHtml.trim() === "");
+      if (typeof content.id === "string" && emptyPreview && typeof content.html === "string" && content.html.trim() !== "") {
+        emptyPreviewIds.add(content.id);
+      }
       return { ...content, html: previewHtml, nodes: excerptNodes({...content, previewHtml}, courseId) };
     }
     // Older Admin projections have neither an excerpt nor separate content
@@ -26,6 +31,9 @@ export function buildTextLessonPreview(lesson: { contents?: LessonContent[]; bod
   if (entitled) return { contents, body: lesson.body };
   const cutoff = lessonPreviewLimit(lesson.preview);
   const textPreview = textLessonPreviewPolicy(contents, lesson.preview);
+  for (const id of emptyPreviewIds) {
+    if (textPreview.points[id] === "full") textPreview.points[id] = "locked";
+  }
   return {
     textPreview,
     // Legacy bodies are not an alternative route to an authored Lesson's text.

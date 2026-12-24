@@ -31,10 +31,12 @@ test("video previews choose access from the title row, share the cutoff modal an
     for (const weight of [400, 500, 600, 700]) { const font = (await readFile(`node_modules/@fontsource/inter/files/inter-latin-${weight}-normal.woff2`)).toString("base64"); await page.addStyleTag({ content: `@font-face{font-family:Inter;src:url(data:font/woff2;base64,${font});font-weight:${weight}}` }); }
     await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith("js"))!.text });
     const pricingHref = `/${locale}/subscription?courseId=course`;
-    const props = { locale, courseId: "course", courseTitle: "The Art of Seeing", category: "Art", description: "Learn to observe a work of art with attention, curiosity and confidence.", lesson: { id: "lesson", title: "Looking closely", body: "", durationMinutes: 2, contents: [{ id: "video", title: "Observe composition", type: "video", mode: "lecture", url: "/fixture.mp4", nodes: [] }, { id: "text", title: "Read visual cues", type: "text", mode: "lecture", html: "<p>Reading content.</p>", nodes: [] }] }, outline: [{ id: "lesson", title: "Looking closely", number: "01", href: "/lesson", modes: ["video", "text"] }], poster: "/portal/course-study.jpg", initialCompleted: false, nextHref: null, entitled: false, trialGate: { pricingHref, videoLimitSeconds: 60, recommendations: [{ title: "Related course one", href: `/${locale}/portal/courses/related-one`, image: "/portal/course-study.jpg" }, { title: "Related course two", href: `/${locale}/portal/courses/related-two` }] } };
+    const props = { locale, courseId: "course", courseTitle: "The Art of Seeing", category: "Art", description: "Learn to observe a work of art with attention, curiosity and confidence.", lesson: { id: "lesson", title: "Looking closely", body: "", durationMinutes: 2, contents: [{ id: "video", title: "Observe composition", type: "video", mode: "lecture", url: "/fixture.mp4", nodes: [] }, { id: "text", title: "Read visual cues", type: "text", mode: "lecture", html: "<p>Reading content.</p>", nodes: [] }] }, outline: [{ id: "lesson", title: "Looking closely", number: "01", href: "/lesson", modes: ["video", "text"] }], poster: "/portal/course-study.jpg", initialCompleted: false, nextHref: null, entitled: false, learningHeader: false, trialGate: { pricingHref, videoLimitSeconds: 60, recommendations: [{ title: "Related course one", href: `/${locale}/portal/courses/related-one`, image: "/portal/course-study.jpg" }, { title: "Related course two", href: `/${locale}/portal/courses/related-two` }] } };
     const mount = (key: string, extra: Record<string, unknown> = {}) => page.evaluate(p => (window as any).mount(p), { ...props, key, ...extra });
     const choose = page.getByRole("button", { name: copy.choosePlan, exact: true }), dialog = page.getByRole("dialog");
     await mount("preview"); await choose.waitFor(); await page.evaluate(() => document.fonts.ready);
+    assert.equal(await page.locator(".portal-header").count(), 1, "the visitor trial keeps the site header fixture");
+    assert.equal(await page.locator("[data-learning-header]").count(), 0, "the visitor trial does not render the immersive header");
     assert.equal(await page.getByRole("link", { name: messages.previewVideoDesign.unlock, exact: true }).count(), 0);
     assert.equal(await page.getByRole("heading", { name: messages.previewVideoDesign.valueTitle, exact: true }).count(), 0);
     const player = (await page.locator(".la-player").locator("..").boundingBox())!, cta = (await choose.boundingBox())!;
@@ -87,7 +89,7 @@ test("video previews choose access from the title row, share the cutoff modal an
       await page.setViewportSize({ width, height: 1024 });
       await mount("title-parity-preview");
       const previewTitle = await page.getByRole("heading", { name: "Looking closely", exact: true }).evaluate(titleStyle);
-      await mount("title-parity-entitled", { entitled: true });
+      await mount("title-parity-entitled", { entitled: true, learningHeader: true });
       const entitledTitle = await page.getByRole("heading", { name: "Looking closely", exact: true }).evaluate(titleStyle);
       assert.deepEqual(previewTitle, entitledTitle, `${locale}/${width}: preview title renders like the subscribed title`);
       // One shared rule: the subscribed title keeps its own size (26/38, 24/32 on a phone), the preview does not shrink it.

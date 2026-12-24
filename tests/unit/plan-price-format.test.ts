@@ -43,7 +43,7 @@ test("formatted plan prices match Stripe for whole dollars and cents in both loc
 
 test("the pricing page and the course page format plan prices through the shared formatter", () => {
   const pricing = readFileSync(new URL("../../components/portal/PricingPlans.tsx", import.meta.url), "utf8");
-  const course = readFileSync(new URL("../../app/[locale]/portal/courses/[slug]/page.tsx", import.meta.url), "utf8");
+  const course = readFileSync(new URL("../../app/[locale]/portal/courses/[slug]/(detail)/page.tsx", import.meta.url), "utf8");
   assert.equal(pricing.includes("maximumFractionDigits"), false);
   assert.equal(course.includes("maximumFractionDigits"), false);
   assert.match(pricing, /formatPlanPrice\(locale, plan\)/);

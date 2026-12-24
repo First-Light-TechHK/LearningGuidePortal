@@ -8,6 +8,7 @@ import { listLessonAssessments, readTutorSession, saveLessonAssessment } from "@
 import { getKnowledgeTestSamples } from "@/lib/knowledgeTestSamples";
 import { reviewKnowledgeResponses } from "@/lib/knowledgeTest";
 import { lessonAssessmentAvailability } from "@/lib/lessonResources";
+import { lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
 
 export async function assessmentContext(userId: string, courseId: string) {
   const course = await getEnrolledCourse(courseId, userId);
@@ -33,10 +34,11 @@ export function assessmentWasCompleted(record: SavedAssessment | undefined) {
 
 export function assessmentVariant(course: ProductCourse, lesson: ProductLesson, locale?: string) {
   const defaultLanguage = course.defaultContentLanguage || "en-GB";
-  const language = locale && Object.prototype.hasOwnProperty.call(lesson.assessmentByLanguage ?? {}, locale) ? locale : defaultLanguage;
+  const language = lessonEffectiveLanguage(course, lesson, locale ?? defaultLanguage);
   return {
     lesson: lessonForLanguage(lesson, language, defaultLanguage),
-    contentLanguage: language === defaultLanguage ? undefined : language
+    contentLanguage: language === defaultLanguage ? undefined : language,
+    effectiveLanguage: language,
   };
 }
 
@@ -101,15 +103,16 @@ export function validateApplicationQuestion(lesson: ProductLesson, questionId?: 
 }
 export async function readAssessmentBundle(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, locale?: string, questionId?: string) {
   const { course } = await assessmentContext(userId, courseId);
-  const { lesson, contentLanguage: selected } = assessmentLesson(course, lessonId, kind, locale);
+  const { lesson, contentLanguage: selected, effectiveLanguage } = assessmentLesson(course, lessonId, kind, locale);
   if (kind === "application" && questionId) validateApplicationQuestion(lesson, questionId);
   const records = await listLessonAssessments(userId, course.id);
   const contentLanguage = assessmentStorageLanguage(course, lessonId, kind, selected, records, questionId);
   const data = records.find(item => item.lessonId === lessonId && item.kind === kind && item.contentLanguage === contentLanguage && item.applicationQuestionId === (questionId === "legacy" ? undefined : questionId)) ?? null;
   const definition = lesson.assessments;
-  if (!definition) return { data };
+  if (!definition) return { data, learningLanguage: effectiveLanguage };
   return {
     data,
+    learningLanguage: effectiveLanguage,
     definition: {
       ...definition,
       application: definition.application ? { ...definition.application, reference: [],

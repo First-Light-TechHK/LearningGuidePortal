@@ -19,8 +19,11 @@ import type { EducationalBackground } from "@/contracts/profile";
 export type Locale = "en-GB" | "zh-CN";
 export type ProductUser = {
   courseLearningModePreferences?: Record<string, CourseLearningModePreferences>;
+  /** Preferences scoped by course × effective learning language. */
+  courseLearningModePreferencesByLanguage?: Record<string, Partial<Record<Locale, CourseLearningModePreferences>>>;
   /** Older records without a revision start at zero for each course and access context. */
   courseLearningModeRevisions?: Record<string, CourseLearningModeRevisions>;
+  courseLearningModeRevisionsByLanguage?: Record<string, Partial<Record<Locale, CourseLearningModeRevisions>>>;
   tutorFeedbackEnabled?: boolean;
   /** Historical unscoped choices are retained, but cannot establish a formal-learning preference. */
   courseLearningModes?: Record<string, CourseLearningMode>;
@@ -69,6 +72,8 @@ export type ProductLesson = LessonResources & {
     summary?: string;
     exploration?: LessonResources["exploration"];
     contents: LessonContent[];
+    /** Interrupted/malformed upstream content for this language; fallback must not promote it. */
+    contentsInvalid?: boolean;
     durationSeconds: number | null;
     videoCutoffSeconds?: number | null;
     textCutoffLearningPointId?: string | null;
@@ -263,8 +268,11 @@ export type ProductStudyRecord = {
   lessonBookmarksByLanguage?: LessonBookmarksByLanguage;
   accessContext?: "entitled" | "preview";
   selectedMode?: CourseLearningMode;
+  selectedModeByLanguage?: Partial<Record<Locale, CourseLearningMode>>;
   highestProgress?: HighestCourseProgress;
   knowledgePositions?: KnowledgePositions;
+  knowledgePositionsByLanguage?: Partial<Record<Locale, KnowledgePositions>>;
+  lastViewedByLanguage?: Partial<Record<Locale, { lessonId: string; contentId?: string | null; at: string }>>;
   currentMode?: CourseLearningMode;
   id: string;
   userId: string;
@@ -281,6 +289,8 @@ export type ProductStudyEvent = {
   completeLesson?: boolean;
   contentId?: string | null;
   contentLanguage?: Locale;
+  /** Effective learning language resolved when the event was written. */
+  effectiveContentLanguage?: Locale;
   learningMode?: CourseLearningMode;
   id: string;
   userId: string;

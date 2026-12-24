@@ -56,7 +56,7 @@ test("text reading navigation preserves anchors and silently attempts to save be
       }
       if (pathname.startsWith("/api/")) return route.fulfill({ json: { ok: true } });
       if (pathname.startsWith("/portal/")) return route.fulfill({ body: await readFile(path.join("public", pathname)) });
-      if (pathname.endsWith("/lesson")) return route.fulfill({ contentType: "text/html", body: `<main class="portal-page portal-public-lesson-page"><header class="portal-header" style="height:68px"><a href="/${locale}/portal/courses">Courses</a></header><div id="root"></div></main>` });
+      if (pathname.endsWith("/lesson")) return route.fulfill({ contentType: "text/html", body: `<main class="portal-page portal-public-lesson-page"><div id="root"></div></main>` });
       return route.fulfill({ contentType: "text/html", body: `<h1>Destination</h1><p data-saved>${saved?.paragraphId || "none"}</p>` });
     });
     const contents = ["First reading", "Second reading"].map((title, index) => ({ id: `t${index + 1}`, title, type: "text", mode: "lecture", html: Array.from({ length: 35 }, (_, paragraph) => `<p>Paragraph ${paragraph}. Reading a long Lesson should keep navigation available without losing the current place.</p>`).join(""), nodes: [] }));
@@ -64,6 +64,12 @@ test("text reading navigation preserves anchors and silently attempts to save be
     const snapshot = (): LessonBookmarkSnapshot => ({ versions: { lesson: { text: "v1", video: "video-v1" } }, bookmarks: saved ? { lesson: { text: saved } } : {} });
     const mount = async (fixtureKey: string, extra: Record<string, unknown> = {}) => {
       await page.goto(lessonUrl);
+      if (extra.learningHeader === false) await page.evaluate(() => {
+        const header = document.createElement("header");
+        header.className = "portal-header portal-header--signed-in";
+        header.innerHTML = '<div class="portal-header-inner"><span class="portal-brand">Learning Guide</span></div>';
+        document.querySelector(".portal-public-lesson-page")!.prepend(header);
+      });
       for (const file of ["app/styles.css", "app/portal-design.css", "components/portal/lesson-authoring.css"]) await page.addStyleTag({ content: await readFile(file, "utf8") });
       await page.addStyleTag({ content: bundle.outputFiles.find(file => file.path.endsWith("css"))!.text });
       await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith("js"))!.text });
@@ -85,7 +91,14 @@ test("text reading navigation preserves anchors and silently attempts to save be
       window.scrollTo(0, element.getBoundingClientRect().top + scrollY - height - 12);
     });
     await mount("start");
-    assert.equal(await bar.getAttribute("aria-hidden"), "true");
+    // Design A §7.1: the immersive header is always visible; it replaces the
+    // hidden scroll-triggered ReadingNavigation bar and the site PortalHeader.
+    assert.equal(await bar.getAttribute("data-visible"), "true");
+    assert.equal(await bar.getAttribute("aria-hidden"), null);
+    assert.equal(await bar.evaluate(element => element.getBoundingClientRect().top), 0);
+    assert.equal(await page.locator(".portal-header").count(), 0);
+    assert.equal(await page.locator(".portal-language").count(), 0);
+    assert.equal(await page.locator("nav.portal-nav").count(), 0);
     const documentY = await paragraph("t1", 8).evaluate(element => element.getBoundingClientRect().top + scrollY);
     await scroll("t1", 8);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -128,7 +141,7 @@ test("text reading navigation preserves anchors and silently attempts to save be
       }
       const frame = await page.locator('[data-course-id="course"]').evaluate(root => {
         const layout=root.querySelector('[data-reading-outline]')!.parentElement!,crumb=root.querySelector('[data-lesson-breadcrumb]')!;
-        return {shell:root.closest(".portal-public-lesson-page")!.getBoundingClientRect().right,outer:root.getBoundingClientRect().right,layout:layout.getBoundingClientRect().right,crumb:crumb.getBoundingClientRect().right,header:document.querySelector(".portal-header")!.getBoundingClientRect().right};
+        return {shell:root.closest(".portal-public-lesson-page")!.getBoundingClientRect().right,outer:root.getBoundingClientRect().right,layout:layout.getBoundingClientRect().right,crumb:crumb.getBoundingClientRect().right,header:document.querySelector("[data-learning-header]")!.getBoundingClientRect().right};
       });
       assert.ok(frame.outer >= frame.layout && frame.crumb >= frame.layout && frame.header >= frame.layout && frame.shell >= frame.layout, `${locale}/${width}: text frame covers the content ${JSON.stringify(frame)}`);
       assert.deepEqual(await bar.getByRole("link").allTextContents(), [copy.backToCourse, copy.myLearning]);
@@ -167,7 +180,8 @@ test("text reading navigation preserves anchors and silently attempts to save be
     assert.ok(await tools.evaluate(element => element.scrollHeight > element.clientHeight));
     await tools.locator('[data-tall-tools]').evaluate(element => element.remove());
     await page.evaluate(() => window.scrollTo(0, 0));
-    await page.waitForFunction(() => document.querySelector('[data-reading-toolbar][data-visible="false"]'));
+    assert.equal(await bar.getAttribute("data-visible"), "true", "the immersive header stays visible at the top");
+    assert.equal(await bar.evaluate(element => element.getBoundingClientRect().top), 0);
     await scroll("t2", 9);
     hold = new Promise(resolve => { release = resolve; });
     const request = page.waitForRequest(request => request.url().endsWith("/api/study/bookmarks"));
@@ -208,9 +222,9 @@ test("text reading navigation preserves anchors and silently attempts to save be
     await scroll("t2", 17);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
     await page.evaluate(() => window.scrollTo(0, 0));
-    await page.locator(".portal-header a").click();
+    await page.locator("[data-lesson-breadcrumb] a").first().click();
     await page.waitForURL(`http://reading.test/${locale}/portal/courses`);
-    assert.equal(await page.locator("[data-saved]").textContent(), "t2:paragraph:17", "original header navigation also saves the latest reading point");
+    assert.equal(await page.locator("[data-saved]").textContent(), "t2:paragraph:17", "in-lesson navigation also saves the latest reading point");
     await mount("overview-navigation");
     await scroll("t1", 12);
     await bar.getByRole("link", { name: copy.myLearning, exact: true }).first().click();
@@ -232,14 +246,24 @@ test("text reading navigation preserves anchors and silently attempts to save be
     await page.waitForURL(`http://reading.test${coursePath}`);
     assert.equal(await page.locator("[data-saved]").textContent(), "t2:paragraph:4", "failed saves leave the last accepted position available at the destination");
     fail = false;
-    await mount("preview", { entitled: false, bookmarkSnapshot: undefined, bookmarkOwnerId: undefined });
+    // BRIEF #15: the visitor trial route keeps the real structure: site
+    // PortalHeader plus the compact ReadingNavigation after scrolling past the breadcrumb.
+    await mount("preview", { entitled: false, learningHeader: false, bookmarkSnapshot: undefined, bookmarkOwnerId: undefined });
     const previewCount = writes.length;
+    assert.equal(await page.locator(".portal-header").count(), 1, "the visitor trial keeps the site PortalHeader");
+    assert.equal(await page.locator("[data-learning-header]").count(), 0, "the visitor trial does not render the immersive header");
+    assert.equal(await bar.count(), 1, "the visitor text trial keeps the compact ReadingNavigation");
+    assert.equal(await bar.getAttribute("data-visible"), "false", "the compact navigation waits until the breadcrumb scrolls away");
     await scroll("t1", 8);
+    await page.waitForFunction(() => document.querySelector('[data-reading-toolbar][data-visible="true"]'));
+    assert.equal(await bar.evaluate(element => element.getBoundingClientRect().top), 0, "the compact navigation appears at the top after scrolling");
+    assert.deepEqual(await bar.getByRole("link").allTextContents(), [copy.backToCourse, copy.myLearning]);
     await bar.getByRole("link", { name: copy.backToCourse, exact: true }).click();
     await page.waitForURL(`http://reading.test${coursePath}`);
     assert.equal(writes.length, previewCount, "preview navigation does not create formal history");
     await mount("video", { preferredMode: "video", initialContentId: "video" });
-    assert.equal(await bar.count(), 0, "video keeps the existing navigation");
+    assert.equal(await bar.count(), 1, "video uses the immersive learning header");
+    assert.equal(await bar.evaluate(element => element.getBoundingClientRect().top), 0);
     assert.deepEqual(saveFeedback, []);
     assert.deepEqual(errors, []);
     await page.close();

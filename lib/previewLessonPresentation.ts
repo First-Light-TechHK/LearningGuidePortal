@@ -1,5 +1,6 @@
-import { lessonSlots } from "@/lib/courseSyllabus";
+import { lessonOrdinal, lessonSlots } from "@/lib/courseSyllabus";
 import { lessonForLanguage } from "@/lib/adminCourseAdapter";
+import { lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
 import type { ProductCourse, ProductLesson } from "@/services/productStore";
 import type { CourseLearningMode } from "@/contracts/course-learning-mode";
 import { localizedTitle } from "@/lib/courseTitles";
@@ -24,11 +25,12 @@ export function availableLessonMode(modes: CourseLearningMode[] | undefined, pre
 export function previewLessonOutline(course: ProductCourse, locale: string, entitled: boolean) {
   return lessonSlots(course).flatMap((lesson, index) => {
     if (!lesson?.id || typeof lesson.id !== "string") return [];
+    const ordinal = lessonOrdinal(lesson, index);
     return [{
       id: lesson.id,
       title: localizedTitle(lesson.title, lesson.titlesByLanguage, locale),
-      number: String(index + 1).padStart(2, "0"),
-      modes: localizedLessonModes(lesson, locale, course.defaultContentLanguage),
+      number: typeof ordinal === "number" ? String(ordinal).padStart(2, "0") : ordinal,
+      modes: localizedLessonModes(lesson, lessonEffectiveLanguage(course, lesson, locale), course.defaultContentLanguage),
       href: entitled ? `/${locale}/account/learn/${course.id}?lessonId=${encodeURIComponent(lesson.id)}` : index === 0 && lesson.isPublic === true
         ? `/${locale}/portal/courses/${course.id}/public-lesson?lessonId=${encodeURIComponent(lesson.id)}`
         : null,

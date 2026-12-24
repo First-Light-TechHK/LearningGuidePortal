@@ -11,7 +11,7 @@ import styles from "./lesson-completion.module.css";
 import { completeLessonOutline } from "@/lib/completeLessonOutline";
 import { createClientEventId } from "@/lib/clientEventId";
 
-export function LessonCompletionBar({ onCompleted, locale, courseId, lessonId, lessonNumber, lessonTitle, nextLesson, percentage, seconds, initialCompleted, assessmentAvailability, actionOnly = false, visible = true, contentId, endedRequest = 0, nextHref = null, endpoint = "/api/study/events" }: {
+export function LessonCompletionBar({ onCompleted, locale, courseId, lessonId, lessonNumber, lessonTitle, nextLesson, percentage, seconds, initialCompleted, assessmentAvailability, actionOnly = false, visible = true, contentId, endedRequest = 0, nextHref = null, endpoint = "/api/study/events", learningLanguage, beforeComplete }: {
   onCompleted?: () => void;
   actionOnly?: boolean;
   assessmentAvailability?: AssessmentAvailability;
@@ -20,19 +20,30 @@ export function LessonCompletionBar({ onCompleted, locale, courseId, lessonId, l
   endpoint?: "/api/study/events" | "/api/study/preview";
   visible?: boolean; contentId?: string; endedRequest?: number;
   nextHref?: string | null;
+  learningLanguage?: Locale;
+  beforeComplete?: () => Promise<void>;
 }) {
   const router = useRouter(), messages = getMessages(locale), copy = messages.videoCompletion;
+  const completionLanguage = learningLanguage ?? locale;
   const [completed, setCompleted] = useState(initialCompleted), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
-  const inFlight = useRef(false), saved = useRef(initialCompleted), handledEnd = useRef(0);
+  const inFlight = useRef(false), saved = useRef(initialCompleted), handledEnd = useRef(0), navigating = useRef(false);
+  const dialogAfterSave = useRef(false), navigateAfterSave = useRef(false);
+  const nextHrefRef = useRef(nextHref); nextHrefRef.current = nextHref;
   const continueRequest = useRef<string | null>(null), continueLock = useRef(false);
   const [continuationFailed, setContinuationFailed] = useState(false);
+  const goNext = useCallback(() => {
+    if (navigating.current || !nextHrefRef.current) return;
+    navigating.current = true;
+    setDialogOpen(false);
+    router.push(nextHrefRef.current);
+  }, [router]);
   async function continueLesson() {
     if (continueLock.current) return;
     continueLock.current = true; setBusy(true); setError(""); setContinuationFailed(false);
     continueRequest.current ||= createClientEventId();
     try {
-      await completeLessonOutline(endpoint, courseId, lessonId, "video", continueRequest.current, locale);
+      await completeLessonOutline(endpoint, courseId, lessonId, "video", continueRequest.current, completionLanguage);
       setDialogOpen(false); router.push(nextHref || `/${locale}/account/my-learning`);
     } catch {
       continueLock.current = false; setDialogOpen(false); setContinuationFailed(true); setError(messages.overviewDesign.previewSaveError);
@@ -42,21 +53,49 @@ export function LessonCompletionBar({ onCompleted, locale, courseId, lessonId, l
     if (dialogOpen && document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
   }, [dialogOpen]);
   const percent = String(Math.floor(Math.min(100, percentage)));
-  const complete = useCallback(async (showDialog = true) => {
-    if (inFlight.current) return;
-    if (saved.current || initialCompleted) { if (showDialog) setDialogOpen(true); return; }
+  const complete = useCallback(async (showDialog = true, navigateAfter = false) => {
+    if (inFlight.current) {
+      if (navigateAfter) navigateAfterSave.current = true;
+      if (showDialog) dialogAfterSave.current = true;
+      return;
+    }
+    if (saved.current || initialCompleted) {
+      if (navigateAfter && nextHrefRef.current) goNext();
+      else if (showDialog) setDialogOpen(true);
+      return;
+    }
     inFlight.current = true;
+    navigateAfterSave.current = navigateAfter;
+    dialogAfterSave.current = showDialog && !navigateAfter;
     setBusy(true); setError("");
     try {
-      const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ courseId, lessonId, contentLanguage: locale, ...(contentId ? {contentId,learningMode:"video"} : {}), event: "complete", seconds, clientEventId: `complete_${courseId}_${lessonId}_${locale}_${contentId || "legacy"}` }) });
+      // Save the current checkpoint before recording completion; a checkpoint
+      // failure must not block completion itself.
+      await beforeComplete?.().catch(() => undefined);
+      const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ courseId, lessonId, contentLanguage: completionLanguage, ...(contentId ? {contentId,learningMode:"video"} : {}), event: "complete", seconds, clientEventId: `complete_${courseId}_${lessonId}_${completionLanguage}_${contentId || "legacy"}` }) });
       if (!response.ok) throw new Error();
-      saved.current = true; onCompleted?.(); setCompleted(true); if (showDialog || handledEnd.current > 0) setDialogOpen(true); router.refresh();
-    } catch { setError(messages.overviewDesign.previewSaveError); }
+      saved.current = true; onCompleted?.(); setCompleted(true); router.refresh();
+      const shouldNavigate = navigateAfterSave.current, shouldDialog = dialogAfterSave.current;
+      navigateAfterSave.current = false; dialogAfterSave.current = false;
+      if (shouldNavigate && nextHrefRef.current) goNext();
+      else if (shouldDialog) setDialogOpen(true);
+    } catch {
+      navigateAfterSave.current = false; dialogAfterSave.current = false;
+      setError(messages.overviewDesign.previewSaveError);
+    }
     finally { inFlight.current = false; setBusy(false); }
-  }, [onCompleted, locale, courseId, lessonId, contentId, seconds, endpoint, initialCompleted, messages.overviewDesign.previewSaveError, router]);
+  }, [onCompleted, completionLanguage, courseId, lessonId, contentId, seconds, endpoint, initialCompleted, messages.overviewDesign.previewSaveError, router, beforeComplete, goNext]);
   useEffect(() => {
-    if (endedRequest > handledEnd.current) { handledEnd.current = endedRequest; void complete(); }
-  }, [endedRequest, complete]);
+    if (endedRequest <= handledEnd.current) return;
+    handledEnd.current = endedRequest;
+    if (nextHref === null) {
+      // The last Lesson keeps the existing Complete Course dialog.
+      void complete(true);
+    } else {
+      // Finishing a Lesson advances to the next visible Lesson without a dialog.
+      void complete(false, true);
+    }
+  }, [endedRequest, nextHref, complete]);
   const autoAttempted = useRef(false);
   useEffect(() => {
     if (percentage >= 98 && !autoAttempted.current && !saved.current && !initialCompleted) {
@@ -71,5 +110,5 @@ export function LessonCompletionBar({ onCompleted, locale, courseId, lessonId, l
       <button type="button" className={styles.complete} disabled={busy} onClick={() => void complete()}>{busy ? messages.learning.processing : copy.markComplete}</button>
     </>}
     {error && <p className={styles.error} role="alert">{error}{continuationFailed && <button type="button" disabled={busy} onClick={() => void continueLesson()}>{messages.assessmentRecords.retry}</button>}</p>}
-  </section>}{!showBar && error && <div role="alert"><p>{error}</p><button type="button" className={styles.complete} disabled={busy} onClick={() => void complete()}>{busy ? messages.learning.processing : copy.markComplete}</button></div>}{dialogOpen && <LessonCompletedDialog nextLesson={nextLesson} isLastLesson={nextHref === null} assessmentAvailability={assessmentAvailability} courseId={courseId} lessonId={lessonId} lessonTitle={lessonTitle} locale={locale} lessonNumber={lessonNumber} onClose={() => setDialogOpen(false)} onContinue={() => void continueLesson()}/>}</>;
+  </section>}{!showBar && error && <div role="alert"><p>{error}</p><button type="button" className={styles.complete} disabled={busy} onClick={() => void complete()}>{busy ? messages.learning.processing : copy.markComplete}</button></div>}{dialogOpen && <LessonCompletedDialog nextLesson={nextLesson} isLastLesson={nextHref === null} assessmentAvailability={assessmentAvailability} courseId={courseId} lessonId={lessonId} lessonTitle={lessonTitle} locale={locale} learningLanguage={completionLanguage} lessonNumber={lessonNumber} onClose={() => setDialogOpen(false)} onContinue={() => void continueLesson()}/>}</>;
 }

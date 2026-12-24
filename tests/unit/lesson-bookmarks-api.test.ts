@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isolate, setCookie, clearCookies, SESSION_COOKIE, jsonRequest } from "../io/harness";
-import { COURSE_ID, PREVIEW_LP, verifiedUser, purchaseCourse } from "./helpers/my-learning";
+import { COURSE_ID, PREVIEW_LP, verifiedUser, purchaseCourse, readProductData, writeProductData } from "./helpers/my-learning";
 import { createMemoryOrm } from "../../services/migrationOrm";
+import { textAnchorBlockCount } from "../../lib/textReadingAnchor";
 import * as migration from "../../db/data-migrations/020_lesson_bookmarks";
 
 test("bookmark migration is idempotent and does not infer or overwrite learner positions", () => {
@@ -77,5 +78,86 @@ test("bookmark Route Handlers derive ownership from session and enforce origin, 
     const other = await verifiedUser(store, "bookmark-api-other@example.test"); await purchaseCourse(store, other.id);
     setCookie(SESSION_COOKIE, (await store.createSession(other.id)).token);
     assert.deepEqual((await (await route.GET(new Request(`${url}?courseId=${COURSE_ID}`))).json()).data.bookmarks, {});
+  } finally { await restore(); }
+});
+
+test("bookmark Route Handler accepts v2 text anchors and rejects invalid anchor versions or block indexes", async () => {
+  const { restore } = await isolate("lesson-bookmark-v2-api-");
+  try {
+    const store = await import("../../services/productStore");
+    const route = await import("../../app/api/study/bookmarks/route");
+    const url = "http://localhost/api/study/bookmarks";
+    const user = await verifiedUser(store, "bookmark-v2-api@example.test");
+    await purchaseCourse(store, user.id);
+    setCookie(SESSION_COOKIE, (await store.createSession(user.id)).token);
+    const snapshot = (await (await route.GET(new Request(`${url}?courseId=${COURSE_ID}`))).json()).data;
+    const course = (await store.getProductCourse(COURSE_ID))!;
+    const lesson = course.sections.flatMap(section => section.lessons).find(item => item.id === PREVIEW_LP)!;
+    const active = (lesson.contents || []).filter(item => item.active !== false);
+    const point = active.find(item => item.type === "text" && textAnchorBlockCount(item.html) > 0) || active.find(item => item.type === "pdf");
+    const contentId = point?.id ?? null;
+    const prefix = `${contentId || "body"}:paragraph:`;
+    const base = {
+      courseId: COURSE_ID, lessonId: PREVIEW_LP, mode: "text", contentId, paragraphId: `${prefix}0`,
+      textOffset: 0, lineOffsetPx: 0, contentVersion: snapshot.versions[PREVIEW_LP].text,
+      expectedRevision: 0, expectedLessonRevision: 0, clientEventId: "v2-anchor", anchorVersion: 2,
+    };
+    for (const anchorVersion of [1, 3, "2", true]) {
+      assert.equal((await route.POST(jsonRequest("POST", url, { ...base, anchorVersion }))).status, 400);
+    }
+    const video = active.find(item => item.type === "video");
+    if (video) {
+      assert.equal((await route.POST(jsonRequest("POST", url, {
+        courseId: COURSE_ID, lessonId: PREVIEW_LP, mode: "video", contentId: video.id, positionMs: 0,
+        contentVersion: snapshot.versions[PREVIEW_LP].video, expectedRevision: 0, expectedLessonRevision: 0,
+        clientEventId: "v2-video-anchor", anchorVersion: 2,
+      }))).status, 400, "video checkpoints cannot use text anchor versions");
+    }
+    const invalidBlock = await route.POST(jsonRequest("POST", url, { ...base, paragraphId: `${prefix}5000`, clientEventId: "v2-too-far" }));
+    assert.equal(invalidBlock.status, 400);
+    assert.equal((await invalidBlock.json()).error, "invalid_paragraph");
+    assert.equal((await route.POST(jsonRequest("POST", url, { ...base, paragraphId: `${prefix}not-a-block` }))).status, 400);
+    assert.equal((await route.POST(jsonRequest("POST", url, base))).status, 200);
+    const stored = (await (await route.GET(new Request(`${url}?courseId=${COURSE_ID}`))).json()).data.bookmarks[PREVIEW_LP].text;
+    assert.equal(stored.anchorVersion, 2);
+    assert.equal(stored.paragraphId, `${prefix}0`);
+  } finally { await restore(); }
+});
+
+test("v2 anchor bounds and LPs follow the sanitised HTML rendered by the client", async () => {
+  const { restore } = await isolate("lesson-bookmark-sanitised-anchor-");
+  try {
+    const store = await import("../../services/productStore");
+    const route = await import("../../app/api/study/bookmarks/route");
+    const url = "http://localhost/api/study/bookmarks";
+    const user = await verifiedUser(store, "bookmark-sanitised@example.test");
+    await purchaseCourse(store, user.id);
+    setCookie(SESSION_COOKIE, (await store.createSession(user.id)).token);
+    const data = await readProductData();
+    const course = data.courses.find((item: { id: string }) => item.id === COURSE_ID);
+    const lesson = course.sections.flatMap((section: { lessons: Array<{ id: string }> }) => section.lessons)
+      .find((item: { id: string }) => item.id === PREVIEW_LP);
+    lesson.contents = [{
+      id: "t1", type: "text", title: "Text", mode: "lecture",
+      html: '<figure data-exhibit-id="id-2"></figure><h1>First LP</h1><p>x</p><h1>Second LP</h1><p>body</p>',
+      nodes: [],
+    }];
+    lesson.body = "";
+    lesson.mediaByLanguage = undefined;
+    course.defaultContentLanguage = "en-GB";
+    await writeProductData(data);
+    const snapshot = (await (await route.GET(new Request(`${url}?courseId=${COURSE_ID}`))).json()).data;
+    const base = {
+      courseId: COURSE_ID, lessonId: PREVIEW_LP, mode: "text", contentId: "t1",
+      contentVersion: snapshot.versions[PREVIEW_LP].text, anchorVersion: 2,
+    };
+    const secondHeading = await route.POST(jsonRequest("POST", url, { ...base, paragraphId: "t1:paragraph:2", expectedRevision: 0, expectedLessonRevision: 0, clientEventId: "sanitised-2" }));
+    assert.equal(secondHeading.status, 200);
+    assert.equal((await secondHeading.json()).data.lpNumber, "1.2", "the second H1 is block index 2 after figure removal");
+    const body = await route.POST(jsonRequest("POST", url, { ...base, paragraphId: "t1:paragraph:3", expectedRevision: 1, expectedLessonRevision: 1, clientEventId: "sanitised-3" }));
+    assert.equal(body.status, 200);
+    const outside = await route.POST(jsonRequest("POST", url, { ...base, paragraphId: "t1:paragraph:4", expectedRevision: 2, expectedLessonRevision: 2, clientEventId: "sanitised-4" }));
+    assert.equal(outside.status, 400);
+    assert.equal((await outside.json()).error, "invalid_paragraph");
   } finally { await restore(); }
 });

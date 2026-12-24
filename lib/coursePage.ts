@@ -52,6 +52,11 @@ export type CoursePage = {
   nextPreviewLessonId: string | null;
   /** Recommended resume/preview target; entitled syllabus rows each retain their own entry. */
   actionLessonId: string | null;
+  /** Unique Continue target; null when all visible Lessons are complete or access is not live. */
+  recommendedLessonId: string | null;
+  /** Most recently viewed visible Lesson in the requested language track. */
+  lastViewedLessonId: string | null;
+  entitlementScope?: "course" | "category" | "everything";
 };
 
 type CourseLike = {
@@ -127,6 +132,8 @@ export function emptyFailedCoursePage(): CoursePage {
     progress: null,
     nextPreviewLessonId: null,
     actionLessonId: null,
+    recommendedLessonId: null,
+    lastViewedLessonId: null,
   };
 }
 
@@ -175,5 +182,7 @@ export function buildCoursePage(input: {
     progress: computed.progress,
     nextPreviewLessonId: previewLessons.find((lesson) => !input.openedLessonIds.includes(lesson.id))?.id || null,
     actionLessonId: pageState === "available" ? lessons[0]?.id || null : null,
+    recommendedLessonId: null,
+    lastViewedLessonId: null,
   };
 }

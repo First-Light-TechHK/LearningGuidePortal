@@ -13,11 +13,11 @@ import { reviewKnowledgeResponses } from "@/lib/knowledgeTest";
 import { PortalDialog } from "./PortalDialog";
 import styles from "./knowledge-test-dialog-v2.module.css";
 
-export function KnowledgeTestDialog({ locale, lessonNumber, lessonTitle, onExit, onNextLesson, onApplicationTest, onComplete, initialView = "question", initialAttempt, onAttemptChange, saveMessage, saveFailed, onRetrySave, entrySource = "lesson", questions: authoredQuestions }: { questions?: KnowledgeQuestion[]; locale: Locale; lessonNumber: string; lessonTitle?: string; onExit: () => void; onNextLesson?: () => void; onApplicationTest?: () => void; onComplete?: () => void; initialView?: "question" | "result"; initialAttempt?: KnowledgeAttempt; onAttemptChange?: (attempt: KnowledgeAttempt) => void; saveMessage?: string; saveFailed?: boolean; onRetrySave?: () => void; entrySource?: "lesson" | "overview" }) {
+export function KnowledgeTestDialog({ locale, learningLanguage, lessonNumber, lessonTitle, onExit, onNextLesson, onApplicationTest, onComplete, initialView = "question", initialAttempt, onAttemptChange, saveMessage, saveFailed, onRetrySave, entrySource = "lesson", questions: authoredQuestions }: { questions?: KnowledgeQuestion[]; locale: Locale; learningLanguage?: Locale; lessonNumber: string; lessonTitle?: string; onExit: () => void; onNextLesson?: () => void; onApplicationTest?: () => void; onComplete?: () => void; initialView?: "question" | "result"; initialAttempt?: KnowledgeAttempt; onAttemptChange?: (attempt: KnowledgeAttempt) => void; saveMessage?: string; saveFailed?: boolean; onRetrySave?: () => void; entrySource?: "lesson" | "overview" }) {
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
   useEffect(() => { setPortalTarget(document.body); }, []);
   const copy = getMessages(locale).knowledgeTest;
-  const questions = authoredQuestions || getKnowledgeTestSamples(locale);
+  const questions = authoredQuestions || getKnowledgeTestSamples(learningLanguage ?? locale);
   const [responses, setResponses] = useState<KnowledgeResponse[]>(() => initialAttempt?.responses || questions.map((question, position) => ({ answer: initialView === "result" ? question.referenceAnswer : "", rating: initialView === "result" ? (position === 0 || position >= 4 ? "right" : "wrong") : null })));
   const [index, setIndex] = useState(initialAttempt?.index || 0);
   const [phase, setPhase] = useState<KnowledgeTestPhase>(initialAttempt?.phase || initialView);

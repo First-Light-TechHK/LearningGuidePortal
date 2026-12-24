@@ -60,8 +60,8 @@ test("Overview follows the current user's actual video points, metadata, access 
   const data=await readProductData(), course=data.courses.find((c:ProductCourse)=>c.id===COURSE_ID);
   course.title="Real video course";course.cover="/portal/course-book.jpg";
   const lessons=course.sections.flatMap((s:{lessons:unknown[]})=>s.lessons);
-  lessons[0].contents=[{id:"v1",title:"One",type:"video",mode:"lecture",url:"/one.mp4",nodes:[]},{id:"v2",title:"Two",type:"video",mode:"lecture",url:"/two.mp4",nodes:[]}];
-  lessons[1].contents=[{id:"v3",title:"Three",type:"video",mode:"lecture",url:"/three.mp4",nodes:[]},{id:"hidden",type:"video",active:false}];
+  lessons[0].contents=[{id:"v1",title:"One",type:"video",mode:"lecture",url:"/one.mp4",startSeconds:0,nodes:[]},{id:"v2",title:"Two",type:"video",mode:"lecture",url:"/two.mp4",startSeconds:10,nodes:[]}];
+  lessons[1].contents=[{id:"v3",title:"Three",type:"video",mode:"lecture",url:"/three.mp4",startSeconds:0,nodes:[]},{id:"hidden",type:"video",active:false}];
   data.courses.push({...structuredClone(course),id:"unstarted",slug:"unstarted",title:"Never started"});
   await writeProductData(data);
   const {quote}=await store.createQuote(user.id,"everything-pc-6");await store.completeDemoCheckout(user.id,quote.id);
@@ -87,11 +87,14 @@ test("Overview follows the current user's actual video points, metadata, access 
   assert.equal(card.progress,0);assert.equal(card.mode,"video");assert.equal(card.currentLesson,1);assert.equal(card.lessonCount,2);
   assert.equal(card.learningState,"in_progress");assert.equal(card.lessonTitle,lessons[0].title);assert.equal(card.bookmark?.lpNumber,"1.2");
   assert.equal(card.contentId,"v2");assert.equal(card.action,"resume");
-  assert.equal(card.href,`/en-GB/portal/courses/${course.slug}`);
+  assert.equal(card.href,`/en-GB/account/learn/${encodeURIComponent(course.id)}?lessonId=${encodeURIComponent(PREVIEW_LP)}`,"Continue learning opens the recommended Lesson directly");
   assert.deepEqual((await readProductData()).studyRecords,before,"rendering Overview never rewrites study progress");
   assert.deepEqual((await getOverviewDisplay(other.id,other.nickname,"zh-CN")).courses,[],"another user cannot see the first user's records");
   await store.recordStudyEvent({userId:user.id,courseId:COURSE_ID,lessonId:PRIVATE_LP,learningMode:"video",contentId:"v3",event:"open",seconds:0,clientEventId:"last-point"});
-  assert.equal((await getOverviewDisplay(user.id,user.nickname,"en-GB")).courses[0].lessonId,PREVIEW_LP,"an open event cannot replace the latest genuine checkpoint");
+  const opened=(await getOverviewDisplay(user.id,user.nickname,"en-GB")).courses[0];
+  assert.equal(opened.lessonId,PRIVATE_LP,"opening a Lesson moves the last-viewed recommendation");
+  assert.equal(opened.bookmark,null,"the newly viewed Lesson is Not started until a checkpoint exists");
+  assert.equal(opened.contentId,null);
   await checkpoint(user.id,COURSE_ID,PRIVATE_LP,"video","v3");
   assert.equal((await getOverviewDisplay(user.id,user.nickname,"en-GB")).courses[0].bookmark?.lpNumber,"2.1");
   assert.equal((await getOverviewDisplay(user.id,user.nickname,"en-GB")).courses[0].progress,0,"the final outline point reaches the saved maximum");
@@ -102,8 +105,9 @@ test("Overview follows the current user's actual video points, metadata, access 
     if(lessonId!==PRIVATE_LP) assert.equal((await getOverviewDisplay(user.id,user.nickname,"en-GB")).courses[0].action,"resume","duplicate completion of one Lesson cannot complete the entire Course");
   }
   const completed=(await getOverviewDisplay(user.id,user.nickname,"zh-CN")).courses[0];
-  assert.equal(completed.progress,0);assert.equal(completed.action,"review");assert.equal(completed.learningState,"completed");assert.equal(completed.currentLesson,1);assert.equal(completed.bookmark,null);
-  assert.equal(completed.href,`/zh-CN/portal/courses/${course.slug}`);
+  assert.equal(completed.progress,0);assert.equal(completed.action,"review");assert.equal(completed.learningState,"completed");
+  assert.equal(completed.currentLesson,null,"a completed card hides the Continue target");assert.equal(completed.lessonId,null);assert.equal(completed.bookmark,null);
+  assert.equal(completed.href,`/zh-CN/portal/courses/${course.slug}`,"Review course opens Course detail");
   await checkpoint(user.id,COURSE_ID,PREVIEW_LP,"video","v1",0);
   assert.equal((await getOverviewDisplay(user.id,user.nickname,"en-GB")).courses[0].action,"review","a new review checkpoint cannot undo Course completion");
   const expanded=await readProductData(), expandedCourse=expanded.courses.find((item:ProductCourse)=>item.id===COURSE_ID);
@@ -113,7 +117,7 @@ test("Overview follows the current user's actual video points, metadata, access 
   expandedCourse.sections[0].lessons.pop();await writeProductData(expanded);
   const expired=await readProductData();expired.entitlements.filter((e:{userId:string})=>e.userId===user.id).forEach((e:{validTo:string})=>e.validTo="2020-01-01T00:00:00Z");await writeProductData(expired);
   const denied=(await getOverviewDisplay(user.id,user.nickname,"en-GB")).courses[0];
-  assert.equal(denied.progress,0);assert.equal(denied.action,"plans");assert.equal(denied.href,`/en-GB/subscription?courseId=${COURSE_ID}`);
+  assert.equal(denied.progress,0);assert.equal(denied.action,"plans");assert.equal(denied.expired,true);assert.equal(denied.lessonId,null);assert.equal(denied.href,`/en-GB/subscription?courseId=${COURSE_ID}`);
   const withdrawn=await readProductData();withdrawn.courses.find((c:ProductCourse)=>c.id===COURSE_ID).status="draft";await writeProductData(withdrawn);
   assert.deepEqual((await getOverviewDisplay(user.id,user.nickname,"en-GB")).courses,[]);
 });
@@ -145,8 +149,9 @@ test("a completed Lesson without a bookmark shows the unfinished Lesson and link
     assert.equal(card.learningState, "in_progress");
     assert.equal(card.action, "resume");
     assert.equal(card.lessonId, PRIVATE_LP);
+    assert.equal(card.currentLesson, 2);
     assert.equal(card.bookmark, null);
-    assert.equal(card.href, `/${locale}/portal/courses/${course.slug}`);
+    assert.equal(card.href, `/${locale}/account/learn/${encodeURIComponent(course.id)}?lessonId=${encodeURIComponent(PRIVATE_LP)}`);
   }
   const eventsOnly = await readProductData();
   eventsOnly.studyRecords = eventsOnly.studyRecords.filter((record: { userId: string }) => record.userId !== user.id);
@@ -191,15 +196,16 @@ test("a Course mode choice survives later checkpoints and drives the overview ca
   assert.equal((await store.getCourseLearningModeSelection(user.id, course.id)).preferredMode, "video", "a bookmark cannot replace a choice made before any Study Record exists");
   let [card] = (await getOverviewDisplay(user.id, user.nickname, "en-GB")).courses;
   assert.equal(card.action, "resume");
-  assert.equal(card.mode, "video");
-  assert.equal(card.bookmark, null, "a checkpoint from the other mode is not advertised");
+  assert.equal(card.mode, "text", "the latest used mode's checkpoint is displayed even when another mode was chosen beforehand");
+  assert.equal(card.contentId, "mixed-text");
+  assert.equal(card.bookmark?.mode, "text", "a checkpoint from the latest used mode is advertised");
 
   await checkpoint(user.id, course.id, mixed.id, "video", "mixed-video");
   await checkpoint(user.id, course.id, mixed.id, "text", "mixed-text");
   [card] = (await getOverviewDisplay(user.id, user.nickname, "zh-CN")).courses;
-  assert.equal(card.mode, "video");
-  assert.equal(card.contentId, "mixed-video");
-  assert.equal(card.bookmark?.mode, "video");
+  assert.equal(card.mode, "text", "the most recently used mode wins over the stored preference");
+  assert.equal(card.contentId, "mixed-text");
+  assert.equal(card.bookmark?.mode, "text");
 
   await checkpoint(user.id, course.id, textOnly.id, "text", "text-only");
   [card] = (await getOverviewDisplay(user.id, user.nickname, "en-GB")).courses;
@@ -224,7 +230,7 @@ test("Overview route derives record ownership from session and redirects before 
   const state={user:{id:"session-owner",nickname:"Current User"} as {id:string;nickname:string}|null,calls:[] as string[],fail:false};
   const api={state,load:async(id:string,name:string,locale:"en-GB"|"zh-CN")=>{state.calls.push(id);if(state.fail)throw new Error("record-store-unavailable");return getOverviewDisplay(id,name,locale);}};
   (globalThis as unknown as {realOverviewRoute:typeof api}).realOverviewRoute=api;
-  const compiled=await build({entryPoints:[path.join(cwd,"app/[locale]/account/my-learning/page.tsx")],bundle:true,write:false,platform:"node",format:"cjs",jsx:"automatic",external:["react/jsx-runtime"],plugins:[{name:"session-and-layout",setup(b){
+  const compiled=await build({entryPoints:[path.join(cwd,"app/[locale]/account/my-learning/(overview)/page.tsx")],bundle:true,write:false,platform:"node",format:"cjs",jsx:"automatic",external:["react/jsx-runtime"],plugins:[{name:"session-and-layout",setup(b){
     b.onResolve({filter:/next\/navigation|services\/(productAuth|overviewDisplay)$|components\/portal\/(OverviewDesign|OverviewModeSync|AccountNav|PortalFooter|PortalHeader)$|overview-design\.module\.css$/},args=>({path:args.path,namespace:"mock"}));
     b.onLoad({filter:/.*/,namespace:"mock"},args=>({contents:args.path==="next/navigation"?"export function redirect(url){throw new Error('redirect:'+url)}":args.path.endsWith("productAuth")?"export async function currentProductUser(){return globalThis.realOverviewRoute.state.user}":args.path.endsWith("overviewDisplay")?"export async function getOverviewDisplay(...args){return globalThis.realOverviewRoute.load(...args)}":args.path.endsWith("css")?"export default {page:'page'}":"export const OverviewDesign=()=>null,OverviewModeSync=()=>null,AccountNav=()=>null,PortalFooter=()=>null,PortalHeader=()=>null;"}));
   }}]});
@@ -253,10 +259,12 @@ test("preview outline entry cannot create any course history",async()=>{
 });
 
 test("missing course learning points render unavailable progress and course detail instead of invented completion",async()=>{
+  const user=await verifiedUser(store,"missing-points@example.test");
+  const {quote}=await store.createQuote(user.id,"everything-pc-6");await store.completeDemoCheckout(user.id,quote.id);
+  await store.recordStudyEvent({userId:user.id,courseId:COURSE_ID,lessonId:PREVIEW_LP,event:"open",seconds:0,clientEventId:"missing-points-open"});
   const data=await readProductData();
-  const visitor=data.users.find((user:{email:string})=>user.email==="real-overview@example.test");
   data.courses.find((course:ProductCourse)=>course.id===COURSE_ID).sections=[];await writeProductData(data);
-  const card=(await getOverviewDisplay(visitor.id,visitor.nickname,"en-GB")).courses[0];
-  assert.equal(card.progress,null);assert.equal(card.action,"detail");assert.equal(card.currentLesson,null);
+  const card=(await getOverviewDisplay(user.id,user.nickname,"en-GB")).courses[0];
+  assert.equal(card.progress,null);assert.equal(card.action,"detail");assert.equal(card.currentLesson,null);assert.equal(card.expired,undefined);
   assert.equal(card.href,`/en-GB/portal/courses/${COURSE_ID}`);
 });

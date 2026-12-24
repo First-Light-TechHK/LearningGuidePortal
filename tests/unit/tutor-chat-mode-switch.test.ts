@@ -10,8 +10,9 @@ import { chromium } from "playwright";
 // write into the new conversation — and the mode switches must be disabled while busy.
 
 const copy = { tutor: "AI Tutor", lecture: "Lecture", socratic: "Socratic", send: "Send", askTutor: "Ask the tutor", you: "You", newChat: "New chat", closeTutor: "Close AI Tutor", askTutorPlaceholder: "Ask about this lesson..." } as const;
-type MountProps = { locale: "en-GB" | "zh-CN"; courseId: string; lessonId: string; copy: typeof copy };
-type TutorPost = { conversationId?: string; message?: string; mode?: string };
+type MountProps = { locale: "en-GB" | "zh-CN"; learningLanguage?: "en-GB" | "zh-CN"; courseId: string; lessonId: string; copy: typeof copy };
+type TutorPost = { conversationId?: string; message?: string; mode?: string; locale?: string };
+type TutorGet = { lessonId: string | null; mode: string | null; locale: string | null };
 
 function tutorBundle() {
   return build({
@@ -34,6 +35,7 @@ function tutorBundle() {
 
 function startTutorServer() {
   const postBodies: TutorPost[] = [];
+  const getQueries: TutorGet[] = [];
   const deletes: Array<{ lessonId: string | null; mode: string | null; reset: string | null }> = [];
   let releaseHeaders: () => void = () => {};
   const headersGate = new Promise<void>((resolve) => { releaseHeaders = resolve; });
@@ -48,6 +50,7 @@ function startTutorServer() {
     if (url.pathname === "/api/ai-tutor" && request.method === "GET") {
       const lessonId = url.searchParams.get("lessonId");
       const mode = url.searchParams.get("mode");
+      getQueries.push({ lessonId, mode, locale: url.searchParams.get("locale") });
       if (lessonId === "lesson-saved-socratic") {
         response.writeHead(200, { "Content-Type": "application/json" });
         response.end(JSON.stringify({ conversation: {
@@ -116,6 +119,7 @@ function startTutorServer() {
   return new Promise<{
     origin: string;
     postBodies: TutorPost[];
+    getQueries: TutorGet[];
     deletes: Array<{ lessonId: string | null; mode: string | null; reset: string | null }>;
     releaseHeaders: () => void;
     releaseTail: () => void;
@@ -125,7 +129,7 @@ function startTutorServer() {
     server.listen(0, "127.0.0.1", () => {
       resolve({
         origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-        postBodies, deletes, releaseHeaders, releaseTail, firstStreamDone,
+        postBodies, getQueries, deletes, releaseHeaders, releaseTail, firstStreamDone,
         close: () => { server.closeAllConnections(); return new Promise<void>((done) => server.close(() => done())); },
       });
     });
@@ -242,6 +246,40 @@ test("a stream from the previous lesson never writes into the new conversation",
     const transcriptAfterModeSwitch = await page.locator(".tutor-messages").textContent();
     assert.ok(transcriptAfterModeSwitch?.includes("Lesson two history"), "switching mode must not reload the conversation");
     assert.equal(transcriptAfterModeSwitch?.includes("socratic history"), false, "switching mode must not load the socratic conversation");
+  } finally {
+    harness.releaseHeaders();
+    harness.releaseTail();
+    await browser.close();
+    await harness.close();
+  }
+});
+
+test("AI Tutor requests follow the effective learning language while controls keep the site language", async () => {
+  const harness = await startTutorServer();
+  const bundle = await tutorBundle();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(harness.origin);
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await page.evaluate((props) => {
+      (window as unknown as { mount: (value: MountProps) => void }).mount(props);
+    }, {
+      locale: "zh-CN", learningLanguage: "en-GB", courseId: "course", lessonId: "lesson-empty",
+      copy: { ...copy, tutor: "AI 导师", lecture: "讲授", socratic: "苏格拉底", send: "发送", askTutor: "询问导师", you: "你", newChat: "新对话", closeTutor: "关闭 AI 导师", askTutorPlaceholder: "就此课提问" },
+    } as unknown as MountProps);
+    await page.waitForFunction(() => document.querySelector(".tutor-messages")?.textContent?.includes("Welcome from KS."));
+    await until(() => harness.getQueries.length >= 1, "the tutor history request was never sent");
+    assert.equal(harness.getQueries[0].locale, "en-GB");
+    assert.equal(await page.locator("#tutor-panel-title").textContent(), "AI 导师");
+    assert.equal(await page.locator(".mode-switch button").first().textContent(), "讲授");
+    await page.locator(".tutor-composer textarea").fill("What should I notice first?");
+    await page.getByRole("button", { name: "发送" }).click();
+    await until(() => harness.postBodies.length === 1, "the tutor request was never sent");
+    assert.equal(harness.postBodies[0].locale, "en-GB");
+    harness.releaseHeaders();
+    await page.waitForFunction(() => document.querySelector(".tutor-messages")?.textContent?.includes("Stale first half."));
+    harness.releaseTail();
   } finally {
     harness.releaseHeaders();
     harness.releaseTail();

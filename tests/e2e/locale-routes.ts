@@ -7,7 +7,7 @@ export const getMessages = (locale: Locale) => ({ "en-GB": enGB, "zh-CN": zhCN }
 
 export const routes = readdirSync("app/[locale]", { recursive: true }).map(String)
   .filter(name => /(^|\/)page\.tsx$/.test(name))
-  .map(name => "/" + name.replace(/\/?page\.tsx$/, "")).sort();
+  .map(name => "/" + name.replace(/\/?page\.tsx$/, "").split("/").filter(segment => !/^\(.+\)$/.test(segment)).join("/")).sort();
 
 export function other(locale: Locale) {
   return locales[(locales.indexOf(locale) + 1) % locales.length];
@@ -37,12 +37,17 @@ export const unavailable: Record<string, string> = {
     ["/backoffice" + path, "Portal host rejects backoffice routes with 404. Requires a separate admin host."])),
 };
 
-export const switches = ["/portal", "/portal/courses", "/portal/courses/[slug]", "/account/learn/[courseId]",
-  "/portal/courses/[slug]/public-lesson", "/portal/study-groups", "/account/my-learning", "/account/my-learning/settings"];
+export const switches = ["/portal", "/portal/courses", "/portal/courses/[slug]",
+  "/portal/study-groups", "/account/my-learning", "/account/my-learning/settings"];
+
+// Entitled learning pages replace the site header and language switch with the
+// immersive header. The public-lesson visitor trial keeps the site header.
+export const immersive = ["/account/learn/[courseId]",
+  "/portal/courses/[slug]/public-lesson", "/portal/courses/[slug]/understanding"];
 
 export function landmarks(locale: Locale): Record<string, string[]> {
   const m = getMessages(locale);
-  const reading = [m.previewVideoDesign.textMode, m.previewVideoDesign.outline];
+  const reading = [m.previewVideoDesign.textMode, m.previewVideoDesign.outline, m.readingNavigation.backToCourse, m.readingNavigation.myLearning];
   return {
     "/account/learn/[courseId]": reading,
     "/account/my-learning": [m.overviewDesign.welcome.replace("{name}", "12345"), m.overviewV1.learning],
@@ -62,7 +67,7 @@ export function landmarks(locale: Locale): Record<string, string[]> {
     "/portal/courses": [m.portal.coursesHeroTitle, m.portal.exploreAllCourses, m.portal.category],
     "/portal/courses/[slug]": [m.courseDetailDesign.overview, m.courseDetailDesign.curriculum],
     "/portal/courses/[slug]/public-lesson": reading,
-    "/portal/courses/[slug]/understanding": [m.understandingOverview.title, m.understandingOverview.description],
+    "/portal/courses/[slug]/understanding": [m.understandingOverview.title, m.understandingOverview.description, m.readingNavigation.backToCourse, m.readingNavigation.myLearning],
     "/portal/faq": [m.helpPage.title, m.helpPage.categories[0].title],
     "/portal/forgot-password": [m.auth.forgotPassword, m.auth.resetSend],
     "/portal/password-reset-sent": [m.auth.resetCheckTitle, m.auth.resetCheckDescription],

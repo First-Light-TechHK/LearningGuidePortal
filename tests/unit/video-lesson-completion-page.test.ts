@@ -19,11 +19,13 @@ test("video pages always offer entitled manual completion, isolate content, save
   });
   const browser = await chromium.launch();
   await mkdir("test-results/video-completion",{recursive:true});
-  const lesson = {id:"lesson",title:"Looking closely",body:"Public lesson.",durationMinutes:2,contents:[{id:"video",title:"Observe composition",type:"video",mode:"lecture",url:"/video-fixture.mp4",nodes:[]},{id:"video-2",title:"Second video",type:"video",mode:"lecture",url:"/video-other.mp4",nodes:[]},{id:"text",title:"Read visual cues",type:"text",mode:"lecture",html:"<p>Text lesson.</p>",nodes:[]}]};
+  const lesson = {id:"lesson",title:"Looking closely",body:"Public lesson.",durationMinutes:2,contents:[{id:"video",title:"Observe composition",type:"video",mode:"lecture",url:"/video-fixture.mp4",nodes:[]},{id:"video-2",title:"Second video",type:"video",mode:"lecture",url:"/video-other.mp4",nodes:[]},{id:"text",title:"Read visual cues",type:"text",mode:"lecture",html:`${Array.from({length:15},(_,index)=>`<p>Text lesson paragraph ${index + 1}. ${"Reading visual cues carefully. ".repeat(8)}</p>`).join("")}`,nodes:[]}]};
   try {
     for (const locale of ["en-GB","zh-CN"] as const) {
       const page = await browser.newPage({viewport:{width:1440,height:1024}});
       let fail = false; const completions: unknown[] = [], outlineCompletions: unknown[] = [];
+      const bookmarkWrites: any[] = [], order: string[] = [];
+      let bookmarkGate: Promise<void> | undefined, releaseBookmark: (() => void) | undefined;
       const assessments = new Map<string, unknown>();
       await page.route("http://completion.test/**",async route=>{
         const url = new URL(route.request().url());
@@ -34,8 +36,13 @@ test("video pages always offer entitled manual completion, isolate content, save
           }
           return route.fulfill({json:{ok:true,data:assessments.get(url.pathname)||null}});
         }
+        if(url.pathname === "/api/study/bookmarks" && route.request().method() === "POST") {
+          const body = route.request().postDataJSON(); bookmarkWrites.push(body); order.push("bookmark");
+          if (bookmarkGate) await bookmarkGate;
+          return route.fulfill({json:{ok:true,data:{...body,revision:body.expectedRevision+1,updatedAt:new Date().toISOString(),lpNumber:"1.2"}}});
+        }
         if(url.pathname.startsWith("/api/study/")) {
-          const body=route.request().postDataJSON();if(body.event === "complete")(body.completeLesson ? outlineCompletions : completions).push(body);
+          const body=route.request().postDataJSON();if(body.event === "complete"){order.push("complete");(body.completeLesson ? outlineCompletions : completions).push(body);}
           return route.fulfill({status:body.event === "complete" && fail ? 403 : 200,contentType:"application/json",body:'{"record":{}}'});
         }
         if(url.pathname.startsWith("/portal/"))return route.fulfill({body:await readFile(path.join("public",url.pathname)),contentType:url.pathname.endsWith(".svg") ? "image/svg+xml" : "image/jpeg"});
@@ -47,7 +54,7 @@ test("video pages always offer entitled manual completion, isolate content, save
       await page.addStyleTag({content:bundle.outputFiles.find(file=>file.path.endsWith("css"))!.text});
       for(const weight of [400,500,600,700]){const font=(await readFile(`node_modules/@fontsource/inter/files/inter-latin-${weight}-normal.woff2`)).toString("base64");await page.addStyleTag({content:`@font-face{font-family:Inter;src:url(data:font/woff2;base64,${font});font-weight:${weight}}`});}
       await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith("js"))!.text});
-      const mount=(key:string,entitled=true,room=false,initialCompleted=false,nextHref:string|null=null,completedContentIds?:string[])=>page.evaluate(props=>(window as unknown as {mount:(props:unknown)=>void}).mount(props),{locale,key,room,lesson,initialCompleted,completedContentIds,courseId:"course",courseTitle:"The Art of Seeing",category:"Art",description:"Observe with attention, curiosity and confidence.",poster:"/portal/course-study.jpg",outline:[{id:"lesson",number:"01",title:lesson.title,href:"/lesson"}],nextHref,entitled,trialGate:entitled ? undefined : {pricingHref:"/subscription",recommendations:[],videoLimitSeconds:60}});
+      const mount=(key:string,entitled=true,room=false,initialCompleted=false,nextHref:string|null=null,completedContentIds?:string[],extra:Record<string,unknown>={})=>page.evaluate(props=>(window as unknown as {mount:(props:unknown)=>void}).mount(props),{locale,key,room,lesson,initialCompleted,completedContentIds,courseId:"course",courseTitle:"The Art of Seeing",category:"Art",description:"Observe with attention, curiosity and confidence.",poster:"/portal/course-study.jpg",outline:[{id:"lesson",number:"01",title:lesson.title,href:"/lesson"}],nextHref,entitled,...extra,trialGate:entitled ? undefined : {pricingHref:"/subscription",recommendations:[],videoLimitSeconds:60}});
       const progress=async (time:number,duration=100)=>{await page.locator("video").waitFor();await page.locator("video").evaluate((element,{time,duration})=>{Object.defineProperty(element,"duration",{configurable:true,value:duration});Object.defineProperty(element,"currentTime",{configurable:true,writable:true,value:time});element.dispatchEvent(new Event("timeupdate",{bubbles:true}));},{time,duration});};
       const bar=page.getByRole("region",{name:locale === "zh-CN" ? "课时完成提示" : "Lesson completion"});
       await mount("early-manual");await bar.waitFor();
@@ -167,6 +174,80 @@ test("video pages always offer entitled manual completion, isolate content, save
       await page.setViewportSize({width:1440,height:1024});
       assert.equal(await page.evaluate(()=>(window as unknown as {navigated:string}).navigated),`/${locale}/account/learn/course?lessonId=next`);
       await mount("last"); await progress(98); await page.waitForFunction(() => document.querySelector("[data-completed=true]")); await page.locator("video").evaluate(element=>element.dispatchEvent(new Event("ended"))); await page.getByRole("dialog").waitFor(); await page.getByRole("dialog").getByRole("button").last().click(); await page.waitForFunction(expected=>(window as unknown as {navigated:string}).navigated===expected,`/${locale}/account/my-learning`);
+      const effectiveLanguage = locale === "en-GB" ? "zh-CN" : "en-GB";
+      await page.evaluate(()=>{(window as unknown as {navigated?:string}).navigated=undefined;});
+      completions.length=0; bookmarkWrites.length=0; order.length=0;
+      await mount("ended-next",true,false,false,`/${locale}/account/learn/course?lessonId=next`,undefined,{learningLanguage:effectiveLanguage});
+      await progress(50);
+      await page.locator("video").evaluate(element=>element.dispatchEvent(new Event("ended")));
+      await page.waitForFunction(expected=>(window as unknown as {navigated:string}).navigated===expected,`/${locale}/account/learn/course?lessonId=next`);
+      assert.equal(completions.length,1);
+      assert.equal(await page.getByRole("dialog").count(),0,"ended on a non-final Lesson advances without a completion dialog");
+      assert.equal((completions[0] as {contentLanguage:string}).contentLanguage,effectiveLanguage,"completion records the effective learning language");
+      assert.match((completions[0] as {clientEventId:string}).clientEventId,new RegExp(`_${effectiveLanguage}_`));
+      await page.evaluate(()=>{(window as unknown as {navigated?:string}).navigated=undefined;});
+      completions.length=0; bookmarkWrites.length=0; order.length=0;
+      await mount("ended-failed",true,false,false,`/${locale}/account/learn/course?lessonId=next`);
+      await progress(30); fail=true;
+      await page.locator("video").evaluate(element=>element.dispatchEvent(new Event("ended")));
+      await bar.getByRole("alert").waitFor();
+      assert.equal(await page.getByRole("dialog").count(),0);
+      assert.equal(await page.evaluate(()=>(window as unknown as {navigated?:string}).navigated),undefined,"a failed ended completion must not navigate");
+      fail=false;
+      await markComplete().click();
+      await page.getByRole("dialog").waitFor();
+      assert.equal(await page.evaluate(()=>(window as unknown as {navigated?:string}).navigated),undefined,"manual completion still opens the completion dialog");
+      await page.keyboard.press("Escape");
+      await page.evaluate(()=>{(window as unknown as {navigated?:string}).navigated=undefined;});
+      completions.length=0; bookmarkWrites.length=0; order.length=0;
+      await mount("98-ended-next",true,false,false,`/${locale}/account/learn/course?lessonId=next`,undefined,{learningLanguage:effectiveLanguage});
+      await progress(98); await page.waitForFunction(() => document.querySelector("[data-completed=true]"));
+      assert.equal(completions.length,1);
+      await page.locator("video").evaluate(element=>element.dispatchEvent(new Event("ended")));
+      await page.waitForFunction(expected=>(window as unknown as {navigated:string}).navigated===expected,`/${locale}/account/learn/course?lessonId=next`);
+      assert.equal(completions.length,1,"98 percent completion is not saved twice");
+      assert.equal(await page.getByRole("dialog").count(),0);
+      completions.length=0; outlineCompletions.length=0; bookmarkWrites.length=0; order.length=0;
+      bookmarkGate = new Promise<void>(resolve => { releaseBookmark = resolve; });
+      await mount("manual-flush",true,false,false,null,undefined,{learningLanguage:effectiveLanguage,bookmarkOwnerId:"owner",bookmarkSnapshot:{bookmarks:{},versions:{lesson:{video:"video-version",text:"text-version"}}}});
+      await page.locator("video").waitFor();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+      await page.locator("video").evaluate(element=>element.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true})));
+      await progress(20);
+      const bookmarkRequest = page.waitForRequest(request=>request.url().endsWith("/api/study/bookmarks") && request.method()==="POST");
+      await markComplete().click();
+      await bookmarkRequest;
+      assert.equal(order.join(","),"bookmark","manual completion waits for the checkpoint flush");
+      assert.equal(completions.length,0,"the complete event waits until the checkpoint is acknowledged");
+      releaseBookmark!(); bookmarkGate = undefined;
+      await page.getByRole("dialog").waitFor();
+      assert.equal(completions.length,1);
+      assert.equal((completions[0] as {contentLanguage:string}).contentLanguage,effectiveLanguage);
+      assert.equal(bookmarkWrites[0].language,effectiveLanguage);
+      assert.equal(bookmarkWrites[0].positionMs,20000);
+      assert.equal(order.join(","),"bookmark,complete");
+      await page.keyboard.press("Escape");
+      completions.length=0; outlineCompletions.length=0; bookmarkWrites.length=0; order.length=0;
+      bookmarkGate = new Promise<void>(resolve => { releaseBookmark = resolve; });
+      await mount("text-flush",true,false,false,null,undefined,{preferredMode:"text",initialContentId:"text",learningLanguage:effectiveLanguage,bookmarkOwnerId:"owner",bookmarkSnapshot:{bookmarks:{},versions:{lesson:{video:"video-version",text:"text-version"}}}});
+      await page.locator('[data-text-reader][data-bookmark-ready="true"]').waitFor();
+      await page.locator('[data-text-completion][data-on-surface="true"]').waitFor();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
+      await page.evaluate(() => { window.scrollTo(0, 700); return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
+      const textBookmarkRequest = page.waitForRequest(request=>request.url().endsWith("/api/study/bookmarks") && request.method()==="POST");
+      await page.locator('[data-text-completion] button').click();
+      await textBookmarkRequest;
+      assert.equal(order.join(","),"bookmark","text completion waits for the checkpoint flush");
+      assert.equal(outlineCompletions.length,0);
+      releaseBookmark!(); bookmarkGate = undefined;
+      await page.getByRole("dialog").waitFor();
+      assert.equal(outlineCompletions.length,1);
+      assert.equal((outlineCompletions[0] as {contentLanguage:string}).contentLanguage,effectiveLanguage);
+      assert.equal((outlineCompletions[0] as {learningMode:string}).learningMode,"text");
+      assert.equal(bookmarkWrites[0].contentId,"text");
+      assert.equal(bookmarkWrites[0].anchorVersion,2);
+      assert.equal(order.join(","),"bookmark,complete");
+      await page.keyboard.press("Escape");
       await page.close();
     }
   } finally {await browser.close();}

@@ -5,8 +5,10 @@ export type OverviewDisplayCourse = {
   learningState: "not_started" | "in_progress" | "completed";
   lessonTitle: string | null;
   bookmark: { mode: CourseLearningMode; lpNumber: string } | null;
+  /** The learner started this course before, but current access has ended. */
+  expired?: boolean;
   id: string; courseId: string; title: string; category: string; cover: string;
-  lessonCount: number | null; currentLesson: number | null; lessonId: string | null; contentId: string | null;
+  lessonCount: number | null; currentLesson: number | string | null; lessonId: string | null; contentId: string | null;
   progress: number | null; mode: CourseLearningMode;
   action: "start" | "resume" | "review" | "plans" | "preview" | "detail";
   href: string;
