@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { X, Upload } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import { lessonMessages, type LessonLocale } from '@/messages/lesson-authoring';
+import { COURSE_FONT_TAGS, isCourseFontValue } from '@/contracts/course-fonts';
 import { CourseUploadActivity } from './CourseUploadActivity';
 import './lesson-authoring.css';
 import { VideoPlayer } from '@/components/video-player/VideoPlayer';
@@ -33,6 +34,8 @@ export function sanitiseLessonHtml(html: string): string {
     const el = target.createElement(node.localName);
     const cardId = node.getAttribute('data-exhibit-card');
     if (['div', 'span', 'img'].includes(node.localName) && cardId && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(cardId)) el.setAttribute('data-exhibit-card', cardId);
+    const font = node.getAttribute('data-font');
+    if (COURSE_FONT_TAGS.has(node.localName) && isCourseFontValue(font)) el.setAttribute('data-font', font);
     for (const name of ['title', 'alt', 'data-node-id', 'data-caption', 'data-instance-answer-result']) if (node.hasAttribute(name)) el.setAttribute(name, (node.getAttribute(name) || '').slice(0, name === 'data-instance-answer-result' ? 10000 : 2000));
     for (const name of ['class', 'data-instance-type', 'data-instance-answer-type']) if (node.hasAttribute(name)) el.setAttribute(name, (node.getAttribute(name) || '').slice(0, 80));
     for (const name of ['width', 'height', 'colspan', 'rowspan', 'start']) {

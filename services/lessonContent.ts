@@ -1,4 +1,5 @@
 import { deliveryIssue, deliverySizeIssue, fitPublishedCopy, LESSON_COPY_LIMITS, type LessonCopyField } from "@/contracts/lesson-delivery";
+import { COURSE_FONT_TAGS, isCourseFontValue } from "@/contracts/course-fonts";
 import { isLocale } from "@/lib/i18n/config";
 import { parseVideoSegmentIdentity } from "@/lib/lessonVideoSegments";
 import sanitizeHtml from "sanitize-html";
@@ -101,13 +102,14 @@ export function sanitiseRichHtml(value: unknown, courseId: string, nodeIds: Iter
   return sanitizeHtml(value, {
     allowedTags: ["p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "em", "i", "u", "s", "del", "mark", "sub", "sup", "blockquote", "pre", "code", "ul", "ol", "li", "span", "a", "img", "table", "thead", "tbody", "tfoot", "tr", "th", "td", "label", "input", "div"],
     allowedAttributes: {
-      a: ["href", "title", "rel", "data-node-id"],
-      span: ["data-exhibit-card", "data-node-id", "style", "data-image-align", "data-image-inline", "data-caption", "class", "data-instance-type", "data-instance-answer-type", "data-instance-answer-result"],
+      ...Object.fromEntries([...COURSE_FONT_TAGS].map(tag => [tag, ["data-font"]])),
+      a: ["href", "title", "rel", "data-node-id", "data-font"],
+      span: ["data-exhibit-card", "data-node-id", "style", "data-image-align", "data-image-inline", "data-caption", "class", "data-instance-type", "data-instance-answer-type", "data-instance-answer-result", "data-font"],
       img: ["data-exhibit-card", "src", "alt", "title", "width", "height", "data-align", "data-inline", "data-image-align", "data-image-inline", "data-caption"],
-      ul: ["data-type"], li: ["data-type", "data-checked"], input: ["type", "checked", "disabled"],
-      p: ["style"], h1: ["style"], h2: ["style"], h3: ["style"], h4: ["style"], h5: ["style"], h6: ["style"], mark: ["style"],
-      div: ["data-exhibit-card"],
-      th: ["colspan", "rowspan"], td: ["colspan", "rowspan"], ol: ["start"],
+      ul: ["data-type"], li: ["data-type", "data-checked", "data-font"], input: ["type", "checked", "disabled"],
+      p: ["style", "data-font"], h1: ["style", "data-font"], h2: ["style", "data-font"], h3: ["style", "data-font"], h4: ["style", "data-font"], h5: ["style", "data-font"], h6: ["style", "data-font"], mark: ["style", "data-font"],
+      div: ["data-exhibit-card", "data-font"],
+      th: ["colspan", "rowspan", "data-font"], td: ["colspan", "rowspan", "data-font"], ol: ["start"],
     },
     allowedStyles: { "*": { "text-align": [/^(left|right|center|justify)$/], color: [/^#[0-9a-f]{3,8}$/i], "background-color": [/^#[0-9a-f]{3,8}$/i] } },
     allowedSchemes: ["https", "http"],
@@ -132,6 +134,7 @@ export function sanitiseRichHtml(value: unknown, courseId: string, nodeIds: Iter
           if (key in attribs && !["left", "center", "right"].includes(attribs[key])) delete attribs[key];
         }
         if (attribs["data-caption"] && attribs["data-caption"].length > 2000) delete attribs["data-caption"];
+        if ("data-font" in attribs && !isCourseFontValue(attribs["data-font"])) delete attribs["data-font"];
         if (tagName === "span" && attribs["class"] !== "instance-node") delete attribs["class"];
         if (tagName === "span" && "data-instance-type" in attribs) {
           if (!/^[1-6]$/.test(attribs["data-instance-type"])) delete attribs["data-instance-type"];
