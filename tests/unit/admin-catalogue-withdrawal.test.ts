@@ -310,7 +310,7 @@ async function previewReader(t: TestContext) {
   };
   upstream.detail = async () => success(detail);
   await getProductCourse(row.slug);
-  const first = JSON.stringify((await open()).props.children[1].props.lesson);
+  const first = JSON.stringify((await open()).props.children.props.lesson);
   assert.match(first, /READABLE/);
   assert.doesNotMatch(first, /PRIVATE/);
   return { upstream, open, detail, user };
@@ -325,7 +325,7 @@ test("a cached public text URL stops serving HTML when trial is revoked or its l
     await assert.rejects(open(), notFound);
   }
   upstream.detail = async () => success(detail);
-  assert.match(JSON.stringify((await open()).props.children[1].props.lesson), /READABLE/);
+  assert.match(JSON.stringify((await open()).props.children.props.lesson), /READABLE/);
 });
 
 test("failed or mismatched live detail never authorizes cached text, while the catalogue survives", async t => {
@@ -341,7 +341,7 @@ test("failed or mismatched live detail never authorizes cached text, while the c
   await assert.rejects(open(), notFound);
   upstream.detail = async () => success(detail);
   upstream.list = async () => new Response("", { status: 503 });
-  const independent = (await open()).props.children[1].props;
+  const independent = (await open()).props.children.props;
   assert.equal(independent.entitled, false);
   assert.match(JSON.stringify(independent.lesson), /READABLE/);
   assert.doesNotMatch(JSON.stringify(independent.lesson), /PRIVATE/);
@@ -380,7 +380,7 @@ test("public text is rendered from current detail without changing the ordinary 
   const updated = structuredClone(detail);
   updated.sections[0].lessons[0].contents[0].html = "<p>REPLACEMENT</p>";
   upstream.detail = async () => success(updated);
-  const preview = JSON.stringify((await open()).props.children[1].props.lesson);
+  const preview = JSON.stringify((await open()).props.children.props.lesson);
   assert.match(preview, /REPLACEMENT/);
   assert.doesNotMatch(preview, /READABLE|PRIVATE/);
   assert.match(JSON.stringify((await getProductCourse(row.slug))?.sections), /READABLE/);
@@ -390,7 +390,7 @@ test("public text is rendered from current detail without changing the ordinary 
   });
   let details = 0;
   upstream.detail = async () => ++details === 1 ? success(updated) : new Response(null, { status: 503 });
-  const paid = (await open()).props.children[1].props;
+  const paid = (await open()).props.children.props;
   assert.equal(details, 1, "a successful publication check supplies both the lesson and the learner's rights");
   assert.equal(paid.entitled, true);
   assert.match(JSON.stringify(paid.lesson), /PRIVATE/);

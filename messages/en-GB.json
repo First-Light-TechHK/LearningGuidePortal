@@ -17,6 +17,10 @@
     "saveError": "Your reading position could not be saved. Retry or reload to resume from the latest saved position."
   },
   "orderManagement": {
+    "success": "Payment successful.",
+    "confirming": "Confirming your payment",
+    "confirmingHint": "We’ll update your subscription automatically. You don’t need to pay again.",
+    "stillChecking": "We’re still waiting for confirmation. Check the payment status again before trying another payment.",
     "title": "Orders to resolve",
     "history": "Closed orders",
     "orderNumber": "Order number",
@@ -598,10 +602,6 @@
       "Build the competencies future physicians and researchers need"
     ],
     "curriculum": "Course Curriculum",
-    "taughtIn": {
-      "en-GB": "Taught in English",
-      "zh-CN": "Taught in Chinese"
-    },
     "lessons": {
       "one": "{count} Lesson",
       "other": "{count} Lessons"
@@ -619,6 +619,7 @@
     "lastStudied": "Last viewed",
     "provides": "This course provides",
     "licensedFrom": "Learning materials licensed from",
+    "professor": "Professor",
     "features": [
       "Video & text dual-mode learning",
       "Multiple reference exhibits",
@@ -643,6 +644,7 @@
       "message": "Sandbox environment — test courses and test payments only. Do not use a real card."
     },
     "navigation": {
+      "about": "About",
       "primaryLabel": "Primary navigation",
       "courses": "Courses",
       "studyGroups": "Study Groups",
@@ -782,7 +784,7 @@
     "showPassword": "Show password",
     "hidePassword": "Hide password",
     "signInTitle": "Sign in",
-    "emailEntryTitle": "Sign in or create account",
+    "emailEntryTitle": "Sign in",
     "signUpTitle": "Welcome",
     "email": "Email",
     "password": "Password",
@@ -795,6 +797,7 @@
     "submitSignIn": "Sign in",
     "submitSignUp": "Create account",
     "noAccount": "Need an account? Create one",
+    "createAccount": "Create an account",
     "haveAccount": "Already have an account? Sign in",
     "backToPortal": "Back to Learning Guide Portal",
     "forgotPassword": "Forgot password?",
@@ -992,7 +995,11 @@
     "tutorActionFailed": "The action failed. Please try again.",
     "tutorErrorTitle": "AI Tutor notice",
     "tutorErrorClose": "Close",
+    "tutorPreviousAnswerKept": "Your previous answer is still shown.",
     "tutorErrors": {
+      "timeout": "AI Tutor took too long to respond. Please try again.",
+      "interrupted": "The response was interrupted. Please try again.",
+      "network": "Couldn’t connect to AI Tutor. Check your internet connection and try again.",
       "unavailable": "AI Tutor is temporarily unavailable. Please try again in a moment.",
       "offline": "AI Tutor is not available for this course right now.",
       "signIn": "Your session has ended. Please sign in again.",

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
+import { localStripeMetadata } from "./local-stripe-metadata.mjs";
 
 const day = 86400;
 const everything = "everything-pc-6";
@@ -110,9 +111,9 @@ export async function verifyStripePaymentFlows({ stripe, origin, delivered, sign
     const subscription = purchase.subscription;
     const customer = identity(subscription.customer);
     const start = Math.floor(Date.parse(purchase.local.validTo) / 1000);
-    const invoice = await stripe.invoices.create({ customer, subscription: subscription.id, auto_advance: false });
+    const invoice = await stripe.invoices.create({ customer, subscription: subscription.id, auto_advance: false, metadata: localStripeMetadata(origin) });
     invoiceIds.add(invoice.id);
-    await stripe.invoiceItems.create({ customer, invoice: invoice.id, amount: 500, currency: "usd", period: { start, end: start + 30 * day } });
+    await stripe.invoiceItems.create({ customer, invoice: invoice.id, amount: 500, currency: "usd", period: { start, end: start + 30 * day }, metadata: localStripeMetadata(origin) });
     const open = await stripe.invoices.finalizeInvoice(invoice.id, { auto_advance: false });
     assert.equal(open.status, "open");
     await payment(open.id, customer);
@@ -176,7 +177,7 @@ export async function verifyStripePaymentFlows({ stripe, origin, delivered, sign
     const payments = await stripe.invoicePayments.list({ invoice: purchase.invoice.id, status: "paid" });
     const paymentIntent = payments.data.map(item => identity(item.payment.payment_intent)).find(Boolean);
     assert(paymentIntent, "The initial paid invoice has no payment intent.");
-    const refund = await stripe.refunds.create({ payment_intent: paymentIntent });
+    const refund = await stripe.refunds.create({ payment_intent: paymentIntent, metadata: localStripeMetadata(origin) });
     await received("charge.refunded", identity(refund.charge));
     await waitFor(signal, async () => !(await activeAccess(account)).length, "The full refund did not revoke access.");
     const laterInvoice = await subscriptionInvoice(purchase, id => stripe.invoices.pay(id, { paid_out_of_band: true }));

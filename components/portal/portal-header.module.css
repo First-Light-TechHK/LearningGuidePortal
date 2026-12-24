@@ -5,6 +5,13 @@
   --header-mobile-gutter:1rem;
 }
 
+@media(min-width:901px) and (max-width:1099px) {
+  .header:global(.portal-header) { padding-inline:20px; }
+  .header:global(.portal-header) :global(.portal-header-inner),
+  .header:global(.portal-header) :global(.portal-header-actions),
+  .header:global(.portal-header) :global(.portal-nav) { gap:16px; }
+}
+
 @media(max-width:900px) {
   .header:global(.portal-header) { min-height:0; padding:0 var(--header-mobile-gutter); }
   .header:global(.portal-header) :global(.portal-header-inner) {
@@ -24,7 +31,7 @@
   }
   .header:global(.portal-header) :global(.portal-nav) {
     grid-column:1 / -1; grid-row:2; order:initial;
-    display:flex; align-items:stretch; flex-wrap:nowrap; gap:1.5rem;
+    display:flex; align-items:stretch; flex-wrap:nowrap; gap:clamp(10px, 4vw, 1.5rem);
     width:100%; min-width:0; height:var(--header-nav-height); overflow:visible;
   }
   .header:global(.portal-header) :global(.portal-nav a) {
@@ -51,5 +58,6 @@
   .header:global(.portal-header) :global(.portal-brand-mark img) { width:1.25rem; height:1.25rem; }
   .header:global(.portal-header) :global(.portal-header-actions) { gap:.375rem; }
   .header:global(.portal-header) :global(.portal-header-icon) { width:1.5rem; }
-  .header:global(.portal-header) :global(.portal-nav) { gap:1rem; }
+  .header:global(.portal-header) :global(.portal-nav) { gap:10px; }
+  .header:global(.portal-header) :global(.portal-nav a) { font-size:.928571rem; }
 }

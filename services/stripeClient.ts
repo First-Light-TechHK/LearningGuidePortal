@@ -1,5 +1,7 @@
 import { PaymentError, type StripePriceSnapshot } from "@/contracts/payment";
 import Stripe from "stripe";
+import type { StripeSandboxEnvironment } from "@/contracts/product";
+import { optionalStripeSandboxEnvironment } from "./stripeSandboxEnvironment";
 import { configuredStripePrice, validateStripePrice } from "./stripePrices";
 
 let stripe: Stripe | null = null;
@@ -16,14 +18,28 @@ export function getStripe() {
   return stripe;
 }
 
+export async function retrieveConfiguredPrice(reference: string, expandProduct = false): Promise<Stripe.Price> {
+  const prices = getStripe().prices;
+  if (reference.startsWith("price_")) {
+    try {
+      const price = await prices.retrieve(reference, expandProduct ? { expand: ["product"] } : {});
+      if (price.id !== reference) throw new Error("Stripe price identity mismatch.");
+      return price;
+    } catch (error) {
+      // A lookup key can also begin with price_. Only a definite missing ID permits another lookup.
+      if (!(error instanceof Stripe.errors.StripeInvalidRequestError) || error.code !== "resource_missing") throw error;
+    }
+  }
+  const result = await prices.list({ active: true, lookup_keys: [reference], limit: 2, ...(expandProduct && { expand: ["data.product"] }) });
+  if (result.has_more || result.data.length !== 1) throw new Error("Expected one active Stripe price.");
+  return result.data[0];
+}
+
 export async function resolveStripePrice(planId: string, months: number, amountMinor?: number, currency = "usd") {
   const reference = configuredStripePrice(planId);
   if (!reference) throw new Error(`No Stripe price is configured for ${planId}.`);
-  const prices = reference.startsWith("price_") ? [await getStripe().prices.retrieve(reference)]
-    : (await getStripe().prices.list({ active: true, lookup_keys: [reference], limit: 2 })).data;
-  if (prices.length !== 1) throw new Error(`Expected one active Stripe price for ${planId}.`);
-  const price = prices[0];
-  return validateStripePrice(price, { months, amountMinor, currency });
+  const price = await retrieveConfiguredPrice(reference);
+  return validateStripePrice(price, { months, amountMinor, currency, period: "catalogue" });
 }
 
 export async function getSubscriptionPaymentUrl(subscriptionId: string, customerId: string) {
@@ -40,6 +56,7 @@ export async function getSubscriptionPaymentUrl(subscriptionId: string, customer
 }
 
 export type SubscriptionCheckoutInput = {
+  stripeEnvironment?: StripeSandboxEnvironment;
   origin: string; locale: "en-GB" | "zh-CN"; userEmail: string | null;
   orderId: string; userId: string; quoteId: string; planId: string; courseId: string;
   planName: string; amountMinor: number; currency: string; termMonths: number;
@@ -58,7 +75,9 @@ function checkoutEmail(value: string | null) {
 async function subscriptionCheckout(input: SubscriptionCheckoutInput, trial: boolean) {
   if (!input.price?.stripePriceId) throw new PaymentError("price_unavailable", 503);
   const scopeType = input.scopeType || (input.courseId === "*" ? "everything" : "course");
-  const metadata = { app: "learning_guide", kind: trial ? "trial_activation" : "purchase", orderId: input.orderId, userId: input.userId, quoteId: input.quoteId, planId: input.planId, priceId: input.price.stripePriceId, courseId: input.courseId, scopeType, scopeId: input.scopeId || input.courseId };
+  const metadata = { app: "learning_guide", kind: trial ? "trial_activation" : "purchase", orderId: input.orderId, userId: input.userId, quoteId: input.quoteId, planId: input.planId, priceId: input.price.stripePriceId, courseId: input.courseId, scopeType, scopeId: input.scopeId || input.courseId,
+    ...(input.stripeEnvironment && { environment: input.stripeEnvironment }) };
+  const started = performance.now();
   const session = await getStripe().checkout.sessions.create({
     mode: "subscription", ...sandboxCheckoutOptions(),
     locale: input.locale === "zh-CN" ? "zh" : "en-GB",
@@ -69,6 +88,7 @@ async function subscriptionCheckout(input: SubscriptionCheckoutInput, trial: boo
     success_url: input.origin + "/" + input.locale + "/account/my-learning/subscription?orderId=" + encodeURIComponent(input.orderId),
     cancel_url: input.origin + "/" + input.locale + "/portal/subscription/confirmation?quoteId=" + encodeURIComponent(input.quoteId),
   }, { idempotencyKey: "learning-guide-checkout-" + input.orderId });
+  console.info(JSON.stringify({ type: "payment.checkout_created", kind: trial ? "trial" : "purchase", durationMs: Math.round(performance.now() - started) }));
   if (!session.url) throw new PaymentError("payment_unavailable", 502);
   return { id: session.id, url: session.url };
 }
@@ -76,6 +96,7 @@ export const createHostedCheckout = (input: SubscriptionCheckoutInput) => subscr
 export const createHostedTrialCheckout = (input: SubscriptionCheckoutInput) => subscriptionCheckout(input, true);
 
 export async function createHostedUpgradeCheckout(input: {
+  stripeEnvironment?: StripeSandboxEnvironment;
   upgradePriceId: string;
   origin: string;
   locale: "en-GB" | "zh-CN";
@@ -90,7 +111,8 @@ export async function createHostedUpgradeCheckout(input: {
   currency: string;
 }) {
   const email = checkoutEmail(input.userEmail);
-  const metadata = { app: "learning_guide", kind: "upgrade", orderId: input.orderId, userId: input.userId, quoteId: input.quoteId, planId: input.planId, sourceSubscriptionId: input.sourceSubscriptionId };
+  const metadata = { app: "learning_guide", kind: "upgrade", orderId: input.orderId, userId: input.userId, quoteId: input.quoteId, planId: input.planId, sourceSubscriptionId: input.sourceSubscriptionId,
+    ...(input.stripeEnvironment && { environment: input.stripeEnvironment }) };
   const session = await getStripe().checkout.sessions.create({
     mode: "payment", ...sandboxCheckoutOptions(),
     customer_email: email,
@@ -119,7 +141,11 @@ export async function retrieveCheckoutState(sessionId: string) {
   return { stripeStatus: stripeStatus as "paid" | "processing" | "failed" | "canceled", checkoutSessionId: session.id, paymentIntentId: paymentIntent, subscriptionId: subscription, customerId: customer, paymentStatus: session.payment_status, sessionStatus: session.status };
 }
 
-export async function createFullRefund(paymentIntentId: string) {
-  const refund = await getStripe().refunds.create({ payment_intent: paymentIntentId });
+export async function createFullRefund(paymentIntentId: string, order?: { id: string; stripeEnvironment?: StripeSandboxEnvironment }) {
+  const params: Stripe.RefundCreateParams = { payment_intent: paymentIntentId };
+  if (order?.stripeEnvironment && optionalStripeSandboxEnvironment() === order.stripeEnvironment) {
+    params.metadata = { app: "learning_guide", orderId: order.id, environment: order.stripeEnvironment };
+  }
+  const refund = await getStripe().refunds.create(params);
   return { id: refund.id, status: refund.status || "unknown" };
 }

@@ -1,6 +1,6 @@
 import { getMessages } from "@/lib/i18n/messages";
 
-export type TutorErrorKey = "unavailable" | "offline" | "signIn" | "noAccess" | "notFound" | "tooLong" | "busy" | "changed" | "rateLimited" | "generic";
+export type TutorErrorKey = keyof ReturnType<typeof getMessages>["learning"]["tutorErrors"];
 
 /**
  * REQ-0140: what the learner reads when an AI Tutor request fails. The API
@@ -20,8 +20,10 @@ export function tutorErrorKey(status: number | null, body: string): TutorErrorKe
   if (code === "AI_TUTOR_OFFLINE") return "offline";
   if (code === "AI_TUTOR_CONVERSATION_CHANGED") return "changed";
   if (code === "KS_TUTOR_IN_PROGRESS" || code === "CONVERSATION_BUSY") return "busy";
+  if (code === "AI_TUTOR_UPSTREAM_TIMEOUT" || code === "KS_HTTP_504") return "timeout";
+  if (code === "KS_TUTOR_STREAM_ERROR" || code === "KS_TUTOR_EMPTY_STREAM") return "interrupted";
   if (code === "AI_TUTOR_UNAVAILABLE" || code === "TUTOR_COURSE_MAPPING_CONFLICT" || code === "KS_TUTOR_NOT_CONFIGURED" ||
-      code === "AI_TUTOR_UPSTREAM_UNAVAILABLE" || code === "AI_TUTOR_UPSTREAM_TIMEOUT") return "unavailable";
+      code === "AI_TUTOR_UPSTREAM_UNAVAILABLE" || code === "KS_TUTOR_UNAVAILABLE") return "unavailable";
   switch (status) {
     case 400: return "tooLong";
     case 401: return "signIn";
@@ -29,6 +31,7 @@ export function tutorErrorKey(status: number | null, body: string): TutorErrorKe
     case 404: return "notFound";
     case 429: return "rateLimited";
     case 503: return "unavailable";
+    case 504: return "timeout";
     default: return "generic";
   }
 }

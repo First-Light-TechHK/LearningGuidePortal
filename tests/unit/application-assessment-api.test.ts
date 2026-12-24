@@ -103,6 +103,14 @@ test("application evaluation uses real persistence, enforces access, replays, re
         assert.equal(body.releaseId,"existing-live");
         assert.equal(body.assessment.overallBand,"developing");
         if (!body.state || body.state.session) assert.equal(body.dialogueVersion,"socratic.v2");
+        if(body.message==="I constructed a model."){
+          assert.equal(body.state.retryable,undefined);
+          assert.equal(body.state.prompted,false);
+          assert.equal(body.state.progress[0].contribution,"private-progress");
+          const retryable=++modelChecks===1;
+          return Response.json({data:{status:"active",text:retryable?"Saved.":"How did you apply your model?",
+            state:{...body.state,guidanceVersion:1,retryable}}});
+        }
         if (body.message === "I can explain the conclusion.") return Response.json({data:{
           status:"completed", completion:"explained", completed:[{key:"private-card",outcome:"explained"}], text:"Check complete."
         }});
@@ -171,7 +179,31 @@ test("application evaluation uses real persistence, enforces access, replays, re
     const old=await repository.readTutorSession(user.id,courseId,key);
     assert.ok(old);
     assert.deepEqual((old as unknown as {tutorSession:{seen:string[]}}).tutorSession.seen,["private-card"]);
-    const done = await chat("send",old.version,"I can explain the conclusion.");
+    let modelChecks=0;
+    const failedCheck=await chat("send",old.version,"I constructed a model.");
+    assert.equal(failedCheck.retryable,true);
+    assert.equal(failedCheck.turns.length,2);
+    assert.deepEqual(await chat("start",0),failedCheck);
+    assert.doesNotMatch(JSON.stringify(failedCheck),/private-qa|guidanceVersion|private-progress/);
+    await assert.rejects(chat("retry",failedCheck.version,"forged replacement"),{code:"ASSESSMENT_INVALID"});
+    await assert.rejects(chat("regenerate",failedCheck.version),{code:"ASSESSMENT_INVALID"});
+    await assert.rejects(chat("retry",old.version),{status:409});
+    const retryEvent=randomUUID();
+    const [checked,duplicate]=await Promise.all([chat("retry",failedCheck.version,"",retryEvent),
+      chat("retry",failedCheck.version,"",retryEvent)]);
+    assert.deepEqual(duplicate,checked);
+    assert.deepEqual(await chat("retry",failedCheck.version,"",retryEvent),checked);
+    assert.equal(modelChecks,2);
+    assert.equal(checked.turns.length,2);
+    assert.equal(checked.turns[1].message,"I constructed a model.");
+    assert.equal(checked.turns[1].text,"How did you apply your model?");
+    assert.equal(checked.turns[1].sentAt,failedCheck.turns[1].sentAt);
+    assert.equal(checked.retryable,undefined);
+    assert.deepEqual(await chat("start",0),checked);
+    await assert.rejects(chat("retry",checked.version),{code:"ASSESSMENT_INVALID"});
+    const restored=await chat("undo",checked.version);
+    assert.deepEqual(restored.turns,initial.turns);
+    const done = await chat("send",restored.version,"I can explain the conclusion.");
     assert.equal(done.finished,true);
     const more=await chat("send",done.version,"another exercise");
     assert.equal(more.finished,true);

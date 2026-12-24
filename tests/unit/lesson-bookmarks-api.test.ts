@@ -39,11 +39,14 @@ test("bookmark Route Handlers derive ownership from session and enforce origin, 
     const course = (await store.getProductCourse(COURSE_ID))!;
     const lesson = course.sections.flatMap(section => section.lessons).find(item => item.id === PREVIEW_LP)!;
     const point = lesson.contents?.find(item => item.type !== "video" && item.active !== false);
-    const input = { courseId: COURSE_ID, lessonId: PREVIEW_LP, mode: "text", contentId: point?.id || null, paragraphId: `${point?.id || "body"}:paragraph:0`, contentVersion: snapshot.versions[PREVIEW_LP].text, expectedRevision: 0, expectedLessonRevision: 0, clientEventId: "api-first" };
+    const input = { courseId: COURSE_ID, lessonId: PREVIEW_LP, mode: "text", contentId: point?.id || null, paragraphId: `${point?.id || "body"}:paragraph:0`, textOffset: 12, lineOffsetPx: -3, contentVersion: snapshot.versions[PREVIEW_LP].text, expectedRevision: 0, expectedLessonRevision: 0, clientEventId: "api-first" };
     const wrongOrigin = await route.POST(jsonRequest("POST", url, input, { origin: "https://untrusted.test" }));
     assert.equal(wrongOrigin.status, 403);
     assert.equal((await wrongOrigin.json()).error, "forbidden_origin");
     assert.equal((await route.POST(jsonRequest("POST", url, { ...input, userId: "someone-else" }))).status, 400);
+    for (const invalid of [{ ...input, textOffset: -1 }, { ...input, lineOffsetPx: 257 }, { ...input, textOffset: undefined }, { ...input, mode: "video", paragraphId: undefined, positionMs: 3 }]) {
+      assert.equal((await route.POST(jsonRequest("POST", url, invalid))).status, 400);
+    }
     const previousUrl = process.env.NEXT_PUBLIC_APP_URL;
     const upstream = "http://127.0.0.1:42602/api/study/bookmarks";
     const origin = "http://127.0.0.1:42603";
@@ -60,6 +63,12 @@ test("bookmark Route Handlers derive ownership from session and enforce origin, 
       else process.env.NEXT_PUBLIC_APP_URL = previousUrl;
     }
     assert.equal((await route.POST(jsonRequest("POST", url, input))).status, 200, "same event stays idempotent");
+    const conflict = await route.POST(jsonRequest("POST", url, { ...input, textOffset: 13 }));
+    assert.equal(conflict.status, 409);
+    assert.equal((await conflict.json()).error, "event_conflict");
+    const bookmark = (await (await route.GET(new Request(`${url}?courseId=${COURSE_ID}`))).json()).data.bookmarks[PREVIEW_LP].text;
+    assert.equal(bookmark.textOffset, 12);
+    assert.equal(bookmark.lineOffsetPx, -3);
     const courseRoute = await import("../../app/api/portal/courses/[slug]/route");
     const courseResponse = await courseRoute.GET(new Request(`http://localhost/api/portal/courses/${COURSE_ID}`), { params: Promise.resolve({ slug: COURSE_ID }) });
     assert.match(courseResponse.headers.get("Cache-Control")!, /no-store/);

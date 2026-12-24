@@ -17,6 +17,7 @@ export type AssessmentProgress = {
   bindingId?: string;
 };
 export type AssessmentCourseSource = {
+  assessmentId?: string;
   applicationQuestionId?: string;
   courseId: string;
   courseVersionId: string;

@@ -35,7 +35,8 @@ test("My Subscription hides pending payments while owned order links keep recove
   const state = {
     user: { id: "learner", nickname: "Learner" } as { id: string; nickname: string } | null,
     orders: [
-      { id: "pending order", userId: "learner", status: "pending" }, { id: "paid", userId: "learner", status: "paid" },
+      { id: "pending order", userId: "learner", status: "pending" }, { id: "paid", userId: "learner", status: "paid", paymentMode: "stripe" },
+      { id: "return", userId: "learner", status: "pending", paymentMode: "stripe", kind: "purchase" },
       { id: "closed", userId: "learner", status: "canceled" }, { id: "foreign", userId: "other", status: "pending" }
     ],
     listRequests: [] as string[]
@@ -50,10 +51,14 @@ test("My Subscription hides pending payments while owned order links keep recove
       for (const selection of [undefined, "paid", "foreign"]) {
         const html = renderToStaticMarkup(await invoke(subscription, selection));
         assert.match(html, /data-payment-history="paid,closed"/);
+        assert.equal(html.includes("portal-success"), selection === "paid");
         assert.doesNotMatch(html, /data-orders|pending order|foreign/);
       }
       assert.equal(state.listRequests.length, 0);
       await assert.rejects(invoke(subscription, "pending order"), { message: target });
+      await assert.rejects(invoke(subscription, "return"), { message: `${base}/orders?orderId=return&confirm=1` });
+      await assert.rejects(orders({ params: Promise.resolve({ locale }), searchParams: Promise.resolve({ orderId: "paid", confirm: "1" }) }),
+        { message: `${base}?orderId=paid` });
       await assert.rejects(invoke(subscription, "closed"), { message: `${base}/orders?orderId=closed` });
       const html = renderToStaticMarkup(await invoke(orders, "pending order"));
       assert.match(html, /data-selected="pending order"/);

@@ -10,6 +10,7 @@ import { localIntegrationEnv } from "./local-integration-env.mjs";
 const portal = fileURLToPath(new URL("../", import.meta.url));
 const backoffice = path.resolve(portal, "../Backoffice-dev/server");
 const stripe = process.argv.includes("--stripe");
+const dev = process.argv.includes("--dev");
 
 function localPort(value, label) {
   const port = Number(value);
@@ -46,6 +47,7 @@ function stop(child) {
 }
 
 try {
+  if (dev && !stripe) throw new Error("--dev requires --stripe for the source Sandbox launcher.");
   const portalEnv = parseEnv(await readFile(path.join(portal, ".env.local"), "utf8"));
   const backofficeEnv = parseEnv(await readFile(path.join(backoffice, ".env"), "utf8"));
   const database = new URL(process.env.DATABASE_URL ?? backofficeEnv.DATABASE_URL ?? "");
@@ -54,8 +56,10 @@ try {
   const backofficePort = localPort(process.env.PORT ?? backofficeEnv.PORT ?? "3038", "Backoffice port");
   if (portalPort === backofficePort) throw new Error("Portal and Backoffice must use different listen ports.");
   await Promise.all([ensurePortFree(portalPort), ensurePortFree(backofficePort)]);
-  await access(path.join(portal, process.env.NEXT_DIST_DIR ?? portalEnv.NEXT_DIST_DIR ?? ".next", "BUILD_ID"))
-    .catch(() => { throw new Error("Build Portal with npm run build first."); });
+  if (!dev) {
+    await access(path.join(portal, process.env.NEXT_DIST_DIR ?? portalEnv.NEXT_DIST_DIR ?? ".next", "BUILD_ID"))
+      .catch(() => { throw new Error("Build Portal with npm run build first."); });
+  }
   await access(path.join(backoffice, "dist/main.js"))
     .catch(() => { throw new Error("Build Backoffice in server/ with npm run build first."); });
 
@@ -80,7 +84,7 @@ try {
     interrupted,
     start(backoffice, "dist/main.js", [], { ...process.env, PORT: String(backofficePort), ...integrations.backoffice }),
     stripe
-      ? start(portal, "scripts/local-stripe-sandbox.mjs", [], portalProcessEnv, true)
+      ? start(portal, "scripts/local-stripe-sandbox.mjs", dev ? ["--dev"] : [], portalProcessEnv, true)
       : start(portal, "node_modules/next/dist/bin/next", ["start", "--hostname", "127.0.0.1", "--port", String(portalPort)], portalProcessEnv),
   ]);
 } catch (error) {

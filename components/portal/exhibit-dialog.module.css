@@ -7,17 +7,29 @@
 .dialog .close:hover:not(:disabled) { background:#e2e0da; border:0; }
 .dialog img { display:block; max-width:none; flex-shrink:0; }
 .body { display:grid; grid-template-columns:minmax(0,1fr) 400px; height:calc(100% - 76px); }
+.viewer { display:grid; grid-template-rows:minmax(0,1fr) auto; min-width:0; min-height:0; background:#e4e2dc; }
 .stage { position:relative; min-width:0; overflow:hidden; background:radial-gradient(ellipse 55.555% 45.455% at center,#f8f7f4 0%,#e4e2dc 100%); }
 .imageStage { touch-action:none; cursor:grab; }.imageStage:active { cursor:grabbing; }
 .resourceImage { object-fit:contain; max-width:none; user-select:none; pointer-events:none; }
 .floorShadow { position:absolute; pointer-events:none; width:292px; height:72px; left:calc(50% - 146px); top:calc(83% - 36px); }
-.controls { position:absolute; z-index:2; left:50%; bottom:28px; transform:translateX(-50%); display:flex; align-items:center; gap:4px; width:max-content; height:56px; box-sizing:border-box; padding:6px 8px; border-radius:28px; background:#fff; box-shadow:0 2px 8px #00000014; }
-.dialog .controls button { box-sizing:border-box; display:grid; place-items:center; flex-shrink:0; width:44px; height:44px; min-width:44px; min-height:44px; padding:0; border:0; border-radius:20px; background:transparent; color:#15233a; cursor:pointer; font:600 15px/normal Inter,Arial,sans-serif; }
-.dialog .controls button:last-child { width:72px; }
+.controls { justify-self:center; margin:8px 0; display:flex; align-items:center; gap:2px; width:max-content; height:44px; box-sizing:border-box; padding:4px 6px; border-radius:22px; background:#fff; box-shadow:0 2px 8px #00000014; }
+.dialog .controls button { box-sizing:border-box; display:grid; place-items:center; flex-shrink:0; width:36px; height:36px; min-width:36px; min-height:36px; padding:0; border:0; border-radius:20px; background:transparent; color:#15233a; cursor:pointer; font:600 14px/normal Inter,Arial,sans-serif; }
+.dialog .controls button:last-child { width:62px; }
 .dialog .controls button:hover:not(:disabled) { background:#f3f5f8; }
 .dialog .controls button:disabled { opacity:.35; cursor:default; }
-.controls output { color:#15233a; text-align:center; font:600 15px/normal Inter,Arial,sans-serif; }
-.controlDivider { width:1px; height:24px; background:#e2e0da; }
+.controls output { min-width:44px; font-variant-numeric:tabular-nums; color:#15233a; text-align:center; font:600 14px/normal Inter,Arial,sans-serif; }
+.controlDivider { width:1px; height:20px; background:#e2e0da; }
+@media (hover:hover) and (pointer:fine) {
+  .controls { opacity:.68; }
+  .viewer:hover .controls, .viewer:has(:focus-visible) .controls { opacity:1; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .controls { transition:opacity 160ms ease; }
+}
+@media (pointer:coarse) {
+  .controls { height:48px; padding-block:2px; border-radius:24px; }
+  .dialog .controls button { min-width:44px; min-height:44px; }
+}
 .dialog button:focus-visible,.stage:focus-visible { outline:2px solid #246bfc; outline-offset:-2px; }
 .about { box-sizing:border-box; min-width:0; padding:32px; border-left:1px solid #e2e0da; background:#fff; overflow:auto; }
 .dialog .about h3 { margin:0 0 20px; padding:0; color:#15233a; font:700 24px/normal Inter,Arial,sans-serif; }
@@ -25,8 +37,28 @@
 .status { position:absolute; top:45%; left:20px; right:20px; text-align:center; color:#384458; font-size:14px; }
 .stage :global(.la-model),.stage :global(.la-model-canvas) { height:100%; background:transparent; }
 .stage :global(.la-model-status) { color:#384458; }
-.video { height:100%; display:flex; align-items:center; padding-bottom:100px; box-sizing:border-box; }
+.video { height:100%; display:flex; align-items:center; box-sizing:border-box; }
 .video :global(.la-controlled-video) { width:100%; overflow:hidden; }
 .video :global(video) { display:block; width:100%; max-height:calc(100dvh - 256px); object-fit:contain; transform-origin:center; }
 .video :global(.la-video-controls) { position:relative; z-index:1; }
-@media(max-width:800px),(max-height:650px) { .dialog { max-width:calc(100vw - 24px); max-height:calc(100dvh - 24px); overflow:auto; }.header { position:sticky; top:0; z-index:3; padding:0 16px; gap:8px; }.dialog .header h2 { font-size:18px; white-space:normal; }.body { display:flex; flex-direction:column; height:auto; }.stage { width:100%; height:55dvh; min-height:260px; flex-shrink:0; }.about { padding:24px; border-left:0; border-top:1px solid #e2e0da; overflow:visible; }.controls { bottom:16px; }.video :global(video) { max-height:calc(55dvh - 100px); }.floorShadow { max-width:80%; } }
+.resize { display:none; }
+@media (min-width:801px) and (min-height:651px) and (any-pointer:fine) {
+  .dialog {
+    min-width:min(1360px, 100vw - 80px);
+    min-height:min(944px, 100dvh - 80px);
+    width:var(--exhibit-width, 0px);
+    height:var(--exhibit-height, 0px);
+    max-width:calc(100vw - 16px);
+    max-height:calc(100dvh - 16px);
+  }
+  .resize { display:block; position:absolute; z-index:5; user-select:none; }
+  .resize[data-edge="n"], .resize[data-edge="s"] { left:20px; right:20px; height:7px; cursor:ns-resize; }
+  .resize[data-edge="w"], .resize[data-edge="e"] { top:20px; bottom:20px; width:7px; cursor:ew-resize; }
+  .resize[data-edge^="n"] { top:0; }
+  .resize[data-edge^="s"] { bottom:0; }
+  .resize[data-edge$="w"] { left:0; }
+  .resize[data-edge$="e"] { right:0; }
+  .resize[data-edge="nw"], .resize[data-edge="se"] { width:20px; height:20px; cursor:nwse-resize; }
+  .resize[data-edge="ne"], .resize[data-edge="sw"] { width:20px; height:20px; cursor:nesw-resize; }
+}
+@media(max-width:800px),(max-height:650px) { .dialog { max-width:calc(100vw - 24px); max-height:calc(100dvh - 24px); overflow:auto; }.header { position:sticky; top:0; z-index:3; padding:0 16px; gap:8px; }.dialog .header h2 { font-size:18px; white-space:normal; }.body { display:flex; flex-direction:column; height:auto; }.viewer { flex-shrink:0; grid-template-rows:auto auto; }.stage { width:100%; height:55dvh; min-height:260px; flex-shrink:0; }.about { padding:24px; border-left:0; border-top:1px solid #e2e0da; overflow:visible; }.video :global(video) { max-height:calc(55dvh - 100px); }.floorShadow { max-width:80%; } }

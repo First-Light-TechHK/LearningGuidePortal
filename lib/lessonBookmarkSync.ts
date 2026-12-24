@@ -1,6 +1,5 @@
-import type { LessonBookmarkInput } from "@/contracts/lesson-bookmark";
+import { sameLessonBookmarkPosition, type LessonBookmarkInput, type LessonBookmarkPosition } from "@/contracts/lesson-bookmark";
 
-export type LessonBookmarkPosition = Pick<LessonBookmarkInput, "contentId" | "positionMs" | "paragraphId">;
 export type StoredLessonBookmarkSync = { request?: LessonBookmarkInput; latest?: LessonBookmarkPosition; contentVersion?: string; language?: string; latestRevision?: number; latestLessonRevision?: number };
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -42,9 +41,7 @@ export function createLessonBookmarkSyncStorage(baseKey: string, getStorage: () 
     },
     clearIfRequest(request: LessonBookmarkInput) {
       const current = read();
-      const sameLatest = current?.latest?.contentId === request.contentId && current.latest?.positionMs === request.positionMs
-        && current.latest?.paragraphId === request.paragraphId;
-      if (current?.request?.clientEventId !== request.clientEventId || current.latest && !sameLatest) return false;
+      if (current?.request?.clientEventId !== request.clientEventId || current.latest && !sameLessonBookmarkPosition(current.latest, request)) return false;
       clear();
       return true;
     },

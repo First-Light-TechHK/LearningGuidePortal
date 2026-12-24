@@ -13,9 +13,10 @@ export function resolveLessonEntry({ lessonId, snapshot, courseMode, preferredCo
   const entryMode = chosenMode ? availableLessonMode(availableModes, chosenMode) : null;
   const resume = entryMode ? lessonModeBookmark(snapshot.bookmarks, lessonId, snapshot.versions[lessonId], entryMode)
     : latestLessonBookmark(snapshot.bookmarks, lessonId, snapshot.versions[lessonId]);
+  const bookmarkRestore = resume?.mode === "text" ? "position" : resume ? "lp" : "start";
   return {
     preferredMode: entryMode || resume?.mode || courseMode || requestedMode,
     initialContentId: resume?.contentId || null,
-    bookmarkRestore: resume ? "lp" : "start",
+    bookmarkRestore,
   };
 }

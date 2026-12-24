@@ -79,12 +79,14 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
     if (!course.adminPublishedVersionId || !course.adminCourseId || !application?.paragraphs.join("").trim())
       throw new AssessmentError("ASSESSMENT_SOURCE_CHANGED", 409);
     const revision = (value as { displayedRevision?: unknown }).displayedRevision;
-    if (revision !== undefined && revision !== (application.revision ?? course.adminPublishedVersionId))
+    if ((selectedQuestion && revision === undefined) ||
+        (revision !== undefined && revision !== (application.revision ?? course.adminPublishedVersionId)))
       throw new AssessmentError("ASSESSMENT_SOURCE_CHANGED", 409);
     courseSource = { courseId: course.adminCourseId, courseVersionId: course.adminPublishedVersionId,
-      lessonId, contentLanguage: language, discipline, ...(questionId ? { applicationQuestionId: questionId } : {}) };
+      lessonId, assessmentId: "default", contentLanguage: language, discipline, ...(questionId ? { applicationQuestionId: questionId } : {}) };
   }
-  if (courseSource && (courseRef.source !== "commerce" || courseSource.courseId !== courseRef.key || courseSource.lessonId !== lessonId))
+  if (courseSource && (courseRef.source !== "commerce" || courseSource.courseId !== courseRef.key || courseSource.lessonId !== lessonId ||
+      courseSource.applicationQuestionId !== questionId))
     throw new AssessmentError("ASSESSMENT_SOURCE_CHANGED", 409);
   const resolveRelease = () => resolveApplicationRelease(course.slug, requestId, AbortSignal.any([signal, AbortSignal.timeout(5_000)]), courseRef);
   let releaseId = previous?.releaseId;
@@ -103,7 +105,8 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   }
   const questionParagraphs = previous?.questionParagraphs ?? selectedQuestion?.paragraphs ?? lesson.assessments?.application?.paragraphs ?? getApplicationTestSample(locale).paragraphs;
   const displayed = (value as { displayedQuestion?: unknown }).displayedQuestion;
-  if (displayed !== undefined && JSON.stringify(displayed) !== JSON.stringify(questionParagraphs))
+  if ((!previous && courseSource && selectedQuestion && displayed === undefined) ||
+      (displayed !== undefined && JSON.stringify(displayed) !== JSON.stringify(questionParagraphs)))
     throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
   const timestamp = new Date().toISOString();
   const submissions = existing?.submissions ?? (existing?.evaluation?.result ? [{ id: existing.evaluation.id, answer: existing.evaluation.result.yourAnswer, submittedAt: existing.updatedAt, result: existing.evaluation.result }] : []);
@@ -162,14 +165,15 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   try {
     const request = {
       teachingVersion: "teaching.v1" as const, contentLanguage: courseSource?.contentLanguage ?? language,
-      ...(courseSource && {courseVersionId: courseSource.courseVersionId, lessonId, applicationQuestionId: courseSource.applicationQuestionId }),
+      ...(courseSource && {courseVersionId: courseSource.courseVersionId, lessonId, assessmentId: courseSource.assessmentId, applicationQuestionId: courseSource.applicationQuestionId }),
       externalCourseId: course.slug, question: questionParagraphs.join("\n\n"), answer: input.attempt.answer,
       locale, userId, evaluationId, feedbackVersion: "application_feedback.v4" as const,
       discipline: courseSource ? courseSource.discipline : discipline,
     } satisfies import("@/contracts/application-assessment").ApplicationAssessmentRequest;
-    if (courseSource && releaseId === undefined) {
-      const prepared = await evaluateStep({
-        ...request, attempt: 0, attemptId: randomUUID(), accepted: [], issues: [],
+    let prepared: Awaited<ReturnType<typeof evaluateStep>> | undefined;
+    if (courseSource) {
+      prepared = await evaluateStep({
+        ...request, releaseId, attempt: 0, attemptId: randomUUID(), accepted: [], issues: [],
       }, requestId, signal, courseRef);
       if (!prepared.bindingId || !prepared.dimensions?.length) throw new Error("INVALID_STEP");
       releaseId = prepared.releaseId;
@@ -183,7 +187,12 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
       trace("assessment_release_bound", { releaseId, status: "pending" });
     }
     stage = "evaluate";
-    const { teaching, ...result } = await evaluateApplication({ ...request, releaseId }, requestId, signal, courseRef);
+    const { teaching, ...result } = await evaluateApplication({ ...request, releaseId, bindingId: prepared?.bindingId }, requestId, signal, courseRef);
+    if (prepared && (result.bindingId !== prepared.bindingId ||
+        result.referenceAnswer.contentMarkdown !== prepared.referenceAnswer?.contentMarkdown ||
+        result.feedback.dimensions?.length !== prepared.dimensions?.length ||
+        prepared.dimensions?.some((d, i) => result.feedback.dimensions?.[i].key !== d.key)))
+      throw new AssessmentError("ASSESSMENT_SOURCE_CHANGED", 409);
     stage = "save_result";
     const completedAt = new Date().toISOString();
     finished = {
@@ -230,6 +239,10 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
       trace("assessment_reconciliation_failed", { status: finalStatus }, true);
     }
     trace("assessment_reconciled", { status: finalStatus }, true);
+    if ((error instanceof KsTutorError && error.status === 409 &&
+          (error.code === "ASSESSMENT_SOURCE_CHANGED" || error.message === "ASSESSMENT_SOURCE_CHANGED")) ||
+        (error instanceof AssessmentError && error.code === "ASSESSMENT_SOURCE_CHANGED"))
+      throw new AssessmentError("ASSESSMENT_SOURCE_CHANGED", 409);
     throw new AssessmentError("ASSESSMENT_UNAVAILABLE", 503, reason);
   }
 }

@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { AssessmentKind, SavedAssessment } from "@/contracts/lesson-assessment";
 import { AssessmentError } from "@/contracts/lesson-assessment";
+import { readPrivateText } from "@/repositories/readPrivateText";
 import { systemRoot } from "@/services/fileStore";
 import { persistenceEnabled } from "@/services/persistence/config";
 import { ensureSchema, getPool, query } from "@/services/persistence/db";
@@ -42,8 +43,14 @@ function localPath(userId: string, courseId: string) {
   return path.join(systemRoot(), "lesson_assessments", identity(userId, courseId) + ".json");
 }
 async function localRead(file: string): Promise<Stored[]> {
-  try { return JSON.parse(await readFile(file, "utf8")); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
+  let raw = "";
+  try {
+    await readPrivateText(file, text => { raw = text; });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  return JSON.parse(raw);
 }
 export async function listLessonAssessments(userId: string, courseId: string): Promise<SavedAssessment[]> {
   if (persistenceEnabled()) return (await query<{ record: SavedAssessment }>("SELECT record FROM lesson_assessments WHERE user_id=$1 AND course_id=$2 AND NOT (record ? 'tutorSession')", [userId, courseId])).rows.map(row => publicAssessment(row.record));

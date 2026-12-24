@@ -49,6 +49,32 @@ const detail: AdminCourseDetail = {
   }],
 };
 
+test("a published professor belongs only to that locale and is independent of the licensor and old teaching metadata", () => {
+  const source = { ...detail, professor: "Old professor", teacherName: "Old teacher" };
+  const localized = toProductCourseDetail({
+    ...source, detailByLanguage: {
+      "en-GB": { professorName: "  Ada Lee  ", licensor: "Example Institute" },
+      "zh-CN": { professorName: "李老师" },
+    },
+  }, NOW);
+  assert.equal(localized.detailByLanguage?.["en-GB"]?.professorName, "Ada Lee");
+  assert.equal(localized.detailByLanguage?.["en-GB"]?.licensor, "Example Institute");
+  assert.equal(localized.detailByLanguage?.["zh-CN"]?.professorName, "李老师");
+  assert.equal(localized.detailByLanguage?.["zh-CN"]?.licensor, undefined);
+
+  for (const professorName of [undefined, null, " \t ", 42, { name: "not display text" }]) {
+    const refreshed = toProductCourseDetail({
+      ...source, detailByLanguage: {
+        "en-GB": { professorName: professorName as string | null, licensor: "Example Institute", provides: ["Exhibits"] },
+      },
+    }, NOW, localized);
+    assert.equal(refreshed.detailByLanguage?.["en-GB"]?.professorName, undefined);
+    assert.equal(refreshed.detailByLanguage?.["en-GB"]?.licensor, "Example Institute");
+    assert.deepEqual(refreshed.detailByLanguage?.["en-GB"]?.features, ["Exhibits"]);
+    assert.equal(refreshed.detailByLanguage?.["zh-CN"], undefined);
+  }
+});
+
 test("a list summary becomes a published, read-only ProductCourse keyed by slug", () => {
   const course = toProductCourseSummary({ ...detail, titlesByLanguage: { "en-GB": "Modeling life", "zh-CN": "建模生命" } }, NOW);
   assert.equal(course.id, "modeling-life", "Portal URL/entitlement key stays the slug");

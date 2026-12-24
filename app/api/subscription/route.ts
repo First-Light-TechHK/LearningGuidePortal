@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { currentProductUser } from "@/services/productAuth";
-import { getSubscriptionOverview } from "@/services/productStore";
+import { getSubscriptionOverview, publicSubscription } from "@/services/productStore";
 import { changeUserSubscription } from "@/services/subscriptionManagementService";
 import { parseSubscriptionChange, SubscriptionManagementError } from "@/contracts/subscription-management";
 import { getMessages } from "@/lib/i18n/messages";
@@ -18,7 +18,7 @@ export async function POST(request: Request) {
   if (!user) return NextResponse.json({ ok: false, error: "Sign in is required." }, { status: 401 });
   try {
     const subscription = await changeUserSubscription(user.id, parseSubscriptionChange(await request.json()));
-    return NextResponse.json({ ok: true, subscription });
+    return NextResponse.json({ ok: true, subscription: publicSubscription(subscription) });
   } catch (error) {
     const code = error instanceof SubscriptionManagementError ? error.code : error instanceof SyntaxError ? "invalid" : "provider_unavailable";
     const message = getMessages(user.locale).subscriptionErrors[code];

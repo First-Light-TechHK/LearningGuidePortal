@@ -35,6 +35,8 @@ export type CourseSyllabusItem = {
 };
 
 export type CoursePage = {
+  /** Public edition identity for detecting changes unrelated to study progress. */
+  publishedVersionId?: string;
   /** Nonpersisted aggregate of accepted per-mode bookmark revisions. */
   bookmarkRevision?: number;
   preferredMode?: CourseLearningMode | null;
@@ -53,6 +55,7 @@ export type CoursePage = {
 };
 
 type CourseLike = {
+  adminPublishedVersionId?: string;
   title: string;
   titlesByLanguage?: Record<string, string>;
   category?: string | null;
@@ -153,6 +156,8 @@ export function buildCoursePage(input: {
   });
   return {
     pageState,
+    ...(pageState === "available" && input.course.adminPublishedVersionId
+      ? { publishedVersionId: input.course.adminPublishedVersionId } : {}),
     identity: courseIdentityFrom(input.course, input.locale),
     syllabus: lessons.map((lesson) => {
       const access = syllabusAccessForLesson({

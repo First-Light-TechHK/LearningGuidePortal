@@ -10,9 +10,9 @@ import { tutorAnswerPreview } from "@/lib/tutorAnswer";
 import { tutorErrorMessage } from "./tutorChatError";
 import styles from "./application-test-dialog.module.css";
 
-type Chat = { version: number; finished: boolean; status?: "active" | "unavailable" | "completed";
+type Chat = { paused?: boolean; retryable?: boolean; version: number; finished: boolean; status?: "active" | "unavailable" | "completed";
   turns: { message: string; text: string; sentAt?: string; receivedAt?: string }[] };
-type Action = "start" | "send" | "undo" | "regenerate";
+type Action = "start" | "send" | "undo" | "regenerate" | "retry";
 type Operation = { action: Action; eventId: string; message: string; version: number };
 
 export function ApplicationTutor({ endpoint, evaluationId, locale }: {
@@ -100,9 +100,9 @@ export function ApplicationTutor({ endpoint, evaluationId, locale }: {
       {chat?.turns.map(({ message, text, sentAt, receivedAt }, i) => <div key={i} className={styles.exchange}>
         {message && <TutorMessage locale={locale} role="user" you={learning.you} content={message} createdAt={sentAt}
           copyText={copyText} busy={busy} retryLabel={labels.regenerate} undoLabel={labels.undo}
-          onRetry={!userMessage && i === chat.turns.length-1 ? () => act("regenerate") : undefined}
+          onRetry={!chat.retryable && !userMessage && i === chat.turns.length-1 ? () => act("regenerate") : undefined}
           onUndo={!userMessage && i === chat.turns.length-1 ? () => act("undo", message) : undefined}/>}
-        {!(pending?.action === "regenerate" && i === chat.turns.length-1) &&
+        {!((pending?.action === "regenerate" || pending?.action === "retry") && i === chat.turns.length-1) &&
           <TutorMessage locale={locale} role="assistant" you={learning.you} copyText={copyText} content={text} createdAt={receivedAt}/>}
       </div>)}
       {userMessage && <TutorMessage locale={locale} role="user" you={learning.you} content={userMessage} copyText={copyText}
@@ -113,6 +113,7 @@ export function ApplicationTutor({ endpoint, evaluationId, locale }: {
       {pending && pending.action !== "undo" && <TutorMessage locale={locale} role="assistant" you={learning.you}
         content={tutorAnswerPreview(preview)} busy/>}
       {chat?.finished && <p role="status">{labels.complete}</p>}
+      {chat?.retryable && !busy && !retry && <p role="status"><button type="button" className={styles.secondary} onClick={() => act("retry")}>{labels.retry}</button></p>}
       {copyError && <p role="alert">{learning.tutorActionFailed}</p>}
       {retry && <p role="alert">{limitMessage ?? labels.unavailable} <button type="button" onClick={() => void run(retry)}>{labels.retry}</button></p>}
     </div>

@@ -6,8 +6,9 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { isolate, setCookie, SESSION_COOKIE } from "../io/harness";
 import { lessonBookmarkContext } from "../../services/lessonBookmarkPolicy";
+import { resolveLessonEntry } from "../../services/lessonEntryPolicy";
 
-test("Course breadcrumb waits for the latest text/video checkpoint before a fresh Course detail read", async () => {
+test("Course detail sees the latest checkpoint and reopening the Lesson restores the saved reading position", async () => {
   const root = process.cwd();
   const bundle = await build({
     stdin: { resolveDir: root, loader: "tsx", contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {PreviewLessonView} from './components/portal/PreviewLessonView';window.mount=props=>createRoot(document.getElementById('root')).render(<PreviewLessonView {...props}/>);` },
@@ -44,9 +45,10 @@ test("Course breadcrumb waits for the latest text/video checkpoint before a fres
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
       const lessonUrl = `http://course-return.test/${locale}/account/learn/${course.id}?lessonId=${lesson.id}`;
       const courseUrl = `http://course-return.test/${locale}/portal/courses/${course.id}`;
-      const breadcrumb = page.locator(`[data-lesson-breadcrumb] a[href="/${locale}/portal/courses/${course.id}"]`);
-      const scrollToParagraph = (point: number, paragraph: number) => page.locator(`[data-text-point-id="${points[point].id}"] .la-prose p`).nth(paragraph)
-        .evaluate(element => window.scrollTo(0, element.getBoundingClientRect().top + scrollY - (document.querySelector("[data-reading-toolbar]")?.getBoundingClientRect().height || 0) + 2));
+      const courseLink = page.locator(`[data-reading-toolbar] a[href="/${locale}/portal/courses/${course.id}"]`);
+      const paragraphAt = (point: number, paragraph: number) => page.locator(`[data-text-point-id="${points[point].id}"] .la-prose p`).nth(paragraph);
+      const scrollToParagraph = (point: number, paragraph: number) => paragraphAt(point, paragraph).evaluate(element =>
+        window.scrollTo(0, element.getBoundingClientRect().top + scrollY - (document.querySelector("[data-reading-toolbar]")?.getBoundingClientRect().height || 0) + 2));
       let delaySave = false, failSave = false, committedAt = 0, readAt = 0;
       await page.route("http://course-return.test/**", async route => {
         const request = route.request(), url = new URL(request.url());
@@ -64,7 +66,7 @@ test("Course breadcrumb waits for the latest text/video checkpoint before a fres
         if (request.url() === courseUrl) {
           const current = await store.getLessonBookmarks(user.id, course.id);
           readAt = Date.now();
-          return route.fulfill({ contentType: "text/html", body: `<h1>Course detail</h1><p data-server-lp>${current.bookmarks[lesson.id][mode]!.lpNumber}</p>` });
+          return route.fulfill({ contentType: "text/html", body: `<h1>Course detail</h1><p data-server-lp>${current.bookmarks[lesson.id][mode]!.lpNumber}</p><a href="${lessonUrl}">Continue lesson</a>` });
         }
         if (url.pathname.startsWith("/api/")) return route.fulfill({ json: { ok: true } });
         if (url.pathname.startsWith("/portal/")) return route.fulfill({ body: await readFile(path.join(root, "public", url.pathname)) });
@@ -72,13 +74,17 @@ test("Course breadcrumb waits for the latest text/video checkpoint before a fres
       });
       const mount = async () => {
         const snapshot = await store.getLessonBookmarks(user.id, course.id);
-        await page.goto(lessonUrl);
+        const entry = resolveLessonEntry({ lessonId: lesson.id, snapshot, completed: false, courseMode: mode });
+        if (page.url() === courseUrl) {
+          await page.getByRole("link", { name: "Continue lesson" }).click();
+          await page.waitForURL(lessonUrl);
+        } else await page.goto(lessonUrl);
         for (const file of ["app/styles.css", "app/portal-design.css"]) await page.addStyleTag({ content: await readFile(path.join(root, file), "utf8") });
         await page.addStyleTag({ content: bundle.outputFiles.find(file => file.path.endsWith(".css"))!.text });
         await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith(".js"))!.text });
         await page.evaluate(props => (window as any).mount(props), { locale, courseId: course.id, courseTitle: course.title, category: "Science", description: "", lesson,
           outline: [{ id: lesson.id, number: "02", title: lesson.title, href: lessonUrl, modes: ["text", "video"] }], poster: "", entitled: true, tutorOnline: false,
-          preferredMode: mode, initialContentId: snapshot.bookmarks[lesson.id][mode]!.contentId, bookmarkRestore: "lp", bookmarkSnapshot: snapshot, bookmarkOwnerId: user.id, nextHref: null });
+          ...entry, bookmarkSnapshot: snapshot, bookmarkOwnerId: user.id, nextHref: null });
         if (mode === "text") {
           await page.locator('[data-bookmark-ready="true"]').waitFor();
           await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
@@ -97,14 +103,14 @@ test("Course breadcrumb waits for the latest text/video checkpoint before a fres
         const writing = page.waitForRequest(request => new URL(request.url()).pathname === "/api/study/bookmarks");
         await scrollToParagraph(1, 3);
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
-        // Clicking the real link scrolls the page back up before the reading debounce finishes.
-        await breadcrumb.click();
+        // Leave before the reading debounce finishes.
+        await courseLink.click();
         const position = (await writing).postDataJSON();
         assert.equal(position.contentId, points[1].id);
       } else {
-        // A breadcrumb must also capture a paused video's current position between periodic writes.
+        // The course link must also capture a paused video's current position between periodic writes.
         await page.locator("video").evaluate((element, seconds) => { (element as HTMLVideoElement).currentTime = seconds; }, (points[1].startSeconds || 0) + 10);
-        await breadcrumb.click();
+        await courseLink.click();
       }
       await page.waitForURL(courseUrl);
       assert.equal(await page.locator("[data-server-lp]").textContent(), "2.2", `${locale}/${mode}: first Course detail render includes the just-saved checkpoint`);
@@ -117,12 +123,12 @@ test("Course breadcrumb waits for the latest text/video checkpoint before a fres
         const before = pendingWrites.length;
         await mount();
         const barHeight = await page.locator("[data-reading-toolbar]").evaluate(element => element.getBoundingClientRect().height);
-        const headingTop = await page.locator(`[data-text-point-id="${points[1].id}"]`).evaluate(element => element.getBoundingClientRect().top);
-        assert.ok(Math.abs(headingTop - barHeight - 12) < 3, "reentry still restores the LP heading");
-        await page.evaluate(() => window.scrollTo(0, 0));
-        await breadcrumb.click();
+        const paragraphTop = await paragraphAt(1, 3).evaluate(element => element.getBoundingClientRect().top);
+        assert.equal(typeof latest.textOffset, "number");
+        assert.ok(Math.abs(paragraphTop - barHeight + 2) < 3, "reentry restores the original reading position at the toolbar");
+        await courseLink.click();
         await page.waitForURL(courseUrl);
-        assert.equal(pendingWrites.length, before, `reentry and returning to the breadcrumb must not write a new checkpoint: ${JSON.stringify({before:latest,after:await readBookmark()})}`);
+        assert.equal(pendingWrites.length, before, `reentry and using the toolbar must not write a new checkpoint: ${JSON.stringify({before:latest,after:await readBookmark()})}`);
         assert.deepEqual(await readBookmark(), latest);
 
         await mount();
@@ -132,7 +138,7 @@ test("Course breadcrumb waits for the latest text/video checkpoint before a fres
         latest = await readBookmark();
         assert.equal(latest.lpNumber, "2.1", "intentional reading of an earlier point updates the bookmark");
         assert.notEqual(latest.paragraphId, `${points[0].id}:paragraph:0`);
-        await breadcrumb.click();
+        await courseLink.click();
         await page.waitForURL(courseUrl);
         assert.deepEqual(await readBookmark(), latest, "returning through the top does not replace the reread paragraph");
       }
@@ -145,7 +151,7 @@ test("Course breadcrumb waits for the latest text/video checkpoint before a fres
         await failed;
         assert.equal(await page.locator('[data-reading-toolbar] :is([role="alert"],[role="status"],button)').count(), 0);
       }
-      await breadcrumb.click();
+      await courseLink.click();
       await page.waitForURL(courseUrl);
       assert.equal(await page.locator("[data-server-lp]").textContent(), latest.lpNumber);
       assert.deepEqual(await readBookmark(), latest);

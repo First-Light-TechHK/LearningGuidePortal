@@ -23,7 +23,7 @@ test("video previews choose access from the title row, share the cutoff modal an
       if (pathname.startsWith("/api/study/")) { study.push(route.request().postDataJSON()); return route.fulfill({ json: { record: {} } }); }
       if (pathname.startsWith("/portal/")) return route.fulfill({ body: await readFile(path.join("public", pathname)), contentType: pathname.endsWith("svg") ? "image/svg+xml" : "image/jpeg" });
       if (pathname.endsWith("mp4")) return route.fulfill({ status: 404 });
-      return route.fulfill({ contentType: "text/html", body: '<!doctype html><main class="portal-page portal-public-lesson-page"><header class="portal-header">Learning Guide</header><div id="root"></div></main>' });
+      return route.fulfill({ contentType: "text/html", body: '<!doctype html><main class="portal-page portal-public-lesson-page"><div id="root"></div></main>' });
     });
     await page.goto("http://access.test/");
     for (const file of ["app/styles.css", "app/portal-design.css", "components/portal/lesson-authoring.css", "components/video-player/video-player.css"]) await page.addStyleTag({ content: await readFile(file, "utf8") });
@@ -55,10 +55,10 @@ test("video previews choose access from the title row, share the cutoff modal an
         assert.ok(Math.abs(columns.main - (Math.min(width,1440)-columns.left-columns.right-12)) < 1, 'video stage fills the available desktop width');
       }
       const frame = await page.locator('[data-course-id="course"]').evaluate(root => {
-        const layout=root.querySelector('[data-reading-outline]')!.parentElement!, crumb=root.querySelector('[data-lesson-breadcrumb]')!;
-        return {shell:root.closest(".portal-public-lesson-page")!.getBoundingClientRect().right,outer:root.getBoundingClientRect().right,layout:layout.getBoundingClientRect().right,crumb:crumb.getBoundingClientRect().right,header:document.querySelector(".portal-header")!.getBoundingClientRect().right};
+        const layout=root.querySelector('[data-reading-outline]')!.parentElement!, toolbar=root.querySelector('[data-reading-toolbar]')!;
+        return {shell:root.closest(".portal-public-lesson-page")!.getBoundingClientRect().right,outer:root.getBoundingClientRect().right,layout:layout.getBoundingClientRect().right,toolbar:toolbar.getBoundingClientRect().right};
       });
-      assert.ok(frame.outer >= frame.layout && frame.crumb >= frame.layout && frame.header >= frame.layout && frame.shell >= frame.layout, `${locale}/${width}: background and breadcrumb cover the three-column frame ${JSON.stringify(frame)}`);
+      assert.ok(frame.outer >= frame.layout && frame.toolbar >= frame.layout && frame.shell >= frame.layout, `${locale}/${width}: background and toolbar cover the three-column frame ${JSON.stringify(frame)}`);
       if (width === 1024 || width === 768) await page.screenshot({path:`${output}/${locale}-columns-${width}.png`,fullPage:true});
     }
     const longTitle = "State Spaces, Vector Spaces and Trajectories";
