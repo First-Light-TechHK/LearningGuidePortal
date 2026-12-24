@@ -278,13 +278,21 @@ async function feedback(page: Page, locale: Locale) {
   await input.fill("invalid");
   await input.press("Enter");
   await expect.poll(() => input.evaluate(node => (node as HTMLInputElement).validationMessage)).toBe(copy.emailInvalid);
-  const heading = page.getByRole("heading", { name: copy.emailEntryTitle }).first();
+  const heading = page.getByRole("heading", { level: 1 });
+  await expect(heading).toHaveText(copy.emailEntryTitle);
   for (const wrong of [copy.signUpTitle, copy.emailEntryTitle + " {name}"]) {
     await heading.evaluate((node, text) => { node.textContent = text; }, wrong);
+    await expect(heading).toHaveText(wrong);
     const observed = await renderedText(page);
     expect(observed).toContain(wrong);
-    expect(() => checkCopy(observed, [wrong.includes('{name}') ? wrong : copy.emailEntryTitle])).toThrow();
-    await page.getByRole("heading", { name: wrong, exact: true }).evaluate((node, text) => { node.textContent = text; }, copy.emailEntryTitle);
+    if (wrong === copy.signUpTitle) {
+      // The header link also says “登录”. It cannot prove the heading is correct.
+      const title = await heading.innerText();
+      expect(() => checkCopy([title], [copy.emailEntryTitle])).toThrow();
+    } else {
+      expect(() => checkCopy(observed, [wrong])).toThrow();
+    }
+    await heading.evaluate((node, text) => { node.textContent = text; }, copy.emailEntryTitle);
   }
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
