@@ -34,7 +34,7 @@ test("public Lesson server props exclude hidden text and media before signing, a
     release();
     state.pending = null;
     assert.ok(result, "the preview lesson must render before recommendations resolve");
-    const props = result.props.children[1].props;
+    const props = result.props.children.props;
     assert.deepEqual(await props.mediaContents, props.lesson.contents);
     assert.equal(props.entitled, false); assert.equal(props.textPreview.rule, "first-point"); assert.equal(props.nextHref, null);
     assert.equal(state.recommendationRequests.at(-1), course);
@@ -44,14 +44,14 @@ test("public Lesson server props exclude hidden text and media before signing, a
     ]);
     assert.doesNotMatch(JSON.stringify(props), /POINT-[23]-SECRET|LEGACY-SECRET|hidden-image/);
     assert.ok(!JSON.stringify(state.signed).includes("hidden-image"), "locked media must be removed before issuing signatures");
-    const positioned = (await invoke(locale, "public", "text-2")).props.children[1].props;
+    const positioned = (await invoke(locale, "public", "text-2")).props.children.props;
     assert.equal(positioned.initialContentId, "text-2", "the preview route retains the server-selected mode position");
     assert.doesNotMatch(JSON.stringify(positioned.lesson), /POINT-[23]-SECRET/);
     assert.equal(state.coursewareRequests.length, coursewareRequestCount);
     state.allowed = true;
     state.preferredMode = "video";
     const requestCount = state.recommendationRequests.length;
-    const entitled = (await invoke(locale)).props.children[1].props;
+    const entitled = (await invoke(locale)).props.children.props;
     assert.equal(entitled.textPreview, undefined); assert.equal(entitled.trialGate, undefined); assert.match(JSON.stringify(entitled.lesson), /POINT-3-SECRET/);
     assert.equal(state.recommendationRequests.length, requestCount);
     assert.deepEqual(state.coursewareRequests.slice(coursewareRequestCount), [["course", "public"]]);
@@ -61,17 +61,17 @@ test("public Lesson server props exclude hidden text and media before signing, a
     state.allowed = false; state.signed = []; state.preferredMode = null;
   }
   state.badCover = true;
-  const covers = await (await invoke()).props.children[1].props.trialGate.recommendations;
+  const covers = await (await invoke()).props.children.props.trialGate.recommendations;
   assert.equal(covers[0].image, null);
   assert.equal(covers[1].image, "/fallback.jpg");
   const unavailable = Promise.withResolvers<void>();
   state.pending = unavailable.promise;
-  const failed = (await invoke()).props.children[1].props.trialGate;
+  const failed = (await invoke()).props.children.props.trialGate;
   unavailable.reject(new Error("catalogue unavailable"));
   assert.equal(await failed.recommendations, null);
   const stalled = Promise.withResolvers<void>();
   state.pending = stalled.promise;
-  const slow = (await invoke()).props.children[1].props.trialGate;
+  const slow = (await invoke()).props.children.props.trialGate;
   const keepAlive = setTimeout(() => stalled.resolve(), 6000);
   try {
     assert.equal(await slow.recommendations, null, "deadlines must close the pending stream");

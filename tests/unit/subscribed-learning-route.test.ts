@@ -37,7 +37,7 @@ test("subscribed learning renders the shared preview player after session and En
   for(const locale of ["en-GB","zh-CN"]) {
     state.calls=[];
     const element=await invoke(locale);
-    const props=element.props.children[1].props;
+    const props=element.props.children.props;
     assert.equal(props.lesson.id,"private");assert.equal(props.courseTitle,"Actual Course");assert.equal(props.entitled,true);
     assert.equal(props.description,"Current lesson summary");
     assert.deepEqual(await props.courseware,[]);assert.ok(state.calls.includes("courseware:course:private"));
@@ -46,19 +46,19 @@ test("subscribed learning renders the shared preview player after session and En
     assert.equal(props.trialGate,undefined);assert.equal(await props.posterResource,"/cover.jpg");
     assert.deepEqual((await props.mediaContents).map((content:{id:string})=>content.id),["point-one","point-two","text"],"lesson access includes every knowledge point without completion gates");
     assert.ok(props.outline.every((item:{href:string})=>item.href.startsWith(`/${locale}/account/learn/course?lessonId=`)));
-    const first=(await invoke(locale,"public")).props.children[1].props;
+    const first=(await invoke(locale,"public")).props.children.props;
     assert.equal(first.description,"");
     assert.equal(first.nextHref,`/${locale}/account/learn/course?lessonId=private`);
-    assert.equal((await invoke(locale,"private","video")).props.children[1].props.preferredMode,"text", "completed entry uses the last Course mode");
-    assert.equal((await invoke(locale,"private","video","point-two")).props.children[1].props.initialContentId,null, "completed entry ignores the old cursor");
+    assert.equal((await invoke(locale,"private","video")).props.children.props.preferredMode,"text", "completed entry uses the last Course mode");
+    assert.equal((await invoke(locale,"private","video","point-two")).props.children.props.initialContentId,null, "completed entry ignores the old cursor");
     assert.equal(props.bookmarkRestore,"start");
-    const confirmed = (await route({params:Promise.resolve({locale,courseId:"course"}),searchParams:Promise.resolve({lessonId:"private",viewMode:"video",modeSwitch:"1",autoplay:"1"})})).props.children[1].props;
+    const confirmed = (await route({params:Promise.resolve({locale,courseId:"course"}),searchParams:Promise.resolve({lessonId:"private",viewMode:"video",modeSwitch:"1",autoplay:"1"})})).props.children.props;
     assert.equal(confirmed.preferredMode,"video");
     assert.equal(confirmed.autoPlayVideo,true,"confirmed Video mode reaches the player with autoplay enabled");
     assert.equal(props.autoPlayVideo,false,"ordinary visits keep their existing playback policy");
-    assert.equal((await invoke(locale,"private","invalid")).props.children[1].props.preferredMode,"text");
+    assert.equal((await invoke(locale,"private","invalid")).props.children.props.preferredMode,"text");
     state.bookmarks={versions:{private:{video:'current'}},bookmarks:{private:{video:{mode:'video',contentId:'point-two',positionMs:50_555,contentVersion:'current',revision:1,clientEventId:'review-checkpoint',updatedAt:'2026-11-14T00:00:00Z',lpNumber:'2.2'}}}};
-    const review=(await invoke(locale)).props.children[1].props;
+    const review=(await invoke(locale)).props.children.props;
     assert.equal(review.initialCompleted,true);
     assert.equal(review.preferredMode,'video','completed re-entry uses the saved Lesson mode');
     assert.equal(review.initialContentId,'point-two');
@@ -66,11 +66,11 @@ test("subscribed learning renders the shared preview player after session and En
     assert.equal(review.bookmarkSnapshot.bookmarks.private.video.positionMs,50_555);
     state.preferredMode = "text";
     const fromOldLink = (await route({ params: Promise.resolve({ locale, courseId: "course" }),
-      searchParams: Promise.resolve({ lessonId: "private", viewMode: "video", modeSwitch: "1" }) })).props.children[1].props;
+      searchParams: Promise.resolve({ lessonId: "private", viewMode: "video", modeSwitch: "1" }) })).props.children.props;
     assert.equal(fromOldLink.preferredMode, "text");
     assert.equal(fromOldLink.bookmarkRestore, "start", "a mismatched review bookmark cannot change the chosen mode");
     state.preferredMode = "video";
-    const fallback = (await invoke(locale, "public")).props.children[1].props;
+    const fallback = (await invoke(locale, "public")).props.children.props;
     assert.equal(fallback.preferredMode, "text");
     assert.equal(fallback.preferredCourseMode, "video", "the single-mode Lesson keeps the course choice for navigation");
     state.preferredMode = null;
