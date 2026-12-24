@@ -1,4 +1,4 @@
-import { lessonSlots } from "@/lib/courseSyllabus";
+import { effectiveLessonNumber, lessonSlots } from "@/lib/courseSyllabus";
 import { createHash } from "node:crypto";
 import type { ProductCourse, ProductLesson, ProductStudyEvent, ProductStudyRecord } from "./productStore";
 import type { LessonBookmark, LessonBookmarkInput, LessonBookmarksByLanguage, LessonBookmarkSnapshot } from "@/contracts/lesson-bookmark";
@@ -11,13 +11,14 @@ import { lessonEditionLanguage as bookmarkLanguage, lessonForLanguage } from "@/
 
 export function lessonBookmarkContext(course: ProductCourse, lessonId: string, mode: "video" | "text", language?: string) {
   const lessons = lessonSlots(course);
-  const sourceLesson = lessons.find(item => item?.id === lessonId);
+  const index = lessons.findIndex(item => item?.id === lessonId);
+  const sourceLesson = index >= 0 ? lessons[index] : undefined;
   if (!sourceLesson) throw new LessonBookmarkError("not_found", 404);
   const lesson = lessonForLanguage(sourceLesson, language || course.defaultContentLanguage || "", course.defaultContentLanguage);
   const points = (lesson.contents || []).filter(point => point.active !== false && (mode === "video" ? point.type === "video" : point.type !== "video"));
   if (!points.length && (mode === "video" || !lesson.body?.trim())) throw new LessonBookmarkError("mode_unavailable", 400);
   const editionLanguage = bookmarkLanguage(sourceLesson, course.defaultContentLanguage, language);
-  return { lesson, points, editionLanguage, contentVersion: bookmarkVersion(mode, lesson.body, points), number: lessons.indexOf(sourceLesson) + 1 };
+  return { lesson, points, editionLanguage, contentVersion: bookmarkVersion(mode, lesson.body, points), number: effectiveLessonNumber(sourceLesson, index + 1) };
 }
 
 function hashBookmarkValue(value: unknown) {

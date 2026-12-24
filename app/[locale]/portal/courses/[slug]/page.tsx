@@ -151,7 +151,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
                     <span className={styles.toggle}><span className={styles.less}>{detail.less}</span><span className={styles.more}>{detail.more}</span><Image src={asset("chevron-up")} alt="" width={16} height={16} /></span>
                   </>}>
                   <div className={styles.lessonList}>
-                    {page.syllabus.map((lesson, index) => {
+                    {page.syllabus.map((lesson) => {
                       const lessonHref = !course || !lesson.openable ? null : lesson.access === "entitled"
                         ? `/${locale}/account/learn/${course.id}?lessonId=${encodeURIComponent(lesson.lessonId)}`
                         : `/${locale}/portal/courses/${course.id}/public-lesson?lessonId=${encodeURIComponent(lesson.lessonId)}`;
@@ -165,7 +165,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
                       const lastStudied = lesson.lessonId === page.actionLessonId && (page.openedLearningPointCount > 0 || Boolean(latestBookmark));
                       return <article className={`${styles.lesson} ${lastStudied ? styles.lastStudied : ""}`} key={lesson.lessonId} data-lesson-id={lesson.lessonId} data-lesson-access={lesson.access} data-lesson-openable={lesson.openable ? "true" : "false"}>
                         <div className={styles.lessonMain}>
-                          <h3><span>{detail.lesson} {index + 1}</span><span className={styles.lessonTitle} title={lesson.title}>{lesson.title}</span></h3>
+                          <h3><span>{detail.lesson} {lesson.number}</span><span className={styles.lessonTitle} title={lesson.title}>{lesson.title}</span></h3>
                           {metadata?.description && <p className={styles.lessonDescription} title={metadata.description}>{metadata.description}</p>}
                         </div>
                         {lastStudied && <span className={styles.lastStudiedTag}>{detail.lastStudied}</span>}

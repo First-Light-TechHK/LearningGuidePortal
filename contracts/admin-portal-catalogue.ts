@@ -76,6 +76,8 @@ export type AdminProjectionContent = {
 
 export type AdminProjectionLesson = {
   id?: string;
+  /** Custom Lesson Number from Admin (Sandbox); older projections omit it. */
+  lessonNumber?: number;
   title?: string;
   titlesByLanguage?: Record<string, string>;
   /** Descriptive introductions per content language, independent of learningLanguages. */

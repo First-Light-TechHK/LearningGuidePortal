@@ -13,6 +13,7 @@ import type {
   AdminProjectionSection,
 } from "@/contracts/admin-portal-catalogue";
 import { localizedTitle } from "@/lib/courseTitles";
+import { effectiveLessonNumber } from "@/lib/courseSyllabus";
 
 /**
  * Maps the Admin projection onto Portal's local `ProductCourse` read model.
@@ -241,7 +242,9 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number, selected?
     return assessment ? [[language, assessment]] : [];
   }));
   const durationSeconds = finiteNumber(payload.durationSeconds);
-  const lessonTitle = nonEmptyString(payload.title) ?? `Lesson ${index + 1}`;
+  const lessonNumber = typeof payload.lessonNumber === "number" && Number.isSafeInteger(payload.lessonNumber) && payload.lessonNumber >= 1
+    ? payload.lessonNumber : undefined;
+  const lessonTitle = nonEmptyString(payload.title) ?? `Lesson ${effectiveLessonNumber(payload, index + 1)}`;
   const mapContents = (value: unknown, language?: string): LessonContent[] => {
     const points: LessonContent[] = [];
     for (const [i, raw] of list(value).entries()) {
@@ -279,6 +282,7 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number, selected?
   }));
   return {
     id: nonEmptyString(payload.id) ?? `lesson-${index}`,
+    ...(lessonNumber !== undefined ? { lessonNumber } : {}),
     title: lessonTitle,
     titlesByLanguage: localizedTextMap(payload.titlesByLanguage),
     summariesByLanguage: localizedTextMap(payload.summariesByLanguage),

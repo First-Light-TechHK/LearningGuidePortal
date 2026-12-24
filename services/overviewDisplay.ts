@@ -2,6 +2,7 @@ import type { OverviewDisplay, OverviewDisplayCourse } from "@/contracts/overvie
 import type { Locale } from "@/lib/i18n/config";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
 import { courseKnowledgePoints } from "@/lib/knowledgeProgress";
+import { effectiveLessonNumber } from "@/lib/courseSyllabus";
 import { getLearningDashboard, getPortalContent, publicFirstLesson } from "./productStore";
 import { lessonBookmarkSnapshot } from "./lessonBookmarkPolicy";
 import { latestLessonBookmark, lessonModeBookmark } from "@/lib/lessonBookmarkDisplay";
@@ -39,6 +40,8 @@ export async function getOverviewDisplay(userId: string, name: string, locale: L
     const lessonId = record.entitlement ? target?.id || null
       : withholdPosition ? null : position?.lessonId || lessons.find(lesson => lesson.id === record.currentLessonId)?.id || lessons[0]?.id || null;
     const contentId = record.entitlement ? resume?.contentId || null : withholdPosition ? null : position?.contentId || null;
+    const currentLessonIndex = lessonId ? lessons.findIndex(lesson => lesson.id === lessonId) : -1;
+    const currentLesson = lessonId ? (currentLessonIndex >= 0 ? effectiveLessonNumber(lessons[currentLessonIndex], currentLessonIndex + 1) : 0) : null;
     // Compatibility only: display state comes from bookmarks and Lesson completion.
     const progress = !points.length ? null : record.progress;
     const category = portal.categories.find(item => item.id === course.categoryId || item.id === course.category || Object.values(item.labels).includes(course.category || ""));
@@ -63,7 +66,7 @@ export async function getOverviewDisplay(userId: string, name: string, locale: L
     }
     return { id:record.id, courseId:course.id, title:localizedTitle(course.title, course.titlesByLanguage, locale), category:category?.labels[locale] || course.category || "",
       cover:await signCourseCover(course.cover || course.thumbnailPath || "/portal/course-study.jpg"),
-      lessonCount, currentLesson:lessonId ? lessons.findIndex(lesson => lesson.id === lessonId) + 1 : null,
+      lessonCount, currentLesson,
       lessonId, contentId, progress, mode, action, href, learningState,
       lessonTitle: lessons.find(lesson => lesson.id === lessonId) ? localizedTitle(lessons.find(lesson => lesson.id === lessonId)!.title, lessons.find(lesson => lesson.id === lessonId)!.titlesByLanguage, locale) : null,
       bookmark: resume ? { mode: resume.mode, lpNumber: resume.lpNumber } : null };
