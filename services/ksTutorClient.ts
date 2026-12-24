@@ -323,16 +323,17 @@ export class KsTutorError extends Error {
 }
 
 const DEFAULT_TIMEOUT_MS = 60_000;
+const PERSONAL_CHAT_TIMEOUT_MS = 100_000;
 const STATUS_TIMEOUT_MS = 2_500;
 
-function config() {
+function config(defaultTimeoutMs = DEFAULT_TIMEOUT_MS) {
   const baseUrl = process.env.KS_TUTOR_BASE_URL?.trim().replace(/\/+$/, "");
   const apiKey = process.env.KS_TUTOR_API_KEY?.trim();
-  const timeoutMs = Number(process.env.KS_TUTOR_TIMEOUT_MS || DEFAULT_TIMEOUT_MS);
+  const timeoutMs = Number(process.env.KS_TUTOR_TIMEOUT_MS || defaultTimeoutMs);
   return {
     baseUrl,
     apiKey,
-    timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS,
+    timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : defaultTimeoutMs,
   };
 }
 
@@ -398,6 +399,7 @@ export async function getTutorWelcome(
  * Portal 前端保持现有 text/plain 协议，不感知 KS 的 SSE 格式。
  */
 export async function* streamTutorText(input: {
+  requestId?: string;
   externalCourseId: string;
   courseRef?: TutorCourseRef;
   message: string;
@@ -417,12 +419,15 @@ export async function* streamTutorText(input: {
   conversationId?: string;
   onComplete?: (runtime?: TutorRunMetadata) => void;
 }): AsyncGenerator<string> {
-  const { baseUrl, apiKey, timeoutMs } = config();
+  const personal = input.channel !== "study-group";
+  const { baseUrl, apiKey, timeoutMs } = config(personal ? PERSONAL_CHAT_TIMEOUT_MS : DEFAULT_TIMEOUT_MS);
   if (!baseUrl) {
     throw new KsTutorError("AI Tutor service is not configured.", 503, "KS_TUTOR_NOT_CONFIGURED");
   }
 
   const timeout = signalWithTimeout(input.signal, timeoutMs);
+  const timedOut = () => personal && timeout.signal.aborted && !input.signal?.aborted;
+  const timeoutError = () => new KsTutorError("AI Tutor timed out.", 504, "AI_TUTOR_UPSTREAM_TIMEOUT");
   let response: Response;
   try {
     response = await fetch(`${baseUrl}/api/user/ai/chat-stream`, {
@@ -430,6 +435,7 @@ export async function* streamTutorText(input: {
       headers: {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
+        ...(personal && input.requestId ? { "X-Tutor-Request-Id": input.requestId } : {}),
         ...(apiKey ? { "X-API-Key": apiKey } : {}),
       },
       cache: "no-store",
@@ -453,8 +459,9 @@ export async function* streamTutorText(input: {
     });
   } catch (error) {
     timeout.dispose();
+    if (timedOut()) throw timeoutError();
     throw new KsTutorError(
-      error instanceof Error ? error.message : "AI Tutor service is unavailable.",
+      !personal && error instanceof Error ? error.message : "AI Tutor service is unavailable.",
       503,
       "KS_TUTOR_UNAVAILABLE",
     );
@@ -463,6 +470,12 @@ export async function* streamTutorText(input: {
   if (!response.ok) {
     const { code, message, retryAfterMs } = await readError(response);
     timeout.dispose();
+    if (timedOut()) throw timeoutError();
+    if (personal && (response.status === 504 || (response.status >= 500 && code === "AI_TUTOR_UPSTREAM_TIMEOUT"))) throw timeoutError();
+    if (personal && response.status === 503) throw new KsTutorError("AI Tutor service is unavailable.", 503, "KS_TUTOR_UNAVAILABLE", retryAfterMs);
+    if (personal && response.status >= 500) {
+      throw new KsTutorError("AI Tutor service is unavailable.", 502, "AI_TUTOR_UPSTREAM_UNAVAILABLE");
+    }
     throw new KsTutorError(message, response.status, code, retryAfterMs);
   }
   if (!response.body) {
@@ -487,9 +500,10 @@ export async function* streamTutorText(input: {
           if (!line.startsWith("data:")) continue;
           const raw = line.slice(5).trim();
           if (!raw) continue;
-          const event = JSON.parse(raw) as { delta?: unknown; done?: unknown; error?: unknown; runtime?: TutorRunMetadata };
+          const event = JSON.parse(raw) as { delta?: unknown; done?: unknown; error?: unknown; code?: unknown; runtime?: TutorRunMetadata };
           if (typeof event.error === "string" && event.error) {
-            throw new KsTutorError(event.error, 502, "KS_TUTOR_STREAM_ERROR");
+            if (personal && event.code === "AI_TUTOR_UPSTREAM_TIMEOUT") throw timeoutError();
+            throw new KsTutorError(personal ? "AI Tutor stream was interrupted." : event.error, 502, "KS_TUTOR_STREAM_ERROR");
           }
           if (typeof event.delta === "string" && event.delta) yield event.delta;
           if (event.done === true) {
@@ -502,7 +516,12 @@ export async function* streamTutorText(input: {
         boundary = buffer.indexOf("\n\n");
       }
     }
+    if (timedOut()) throw timeoutError();
     if (!done && (input.requireCompletion || input.onComplete)) throw new KsTutorError("AI Tutor stream ended early.", 502, "KS_TUTOR_STREAM_ERROR");
+  } catch (error) {
+    if (timedOut()) throw timeoutError();
+    if (!personal || input.signal?.aborted || error instanceof KsTutorError) throw error;
+    throw new KsTutorError("AI Tutor stream was interrupted.", 502, "KS_TUTOR_STREAM_ERROR");
   } finally {
     timeout.dispose();
     await reader.cancel().catch(() => undefined);

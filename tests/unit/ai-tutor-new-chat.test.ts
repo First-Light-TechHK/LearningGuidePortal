@@ -111,7 +111,10 @@ test("Tutor keeps a legacy turn on interrupted Retry and saves only complete rep
   });
 
   let complete = false;
-  let failedResponse: (() => Response) | undefined;
+  let failedResponse: ((signal?: AbortSignal | null) => Response | Promise<Response>) | undefined;
+  const requestIds = new Set<string>();
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (line: string) => warnings.push(line));
   const histories: unknown[][] = [];
   const tutorRequests: Array<{ mode: string; conversationId?: string; history: unknown[] }> = [];
   t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
@@ -125,7 +128,11 @@ test("Tutor keeps a legacy turn on interrupted Retry and saves only complete rep
     }
     assert.equal(url.pathname, "/api/user/ai/chat-stream");
     assert.deepEqual(JSON.parse(String(init?.body)).courseRef, { source: "legacy", key: course.slug });
-    if (failedResponse) return failedResponse();
+    const requestId = new Headers(init?.headers).get("X-Tutor-Request-Id");
+    assert.ok(requestId && /^[\da-f-]{36}$/i.test(requestId));
+    assert.equal(requestIds.has(requestId), false);
+    requestIds.add(requestId);
+    if (failedResponse) return failedResponse(init?.signal);
     const request = JSON.parse(String(init?.body)) as typeof tutorRequests[number];
     tutorRequests.push(request);
     histories.push(request.history);
@@ -143,27 +150,81 @@ test("Tutor keeps a legacy turn on interrupted Retry and saves only complete rep
   failedResponse = () => Response.json({ error: { code: "AI_REGENERATE_RATE_LIMITED", details: { retryAfterMs: 7100 } } }, { status: 429 });
   const limited = await send(retry);
   assert.equal(limited.status, 429);
+  assert.ok(requestIds.has(limited.headers.get("X-Tutor-Request-Id")!));
   assert.equal(limited.headers.get("Retry-After"), "8");
   assert.equal((await limited.json()).retryAfterMs, 7100);
   assert.deepEqual(await read(), conversation.messages);
 
   const stale = await send({ ...retry, lastUserAt: "2026-11-06T10:00:01.000Z" });
   assert.equal(stale.status, 409);
+  assert.ok(stale.headers.has("X-Tutor-Request-Id"));
   assert.deepEqual(await stale.json(), { ok: false, code: "AI_TUTOR_CONVERSATION_CHANGED", error: "Conversation changed." });
   assert.deepEqual(await read(), conversation.messages);
 
   for (const [status, code] of [[502, "AI_TUTOR_UPSTREAM_UNAVAILABLE"], [504, "AI_TUTOR_UPSTREAM_TIMEOUT"]] as const) {
-    failedResponse = () => Response.json({ error: { code, message: "Try again." } }, { status });
+    failedResponse = () => Response.json({ error: { code, message: "private network details" } }, { status });
     const response = await send(retry);
     assert.equal(response.status, status);
-    assert.deepEqual(await response.json(), { ok: false, code, error: "Try again." });
+    assert.deepEqual(await response.json(), { ok: false, code, error: "AI Tutor request failed." });
     assert.deepEqual(await read(), conversation.messages);
   }
 
-  failedResponse = () => new Response('data: {"delta":"<courseware>"}\n\ndata: {"error":"Try again."}\n\n');
+  for (const [fail, status, code] of [
+    [() => { throw new TypeError("private network details"); }, 503, "KS_TUTOR_UNAVAILABLE"],
+    [() => new Response("Gateway timeout", { status: 504 }), 504, "AI_TUTOR_UPSTREAM_TIMEOUT"],
+    [() => Response.json({ error: { code: "private network details", message: "private network details" } }, { status: 500 }), 502, "AI_TUTOR_UPSTREAM_UNAVAILABLE"],
+    [() => Response.json({ error: { code: "INTERNAL_ERROR", message: "private network details" } }, { status: 502 }), 502, "AI_TUTOR_UPSTREAM_UNAVAILABLE"],
+    [() => new Response("Bad gateway", { status: 502 }), 502, "AI_TUTOR_UPSTREAM_UNAVAILABLE"],
+  ] as const) {
+    failedResponse = fail;
+    const failed = await send(retry, true);
+    const requestId = failed.headers.get("X-Tutor-Request-Id");
+    assert.ok(requestId && requestIds.has(requestId));
+    assert.equal(failed.status, status);
+    const result = await failed.json();
+    assert.equal(result.code, code);
+    assert.doesNotMatch(result.error, /private network details/);
+    const warning = warnings.find(line => line.includes(requestId));
+    assert.ok(warning);
+    assert.equal(JSON.parse(warning).code, code);
+    assert.doesNotMatch(warning, /private network details|Question|Old answer/);
+    assert.deepEqual(await read(), conversation.messages);
+  }
+
+  const previousTimeout = process.env.KS_TUTOR_TIMEOUT_MS;
+  try {
+    process.env.KS_TUTOR_TIMEOUT_MS = "10";
+    failedResponse = signal => new Promise<Response>((_, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    const timeout = await send(retry, true);
+    assert.equal(timeout.status, 504);
+    assert.equal((await timeout.json()).code, "AI_TUTOR_UPSTREAM_TIMEOUT");
+    assert.deepEqual(await read(), conversation.messages);
+  } finally {
+    if (previousTimeout === undefined) delete process.env.KS_TUTOR_TIMEOUT_MS;
+    else process.env.KS_TUTOR_TIMEOUT_MS = previousTimeout;
+  }
+
+  for (const [lastFrame, code] of [
+    ["", "KS_TUTOR_STREAM_ERROR"],
+    ["data: invalid JSON\n\n", "KS_TUTOR_STREAM_ERROR"],
+    ['data: {"error":"details","code":"OTHER"}\n\n', "KS_TUTOR_STREAM_ERROR"],
+    ['data: {"error":"details","code":"AI_TUTOR_UPSTREAM_TIMEOUT"}\n\n', "AI_TUTOR_UPSTREAM_TIMEOUT"],
+  ]) {
+    failedResponse = () => new Response('data: {"delta":"Partial"}\n\n' + lastFrame);
+    const failed = await send(retry, true);
+    assert.equal(failed.status, 200);
+    assert.deepEqual((await failed.text()).trim().split("\n").map(line => JSON.parse(line)), [
+      { delta: "Partial" }, { error: { code } },
+    ]);
+    assert.deepEqual(await read(), conversation.messages);
+  }
+
+  failedResponse = () => new Response('data: {"delta":"<courseware>"}\n\ndata: {"error":"private network details"}\n\n');
   const bufferedFailure = await send(retry);
   assert.equal(bufferedFailure.status, 502);
-  assert.deepEqual(await bufferedFailure.json(), { ok: false, code: "KS_TUTOR_STREAM_ERROR", error: "Try again." });
+  assert.deepEqual(await bufferedFailure.json(), { ok: false, code: "KS_TUTOR_STREAM_ERROR", error: "AI Tutor request failed." });
   assert.deepEqual(await read(), conversation.messages);
 
   failedResponse = undefined;
@@ -174,6 +235,7 @@ test("Tutor keeps a legacy turn on interrupted Retry and saves only complete rep
 
   complete = true;
   const response = await send(retry);
+  assert.ok(requestIds.has(response.headers.get("X-Tutor-Request-Id")!));
   assert.equal(await response.text(), "New answer");
   assert.match(response.headers.get("Content-Type") ?? "", /^text\/plain/);
   const messages = await read();
@@ -184,6 +246,7 @@ test("Tutor keeps a legacy turn on interrupted Retry and saves only complete rep
   assert.ok(messages[1].id);
   assert.notEqual(messages[0].id, messages[1].id);
   const replay = await send(retry);
+  assert.notEqual(replay.headers.get("X-Tutor-Request-Id"), response.headers.get("X-Tutor-Request-Id"));
   assert.equal(await replay.text(), "New answer");
   assert.equal(replay.headers.get("X-Tutor-Answer-Id"), messages[1].id);
   assert.deepEqual(histories, [[], []]);
