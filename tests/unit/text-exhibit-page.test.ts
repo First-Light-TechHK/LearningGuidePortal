@@ -68,6 +68,7 @@ test("text lesson keeps inline exhibit references inert while explicit exhibit d
     await page.screenshot({path:`test-results/text-exhibit/${locale}-reading-desktop.png`,fullPage:true});
     await scroller.focus();await page.keyboard.press('PageDown');await page.waitForFunction(()=>window.scrollY>0);
     assert.equal(await next.isVisible(),true);
+    assert.equal(await page.locator('[data-text-completion]').evaluate(element=>getComputedStyle(element).opacity),'1','floating completion stays opaque over reading text');
     await page.setViewportSize({width:390,height:844});await assertFullWidthToolbar(390);assert.ok(await scroller.evaluate(element=>element.getBoundingClientRect().height)>=674);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
     await page.screenshot({path:`test-results/text-exhibit/${locale}-reading-mobile.png`,fullPage:true});
     await page.evaluate(props=>(window as unknown as {mount:(props:unknown)=>void}).mount(props),{...viewProps,key:'legacy',nextHref:null,lesson:{...viewProps.lesson,contents:[],body:'<Exh 1>\n\n'+'Legacy reading paragraph.\n\n'.repeat(60)}});

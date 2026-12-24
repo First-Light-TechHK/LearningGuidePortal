@@ -157,10 +157,29 @@ test("course detail hides the plan card for entitled learners and retains purcha
           assert.equal(await page.getByRole("link", { name: copy.benefits, exact: true }).count(), 1);
           assert.equal(await page.locator('aside > section').count(), 2, 'unpaid learners keep Course provides and the subscription card');
           assert.equal(await entries.first().textContent(), copy.preview, `${locale}/${fixture.name}: Preview has no decorative arrow`);
+          await page.setViewportSize({ width: 1440, height: 1000 });
+          const unpaidLayout = await page.locator('[data-syllabus]').evaluate(section => {
+            const overview = section.parentElement!.querySelector('section')!;
+            const row = section.querySelector('article')!;
+            return { overviewMinHeight: getComputedStyle(overview).minHeight, rowWidth: row.getBoundingClientRect().width };
+          });
+          assert.equal(unpaidLayout.overviewMinHeight, '368px', `${locale}/${fixture.name}: unpaid two-column Overview keeps its minimum height`);
+          assert.equal(unpaidLayout.rowWidth, 779, `${locale}/${fixture.name}: unpaid two-column Lesson rows keep the 779px measure`);
           continue;
         }
         assert.equal(await page.getByRole("link", { name: copy.benefits, exact: true }).count(), 0);
         assert.equal(await page.locator("aside").count(), 0, 'paid learners hide the whole right column including Course provides');
+        await page.setViewportSize({ width: 1440, height: 1000 });
+        const paidLayout = await page.locator('[data-syllabus]').evaluate(section => {
+          const overview = section.parentElement!.querySelector('section')!;
+          const row = section.querySelector('article')!;
+          const style = getComputedStyle(section);
+          const contentWidth = section.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+          return { overviewMinHeight: getComputedStyle(overview).minHeight, overviewHeight: overview.getBoundingClientRect().height, rowWidth: row.getBoundingClientRect().width, contentWidth };
+        });
+        assert.equal(paidLayout.overviewMinHeight, '0px', `${locale}/${fixture.name}: single-column Overview drops the two-column minimum height`);
+        assert.ok(paidLayout.overviewHeight < 368, `${locale}/${fixture.name}: single-column Overview shrinks to its content instead of leaving an empty card`);
+        assert.ok(Math.abs(paidLayout.rowWidth - paidLayout.contentWidth) <= 1, `${locale}/${fixture.name}: single-column Lesson rows span the full card content width`);
         for (const width of [1440, 390, 320]) {
           await page.setViewportSize({ width, height: 1000 });
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
@@ -342,12 +361,20 @@ test("course detail hides the plan card for entitled learners and retains purcha
             assert.ok(layout.status.x + layout.status.width < layout.action.x, `${locale}/${width}: second row separates progress and action`);
           }
           if (width === 1440) {
-            assert.equal(layout.row.width, 779);
+            assert.equal(layout.row.width, 1220, `${locale}/${mode}: single-column Lesson rows span the 1220px card content width`);
             assert.equal(layout.row.height, 80);
             assert.equal(layout.action.width, 100);
             assert.equal(layout.description.y - layout.heading.y, 25);
             assert.equal(await title.evaluate(element => getComputedStyle(element).textOverflow), "ellipsis");
+            const edges = await page.locator('[data-syllabus]').evaluate(section => {
+              const row = section.querySelector('article')!, toggle = section.querySelector('button[aria-expanded]')!;
+              const contentRight = section.getBoundingClientRect().right - parseFloat(getComputedStyle(section).paddingRight);
+              return { contentRight, rowRight: row.getBoundingClientRect().right, toggleRight: toggle.getBoundingClientRect().right };
+            });
+            assert.ok(Math.abs(edges.rowRight - edges.contentRight) <= 1, `${locale}/${mode}: Lesson rows align with the curriculum card content edge`);
+            assert.ok(Math.abs(edges.toggleRight - edges.contentRight) <= 1, `${locale}/${mode}: the curriculum toggle aligns with the Lesson rows`);
           }
+          if (width === 390) assert.ok(layout.status.height <= 21, `${locale}/${mode}: bookmark status stays on one line at 390px`);
           if (width === 320) assert.ok(geometry.fullWidth > geometry.width, `${locale}: overflowing titles are ellipsised on narrow screens`);
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
           await page.screenshot({path:path.join(output,`modeling-life-title-${locale}-${mode}-${width}.png`),fullPage:true});

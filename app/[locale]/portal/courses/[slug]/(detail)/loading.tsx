@@ -11,7 +11,7 @@ export default function CourseDetailLoading() {
   return <main className={`portal-page ${styles.page}`} aria-busy="true" data-course-loading>
     <section className={`${styles.body} ${styles.bodySingle}`} role="status" aria-label={copy.loading}>
       <div className={styles.mainColumn} aria-hidden="true">
-        <div className={`${styles.card} ${styles.overview}`}><span className={styles.skeletonTitle}/><span className={styles.skeletonLine}/><span className={styles.skeletonLine}/></div>
+        <div className={`${styles.card} ${styles.overview}`}><span className={styles.skeletonTitle}/><span className={styles.skeletonLine}/><span className={styles.skeletonLine}/><span className={`${styles.skeletonTitle} ${styles.skeletonOutcomeTitle}`}/><div className={styles.skeletonOutcomes}><span/><span/></div></div>
         <div className={`${styles.card} ${styles.curriculum}`}><span className={styles.skeletonTitle}/><span className={styles.skeletonRow}/><span className={styles.skeletonRow}/></div>
       </div>
     </section>

@@ -17,9 +17,15 @@
 .curriculumHeading { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .planTag { display: inline-flex; align-items: center; min-height: 26px; padding: 4px 10px; border-radius: 20px; background: #ecf1ff; color: #155dfc; font-size: 12px; font-weight: 600; line-height: 16px; }
 .skeletonTitle { display: block; width: min(240px, 60%); height: 24px; border-radius: 6px; background: #e8eef7; }
-.skeletonLine { display: block; width: 100%; height: 14px; margin-top: 14px; border-radius: 6px; background: #eef2f7; }
+.skeletonLine { display: block; width: 100%; max-width: 772px; height: 14px; margin-top: 14px; border-radius: 6px; background: #eef2f7; }
 .skeletonRow { display: block; width: 100%; height: 80px; margin-top: 16px; border-radius: 10px; background: #eef2f7; }
+.skeletonOutcomeTitle { width: min(180px, 35%); height: 18px; margin-top: 28px; }
+.skeletonOutcomes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 24px; margin-top: 10px; }
+.skeletonOutcomes span { display: block; height: 14px; border-radius: 6px; background: #eef2f7; }
 .overview, .provides { min-height: 368px; }
+/* Entitled learners hide the right column, so the left column becomes the full page width. */
+.bodySingle .overview, .bodySingle .provides { min-height: 0; }
+.bodySingle .lessonList { max-width: none; }
 .provides { padding-bottom: 23px; }
 .overview { display: flex; flex-direction: column; }
 .page .description { max-width: 772px; margin: 12px 0 32px; color: rgb(0 0 0 / 60%); font-size: 14px; line-height: 1.21; white-space: pre-line; }
@@ -114,3 +120,10 @@
   .page .preview[data-course-cta-link="continue_learning"][data-course-primary="true"]:hover { background:#124ce5; text-decoration: none; box-shadow:0 4px 10px rgb(21 93 252 / 20%); transform:translateY(-1px); }
 }
 @media (max-width: 1199.98px) { .page .lessonBookmark { grid-column: 1; grid-row: 2; width: auto; min-width: 0; justify-content: flex-start; white-space: normal; overflow-wrap: anywhere; } }
+@media (max-width: 540px) {
+  .lesson { grid-template-columns: minmax(0, 1fr) 100px; gap: 12px; padding: 18px 12px; }
+  .page .preview { margin-left: 0; }
+  .page .lessonBookmark { gap: 4px; }
+}
+/* The bookmark phrase needs ~155px beside its icon; keep it on one line when the compressed row has room. */
+@media (min-width: 374px) and (max-width: 540px) { .page .lessonBookmark { white-space: nowrap; } }

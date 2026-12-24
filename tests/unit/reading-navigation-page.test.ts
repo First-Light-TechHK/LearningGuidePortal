@@ -138,7 +138,16 @@ test("text reading navigation preserves anchors and silently attempts to save be
         assert.equal(article.width, layout.width, `${size}: stacked article fills the frame`);
         assert.ok(article.bottom <= panel.top, `${size}: tools follow the article`);
         if (width > 700) assert.ok(panel.bottom <= outlineBox.top, `${size}: tablet outline follows the tools`);
-        else assert.ok(outlineBox.bottom <= article.top, `${size}: mobile outline precedes the article`);
+        else {
+          assert.ok(outlineBox.bottom <= article.top, `${size}: mobile outline precedes the article`);
+          const mobileEdges = await page.locator("[data-reading-outline] nav").evaluate(nav => {
+            const root = nav.closest("[data-course-id]")!;
+            const outline = nav.getBoundingClientRect(), heading = root.querySelector("article > header")!.getBoundingClientRect();
+            return { outlineLeft: outline.left, outlineRight: outline.right, headingLeft: heading.left, headingRight: heading.right };
+          });
+          assert.ok(Math.abs(mobileEdges.outlineLeft - mobileEdges.headingLeft) <= 1, `${size}: mobile outline aligns with the article left edge`);
+          assert.ok(Math.abs(mobileEdges.outlineRight - mobileEdges.headingRight) <= 1, `${size}: mobile outline spans the article width instead of shrinking to its content`);
+        }
       }
       const frame = await page.locator('[data-course-id="course"]').evaluate(root => {
         const layout=root.querySelector('[data-reading-outline]')!.parentElement!,toolbar=root.querySelector('[data-reading-toolbar]')!,crumb=root.querySelector('[data-lesson-breadcrumb]')!;
