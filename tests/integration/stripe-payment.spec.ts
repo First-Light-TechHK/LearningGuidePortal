@@ -1,6 +1,6 @@
 import { expect, test } from "playwright/test";
 import "./helpers/preload-native-modules";
-import type Stripe from "stripe";
+import Stripe from "stripe";
 import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
@@ -20,6 +20,7 @@ import * as orderHttp from "../../services/orderManagementHttp";
 import * as orderContract from "../../contracts/order-management";
 import { actOnOperatorOrder } from "../../services/operatorOrderService";
 import { retryUpgradeCancellations } from "../../services/stripeCreditUpgradePayment";
+import { runRenewalReminderJob } from "../../services/notifications/scheduler";
 
 test.describe.configure({ mode: "serial" });
 let store: typeof import("../../services/productStore");
@@ -48,7 +49,7 @@ test.beforeAll(async () => {
   Object.assign(process.env, { STORAGE_BACKEND: "local", APP_ENV: "DEV", PAYMENT_MODE: "stripe", STRIPE_SANDBOX: "1", STRIPE_SECRET_KEY: "sk_test_fake_only", STRIPE_WEBHOOK_SECRET: secret, NEXT_PUBLIC_APP_URL: "https://payment.example.test" });
   for (const mapping of subscriptionPrices) {
     process.env[mapping.env] = mapping.id;
-    catalog.set(mapping.id, { id: "price_" + mapping.id, active: true, lookup_key: mapping.id, type: "recurring", currency: "usd", unit_amount: mapping.scope === "everything" ? mapping.termMonths === 6 ? 9900 : 19800 : mapping.termMonths === 6 ? 3900 : 7800,
+    catalog.set(mapping.id, { id: "price_" + mapping.id, active: true, livemode: false, lookup_key: mapping.id, type: "recurring", currency: "usd", unit_amount: mapping.scope === "everything" ? mapping.termMonths === 6 ? 9900 : 19800 : mapping.termMonths === 6 ? 3900 : 7800,
       billing_scheme: "per_unit", transform_quantity: null, recurring: { interval: mapping.termMonths === 6 ? "month" : "year", interval_count: mapping.termMonths === 6 ? 6 : 1, usage_type: "licensed" } } as Stripe.Price);
   }
   // These fixtures continue exercising already-issued proration upgrades. New credit upgrades are tested separately below.
@@ -142,11 +143,13 @@ async function checkout(planId = "everything-pc-6", trial = false) {
   const result = await payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request(), trial);
   return { buyer, quote, ...result };
 }
-function paidSession(order: Awaited<ReturnType<typeof checkout>>["order"], trial = false) {
-  const start = Math.floor(Date.now() / 1000);
+function paidSession(order: Awaited<ReturnType<typeof checkout>>["order"], trial = false, bounds?: { start: number; end: number }) {
+  const start = bounds?.start ?? Math.floor(Date.now() / 1000);
   const termEnd = new Date(start * 1000);
-  termEnd.setUTCMonth(termEnd.getUTCMonth() + order.price!.termMonths);
-  const end = trial ? start + 3 * 86400 : Math.floor(termEnd.getTime() / 1000);
+  const recurring = [...catalog.values()].find(price => price.id === order.price!.stripePriceId)!.recurring!;
+  if (recurring.interval === "day" || recurring.interval === "week") termEnd.setUTCDate(termEnd.getUTCDate() + recurring.interval_count * (recurring.interval === "week" ? 7 : 1));
+  else termEnd.setUTCMonth(termEnd.getUTCMonth() + recurring.interval_count * (recurring.interval === "year" ? 12 : 1));
+  const end = bounds?.end ?? (trial ? start + 3 * 86400 : Math.floor(termEnd.getTime() / 1000));
   const subscription = { id: "sub_" + order.id, metadata: { app: "learning_guide", orderId: order.id }, customer: "cus_" + order.userId, status: trial ? "trialing" : "active", cancel_at_period_end: false, trial_end: trial ? end : null, billing_cycle_anchor: start, collection_method: "charge_automatically", latest_invoice: { id: "in_source_" + order.id, status: "paid" },
     items: { data: [{ id: "si_" + order.id, quantity: 1, current_period_start: start, current_period_end: end, price: [...catalog.values()].find(item => item.id === order.price!.stripePriceId) }] } } as unknown as Stripe.Subscription;
   subscriptions.set(subscription.id, subscription);
@@ -161,6 +164,109 @@ async function send(type: string, id: string, objectId: string, signature?: stri
   return webhook.POST(new Request("https://payment.example.test/api/payment/webhook", { method: "POST", headers: { "stripe-signature": header }, body: payload }));
 }
 
+const chinese = "chinese-humanities-pc-6";
+const chineseKey = "STRIPE_PRICE_CATE_CHINESE_HUMAN_SIX_MONTHS";
+function recurringPrice(plan: string, key: string, interval: Stripe.Price.Recurring.Interval, count: number) {
+  const original = catalog.get(plan)!;
+  const price = { ...original, lookup_key: key, id: "price_" + key, livemode: false,
+    recurring: { ...original.recurring!, interval, interval_count: count } };
+  catalog.set(key, price);
+  return price;
+}
+
+test("T03 T09 T10 T31: the Stripe Price alone selects a 31-day term despite a misleading lookup key", async () => {
+  const price = recurringPrice(chinese, "six_months", "day", 31);
+  process.env[chineseKey] = price.lookup_key;
+  try {
+    const { order, quote, buyer } = await checkout(chinese);
+    const period = { interval: "day", intervalCount: 31 };
+    expect(quote.price).toMatchObject({ billingPeriod: period, termMonths: 6, stripePriceId: price.id });
+    expect(order.price).toEqual(quote.price);
+    expect(quote.planSnapshot?.aiPoints).toBe(500);
+    const start = Date.parse("2028-01-31T06:00:00Z") / 1000;
+    const end = Date.parse("2028-03-02T06:00:00Z") / 1000;
+    const { session } = paidSession(order, false, { start, end });
+    expect((await send("checkout.session.completed", "evt_leap", session.id)).status).toBe(200);
+    const data = await store.readProductData();
+    const validTo = new Date(end * 1000).toISOString();
+    expect(data.subscriptions.find(s => s.userId === buyer.id)).toMatchObject({ validTo, validFrom: new Date(start * 1000).toISOString() });
+    expect(data.orders.find(o => o.id === order.id)).toMatchObject({ servicePeriodEnd: validTo, price: { billingPeriod: period } });
+    expect(data.entitlements.find(e => e.sourceOrderId === order.id)).toMatchObject({ validTo });
+  } finally { process.env[chineseKey] = chinese; }
+});
+
+function cycleInvoice(order: Awaited<ReturnType<typeof checkout>>["order"], remote: Stripe.Subscription, start: number, end: number, paid = true) {
+  const invoice = { id: "in_" + remote.id + "_" + start, customer: remote.customer, parent: { subscription_details: { subscription: remote.id } },
+    currency: "usd", amount_paid: paid ? order.amountMinor : 0, amount_due: order.amountMinor, status: paid ? "paid" : "open",
+    billing_reason: "subscription_cycle", lines: { has_more: false, data: [{ period: { start, end },
+      pricing: { price_details: { price: order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice;
+  invoices.set(invoice.id, invoice);
+  remote.status = paid ? "active" : "past_due";
+  remote.latest_invoice = invoice;
+  Object.assign(remote.items.data[0], { current_period_start: start, current_period_end: end });
+  return invoice;
+}
+
+test("T33 T48 T49 T50 T51: a paid daily invoice replaces grace, then another renewal survives a late invoice", async () => {
+  const price = recurringPrice(chinese, "Orange", "day", 1);
+  process.env[chineseKey] = price.lookup_key;
+  try {
+    const { order, buyer } = await checkout(chinese);
+    const { session, subscription, end, start } = paidSession(order);
+    expect(end - start).toBe(86400);
+    expect((await send("checkout.session.completed", "evt_daily", session.id)).status).toBe(200);
+    const initial = await store.readProductData();
+    const firstEnd = new Date(end * 1000).toISOString();
+    expect(initial.orders.find(o => o.id === order.id)?.servicePeriodEnd).toBe(firstEnd);
+    expect(initial.subscriptions.find(s => s.userId === buyer.id)?.validTo).toBe(firstEnd);
+    expect(initial.entitlements.find(e => e.sourceOrderId === order.id)?.validTo).toBe(firstEnd);
+    const invoice = cycleInvoice(order, subscription, end, end + 86400, false);
+    const read = async () => {
+      const data = await store.readProductData();
+      return { sub: data.subscriptions.find(s => s.userId === buyer.id), grant: data.entitlements.find(e => e.userId === buyer.id),
+        renewal: data.orders.filter(o => o.stripeInvoiceId === invoice.id) };
+    };
+    for (const id of ["evt_daily_fail", "evt_daily_retry"]) {
+      expect((await send("invoice.payment_failed", id, invoice.id)).status).toBe(200);
+      expect((await read()).sub).toMatchObject({ state: "grace", validTo: new Date((end + 3 * 86400) * 1000).toISOString() });
+    }
+    const [failed] = (await read()).renewal;
+    expect(failed.status).toBe("failed");
+    expect((await read()).sub?.stripeGraceInvoiceId).toBe(invoice.id);
+    expect((await store.getSubscriptionOverview(buyer.id)).subscriptions[0]).not.toHaveProperty("stripeGraceInvoiceId");
+    const other = { ...invoice, id: "in_unrelated_debt" };
+    invoices.set(other.id, other);
+    expect((await send("invoice.payment_failed", "evt_other_debt", other.id)).status).toBe(200);
+    Object.assign(other, { status: "paid", amount_paid: order.amountMinor });
+    subscription.status = "active";
+    expect((await send("invoice.paid", "evt_other_settled", other.id)).status).toBe(200);
+    expect((await read()).sub).toMatchObject({ state: "grace", stripeGraceInvoiceId: invoice.id });
+    cycleInvoice(order, subscription, end, end + 172800);
+    expect((await send("invoice.paid", "evt_daily_paid", invoice.id)).ok).toBe(false);
+    expect((await read()).renewal[0].status).toBe("failed");
+    cycleInvoice(order, subscription, end, end + 86400);
+    expect((await send("invoice.paid", "evt_daily_paid", invoice.id)).status).toBe(200);
+    const recovered = await read();
+    expect(recovered.renewal).toMatchObject([{ id: failed.id, status: "paid" }]);
+    const validTo = new Date((end + 86400) * 1000).toISOString();
+    expect(recovered.sub).toMatchObject({ state: "active", validTo, graceEndsAt: null });
+    expect(recovered.sub?.stripeGraceInvoiceId).toBeUndefined();
+    expect(recovered.grant).toMatchObject({ sourceOrderId: failed.id, validTo });
+    expect(recovered.renewal[0].price).toEqual(order.price);
+    const next = cycleInvoice(order, subscription, end + 86400, end + 172800);
+    const line = next.lines.data[0];
+    next.lines.data = [{ ...line, pricing: null }];
+    expect((await send("invoice.paid", "evt_daily_second", next.id)).ok).toBe(false);
+    next.lines.data = [line, line];
+    expect((await send("invoice.paid", "evt_daily_second", next.id)).ok).toBe(false);
+    next.lines.data = [line];
+    expect((await read()).sub?.validTo).toBe(validTo);
+    expect((await send("invoice.paid", "evt_daily_second", next.id)).status).toBe(200);
+    expect((await send("invoice.paid", "evt_daily_first_late", invoice.id)).status).toBe(200);
+    expect((await read()).sub?.validTo).toBe(new Date((end + 172800) * 1000).toISOString());
+  } finally { process.env[chineseKey] = chinese; }
+});
+
 test("signed refund callbacks synchronise only successful full refunds and retry safely", async () => {
   const result = await checkout();
   const { session } = paidSession(result.order);
@@ -174,8 +280,13 @@ test("signed refund callbacks synchronise only successful full refunds and retry
   stripe.refunds.list = (async (input: { starting_after?: string }) => ({ data: input.starting_after ? refunds.slice(1) : refunds.slice(0, 1), has_more: !input.starting_after && refunds.length > 1 })) as unknown as typeof stripe.refunds.list;
   stripe.refunds.retrieve = (async () => refunds[1]) as unknown as typeof stripe.refunds.retrieve;
   try {
-    stripe.refunds.create = (async () => ({ id: "re_pending_operator", status: "pending" })) as unknown as typeof stripe.refunds.create;
+    const requests: Stripe.RefundCreateParams[] = [];
+    stripe.refunds.create = (async (input: Stripe.RefundCreateParams) => {
+      requests.push(input);
+      return { id: "re_pending_operator", status: "pending" };
+    }) as unknown as typeof stripe.refunds.create;
     const pending = await actOnOperatorOrder({ ...result.buyer, role: "operator", status: "active" }, { orderId: result.order.id, action: "refund" });
+    expect(requests).toEqual([{ payment_intent: session.payment_intent, metadata: { app: "learning_guide", orderId: result.order.id, environment: "LOCAL" } }]);
     expect(pending.order?.status).toBe("paid");
     expect((await store.checkEntitlement(result.buyer.id, "epicureanism")).allowed).toBe(true);
     expect((await send("charge.refunded", "evt_refund_invalid_signature", charge.id, "invalid")).status).toBe(400);
@@ -230,12 +341,229 @@ test("signed old-subscription cancellation preserves the replacement purchase", 
   expect((await store.readProductData()).subscriptions.find(item => item.stripeSubscriptionId === next.subscription.id)?.state).toBe("active");
 });
 
+test("T04 T05 T09 T11 T12 T15 T81 T82: all slots accept opaque Prices and restore independently", async () => {
+  for (const [index, plan] of subscriptionPrices.entries()) {
+    const opaque = "Xb7Rc" + index;
+    const price = recurringPrice(plan.id, opaque, "day", 6);
+    try {
+      process.env[plan.env] = index % 2 ? price.id : opaque;
+      const { order, quote } = await checkout(plan.id);
+      expect(quote.price).toMatchObject({ stripePriceId: price.id, termMonths: plan.termMonths, billingPeriod: { interval: "day", intervalCount: 6 } });
+      const remote = paidSession(order);
+      expect((await send("checkout.session.completed", "evt_opaque_" + index, remote.session.id)).status).toBe(200);
+      const stored = await store.readProductData();
+      expect(stored.entitlements.find(e => e.sourceOrderId === order.id)?.validTo).toBe(new Date((remote.start + 6 * 86400) * 1000).toISOString());
+      expect(stored.orders.find(o => o.id === order.id)?.planSnapshot?.aiPoints).toBe(quote.planSnapshot!.aiPoints);
+    } finally { process.env[plan.env] = plan.id; }
+    const restored = await prices.resolveSubscriptionPrice(plan.id);
+    expect(restored.stripePriceId).toBe(catalog.get(plan.id)!.id);
+    expect(restored.billingPeriod).toEqual(plan.termMonths === 6 ? { interval: "month", intervalCount: 6 } : { interval: "year", intervalCount: 1 });
+  }
+  for (const [key, interval, count] of [["31days", "month", 6], ["GhT", "week", 1], ["Y1", "week", 4]] as const) {
+    const price = recurringPrice(chinese, key, interval, count);
+    try {
+      process.env[chineseKey] = key;
+      expect(await prices.resolveSubscriptionPrice(chinese)).toMatchObject({ stripePriceId: price.id, billingPeriod: { interval, intervalCount: count } });
+    } finally { process.env[chineseKey] = chinese; }
+  }
+});
+
+test("T16-T26 T29 T30: invalid or unavailable Stripe evidence cannot reserve an order or grant access", async () => {
+  const buyer = await user(), calls = requests.length;
+  const key = "opaque-Z", original = recurringPrice(chinese, key, "day", 6);
+  const list = stripe.prices.list;
+  try {
+    process.env[chineseKey] = key;
+    const { quote } = await store.createQuote(buyer.id, chinese);
+    const pay = () => payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request());
+    const reject = async () => { await expect(store.createQuote(buyer.id, chinese)).rejects.toMatchObject({ code: "price_unavailable" }); };
+    catalog.delete(key);
+    await reject();
+    for (const change of [{ id: "" }, { active: false }, { type: "one_time" }, { recurring: null }, { currency: "eur" },
+      { billing_scheme: "tiered" }, { transform_quantity: {} }, { livemode: true }, { recurring: { ...original.recurring!, usage_type: "metered" } },
+      { recurring: { ...original.recurring!, interval: "hour" } },
+      ...[null, 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "6", undefined].flatMap(value =>
+        [{ unit_amount: value }, { recurring: { ...original.recurring!, interval_count: value } }])]) {
+      catalog.set(key, { ...original, ...change } as Stripe.Price);
+      await reject();
+    }
+    for (const change of [{ unit_amount: 3901 }, { recurring: { ...original.recurring!, interval_count: 31 } },
+      { recurring: { ...original.recurring!, interval: "week" } }, { currency: "eur" }, { livemode: true }]) {
+      catalog.set(key, { ...original, ...change } as Stripe.Price);
+      await expect(pay()).rejects.toMatchObject({ code: expect.stringMatching(/price_unavailable|quote_expired/) });
+    }
+    stripe.prices.list = (async () => { throw new Error("timeout"); }) as unknown as typeof list;
+    await reject();
+    expect(requests).toHaveLength(calls);
+    const stored = await store.readProductData();
+    expect(stored.orders.some(o => o.userId === buyer.id)).toBe(false);
+    expect(stored.entitlements.some(e => e.userId === buyer.id && e.source === "purchase")).toBe(false);
+  } finally { process.env[chineseKey] = chinese; stripe.prices.list = list; }
+});
+
+test("T40-T43: an earlier quote pins its Price and invalid invoice-first evidence retries without granting months", async () => {
+  const buyer = await user();
+  const original = recurringPrice(chinese, "K1", "day", 31);
+  const next = recurringPrice(chinese, "K2", "day", 6);
+  try {
+    process.env[chineseKey] = "K1";
+    const { quote } = await store.createQuote(buyer.id, chinese);
+    process.env[chineseKey] = "K2";
+    const old = await payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request());
+    expect(old.order.price?.stripePriceId).toBe(original.id);
+    expect(store.matchesStripeCheckoutQuote(old.order, quote)).toBe(true);
+    expect(store.matchesStripeCheckoutQuote(old.order, { ...quote, price: { ...quote.price!, billingPeriod: { interval: "day", intervalCount: 6 } } })).toBe(false);
+    expect(store.matchesStripeCheckoutQuote(old.order, { ...quote, price: { ...quote.price!, billingPeriod: undefined } })).toBe(false);
+    const fresh = await store.createQuote(buyer.id, chinese);
+    expect(fresh.resumePending).toBe(false);
+    expect(fresh.quote.price?.stripePriceId).toBe(next.id);
+    const { order } = await payment.startPayment(buyer, { quoteId: fresh.quote.id, consents: consent }, request());
+    expect(order.id).not.toBe(old.order.id);
+    const { subscription, start, end, session } = paidSession(order);
+    const invoice = cycleInvoice(order, subscription, start, end);
+    invoice.billing_reason = "subscription_create";
+    const line = invoice.lines.data[0], item = subscription.items.data[0];
+    const originalLine = structuredClone(line);
+    for (const bad of [{ period: { start, end: start } }, { pricing: { price_details: { price: original.id } } }]) {
+      Object.assign(line, bad);
+      expect((await send("invoice.paid", "evt_bad_initial", invoice.id)).ok).toBe(false);
+      Object.assign(line, originalLine);
+    }
+    item.current_period_end = 0;
+    expect((await send("checkout.session.completed", "evt_no_end", session.id)).ok).toBe(false);
+    expect((await store.readProductData()).subscriptions.some(s => s.stripeSubscriptionId === subscription.id)).toBe(false);
+    item.current_period_end = end;
+    expect((await send("invoice.paid", "evt_bad_initial", invoice.id)).status).toBe(200);
+    expect((await send("checkout.session.completed", "evt_no_end", session.id)).status).toBe(200);
+    expect((await store.readProductData()).subscriptions.filter(s => s.stripeSubscriptionId === subscription.id)).toMatchObject([{ validTo: new Date(end * 1000).toISOString() }]);
+  } finally { process.env[chineseKey] = chinese; }
+});
+
+test("T32 T46 T47 T55-T57 T59-T66 T68-T70: signed payments drive HKT reminders after restoring the catalogue", async () => {
+  await store.persistDataMigrations();
+  const start = Date.parse("2029-01-01T02:00:00Z") / 1000;
+  const iso = (d: number) => new Date((start + d * 86400) * 1000).toISOString();
+  const deliveries: string[] = [];
+  async function run(days: number, minutes = 0, force = false) {
+    const previous = { ...process.env };
+    try {
+      Object.assign(process.env, { SMTP_HOST: "smtp.example.test", SMTP_USER: "offline@example.test", SMTP_PASS: "mock" });
+      return await runRenewalReminderJob({
+        now: new Date(Date.parse(iso(days)) + minutes * 60000), force, appUrl: "https://payment.example.test",
+        send: async input => { deliveries.push(String(input.to)); return { messageId: "offline-" + deliveries.length }; },
+      });
+    } finally { process.env = previous; }
+  }
+  async function purchase(days: number, suffix: string) {
+    const price = recurringPrice(chinese, "mail_" + suffix, "day", days);
+    const email = suffix + "@example.test";
+    try {
+      process.env[chineseKey] = price.id;
+      const { buyer, order } = await checkout(chinese);
+      await store.editProductData(data => {
+        Object.assign(data.users.find(u => u.id === buyer.id)!, { email, emailVerifiedAt: iso(0) });
+      });
+      const remote = paidSession(order, false, { start, end: start + days * 86400 });
+      expect((await send("checkout.session.completed", "evt_mail_" + suffix, remote.session.id)).status).toBe(200);
+      const data = await store.readProductData();
+      expect(data.orders.find(o => o.id === order.id)).toMatchObject({ servicePeriodStart: iso(0), servicePeriodEnd: iso(days) });
+      expect(data.subscriptions.find(s => s.stripeSubscriptionId === remote.subscription.id)).toMatchObject({ validFrom: iso(0), validTo: iso(days) });
+      expect(data.entitlements.find(e => e.sourceOrderId === order.id)?.validTo).toBe(iso(days));
+      return { buyer, order, email, ...remote };
+    } finally { process.env[chineseKey] = chinese; }
+  }
+  const long = await purchase(31, "long"), short = await purchase(6, "short"), daily = await purchase(1, "daily");
+  const off = await purchase(31, "disabled"), offShort = await purchase(6, "paused");
+  async function toggle(entry: typeof off, cancel: boolean) {
+    entry.subscription.cancel_at_period_end = cancel;
+    expect((await send("customer.subscription.updated", "evt_toggle_" + entry.order.id + cancel, entry.subscription.id)).status).toBe(200);
+    const data = await store.readProductData();
+    const validTo = new Date(entry.end * 1000).toISOString();
+    expect(data.subscriptions.find(s => s.stripeSubscriptionId === entry.subscription.id)).toMatchObject({ cancelAtPeriodEnd: cancel, validTo });
+    expect(data.entitlements.find(e => e.sourceOrderId === entry.order.id)).toMatchObject({ state: "active", validTo });
+  }
+  await toggle(off, true);
+  await toggle(offShort, true);
+  expect((await run(0)).created).toBe(0);
+  expect((await run(1, -1)).reason).toBe("before_window");
+  expect(deliveries).toEqual([]);
+  expect(await run(1)).toMatchObject({ created: 2, emailsSent: 2 });
+  expect((await run(1, 1)).created).toBe(0);
+  expect((await run(1, 2, true)).created).toBe(0);
+  expect(deliveries.sort()).toEqual([long.email, short.email]);
+  await toggle(offShort, false);
+  async function renew(entry: typeof long, days: number) {
+    const invoice = cycleInvoice(entry.order, entry.subscription, entry.end, entry.end + days * 86400);
+    expect((await send("invoice.paid", "evt_renew_" + days, invoice.id)).status).toBe(200);
+    const data = await store.readProductData();
+    const orders = data.orders.filter(o => o.stripeInvoiceId === invoice.id);
+    expect(orders).toMatchObject([{ status: "paid", price: entry.order.price, servicePeriodStart: iso(days), servicePeriodEnd: iso(2 * days) }]);
+    expect(data.subscriptions.find(s => s.stripeSubscriptionId === entry.subscription.id)).toMatchObject({ validFrom: iso(days), validTo: iso(2 * days) });
+    expect(data.entitlements.find(e => e.sourceOrderId === orders[0].id)?.validTo).toBe(iso(2 * days));
+  }
+  await renew(short, 6);
+  expect(await run(26)).toMatchObject({ created: 1, emailsSent: 1 });
+  await renew(long, 31);
+  expect(await run(32)).toMatchObject({ created: 1, emailsSent: 1 });
+  const stored = await store.readProductData();
+  const reminders = (id: string) => stored.notifications.filter(n => n.userId === id && n.templateId?.startsWith("SUB_RENEWAL_REMINDER")).map(n => n.templateId).sort();
+  expect(reminders(long.buyer.id)).toEqual(["SUB_RENEWAL_REMINDER", "SUB_RENEWAL_REMINDER_D30", "SUB_RENEWAL_REMINDER_D30"]);
+  expect(reminders(short.buyer.id)).toEqual(["SUB_RENEWAL_REMINDER"]);
+  for (const excluded of [off, offShort, daily]) expect(reminders(excluded.buyer.id)).toEqual([]);
+  expect(deliveries.sort()).toEqual([long.email, long.email, long.email, short.email]);
+});
+
+test("T52 T53 T58: an expired grace window denies access and valid annual recovery preserves its invoice", async () => {
+  const { buyer, order } = await checkout("everything-pc-12");
+  const end = Math.floor(Date.now() / 1000) - 5 * 86400, start = end - 365 * 86400;
+  const remote = paidSession(order, false, { start, end });
+  expect((await send("checkout.session.completed", "evt_annual_start", remote.session.id)).status).toBe(200);
+  const next = end + 365 * 86400;
+  const invoice = cycleInvoice(order, remote.subscription, end, next, false);
+  expect((await send("invoice.payment_failed", "evt_annual_fail", invoice.id)).status).toBe(200);
+  const failed = (await store.readProductData()).orders.find(o => o.stripeInvoiceId === invoice.id)!;
+  expect(failed.status).toBe("failed");
+  expect((await store.checkEntitlement(buyer.id, "epicureanism")).allowed).toBe(false);
+  cycleInvoice(order, remote.subscription, end, next);
+  expect((await send("invoice.paid", "evt_annual_paid", invoice.id)).status).toBe(200);
+  const stale = cycleInvoice(order, remote.subscription, start, end);
+  expect((await send("invoice.paid", "evt_annual_stale", stale.id)).status).toBe(200);
+  const data = await store.readProductData();
+  expect(data.orders.filter(o => o.stripeInvoiceId === invoice.id)).toMatchObject([{ id: failed.id, status: "paid" }]);
+  expect(data.subscriptions.find(s => s.stripeSubscriptionId === remote.subscription.id)).toMatchObject({ state: "active", validTo: new Date(next * 1000).toISOString() });
+  expect((await store.checkEntitlement(buyer.id, "epicureanism")).allowed).toBe(true);
+});
+
+test("T09 T12 T16 T30: a price_ lookup key is usable only after a definitive missing ID", async () => {
+  const reference = "price_arbitrary_name";
+  const remote = recurringPrice(chinese, reference, "week", 4);
+  const retrieve = stripe.prices.retrieve, list = stripe.prices.list;
+  try {
+    process.env[chineseKey] = reference;
+    stripe.prices.retrieve = (async () => { throw new Error("timeout"); }) as unknown as typeof retrieve;
+    await expect(prices.resolveSubscriptionPrice(chinese)).rejects.toMatchObject({ code: "price_unavailable" });
+    stripe.prices.retrieve = (async () => {
+      throw new Stripe.errors.StripeInvalidRequestError({ code: "resource_missing", message: "missing price", type: "invalid_request_error" });
+    }) as unknown as typeof retrieve;
+    expect(await prices.resolveSubscriptionPrice(chinese)).toMatchObject({ stripePriceId: remote.id, billingPeriod: { interval: "week", intervalCount: 4 } });
+    stripe.prices.list = (async () => ({ data: [remote, remote] })) as unknown as typeof list;
+    await expect(prices.resolveSubscriptionPrice(chinese)).rejects.toMatchObject({ code: "price_unavailable" });
+  } finally {
+    process.env[chineseKey] = chinese;
+    stripe.prices.retrieve = retrieve;
+    stripe.prices.list = list;
+  }
+});
+
 test("all eight lookup keys produce the correct subscription period and server price", async () => {
   for (const mapping of subscriptionPrices) {
     const result = await checkout(mapping.id);
     expect(result.quote.price?.termMonths).toBe(mapping.termMonths);
     const call = requests.at(-1)!;
     expect(call.input.mode).toBe("subscription");
+    expect(result.order.stripeEnvironment).toBe("LOCAL");
+    expect(call.input.metadata?.environment).toBe("LOCAL");
+    expect(call.input.subscription_data?.metadata?.environment).toBe("LOCAL");
     expect(call.input.line_items).toEqual([{ price: "price_" + mapping.id, quantity: 1 }]);
     expect(call.input.customer_email).toBeUndefined();
     expect(call.input.managed_payments).toEqual({ enabled: false });
@@ -263,6 +591,15 @@ test("subscription records use purchased product imagery and term, including leg
   const { productName, productImage, ...legacyPrice } = result.order.price!;
   const legacy = await presentSubscriptionOrders([{ ...overview.orders[0], price: legacyPrice }]);
   expect(legacy[0].presentation).toEqual(orders[0].presentation);
+  const retrieve = stripe.prices.retrieve;
+  let remoteReads = 0;
+  stripe.prices.retrieve = (async () => { remoteReads++; throw new Error("Offline"); }) as typeof retrieve;
+  try {
+    const instant = await presentSubscriptionOrders([{ ...overview.orders[0], price: legacyPrice }], true);
+    expect(remoteReads).toBe(0);
+    expect(instant[0].presentation.name).toBeTruthy();
+    expect(instant[0].presentation.image).toBeTruthy();
+  } finally { stripe.prices.retrieve = retrieve; }
   const localFallback = await presentSubscriptionOrders([{
     ...overview.orders[0],
     plan: { name: "Science", scope: "category", scopeId: "Science", termMonths: 6 },
@@ -274,13 +611,34 @@ test("subscription records use purchased product imagery and term, including leg
 
 test("wrong yearly interval, inactive, metered and missing prices fail closed", async () => {
   const entry = catalog.get("science-pc-12")!;
-  for (const override of [{ active: false }, { recurring: { interval: "month", interval_count: 1, usage_type: "licensed" } }, { type: "one_time" }, { currency: "eur" }, { unit_amount: 0 }]) {
-    catalog.set("science-pc-12", { ...entry, ...override } as Stripe.Price);
-    await expect(prices.resolveSubscriptionPrice("science-pc-12")).rejects.toMatchObject({ code: "price_unavailable" });
-    expect((await store.listPlans()).find(item => item.id === "science-pc-12")?.available).toBe(false);
+  try {
+    process.env.APP_ENV = "SANDBOX";
+    for (const override of [{ active: false }, { recurring: { interval: "month", interval_count: 1, usage_type: "licensed" } }, { type: "one_time" }, { currency: "eur" }, { unit_amount: 0 }]) {
+      catalog.set("science-pc-12", { ...entry, ...override } as Stripe.Price);
+      await expect(prices.resolveSubscriptionPrice("science-pc-12")).rejects.toMatchObject({ code: "price_unavailable" });
+      expect((await store.listPlans()).find(item => item.id === "science-pc-12")?.available).toBe(false);
+    }
+  } finally {
+    process.env.APP_ENV = "DEV";
+    catalog.set("science-pc-12", entry);
   }
-  catalog.set("science-pc-12", entry);
   await expect(prices.resolveSubscriptionPrice("untrusted-client-price")).rejects.toMatchObject({ code: "price_unavailable" });
+});
+
+test("retry after a pre-marker Checkout request preserves the original Stripe parameters", async () => {
+  const buyer = await user();
+  const { quote } = await store.createQuote(buyer.id, "science-pc-6");
+  const { order } = await store.createPendingStripeOrder(buyer.id, quote.id);
+  await store.editProductData(data => {
+    const old = data.orders.find(item => item.id === order.id)!;
+    old.checkoutOrigin = "https://payment.example.test";
+    old.checkoutLocale = "en-GB";
+  });
+  await payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request());
+  const call = requests.at(-1)!;
+  expect(call.options?.idempotencyKey).toBe("learning-guide-checkout-" + order.id);
+  expect(call.input.metadata).not.toHaveProperty("environment");
+  expect(call.input.subscription_data?.metadata).not.toHaveProperty("environment");
 });
 
 test("duplicate clicks reuse one Checkout and quotes cannot be used by another account", async () => {
@@ -348,6 +706,80 @@ test("webhook signature and unpaid sessions never grant access", async () => {
   expect((await store.getLearningOverview(result.buyer.id)).entitlements).toHaveLength(0);
 });
 
+test("a paid purchase uses one expanded retrieval per check or webhook and no provider read after commit", async () => {
+  const { buyer, order } = await checkout();
+  const { session, start, end } = paidSession(order);
+  session.invoice = { id: "in_expanded", status_transitions: { paid_at: start }, lines: { has_more: false, data: [
+    { period: { start, end }, pricing: { price_details: { price: order.price!.stripePriceId } } },
+  ] } } as Stripe.Invoice;
+  const original = stripe.checkout.sessions.retrieve, invoice = stripe.invoices.retrieve, subscription = stripe.subscriptions.retrieve;
+  const reads: string[][] = [];
+  let extraReads = 0;
+  stripe.checkout.sessions.retrieve = (async (id: string, params: Stripe.Checkout.SessionRetrieveParams) => {
+    reads.push(params.expand || []);
+    return sessions.get(id);
+  }) as typeof original;
+  stripe.invoices.retrieve = (async () => { extraReads++; throw new Error("Unexpected Invoice read"); }) as typeof invoice;
+  stripe.subscriptions.retrieve = (async () => { extraReads++; throw new Error("Unexpected Subscription read"); }) as typeof subscription;
+  try {
+    const check = () => orderPayments.manageOrderPayment(buyer.id, order.id, "check");
+    expect((await check()).order.status).toBe("paid");
+    expect(reads).toHaveLength(1);
+    expect((await check()).order.status).toBe("paid");
+    expect(reads).toHaveLength(1);
+    expect((await send("checkout.session.completed", "evt_expanded", session.id)).status).toBe(200);
+    expect(reads).toEqual(Array(2).fill(["line_items", "subscription", "invoice"]));
+    expect(extraReads).toBe(0);
+    const overview = await store.getLearningOverview(buyer.id);
+    expect(overview.entitlements).toHaveLength(1);
+    expect(overview.subscriptions).toHaveLength(1);
+  } finally {
+    stripe.checkout.sessions.retrieve = original;
+    stripe.invoices.retrieve = invoice;
+    stripe.subscriptions.retrieve = subscription;
+  }
+});
+
+test("incomplete expanded invoice falls back to verified lines and concurrent checks cannot duplicate access", async () => {
+  const { buyer, order } = await checkout();
+  const { session, start, end } = paidSession(order);
+  session.invoice = { id: "in_fallback", lines: { has_more: true, data: [] } } as unknown as Stripe.Invoice;
+  const check = () => orderPayments.manageOrderPayment(buyer.id, order.id, "check");
+  expect((await check()).order.state).toBe("synchronising");
+  expect((await store.getLearningOverview(buyer.id)).entitlements).toHaveLength(0);
+  invoices.set(session.invoice.id, { id: session.invoice.id, lines: { has_more: false, data: [
+    { period: { start, end }, pricing: { price_details: { price: order.price!.stripePriceId } } },
+  ] } } as Stripe.Invoice);
+  const [response, first, second] = await Promise.all([send("checkout.session.completed", "evt_fallback", session.id), check(), check()]);
+  expect(response.status).toBe(200);
+  expect([first.order.status, second.order.status]).toEqual(["paid", "paid"]);
+  const overview = await store.getLearningOverview(buyer.id);
+  expect(overview.subscriptions).toHaveLength(1);
+  expect(overview.entitlements).toHaveLength(1);
+});
+
+test("positive purchases reject no-payment, stale signatures, mismatched currency and wrong subscription owner", async () => {
+  const { order, buyer } = await checkout();
+  const { session, subscription } = paidSession(order);
+  const type = "checkout.session.completed", id = "evt_security";
+  const payload = JSON.stringify({ id, type, data: { object: { id: session.id } } });
+  const stale = stripe.webhooks.generateTestHeaderString({ payload, secret, timestamp: Math.floor(Date.now() / 1000) - 7200 });
+  expect((await send(type, id, session.id, stale)).status).toBe(400);
+  session.payment_status = "no_payment_required";
+  expect((await send(type, id, session.id)).status).toBe(400);
+  session.payment_status = "paid";
+  session.currency = "gbp";
+  expect((await send(type, id, session.id)).status).toBe(400);
+  session.currency = "usd";
+  const customer = subscription.customer;
+  subscription.customer = "cus_wrong";
+  expect((await send(type, id, session.id)).status).toBe(400);
+  expect((await store.getLearningOverview(buyer.id)).entitlements).toHaveLength(0);
+  subscription.customer = customer;
+  expect((await send(type, id, session.id)).status).toBe(200);
+  expect((await store.getLearningOverview(buyer.id)).entitlements).toHaveLength(1);
+});
+
 test("verified payment fulfils once; wrong amount and price retry without consuming event", async () => {
   const result = await checkout();
   const { session } = paidSession(result.order);
@@ -363,6 +795,111 @@ test("verified payment fulfils once; wrong amount and price retry without consum
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions).toHaveLength(1);
 });
 
+test("purchases retain the originating sandbox, while unmarked orders stay unmarked", async () => {
+  try {
+    for (const environment of ["LOCAL", "DEV", "SIT", "UAT", "SANDBOX", undefined]) {
+      Object.assign(process.env, { APP_ENV: environment === "LOCAL" || !environment ? "DEV" : environment,
+        STORAGE_BACKEND: environment === "LOCAL" || !environment ? "local" : "fs", STRIPE_SANDBOX: environment ? "1" : "0" });
+      const result = await checkout();
+      const { session, subscription, end } = paidSession(result.order);
+      expect(session.metadata?.environment).toBe(environment);
+      expect(requests.at(-1)?.input.subscription_data?.metadata?.environment).toBe(environment);
+      expect(result.order.stripeEnvironment).toBe(environment);
+      process.env.STRIPE_SANDBOX = "1";
+      expect((await send("checkout.session.completed", "evt_purchase_" + session.id, session.id)).status).toBe(200);
+      const data = await store.readProductData();
+      const created = data.subscriptions.find(item => item.stripeSubscriptionId === subscription.id);
+      expect(created).toBeDefined();
+      expect(created?.stripeEnvironment).toBe(environment);
+      expect((await store.getLearningOverview(result.buyer.id)).subscriptions[0]).not.toHaveProperty("stripeEnvironment");
+      expect((await store.listOperatorOrders({ search: result.order.id }))[0].subscription).not.toHaveProperty("stripeEnvironment");
+      if (!environment) {
+        const id = "in_historical";
+        invoices.set(id, { id, parent: { subscription_details: { subscription: subscription.id } }, currency: "usd",
+          amount_paid: result.order.amountMinor, status: "paid", billing_reason: "subscription_cycle",
+          lines: { has_more: false, data: [{ period: { start: end, end: end + 180 * 86400 }, pricing: { price_details: { price: result.order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice);
+        expect((await send("invoice.paid", "evt_historical", id)).status).toBe(200);
+        const renewed = (await store.readProductData()).orders.find(order => order.stripeInvoiceId === id);
+        expect(renewed?.status).toBe("paid");
+        expect(renewed).not.toHaveProperty("stripeEnvironment");
+      }
+    }
+  } finally {
+    Object.assign(process.env, { APP_ENV: "DEV", STORAGE_BACKEND: "local", STRIPE_SANDBOX: "1" });
+  }
+});
+
+test("one paid Checkout and Invoice reach five receivers, only the owner fulfils on replay", async () => {
+  const file = path.join(directory, "data/knowledge_system/learning_guide/product.json");
+  const otherSite = JSON.stringify(await store.readProductData());
+  const result = await checkout();
+  const { session, subscription, start, end } = paidSession(result.order);
+  subscription.metadata = session.metadata!;
+  const invoice = { id: "in_shared", parent: { subscription_details: { subscription: subscription.id, metadata: subscription.metadata } },
+    currency: "usd", amount_paid: result.order.amountMinor, status: "paid", billing_reason: "subscription_create",
+    lines: { has_more: false, data: [{ period: { start, end }, pricing: { price_details: { price: result.order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice;
+  invoices.set(invoice.id, invoice);
+  const owner = await readFile(file, "utf8");
+  const events = [["invoice.paid", invoice], ["checkout.session.completed", session]] as const;
+  async function deliver() {
+    for (const [type, object] of events) {
+      const payload = JSON.stringify({ id: "evt_shared_" + object.id, type, livemode: false, data: { object } });
+      const signature = stripe.webhooks.generateTestHeaderString({ payload, secret: process.env.STRIPE_WEBHOOK_SECRET! });
+      const response = await webhook.POST(new Request("https://payment.example.test/api/payment/webhook", {
+        method: "POST", body: payload, headers: { "stripe-signature": signature } }));
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      if (process.env.STORAGE_BACKEND === "fs") expect(body).toEqual({ ok: true, ignored: true, reason: "different_environment" });
+      else expect(body.ignored).not.toBe(true);
+    }
+  }
+  try {
+    await writeFile(file, otherSite);
+    for (const receiver of ["DEV", "SIT", "UAT", "SANDBOX"]) {
+      Object.assign(process.env, { APP_ENV: receiver, STORAGE_BACKEND: "fs", STRIPE_WEBHOOK_SECRET: "whsec_fixture_" + receiver });
+      await deliver();
+      expect(await readFile(file, "utf8")).toBe(otherSite);
+    }
+  } finally {
+    Object.assign(process.env, { APP_ENV: "DEV", STORAGE_BACKEND: "local", STRIPE_WEBHOOK_SECRET: secret });
+    await writeFile(file, owner);
+  }
+  await deliver();
+  await deliver();
+  const overview = await store.getLearningOverview(result.buyer.id);
+  expect(overview.orders).toHaveLength(1);
+  expect(overview.orders[0].status).toBe("paid");
+  expect(overview.subscriptions).toHaveLength(1);
+  expect(overview.entitlements).toHaveLength(1);
+});
+
+test("purchase invoice skips only a fully matched Checkout and still records payment, altered evidence cannot change the order", async () => {
+  const { order, buyer } = await checkout();
+  const { session, subscription, start, end } = paidSession(order);
+  subscription.metadata = session.metadata!;
+  const invoice = { id: "in_matched", customer: session.customer, parent: { subscription_details: { subscription: subscription.id } },
+    status: "paid", billing_reason: "subscription_create", amount_paid: order.amountMinor, currency: "usd",
+    lines: { has_more: false, data: [{ period: { start, end }, pricing: { price_details: { price: order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice;
+  invoices.set(invoice.id, invoice);
+  session.invoice = invoice;
+  expect((await send("checkout.session.completed", "evt_paid_first", session.id)).status).toBe(200);
+  const retrieve = stripe.checkout.sessions.retrieve;
+  let lookups = 0;
+  stripe.checkout.sessions.retrieve = (async (id: string) => { lookups++; return sessions.get(id); }) as typeof retrieve;
+  try {
+    invoice.amount_paid++;
+    expect((await send("invoice.paid", "evt_matched", invoice.id)).status).toBe(400);
+    invoice.amount_paid--;
+    expect((await send("invoice.paid", "evt_matched", invoice.id)).status).toBe(200);
+    expect(lookups).toBe(0);
+    expect((await store.getOrderForUser(buyer.id, order.id))?.stripeInvoiceId).toBe(invoice.id);
+    session.invoice = null;
+    expect((await send("invoice.paid", "evt_recheck", invoice.id)).status).toBe(200);
+    expect(lookups).toBe(1);
+    expect((await store.getLearningOverview(buyer.id)).entitlements).toHaveLength(1);
+  } finally { stripe.checkout.sessions.retrieve = retrieve; }
+});
+
 test("invoice before checkout, renewals and cancellation reconcile using current Stripe state", async () => {
   const result = await checkout();
   const { session, subscription, start, end } = paidSession(result.order);
@@ -370,10 +907,18 @@ test("invoice before checkout, renewals and cancellation reconcile using current
   invoices.set(invoice.id, invoice);
   expect((await send("invoice.paid", "evt_invoice_first", invoice.id)).status).toBe(200);
   expect((await send("checkout.session.completed", "evt_checkout_late", session.id)).status).toBe(200);
+  expect((await store.readProductData()).subscriptions.find(s => s.stripeSubscriptionId === subscription.id)).toMatchObject({ stripeEnvironment: "LOCAL" });
+  expect((await store.getSubscriptionOverview(result.buyer.id)).subscriptions[0]).not.toHaveProperty("stripeEnvironment");
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions).toHaveLength(1);
   const renewed = { ...invoice, id: "in_renew", billing_reason: "subscription_cycle", lines: { ...invoice.lines, data: [{ ...invoice.lines.data[0], period: { start: end, end: end + 180 * 86400 } }] } } as Stripe.Invoice;
   invoices.set(renewed.id, renewed);
   expect((await send("invoice.paid", "evt_renew", renewed.id)).status).toBe(200);
+  expect((await store.readProductData()).orders.find(o => o.stripeInvoiceId === renewed.id)).toMatchObject({ stripeEnvironment: "LOCAL" });
+  const next = { ...renewed, id: "in_renew_next", lines: { ...renewed.lines, data: [{ ...renewed.lines.data[0],
+    period: { start: end + 180 * 86400, end: end + 360 * 86400 } }] } } as Stripe.Invoice;
+  invoices.set(next.id, next);
+  for (const id of ["evt_renew_next", "evt_renew_next_repeat"]) expect((await send("invoice.paid", id, next.id)).status).toBe(200);
+  expect((await store.readProductData()).orders.filter(o => o.stripeInvoiceId === next.id)).toMatchObject([{ stripeEnvironment: "LOCAL", status: "paid" }]);
   subscription.cancel_at_period_end = true;
   expect((await send("customer.subscription.updated", "evt_cancel", subscription.id)).status).toBe(200);
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions[0].cancelAtPeriodEnd).toBe(true);
@@ -397,12 +942,13 @@ test("failed renewal retains one order through retries and recovery restores acc
   const { session, subscription, start, end } = paidSession(result.order);
   await send("checkout.session.completed", "evt_grace_start", session.id);
   subscription.status = "past_due";
-  invoices.set("in_failed", { id: "in_failed", parent: { subscription_details: { subscription: subscription.id } }, currency: "usd", amount_paid: 0, amount_due: result.order.amountMinor, status: "open", billing_reason: "subscription_cycle", lines: { has_more: false, data: [{ period: { start: end, end: end + 180 * 86400 } }] } } as unknown as Stripe.Invoice);
+  invoices.set("in_failed", { id: "in_failed", parent: { subscription_details: { subscription: subscription.id } }, currency: "usd", amount_paid: 0, amount_due: result.order.amountMinor, status: "open", billing_reason: "subscription_cycle", lines: { has_more: false, data: [{ period: { start: end, end: end + 180 * 86400 }, pricing: { price_details: { price: result.order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice);
   expect((await send("invoice.payment_failed", "evt_grace", "in_failed")).status).toBe(200);
   const first = (await store.getLearningOverview(result.buyer.id)).subscriptions[0];
   expect(first.state).toBe("grace");
   const renewalOrders = async () => (await store.readProductData()).orders.filter(order => order.stripeInvoiceId === "in_failed");
   const [failed] = await renewalOrders();
+  expect(failed).toMatchObject({ stripeEnvironment: "LOCAL" });
   expect(failed).toMatchObject({ status: "failed", amountMinor: result.order.amountMinor });
   expect(failed.paidAt).toBeUndefined();
   expect((await store.readProductData()).entitlements.some(item => item.sourceOrderId === failed.id)).toBe(false);
@@ -421,6 +967,7 @@ test("failed renewal retains one order through retries and recovery restores acc
   expect((await send("invoice.paid", "evt_recovery", "in_failed")).status).toBe(200);
   expect((await send("invoice.payment_failed", "evt_stale_after_payment", "in_failed")).status).toBe(200);
   const recovered = await renewalOrders();
+  expect(recovered[0]).toMatchObject({ stripeEnvironment: "LOCAL" });
   expect(recovered).toHaveLength(1);
   expect(recovered[0]).toMatchObject({ id: failed.id, status: "paid", paidAt: new Date(end * 1000).toISOString() });
   expect((await store.readProductData()).entitlements.some(item => item.sourceOrderId === failed.id && item.state === "active")).toBe(true);
@@ -460,6 +1007,8 @@ test("each paid renewal keeps its own order and notice when the initial invoice 
 
   const secondCycleStart = end + periodSeconds, secondCycleEnd = end + 2 * periodSeconds;
   await store.applyVerifiedStripeEvent({ id: "evt_late_cycle_2_alt", type: "invoice.paid", action: "invoice", subscriptionId: subscription.id,
+    customerId: String(subscription.customer),
+    invoicePrice: { id: result.order.price!.stripePriceId, billingPeriod: result.order.price!.billingPeriod! },
     invoiceId: "in_late_cycle_2_alt", amountMinor: result.order.amountMinor, currency: "usd", status: "paid", billingReason: "subscription_cycle",
     subscriptionStatus: "active", cancelAtPeriodEnd: false, periodStart: new Date(secondCycleStart * 1000).toISOString(), periodEnd: new Date(secondCycleEnd * 1000).toISOString() });
   expect((await store.readProductData()).notifications.filter(item => item.userId === result.buyer.id && item.templateId === "SUB_RENEWAL_SUCCESS")).toHaveLength(2);
@@ -842,6 +1391,7 @@ test("upgrade checkout API recovers expired Category reservations in both locale
 
 test("a Category with historical renewal orders still previews against its verified original recurring Price", async () => {
   const result = await upgradeSource();
+  await store.editProductData(data => { delete data.orders.find(o => o.id === result.order.id)!.price!.billingPeriod; });
   const renewal = { id: "in_category_before_upgrade", parent: { subscription_details: { subscription: result.subscription.id } }, currency: "usd", amount_paid: result.order.amountMinor, status: "paid", billing_reason: "subscription_cycle", lines: { has_more: false, data: [{ period: { start: result.start, end: result.end }, pricing: { price_details: { price: result.order.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice;
   invoices.set(renewal.id, renewal);
   expect((await send("invoice.paid", "evt_category_before_upgrade", renewal.id)).status).toBe(200);
@@ -1005,6 +1555,11 @@ test("quote API returns Stripe's amount for the session owner and ignores client
     const body = await response.json();
     expect(body.quote).toMatchObject({ userId: result.buyer.id, amountMinor: 3586, creditMinor: 1200, price: { termMonths: 12, stripePriceId: "price_everything-pc-12" }, upgradeProration: { subscriptionId: result.subscription.id, periodEnd: result.end } });
     expect(body.plan.amountMinor).toBe(19800);
+    const forged = await routeModule.exports.POST(new Request("https://payment.example.test/api/subscription/quote", {
+      method: "POST", body: JSON.stringify({ kind: "purchase", planId: chinese, termMonths: 12, priceId: "untrusted", billingPeriod: { interval: "day", intervalCount: 1 } }),
+    }));
+    expect(forged.status).toBe(200);
+    expect((await forged.json()).quote.price).toMatchObject({ termMonths: 6, stripePriceId: "price_" + chinese, billingPeriod: { interval: "month", intervalCount: 6 } });
     const file = path.join(directory, "data/knowledge_system/learning_guide/product.json"), data = JSON.parse(await readFile(file, "utf8"));
     delete data.orders.find((item: { id: string }) => item.id === result.order.id).price;
     await writeFile(file, JSON.stringify(data));
@@ -1210,7 +1765,7 @@ async function recoveryRoutes(state: { user: Awaited<ReturnType<typeof user>> | 
       b.onResolve({ filter: /(?:services\/(?:productAuth|orderPaymentService|orderManagementHttp|paymentService)|contracts\/order-management)$/ }, args => ({ path: args.path, namespace: "fixture" }));
       b.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ contents:
         args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.orderRecoveryApi.state.user}" :
-        args.path.endsWith("orderPaymentService") ? "export const listManagedOrders=(...a)=>globalThis.orderRecoveryApi.service.listManagedOrders(...a),manageOrderPayment=(...a)=>globalThis.orderRecoveryApi.service.manageOrderPayment(...a)" :
+        args.path.endsWith("orderPaymentService") ? "export const {listManagedOrders,manageOrderPayment,returnOrderStatus,checkLearnerOrder}=globalThis.orderRecoveryApi.service" :
         args.path.endsWith("orderManagementHttp") ? "export const orderManagementResponse=(...a)=>globalThis.orderRecoveryApi.http.orderManagementResponse(...a),orderManagementFailure=(...a)=>globalThis.orderRecoveryApi.http.orderManagementFailure(...a)" :
         args.path.endsWith("order-management") ? "export const OrderManagementError=globalThis.orderRecoveryApi.contract.OrderManagementError,parseOrderAction=globalThis.orderRecoveryApi.contract.parseOrderAction" :
         "export const checkoutRequestOrigin=(...a)=>globalThis.orderRecoveryApi.payment.checkoutRequestOrigin(...a)" }));
@@ -1238,9 +1793,13 @@ test("account order APIs cover list/check/resume/cancel in both locales with pri
       expect((await invoke({ action: "check" }, undefined, "../bad")).status).toBe(400);
       const listed = await list.GET(new Request(url)); expect(listed.headers.get("Cache-Control")).toContain("no-store"); expect(listed.headers.get("Vary")).toContain("Cookie");
       expect((await listed.json()).data.orders).toHaveLength(1);
+      const status = () => list.GET(new Request(url + "&orderId=" + result.order.id));
+      expect((await (await status()).json()).data.orders).toEqual([{ id: result.order.id, status: "pending" }]);
       const checked = await invoke({ action: "check" }); expect(checked.status).toBe(200); expect((await checked.json()).data.order.canResume).toBe(true);
+      expect((await invoke({ action: "check" })).status).toBe(429);
       expect((await (await invoke({ action: "resume" })).json()).data.checkoutUrl).toBe(session.url);
       state.user = await user(); expect((await invoke({ action: "cancel" })).status).toBe(404); expect(session.status).toBe("open");
+      expect((await status()).status).toBe(404);
       state.user = result.buyer; expect((await (await invoke({ action: "cancel" })).json()).data.order.status).toBe("canceled");
       expect((await invoke({ action: "cancel" })).status).toBe(200);
       state.user = null;
@@ -1382,6 +1941,97 @@ function paidCredit(order: Awaited<ReturnType<typeof checkout>>["order"]) {
   return { ...remote, invoice };
 }
 
+test("T72-T74: upgrades compare actual billing periods and retain fixed credits", async () => {
+  for (const months of [6, 12] as const) {
+    const source = subscriptionPrices.find(p => p.id === "european-humanities-pc-" + months)!;
+    const target = subscriptionPrices.find(p => p.id === "everything-pc-" + months)!;
+    try {
+      const from = months === 6 ? recurringPrice(source.id, "src", "day", 31) : recurringPrice(source.id, "annual_src", "month", 12);
+      process.env[source.env] = from.id;
+      const src = await creditSource(months);
+      if (months === 6) {
+        await expect(productStore.createUpgradeQuote(src.buyer.id, src.source.id)).rejects.toMatchObject({ code: "upgrade_unavailable" });
+        await expect(store.createUpgradeQuote(src.buyer.id, src.source.id)).rejects.toMatchObject({ code: "upgrade_unavailable" });
+        process.env[target.env] = recurringPrice(target.id, "targetShort", "day", 6).id;
+        await expect(productStore.createUpgradeQuote(src.buyer.id, src.source.id)).rejects.toMatchObject({ code: "upgrade_unavailable" });
+        process.env[target.env] = recurringPrice(target.id, "targetSame", "day", 31).id;
+      }
+      const { quote } = await productStore.createUpgradeQuote(src.buyer.id, src.source.id);
+      expect(quote.amountMinor).toBe(months === 6 ? 6000 : 12000);
+      const { order } = await payment.startPayment(src.buyer, { quoteId: quote.id, consents: consent }, request());
+      const paid = paidCredit(order);
+      expect((await send("invoice.paid", "evt_credit_period_" + months, paid.invoice.id)).status).toBe(200);
+      const oldEnd = src.subscription.items.data[0].current_period_end;
+      const late = cycleInvoice(src.order, src.subscription, oldEnd, oldEnd + (months === 6 ? 31 : 365) * 86400);
+      expect((await send("invoice.paid", "evt_late_source_" + months, late.id)).status).toBe(200);
+      const stored = await store.readProductData();
+      expect(stored.subscriptions.find(s => s.id === src.source.id)?.state).toBe("expired");
+      expect(stored.subscriptions.find(s => s.stripeSubscriptionId === paid.subscription.id)).toMatchObject({ validTo: new Date(paid.end * 1000).toISOString(), state: "active" });
+      expect(stored.entitlements.filter(e => e.userId === src.buyer.id && e.state === "active")).toMatchObject([{ sourceOrderId: order.id }]);
+    } finally {
+      process.env[source.env] = source.id;
+      process.env[target.env] = target.id;
+    }
+  }
+});
+
+test("upgrade checks coalesce, use one Checkout, verify invoice and do not replay a completed upgrade on invoice delivery", async () => {
+  const src = await creditSource();
+  const priceRead = stripe.prices.retrieve, checkoutRead = stripe.checkout.sessions.retrieve;
+  const subRead = stripe.subscriptions.retrieve, invoiceRead = stripe.invoices.retrieve, paymentsRead = stripe.invoicePayments.list;
+  let prices = 0, checkouts = 0, targetReads = 0, invoicesRead = 0, payments = 0;
+  try {
+    stripe.prices.retrieve = (async (id: string) => { prices++; return priceRead.call(stripe.prices, id); }) as typeof priceRead;
+    const { quote } = await productStore.createUpgradeQuote(src.buyer.id, src.source.id);
+    expect(prices).toBe(0);
+    const { order } = await payment.startPayment(src.buyer, { quoteId: quote.id, consents: consent }, request());
+    expect(prices).toBe(1);
+    const paid = paidCredit(order);
+    stripe.checkout.sessions.retrieve = (async (id: string) => { checkouts++; return sessions.get(id); }) as typeof checkoutRead;
+    stripe.subscriptions.retrieve = (async (id: string) => { if (id === paid.subscription.id) targetReads++; return subscriptions.get(id); }) as typeof subRead;
+    stripe.invoices.retrieve = (async (id: string) => { invoicesRead++; return invoices.get(id); }) as typeof invoiceRead;
+    stripe.invoicePayments.list = (async () => { payments++; return { data: [] }; }) as unknown as typeof paymentsRead;
+    const results = await Promise.all(Array.from({ length: 10 }, () => orderPayments.checkLearnerOrder(src.buyer.id, order.id)));
+    expect(results.every(item => item.order.status === "paid")).toBe(true);
+    expect({ checkouts, targetReads, invoicesRead, payments }).toEqual({ checkouts: 1, targetReads: 0, invoicesRead: 1, payments: 1 });
+    expect((await send("invoice.paid", "evt_credit_settled", paid.invoice.id)).status).toBe(200);
+    expect(checkouts).toBe(1);
+    expect((await store.getLearningOverview(src.buyer.id)).entitlements.filter(item => item.state === "active")).toHaveLength(1);
+    expect((await store.readProductData()).stripeEvents.some(item => item.id === "evt_credit_settled")).toBe(true);
+  } finally {
+    stripe.prices.retrieve = priceRead;
+    stripe.checkout.sessions.retrieve = checkoutRead;
+    stripe.subscriptions.retrieve = subRead;
+    stripe.invoices.retrieve = invoiceRead;
+    stripe.invoicePayments.list = paymentsRead;
+  }
+});
+
+test("upgrade rejects a mismatched discount and a failed payment lookup without canceling the source", async () => {
+  const src = await creditSource();
+  const { quote } = await productStore.createUpgradeQuote(src.buyer.id, src.source.id);
+  const { order } = await payment.startPayment(src.buyer, { quoteId: quote.id, consents: consent }, request());
+  const paid = paidCredit(order), original = stripe.invoicePayments.list;
+  paid.session.invoice = paid.invoice;
+  const discounts = paid.invoice.discounts;
+  paid.invoice.discounts = [{ source: { coupon: "coupon_wrong" } }] as Stripe.Invoice["discounts"];
+  expect((await send("checkout.session.completed", "evt_credit_guard", paid.session.id)).status).toBe(400);
+  paid.invoice.discounts = discounts;
+  try {
+    stripe.invoicePayments.list = (async () => { throw new Error("provider timeout"); }) as unknown as typeof original;
+    expect((await send("checkout.session.completed", "evt_credit_guard", paid.session.id)).status).toBe(500);
+    expect((await store.getOrderForUser(src.buyer.id, order.id))?.status).toBe("pending");
+    expect(src.subscription.status).toBe("active");
+  } finally { stripe.invoicePayments.list = original; }
+  const [delivery, check] = await Promise.all([send("checkout.session.completed", "evt_credit_guard", paid.session.id),
+    orderPayments.checkLearnerOrder(src.buyer.id, order.id)]);
+  expect(delivery.status).toBe(200);
+  expect(check.order.status).toBe("paid");
+  const data = await store.readProductData();
+  expect(data.entitlements.filter(item => item.sourceOrderId === order.id)).toHaveLength(1);
+  expect(data.notifications.filter(item => item.userId === src.buyer.id && item.title === "Upgrade successful")).toHaveLength(1);
+});
+
 for (const months of [6, 12] as const) test(`credit upgrade ${months}m creates a new subscription with full once-only credit and cancels only after paid`, async () => {
   const result = await creditSource(months);
   const { quote } = await productStore.createUpgradeQuote(result.buyer.id, result.source.id);
@@ -1393,6 +2043,8 @@ for (const months of [6, 12] as const) test(`credit upgrade ${months}m creates a
     discounts: [{ coupon: months === 6 ? "coupon39" : "coupon78" }] });
   expect(requests.at(-1)!.input.allow_promotion_codes).toBeUndefined();
   expect(requests.at(-1)!.input.subscription_data?.trial_period_days).toBeUndefined();
+  expect(requests.at(-1)!.input.metadata?.environment).toBe("LOCAL");
+  expect(requests.at(-1)!.input.subscription_data?.metadata?.environment).toBe("LOCAL");
   expect(creditCancellations.length).toBe(before);
   const repeat = await payment.startPayment(result.buyer, { quoteId: quote.id, consents: consent }, request());
   expect(repeat.order.id).toBe(pending.order.id);
@@ -1400,6 +2052,7 @@ for (const months of [6, 12] as const) test(`credit upgrade ${months}m creates a
   expect((await send("invoice.paid", "evt_credit_first_" + months, paid.invoice.id)).status).toBe(200);
   const overview = await store.getLearningOverview(result.buyer.id);
   const target = overview.subscriptions.find(s => s.stripeSubscriptionId === paid.subscription.id)!;
+  expect((await store.readProductData()).subscriptions.find(s => s.id === target.id)).toMatchObject({ stripeEnvironment: "LOCAL" });
   expect(target.state).toBe("active");
   expect(target.validTo).toBe(new Date(paid.end * 1000).toISOString());
   expect(paid.end).toBeGreaterThan(result.subscription.items.data[0].current_period_end);

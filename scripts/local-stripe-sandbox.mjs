@@ -7,6 +7,7 @@ import { parseEnv } from "node:util";
 import Stripe from "stripe";
 import next from "next";
 import { applyLocalPortalIntegrations } from "./local-integration-env.mjs";
+import { localStripeMetadata } from "./local-stripe-metadata.mjs";
 
 // One process keeps the app and CLI on the same ephemeral signing secret.
 // Both verification modes use disposable local data.
@@ -24,8 +25,10 @@ for (const [name, value] of Object.entries(parseEnv(localEnv))) process.env[name
 if (process.env.STRIPE_SANDBOX !== "1" || !process.env.STRIPE_SECRET_KEY?.startsWith("sk_test_")) throw new Error("Stripe Sandbox test key required.");
 const smoke = process.argv.includes("--smoke");
 const paymentE2e = process.argv.includes("--payment-e2e");
+const dev = process.argv.includes("--dev");
 const unpaidOnly = process.argv.includes("--unpaid-only");
 if (smoke && paymentE2e) throw new Error("Choose one Sandbox verification mode.");
+if (dev && (smoke || paymentE2e)) throw new Error("--dev is for interactive local Sandbox testing.");
 if (unpaidOnly && !paymentE2e) throw new Error("--unpaid-only requires --payment-e2e.");
 if (paymentE2e && !unpaidOnly && !process.env.STRIPE_COUPON_UPGRADE_SIX_MONTHS) throw new Error("Configure the six-month Sandbox upgrade Coupon.");
 const port = Number(process.env.STRIPE_LOCAL_PORT || 3014);
@@ -88,12 +91,12 @@ try {
     temporary = await mkdtemp(path.join(tmpdir(), "lg-stripe-local-"));
     process.chdir(temporary);
   }
-  app = next({ dev: false, dir: repo, hostname: "127.0.0.1", port });
+  app = next({ dev, dir: repo, hostname: "127.0.0.1", port });
   await app.prepare();
   const handler = app.getRequestHandler();
   server = http.createServer((req, res) => handler(req, res));
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(port, "127.0.0.1", resolve); });
-  console.log(JSON.stringify({ ready: true, origin, webhook: `${origin}/api/payment/webhook`, isolatedData: smoke || paymentE2e, environmentFileChanged: false }));
+  console.log(JSON.stringify({ ready: true, origin, webhook: `${origin}/api/payment/webhook`, source: dev ? "development" : "production-build", isolatedData: smoke || paymentE2e, environmentFileChanged: false }));
   if (paymentE2e) {
     stripe = new Stripe(process.env.STRIPE_SECRET_KEY, { maxNetworkRetries: 1, timeout: 15000 });
     const { verifyStripePaymentFlows } = await import("./verify-stripe-payment-flows.mjs");
@@ -109,7 +112,7 @@ try {
     if (!reference) throw new Error("Everything six-month Price is not configured.");
     const price = reference.startsWith("price_") ? await stripe.prices.retrieve(reference) : (await stripe.prices.list({ active: true, lookup_keys: [reference], limit: 2 })).data[0];
     if (!price || price.livemode) throw new Error("A test recurring Price is required.");
-    probe = await stripe.checkout.sessions.create({ mode: "subscription", line_items: [{ price: price.id, quantity: 1 }], metadata: { app: "local_webhook_transport_probe" },
+    probe = await stripe.checkout.sessions.create({ mode: "subscription", line_items: [{ price: price.id, quantity: 1 }], metadata: localStripeMetadata(origin, { app: "local_webhook_transport_probe" }),
       managed_payments: { enabled: false }, adaptive_pricing: { enabled: false }, success_url: origin, cancel_url: origin });
     await stripe.checkout.sessions.expire(probe.id);
     let actualEvent;

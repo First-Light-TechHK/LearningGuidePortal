@@ -65,8 +65,12 @@ test("isolated inline exhibit links preserve reading position and scope", async 
     const page = await browser.newPage({viewport:{width:900,height:650}});
     const hand = await readFile("public/portal/course-detail/hand-tap.svg");
     const diagram = await readFile("public/courses/modeling-life/lesson1-exhibit-1.png");
+    let releaseImage!: () => void;
+    const pendingImage = new Promise<void>(resolve => { releaseImage = resolve; });
     await page.route("**/*", route => {
       const path = new URL(route.request().url()).pathname;
+      if (path === "/slow.png") return pendingImage.then(() => route.fulfill({contentType:"image/png", body:diagram}));
+      if (path === "/failed.png") return route.fulfill({status:404});
       if (path === "/portal/course-detail/hand-tap.svg") return route.fulfill({contentType:"image/svg+xml", body:hand});
       if (path === "/diagram.png") return route.fulfill({contentType:"image/png", body:diagram});
       if (new URL(route.request().url()).pathname.endsWith(".png")) return route.fulfill({
@@ -80,6 +84,24 @@ test("isolated inline exhibit links preserve reading position and scope", async 
     await page.addStyleTag({content:bundle.outputFiles.find(file=>file.path.endsWith("css"))!.text});
     await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith("js"))!.text});
     const nodes = [{id:"node-1",title:"Diagram",type:"image",url:"/diagram.png",triggerTime:0}];
+    const comparisonStyle = await page.addStyleTag({content:".la-prose p { margin: 8px 0; } .la-prose img { max-width: 420px; }"});
+    await page.evaluate(p => (window as unknown as {mount:(p:unknown)=>void}).mount(p), {
+      locale:"zh-CN", exhibitMode:"authored", nodes,
+      html:'<p>延迟加载</p><p><img src="/slow.png" data-exhibit-card="node-1"></p><p>加载失败</p><p><img src="/failed.png" data-exhibit-card="node-1"></p><p>正常加载</p><p><img src="/diagram.png" data-exhibit-card="node-1"></p>'
+    });
+    const slow = page.locator('.lesson-exhibit-image:has(img[src="/slow.png"])');
+    const failed = page.locator('.lesson-exhibit-image:has(img[src="/failed.png"])');
+    await page.locator('.lesson-exhibit-image:has(img[src="/diagram.png"]) .lesson-exhibit-badge').waitFor();
+    await page.waitForFunction(() => document.querySelector<HTMLImageElement>('img[src="/failed.png"]')?.complete);
+    assert.equal(await slow.locator("img").evaluate(img => (img as HTMLImageElement).complete), false);
+    assert.equal(await slow.locator(".lesson-exhibit-badge").count(), 0);
+    assert.equal(await failed.locator(".lesson-exhibit-badge").count(), 0);
+    await page.screenshot({path:"test-results/inline-exhibit/pending.png"});
+    releaseImage();
+    await slow.locator(".lesson-exhibit-badge").waitFor();
+    assert.equal(await slow.locator(".lesson-exhibit-badge").textContent(), "探索更多");
+    await page.screenshot({path:"test-results/inline-exhibit/loaded.png"});
+    await comparisonStyle.evaluate(style => { style.parentNode?.removeChild(style); });
     const mount = async (locale: string) => page.evaluate(p => (window as unknown as {mount:(p:unknown)=>void}).mount(p), {
       locale, exhibitMode:"authored", nodes,
       html:'<p>Introduction</p>'.repeat(35)+'<p><a href="https://outside.test/article"><span data-exhibit-card="node-1">'+(locale==="zh-CN"?"图文":"Read diagram")+'</span></a> <img alt="Picture" width="480" src="/diagram.png" data-exhibit-card="node-1"> <img alt="Ordinary" src="/ordinary.png"> <span data-exhibit-card="missing">Missing</span></p><div data-exhibit-card="node-1"></div>'
@@ -99,6 +121,7 @@ test("isolated inline exhibit links preserve reading position and scope", async 
       log.push(locale+" text opens and closes at original scroll position");
       const image = page.getByRole("button",{name:/Picture/});
       const badge = page.locator(".lesson-exhibit-badge");
+      await badge.waitFor();
       assert.equal(await badge.count(), 1);
       assert.equal(await badge.textContent(), locale === "zh-CN" ? "探索更多" : "Explore more");
       const style = await badge.evaluate(el => {

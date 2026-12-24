@@ -1,7 +1,7 @@
 import { MissingNotificationDataError, renderTemplate, UnknownTemplateVariableError } from "./render";
-import { notificationTemplate } from "./templates";
+import { canSendEmail, EMAIL_FIELDS, hasOptionalEmail, NOTIFICATION_TEMPLATES, notificationTemplate } from "./templates";
 import { buildNotificationEmail } from "./emailLayout";
-import { notificationEmailRow } from "./core";
+import { clearPendingEmail, notificationEmailRow, type NotificationEmailState } from "./core";
 import { EmailDeliveryError, emailDeliveryConfigured, sendRenderedEmail } from "../emailService";
 import { editProductData, readProductData } from "../productStore";
 import { publicAppOrigin } from "../runtimeConfig";
@@ -16,7 +16,7 @@ import type { NotificationLanguage, NotificationTemplate } from "./types";
  * layout, and sent without creating a send-log entry.
  */
 
-export const EMAIL_TEMPLATE_IDS = ["SUB_RENEWAL_REMINDER_D30", "SUB_RENEWAL_REMINDER", "SUB_RENEWAL_FAILED", "LIVE_SESSION_REMINDER"] as const;
+export const EMAIL_TEMPLATE_IDS = NOTIFICATION_TEMPLATES.filter(item => item.channels.includes("email")).map(item => item.id);
 export type EmailTemplateId = (typeof EMAIL_TEMPLATE_IDS)[number];
 
 export function isEmailTemplateId(value: string | null | undefined): value is EmailTemplateId {
@@ -132,6 +132,14 @@ function hasLegacyEmailResult(data: ProductData, id: string) {
   return data.notificationLog?.some((entry) => entry.channel === "email" && entry.notificationId === id);
 }
 
+// Older success notifications were inbox-only. Params alone do not prove
+// the operator had opted in to email when the event occurred.
+function validEmailCopy(copy: NotificationEmailState["emailCopy"]) {
+  return Boolean(copy?.en && copy.zh && [copy.en, copy.zh].every(fields =>
+    typeof fields === "object" && EMAIL_FIELDS.every(key => fields[key] === undefined || typeof fields[key] === "string"))
+    && copy.en.subject?.trim() && copy.en.emailBody?.trim());
+}
+
 export type SendNotificationEmailInput = {
   userId: string;
   templateId: string;
@@ -148,11 +156,16 @@ export async function sendNotificationEmailForUser(input: SendNotificationEmailI
   const data = await readProductData();
   const { claim } = input;
   let staleReminder = false;
+  let emailCopy: NotificationEmailState["emailCopy"];
   if (claim) {
     const notification = data.notifications.find((item) => item.id === claim.notificationId);
     if (!notification || notification.withdrawnAt || notification.userId !== input.userId
       || notification.templateId !== input.templateId || notificationEmailRow(notification).emailClaimedAt !== claim.claimedAt
       || hasLegacyEmailResult(data, claim.notificationId)) return { ok: false, reason: "duplicate" };
+    if (hasOptionalEmail(input.templateId)) {
+      emailCopy = notificationEmailRow(notification).emailCopy;
+      if (!validEmailCopy(emailCopy)) return { ok: false, reason: "invalid_template" };
+    }
     if (notification.templateId === "LIVE_SESSION_REMINDER") {
       try {
         const { currentStudyGroupReminder } = await import("@/modules/group-study/runtime");
@@ -170,7 +183,7 @@ export async function sendNotificationEmailForUser(input: SendNotificationEmailI
 
   let result: SendNotificationEmailResult;
   try {
-    result = staleReminder ? { ok: false, reason: "duplicate" } : await deliverEmail(data, input);
+    result = staleReminder ? { ok: false, reason: "duplicate" } : await deliverEmail(data, input, emailCopy);
   } catch (error) {
     // Keep the lease and frozen variables only for a known pre-DATA failure.
     // On expiry, recheck the schedule and audience before another attempt.
@@ -186,14 +199,13 @@ export async function sendNotificationEmailForUser(input: SendNotificationEmailI
       if (!notification) return;
       const row = notificationEmailRow(notification);
       if (row.emailClaimedAt !== claim.claimedAt) return;
-      delete row.params;
-      delete row.emailClaimedAt;
+      clearPendingEmail(row);
     });
   }
   return result;
 }
 
-async function deliverEmail(data: ProductData, input: SendNotificationEmailInput): Promise<SendNotificationEmailResult> {
+async function deliverEmail(data: ProductData, input: SendNotificationEmailInput, emailCopy?: NotificationEmailState["emailCopy"]): Promise<SendNotificationEmailResult> {
   const now = input.now ? new Date(input.now).toISOString() : new Date().toISOString();
   const user = data.users.find((item) => item.id === input.userId);
   if (!user) return { ok: false, reason: "unknown_user" };
@@ -204,7 +216,7 @@ async function deliverEmail(data: ProductData, input: SendNotificationEmailInput
   }
   const template = storedTemplate(data, input.templateId);
   if (!template?.channels.includes("email")) return { ok: false, reason: "invalid_template" };
-  if (!template.enabled) return { ok: false, reason: "disabled" };
+  if (!canSendEmail(template)) return { ok: false, reason: "disabled" };
 
   const locale = input.locale || user.locale;
   const language: NotificationLanguage = locale.toLowerCase().startsWith("zh") ? "zh" : "en";
@@ -214,7 +226,7 @@ async function deliverEmail(data: ProductData, input: SendNotificationEmailInput
     rendered = renderNotificationEmail({
       templateId: template.id,
       locale,
-      template,
+      template: emailCopy ? { ...template, en: emailCopy.en, zh: emailCopy.zh } : template,
       params,
       now,
       appUrl: input.appUrl,
@@ -270,9 +282,10 @@ export async function dispatchPendingNotificationEmails(options: {
     if (!notification.templateId || !isEmailTemplateId(notification.templateId)) return false;
     if (notification.isTest || notification.withdrawnAt) return false;
     if (!row.params || typeof row.params !== "object") return false;
+    if (hasOptionalEmail(notification.templateId) && !validEmailCopy(row.emailCopy)) return false;
     if (Date.parse(notification.createdAt) < cutoff) return false;
     const template = (data.notificationTemplates || []).find((item) => item.id === notification.templateId);
-    if (!template || !template.enabled || !template.channels.includes("email")) return false;
+    if (!template || !canSendEmail(template)) return false;
     if (hasLegacyEmailResult(data, notification.id)) return false;
     // A full ten-minute lease would outlive every interrupted T-10 reminder.
     const lease = notification.templateId === "LIVE_SESSION_REMINDER" ? REMINDER_EMAIL_LEASE_MS : EMAIL_CLAIM_LEASE_MS;

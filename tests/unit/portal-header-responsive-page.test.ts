@@ -39,11 +39,14 @@ test("shared Header keeps mobile navigation compact without overflow in both loc
         await page.evaluate(props=>(window as unknown as {mount:(props:unknown)=>void}).mount(props),{locale,signedIn});
         await page.locator(signedIn?".account-menu-trigger":".portal-header-link").waitFor();
         await page.locator('.portal-brand-mark img[src="/portal/logo.png"]').evaluate(image => (image as HTMLImageElement).decode());
+        const about = page.locator(".portal-nav a").first();
+        assert.equal(await about.textContent(), locale === "zh-CN" ? "关于我们" : "About");
+        assert.equal(await about.getAttribute("href"), `/${locale}/portal#why-us`);
         const metrics=await page.locator(".portal-header").evaluate(element=>{
           const nav=element.querySelector<HTMLElement>(".portal-nav")!,links=Array.from(nav.querySelectorAll("a"));
           const headerBox=element.getBoundingClientRect(),navBox=nav.getBoundingClientRect();
           return {height:headerBox.height,scroll:document.documentElement.scrollWidth,width:innerWidth,navScroll:nav.scrollWidth,navClient:nav.clientWidth,navHeight:navBox.height,
-            linksFit:links.every(link=>{const box=link.getBoundingClientRect();return box.left>=navBox.left && box.right<=navBox.right && box.bottom<=headerBox.bottom}),underline:getComputedStyle(links[0],"::after").bottom,
+            linksFit:links.every(link=>{const box=link.getBoundingClientRect();return box.left>=navBox.left && box.right<=navBox.right && box.bottom<=headerBox.bottom}),underline:getComputedStyle(links[1],"::after").bottom,
             brand:element.querySelector(".portal-brand")!.getBoundingClientRect().right,actions:element.querySelector(".portal-header-actions")!.getBoundingClientRect().left};
         });
         assert.ok(metrics.scroll<=metrics.width,`${locale}/${signedIn}/${width}: no page overflow`);

@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { PaymentError } from "@/contracts/payment";
 import type { StripeUpgradeProration } from "@/contracts/stripe-upgrade";
 import { getStripe } from "./stripeClient";
+import { assertStripeEnvironment } from "./stripeSandboxEnvironment";
 import { applyVerifiedStripeEvent, assertStripeUpgradeAllowed, attachStripeUpgradeInvoice, createPendingStripeUpgradeOrderFromQuote,
   getQuoteForUser, prepareStripeCheckout, stripeUpgradeInvoiceContext } from "./productStore";
 import { invoiceSubscription, previewStripeUpgrade, stripeIdentity, validateUpgradePeriod } from "./stripeUpgradeProration";
@@ -31,6 +32,7 @@ export async function reconcileStripeUpgradeInvoice(event: { id: string; type: s
     invoiceId: invoice.id, subscriptionId, customerId: snapshot.customerId, currency: invoice.currency, amountMinor: invoice.amount_due, status: "paid",
     periodStart: new Date(snapshot.periodStart * 1000).toISOString(), periodEnd: new Date(snapshot.periodEnd * 1000).toISOString() });
   const subscription = await getStripe().subscriptions.retrieve(subscriptionId);
+  assertStripeEnvironment(subscription);
   if (stripeIdentity(subscription.customer) !== snapshot.customerId) throw new Error("Upgrade subscription mismatch.");
   // Do not release a reservation until Stripe has removed its pending update.
   if (["void", "uncollectible"].includes(invoice.status || "") && subscription.pending_update) return { pending: true };
@@ -66,6 +68,7 @@ export async function startStripeUpgradePayment(userId: string, quoted: NonNulla
     if (existing.stripeInvoiceId) invoice = await stripe.invoices.retrieve(existing.stripeInvoiceId);
     else {
       const remote = await stripe.subscriptions.retrieve(snapshot.subscriptionId, { expand: ["latest_invoice"] });
+      assertStripeEnvironment(remote);
       const latest = typeof remote.latest_invoice === "string" ? await stripe.invoices.retrieve(remote.latest_invoice) : remote.latest_invoice;
       if (latest?.billing_reason === "subscription_update" && latest.created >= Math.floor(Date.parse(existing.createdAt) / 1000)) invoice = latest;
     }
@@ -88,6 +91,7 @@ export async function startStripeUpgradePayment(userId: string, quoted: NonNulla
     invoice = typeof remote.latest_invoice === "string" ? await stripe.invoices.retrieve(remote.latest_invoice) : remote.latest_invoice;
     if (!invoice) throw new PaymentError("payment_unavailable", 503);
   }
+  assertStripeEnvironment(invoice);
   validateInvoice(invoice, snapshot);
   const attached = await attachStripeUpgradeInvoice(userId, order.id, invoice.id);
   await reconcileStripeUpgradeInvoice({ id: `upgrade-invoice:${invoice.id}:${invoice.status}`, type: "upgrade.invoice.retrieved" }, invoice);

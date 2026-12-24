@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { after, before, test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -49,6 +50,38 @@ test("integration routes reject a missing or wrong service token with 401", asyn
   assert.equal((await events(request("/api/integration/notifications/events", "wrong", {}))).status, 401);
   assert.equal((await templates(request("/api/integration/notifications/templates", undefined, undefined, "GET"))).status, 401);
   assert.equal((await audiences(request("/api/integration/notifications/audiences", undefined, undefined, "GET"))).status, 401);
+});
+
+test("standalone local development accepts the Backoffice notification credential only within local DEV", async () => {
+  const saved = process.env;
+  const seed = "orders-fixture";
+  const token = createHmac("sha256", seed).update("lg-local-integration-v1:notifications").digest("base64url");
+  const get = (value: string) => templates(request("/api/integration/notifications/templates", value, undefined, "GET"));
+  try {
+    const local: NodeJS.ProcessEnv = {
+      ...saved, NODE_ENV: "development", APP_ENV: "DEV", STORAGE_BACKEND: "local",
+      NEXT_PUBLIC_APP_URL: origin, PORTAL_ORDERS_TOKEN: seed,
+    };
+    delete local.NOTIFICATIONS_SERVICE_TOKEN;
+    process.env = { ...local };
+    const response = await get(token);
+    assert.equal(response.status, 200);
+    assert.ok((await response.json()).templates.some((row: { id: string }) => row.id === "SUB_RENEWAL_REMINDER_D30"));
+    assert.equal(process.env.NOTIFICATIONS_SERVICE_TOKEN, undefined);
+    assert.equal((await get(seed)).status, 401);
+    for (const override of [
+      { NODE_ENV: "production" as const }, { APP_ENV: "UAT" }, { STORAGE_BACKEND: "postgres" },
+      { NEXT_PUBLIC_APP_URL: "https://portal.example.test" }, { PORTAL_ORDERS_TOKEN: "" },
+    ]) {
+      process.env = { ...local, ...override };
+      assert.equal((await get(token)).status, 401);
+    }
+    process.env = { ...local, NOTIFICATIONS_SERVICE_TOKEN: TOKEN };
+    assert.equal((await get(token)).status, 401);
+    assert.equal((await get(TOKEN)).status, 200);
+  } finally {
+    process.env = saved;
+  }
 });
 
 test("GET integration templates and audiences expose read-only catalogue data", async () => {

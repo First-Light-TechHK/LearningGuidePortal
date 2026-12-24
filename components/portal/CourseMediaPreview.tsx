@@ -76,25 +76,35 @@ export function SafeLessonHtml({ html, onNode, nodeTitles, onExhibit, exhibitLab
     });
   }, [safe, nodeTitles]);
   useEffect(() => {
+    if (!onExhibit) return;
+    const controller = new AbortController();
     root.current?.querySelectorAll<HTMLElement>('span[data-exhibit-card], img[data-exhibit-card]').forEach(el => {
-      if (!onExhibit) return;
       el.classList.add('lesson-exhibit-link');
       el.setAttribute('role', 'button');
       el.tabIndex = 0;
-      if (el.localName === 'img' && !el.parentElement?.hasAttribute('data-exhibit-decoration')) {
-        el.setAttribute('aria-label', [exhibitLabel, el.getAttribute('alt')].filter(Boolean).join(': '));
-        const wrapper = document.createElement('span');
+      if (!(el instanceof HTMLImageElement)) return;
+      el.setAttribute('aria-label', [exhibitLabel, el.getAttribute('alt')].filter(Boolean).join(': '));
+      const wrapper = el.parentElement?.hasAttribute('data-exhibit-decoration')
+        ? el.parentElement : document.createElement('span');
+      if (wrapper !== el.parentElement) {
         wrapper.className = 'lesson-exhibit-image';
         wrapper.setAttribute('data-exhibit-decoration', '');
         el.before(wrapper);
         wrapper.append(el);
+      }
+      const showBadge = () => {
+        if (!el.naturalWidth) return;
         const badge = document.createElement('span');
         badge.className = 'lesson-exhibit-badge';
         badge.textContent = exhibitLabel || 'Explore more';
         badge.setAttribute('aria-hidden', 'true');
         wrapper.append(badge);
-      }
+      };
+      wrapper.querySelector('.lesson-exhibit-badge')?.remove();
+      if (el.complete) showBadge();
+      else el.addEventListener('load', showBadge, { once: true, signal: controller.signal });
     });
+    return () => controller.abort();
   }, [safe, onExhibit, exhibitLabel]);
   function activate(target: EventTarget | null) { const exhibit = target instanceof Element ? target.closest<HTMLElement>('[data-exhibit-card]') || target.closest('[data-exhibit-decoration]')?.querySelector<HTMLElement>('[data-exhibit-card]') : null; if (exhibit && onExhibit) { exhibit.focus({preventScroll:true}); onExhibit(exhibit.dataset.exhibitCard || ''); return true; } const el = target instanceof Element ? target.closest<HTMLElement>('[data-node-id]') : null; if (el && el.getAttribute('aria-disabled') !== 'true') { el.focus(); onNode?.(el.getAttribute('data-node-id') || ''); } return !!el; }
   const markup = useMemo(() => <div ref={root} className="la-prose" data-text-ready={preparedHtml === html ? "true" : undefined} dangerouslySetInnerHTML={{ __html: safe }}/>, [safe, preparedHtml, html]);

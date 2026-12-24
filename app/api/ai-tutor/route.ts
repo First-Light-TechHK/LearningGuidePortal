@@ -97,10 +97,29 @@ export async function PATCH(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (!requestOriginMatches(request)) return jsonError("Invalid origin.", 403);
-  const user = await currentProductUserFromRequest(request);
-  if (!user) return jsonError("Sign in is required.", 401);
+  // Unlike eventId, requestId is unique to this attempt, including retries.
+  const requestId = randomUUID();
+  const startedAt = Date.now();
+  const logFailure = (stage: "request" | "stream", status: number, code: string) => {
+    console.warn(JSON.stringify({
+      type: "ai-tutor", event: "chat_failed", requestId, stage, status,
+      code: /^[A-Z0-9_]{1,64}$/.test(code) ? code : "UNKNOWN", elapsedMs: Date.now() - startedAt,
+    }));
+  };
+  const response = await sendTutorRequest(request, requestId, logFailure);
+  response.headers.set("X-Tutor-Request-Id", requestId);
+  return response;
+}
+
+async function sendTutorRequest(
+  request: Request,
+  requestId: string,
+  logFailure: (stage: "request" | "stream", status: number, code: string) => void,
+) {
   try {
+    if (!requestOriginMatches(request)) return jsonError("Invalid origin.", 403);
+    const user = await currentProductUserFromRequest(request);
+    if (!user) return jsonError("Sign in is required.", 401);
     const body = await request.json() as {
       courseId?: string;
       lessonId?: string;
@@ -142,6 +161,7 @@ export async function POST(request: Request) {
       return jsonError("AI Tutor course mapping is ambiguous.", 409, "TUTOR_COURSE_MAPPING_CONFLICT");
     }
     if (!availability.reachable) {
+      logFailure("request", 503, "AI_TUTOR_UNAVAILABLE");
       return jsonError("AI Tutor is currently unavailable.", 503, "AI_TUTOR_UNAVAILABLE");
     }
     if (!availability.online) {
@@ -179,7 +199,10 @@ export async function POST(request: Request) {
     }
     const answerId = randomUUID();
     let runtime: TutorRunMetadata | undefined;
+    const cancellation = new AbortController();
+    const signal = AbortSignal.any([request.signal, cancellation.signal]);
     const generator = streamTutorText({
+      requestId,
       externalCourseId: course.slug,
       courseRef: ref,
       message,
@@ -193,7 +216,7 @@ export async function POST(request: Request) {
         ...(mode === "socratic" && item.role === "assistant" && item.mode === "socratic" && typeof item.runtime?.socraticTrace === "string"
           ? { socraticTrace: item.runtime.socraticTrace } : {}),
       })),
-      signal: request.signal,
+      signal,
       userId: user.id,
       regenerate: body.action === "retry",
       ...(mode === "socratic" ? { conversationId: conversation.id } : {}),
@@ -204,7 +227,7 @@ export async function POST(request: Request) {
     const events = parseCoursewareReply(generator, candidates, question?.instanceId
       ? { instanceId: question.instanceId, reference: question.reference }
       : undefined);
-    // 首字节前失败仍可返回标准错误状态；流开始后只能结束响应。
+    // 发送首段前保留 HTTP 状态码，发送后用 NDJSON 错误帧结束，不能把部分回答标为完成。
     const first = await events.next();
 
     const encoder = new TextEncoder();
@@ -230,7 +253,7 @@ export async function POST(request: Request) {
           if (!first.done) consume(first.value);
           for await (const event of events) consume(event);
           if (!answer.trim() && !courseware && !coursewareSuggestion) throw new KsTutorError("AI Tutor returned an empty reply.", 502, "KS_TUTOR_STREAM_ERROR");
-          request.signal.throwIfAborted();
+          signal.throwIfAborted();
           const userMessage = {
             id: previousTurn?.id ?? randomUUID(),
             role: "user" as const,
@@ -252,10 +275,20 @@ export async function POST(request: Request) {
           }
           controller.close();
         } catch (error) {
-          controller.error(error);
+          if (cancellation.signal.aborted) return;
+          const code = error instanceof KsTutorError && error.code === "AI_TUTOR_UPSTREAM_TIMEOUT"
+            ? error.code : "KS_TUTOR_STREAM_ERROR";
+          logFailure("stream", code === "AI_TUTOR_UPSTREAM_TIMEOUT" ? 504 : 502, code);
+          if (!structured || request.signal.aborted) {
+            controller.error(error);
+            return;
+          }
+          controller.enqueue(encoder.encode(JSON.stringify({ error: { code } }) + "\n"));
+          controller.close();
         }
       },
       cancel() {
+        cancellation.abort();
         void events.return(undefined);
       },
     });
@@ -272,15 +305,11 @@ export async function POST(request: Request) {
     return new Response(stream, { headers: replyHeaders(answerId) });
   } catch (error) {
     if (error instanceof KsTutorError) {
-      if (error.status === 504 && error.code === "AI_TUTOR_UPSTREAM_TIMEOUT") {
-        return jsonError(error.message, 504, error.code);
-      }
-      const status = error.status === 403 ? 403 : error.status === 404 ? 404 : error.status === 409 ? 409 : error.status === 429 ? 429 : 502;
-      return jsonError(error.message, status, error.code, error.retryAfterMs);
+      const status = [403, 404, 409, 429, 503, 504].includes(error.status) ? error.status : 502;
+      logFailure("request", status, error.code);
+      return jsonError(status >= 500 ? "AI Tutor request failed." : error.message, status, error.code, error.retryAfterMs);
     }
-    return new Response(error instanceof Error ? error.message : "AI Tutor request failed.", {
-      status: 502,
-      headers: { "Content-Type": "text/plain; charset=utf-8" },
-    });
+    logFailure("request", 502, "AI_TUTOR_REQUEST_FAILED");
+    return jsonError("AI Tutor request failed.", 502, "AI_TUTOR_REQUEST_FAILED");
   }
 }

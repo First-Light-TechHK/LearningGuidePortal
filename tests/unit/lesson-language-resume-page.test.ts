@@ -45,7 +45,10 @@ test("both locale directions reload the same Lesson and current mode checkpoint,
     const mount=async()=>{await page.addScriptTag({content:bundle.outputFiles[0].text});await page.locator('[data-current-mode]').waitFor();await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))));};
     await mount();
     if(mode==='video') await page.locator('video').evaluate(video=>{Object.defineProperty(video,'duration',{configurable:true,value:200});Object.defineProperty(video,'readyState',{configurable:true,value:4});video.dispatchEvent(new Event('loadedmetadata'));(video as HTMLVideoElement).currentTime=57.123;});
-    else await page.locator('[data-paragraph="t2:3"]').evaluate(element=>window.scrollTo(0,element.getBoundingClientRect().top+scrollY-60));
+    else await page.locator('[data-paragraph="t2:3"]').evaluate(element=>{
+      const headerBottom=document.querySelector('.portal-header')!.getBoundingClientRect().bottom;
+      window.scrollTo(0,element.getBoundingClientRect().top+scrollY-headerBottom+2);
+    });
     await page.locator('.portal-language').click();
     await page.waitForURL(url=>url.searchParams.get('resume')==='1');
     assert.equal(new URL(page.url()).searchParams.get('viewMode'),mode);
@@ -54,7 +57,10 @@ test("both locale directions reload the same Lesson and current mode checkpoint,
     if(mode==='video'){
       await page.locator('video').evaluate(video=>{Object.defineProperty(video,'duration',{configurable:true,value:200});Object.defineProperty(video,'readyState',{configurable:true,value:4});video.dispatchEvent(new Event('loadedmetadata'));});
       assert.ok(Math.abs(await page.locator('video').evaluate(video=>(video as HTMLVideoElement).currentTime)-57.123)<.001,'locale reload retains exact milliseconds');
-    }else await page.waitForFunction(()=>Math.abs(document.querySelector('[data-text-point-id="t2"]')!.getBoundingClientRect().top-60)<3);
+    }else{
+      assert.equal(snapshot.bookmarks.lesson.text!.paragraphId,'t2:paragraph:3');
+      await page.waitForFunction(()=>Math.abs(document.querySelector('[data-paragraph="t2:3"]')!.getBoundingClientRect().top-46)<3);
+    }
     await page.close();
   }} finally { await browser.close(); }
 });

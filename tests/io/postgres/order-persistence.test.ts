@@ -73,6 +73,7 @@ function paymentEnv(extra: Record<string, string>) {
     DATA_S3_BUCKET: "lg-io-bucket",
     STORAGE_BACKEND: "postgresql",
     PAYMENT_MODE: "demo",
+    STRIPE_SANDBOX: "1",
     APP_ENV: "DEV",
     ...extra
   };
@@ -146,6 +147,9 @@ beforeEach(async () => {
 async function seedPaidPurchase(store: ProductStore) {
   const user = await seedUser(store);
   const order = await store.createPendingStripeTrialOrder(user.id, PLAN_ID);
+  await store.editProductData(data => {
+    data.orders.find(row => row.id === order.order.id)!.stripeEnvironment = "SIT";
+  });
   const sessionId = uniqueId("cs");
   const subscriptionRef = uniqueId("sub");
   await store.attachStripeCheckoutSession(user.id, order.order.id, sessionId);
@@ -159,6 +163,99 @@ async function seedPaidPurchase(store: ProductStore) {
   assert.equal(granted.validTo, CHECKOUT_END, "the entitlement keeps the checkout period end");
   return { user, orderId: order.order.id, sessionId, subscriptionRef };
 }
+
+async function paidRefundFixture(store: ProductStore) {
+  const user = await seedUser(store);
+  const other = await seedUser(store);
+  const start = new Date(Date.now() - 86400000).toISOString(), end = new Date(Date.now() + 86400000).toISOString();
+  const ids = [uniqueId("target"), uniqueId("other")];
+  for (const [index, owner] of [user, other].entries()) {
+    const id = ids[index];
+    await store.editProductData(data => {
+      data.orders.push({ id, userId: owner.id, planId: PLAN_ID, quoteId: "quote_" + id, amountMinor: 7800, currency: "usd",
+        status: "pending", paymentMode: "stripe", kind: "purchase", stripeInvoiceId: "in_" + id, createdAt: start });
+    });
+    await store.applyVerifiedStripeEvent({ action: "checkout", type: "checkout.session.completed", id: "evt_" + id,
+      orderId: id, sessionId: "cs_" + id, customerId: "cus_" + id, subscriptionId: "sub_" + id,
+      periodStart: start, periodEnd: end, paymentIntentId: "pi_" + id, subscriptionStatus: "active" });
+  }
+  const record = { id: "study_" + ids[0], userId: user.id, courseId: "epicureanism", startedAt: start, updatedAt: start,
+    currentLessonId: "death-is-nothing-to-us", totalSeconds: 120, progress: 10, completedAt: null };
+  const event = { id: "event_" + ids[0], userId: user.id, courseId: record.courseId, lessonId: record.currentLessonId,
+    event: "open" as const, seconds: 0, clientEventId: ids[0], createdAt: start };
+  await store.editProductData(data => {
+    data.studyRecords.push(record);
+    data.studyEvents.push(event);
+  });
+  const spec = (extra: Record<string, string> = {}) => ({ mode: "backoffice-confirm-refund", env: paymentEnv({
+    LG_IO_ORDER: ids[0], PAYMENT_MODE: "stripe", STRIPE_SECRET_KEY: "sk_test_fixture", ...extra,
+  }) });
+  async function verify() {
+    const data = await store.readPersistedProductSnapshot();
+    const order = data.orders.find(item => item.id === ids[0])!;
+    assert.equal(order.status, "refunded");
+    assert.ok(order.refundOperation?.completedAt);
+    const subscription = data.subscriptions.find(item => item.stripeSubscriptionId === order.stripeSubscriptionId)!;
+    assert.equal(subscription.terminatedByRefundOrderId, order.id);
+    assert.equal(subscription.state, "expired");
+    assert.equal(data.entitlements.find(item => item.sourceOrderId === order.id)?.state, "revoked");
+    assert.equal(data.orderActivities.filter(item => item.orderId === order.id && item.result === "succeeded" && item.operatorId).length, 1);
+    assert.equal((await store.checkEntitlement(user.id, "epicureanism")).allowed, false);
+    assert.equal((await store.checkEntitlement(other.id, "epicureanism")).allowed, true);
+    assert.equal(data.orders.find(item => item.id === ids[1])?.status, "paid");
+    assert.deepEqual(data.studyRecords.find(item => item.id === record.id), record);
+    assert.deepEqual(data.studyEvents.find(item => item.id === event.id), event);
+    assert.equal(await countScalar("SELECT count(*) FROM orm_rows WHERE table_name = 'orders' AND id = $1 AND payload->>'status' = 'refunded'", [order.id]), 1);
+  }
+  return { spec, verify, id: ids[0] };
+}
+
+const refundWorkers = { workerFile: PAYMENT_WORKER_FILE, perWorkerCwd: true };
+
+test("Backoffice concurrent confirmations with a cancellation webhook commit one revocation across processes", async () => {
+  const { spec, verify } = await paidRefundFixture(await loadProductStore());
+  const [preview] = await runWorkers([spec({ LG_IO_PREVIEW_ONLY: "1" })], refundWorkers);
+  const worker = spec({ LG_IO_WEBHOOK_FIRST: "1", LG_IO_REVISION: workerResult<{ revision: string }>(preview).revision });
+  const results = (await runWorkers([worker, worker], refundWorkers)).map(item => workerResult<{ calls: number; result: string }>(item));
+  assert.equal(results.filter(item => item.result === "confirmed").length, 1);
+  assert.equal(results[0].calls + results[1].calls, 1);
+  await verify();
+});
+
+test("Backoffice recovers after PostgreSQL rejects the write following Stripe cancellation", async () => {
+  const store = await loadProductStore();
+  const { spec, verify, id } = await paidRefundFixture(store);
+  const [failed] = await runWorkers([spec({ LG_IO_READ_ONLY_COMMIT: "1" })], refundWorkers);
+  assert.deepEqual(workerResult(failed), { calls: 1, result: "refund_incomplete" });
+  const data = await store.readPersistedProductSnapshot();
+  assert.equal(data.orders.find(item => item.id === id)?.status, "paid");
+  assert.equal(data.entitlements.find(item => item.sourceOrderId === id)?.state, "active");
+  assert.ok(data.orderActivities.some(item => item.orderId === id && item.result === "failed" && item.reason === "refund_incomplete"));
+  const [retry] = await runWorkers([spec({ LG_IO_CANCELLED: "1" })], refundWorkers);
+  assert.deepEqual(workerResult(retry), { calls: 0, result: "confirmed" });
+  await verify();
+});
+
+test("Backoffice recovers a persisted cancellation after process loss and does not cancel twice", async () => {
+  const store = await loadProductStore();
+  const { spec, verify, id } = await paidRefundFixture(store);
+  const [crash] = await runWorkers([spec({ LG_IO_CRASH_AFTER_CANCEL: "1" })], refundWorkers);
+  assert.equal(crash.result, null);
+  const data = await store.readPersistedProductSnapshot();
+  const order = data.orders.find(item => item.id === id)!;
+  assert.equal(order.status, "paid");
+  assert.ok(order.refundOperation?.stopRenewal && !order.refundOperation.completedAt);
+  assert.equal(data.entitlements.find(item => item.sourceOrderId === id)?.state, "active");
+  const retry = spec({ LG_IO_CANCELLED: "1" });
+  const [locked] = await runWorkers([retry], refundWorkers);
+  assert.deepEqual(workerResult(locked), { calls: 0, result: "refund_in_progress" });
+  await store.editProductData(current => { current.orders.find(item => item.id === id)!.refundOperation!.leaseUntil = new Date(0).toISOString(); });
+  const [recovered] = await runWorkers([retry], refundWorkers);
+  assert.deepEqual(workerResult(recovered), { calls: 0, result: "confirmed" });
+  const [duplicate] = await runWorkers([spec({ LG_IO_REVISION: "0".repeat(64) })], refundWorkers);
+  assert.deepEqual(workerResult(duplicate), { calls: 0, result: "duplicate" });
+  await verify();
+});
 
 /** Assert the ORDER-02 end state: refunded order, no active access, money still recorded. */
 async function assertNoRevival(input: { userId: string; orderId: string; subscriptionRef: string; recordedInvoiceIds: string[] }) {
@@ -207,6 +304,8 @@ test("operator refund then a renewal invoice.paid records the money but never re
   assert.equal(renewal.entitlementState, "revoked", "the renewal invoice must not flip the revoked entitlement back");
 
   const afterRenewal = await assertNoRevival({ userId: seeded.user.id, orderId: seeded.orderId, subscriptionRef: seeded.subscriptionRef, recordedInvoiceIds: [invoiceId] });
+  assert.equal((await store.readProductData()).orders.find(row => row.stripeInvoiceId === invoiceId)?.stripeEnvironment, "SIT");
+  assert.equal(await countScalar("SELECT count(*) FROM orm_rows WHERE table_name = 'orders' AND payload->>'stripeInvoiceId' = $1 AND payload->>'stripeEnvironment' = 'SIT'", [invoiceId]), 1);
 
   // orm_rows mirrors the durable rows the payment proofs assert on.
   assert.equal(await countScalar("SELECT count(*) FROM orm_rows WHERE table_name = 'orders' AND id = $1 AND payload->>'status' = 'refunded'", [seeded.orderId]), 1, "orm_rows mirrors the refunded order");

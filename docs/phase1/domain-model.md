@@ -1,5 +1,13 @@
 # Phase 1：数据设计
 
+文本课时书签在现有 Study Record JSON 中可选保存 `textOffset` 和 `lineOffsetPx`。相同排版恢复到保存的行与垂直位置，重新换行时定位到包含原字符的位置。旧书签从已保存的正文块开头恢复。
+
+沙盒购买和升级时，新的购买订阅从成交订单继承可选字段 `stripeEnvironment`。新建的成功和失败续费订单从订阅继承该字段。重试和失败恢复复用已有订单，不覆盖原值。历史记录缺失或来源矛盾时不推断。字段随原 JSON 数据持久化，无需回填或改表。
+
+正金额购买和抵扣升级要求服务端查到 `complete` 且 `paid`。免付款状态只适用于原零金额试用。报价和付款确认分别读取当次 Stripe 数据，禁止跨请求复用已完成的查单结果。升级先在原事务内更新新旧权益并保存取消任务，提交后继续核实并取消原订阅，失败沿用持久化重试。初始发票与已履约订单、关联订阅、当前权益和本次 Stripe 数据完全匹配时可跳过重复 Checkout 核对，发票本身仍独立入账。迟到、证据不全或取消待重试时继续完整核对，身份或金额冲突不得授权。无数据结构变更。
+
+共享 Stripe 测试账户下，首次准备普通购买或升级支付时把服务端环境保存到订单 JSON 的可选字段 `ProductOrder.stripeEnvironment`。新建订阅的 Checkout 和 Subscription 使用相同的 `metadata.environment`。已保存回跳地址的历史请求不补写参数，以便沿用原 Stripe 幂等键。原订阅按比例升级保留原归属。无需迁移数据库或改写历史 Stripe 对象。
+
 Course learning mode and recovery (2026-12-17). `User.courseLearningModeRevisions` holds a separate numeric revision per Course and access context. A missing entry means zero, including records created before this change. Every explicit choice increments the matching revision even when the selected mode is unchanged. The server compares the revision read with the authenticated User against the one inside the write transaction. Preference, revision and any matching Study record update together. Different courses and preview or entitled contexts do not invalidate each other.
 
 Text Lesson preview limit (2026-11-30): a published public first Lesson has at most one readable numbered point in preview. A text 1.1 may be delivered in full, PDF 1.1 stays locked, and later points carry only outline metadata. A stored textPointCount of zero continues to disable the text preview. Unnumbered legacy bodies keep a half-body preview. The live Course Entitlement still determines full access. No persisted fields change.
@@ -190,7 +198,7 @@ During PostgreSQL hydration, a session row that omits only `device.countryCode` 
 
 Mandatory WeChat email binding supersedes the previous rule allowing no-email sessions for business access. A valid active WeChat session without verified email is accepted only by binding-specific identity readers; normal Session readers require a nonempty verified email. The additive JSON collection `emailBindingTokens` contains ProductToken fields plus pending `email`. Tokens are hashed, expire in 24 hours, and are issued atomically with a 60-second per-user cooldown. Reissue removes superseded tokens. Confirmation atomically rechecks email ownership, updates the same User, and marks the token used; successful replay is idempotent. No password is created and no Account/Order/Subscription identity changes. Existing JSON stores initialise this collection on read. No relational migration is applied; the separate production relational migration remains outstanding.
 
-Stripe lookup-key payment additions: `ProductQuote.price` / `ProductOrder.price` contain `stripePriceId`, `lookupKey`, `amountMinor`, `currency`, and `termMonths`; `planSnapshot` preserves the purchased scope and term. An order also fixes Checkout origin and locale for identical idempotent retries. `009_product_payment_keys.sql` adds unique event, quote, Checkout and invoice identities. The existing product aggregate remains JSON: PostgreSQL deployments serialize writers using a transaction advisory lock and commit the JSON and payment identity constraints together; local DEV uses the process queue and atomic file rename. This is not a migration of all product entities to relational tables, and local storage must remain single-process.
+Stripe lookup-key payment additions: `ProductQuote.price` / `ProductOrder.price` contain `stripePriceId`, `lookupKey`, `amountMinor`, `currency` and the display tier `termMonths`. New recurring Price snapshots also store `billingPeriod` with `interval` (`day`, `week`, `month` or `year`) and positive integer `intervalCount`. Older snapshots can omit it and retain their original month checks. `planSnapshot` preserves scope, display tier and AI Points. Verified Invoice lines or the initial Subscription Item supply actual service timestamps. Renewals keep the subscribed Price across catalogue changes. A failed renewal stores the invoice period separately from three-day grace. The optional internal `ProductSubscription.stripeGraceInvoiceId` identifies the debt that opened grace and is cleared on recovery. A matching paid invoice can restore a shorter still-current period, subject to refund, replacement and status checks. No new migration is required. An order also fixes Checkout origin and locale for identical idempotent retries. `009_product_payment_keys.sql` adds unique event, quote, Checkout and invoice identities. The existing product aggregate remains JSON: PostgreSQL deployments serialize writers using a transaction advisory lock and commit the JSON and payment identity constraints together; local DEV uses the process queue and atomic file rename. This is not a migration of all product entities to relational tables, and local storage must remain single-process.
 
 WeChat Account additions: `wechatAppId`, `wechatOpenId`, optional `wechatUnionId`; `providerSubject` is `${appId}:${openid}`. `User.email` is nullable; absent email means `emailVerifiedAt = null`. An active linked WeChat account is sufficient for application Session validation, while password login continues to require verified email.
 
@@ -285,3 +293,11 @@ The session owns an optional `pendingReschedule` value (PostgreSQL `live_session
 After commit, coalesced wake-ups start the move worker and, when needed, the separate reminder mail dispatcher. A periodic scan and startup recovery cover restarts. The notification store tracks the current move per session so a delayed writer cannot supersede a later withdrawal. Only confirmed pre-delivery connection failures qualify for another mail attempt.
 
 The worker claims a generation with an expiring lease, releases the database transaction before external work and checks ownership again before settling. The catalogue event key identifies a move per recipient or a reminder per recipient and start. Successful work leaves the queue. The next move supersedes outstanding work. An expired, cancelled or superseded session cannot authorize a new delivery. SMTP delivery runs through the existing notification scheduler and rechecks the current booking.
+
+## 课程署名和通知渠道（2026-12-18）
+
+课程每种语言单独保存可选的 `professorName`。教授姓名、学习资料授权方、课程提供的功能分别维护。未填姓名时不显示署名，不采用其他语言或旧的全局教授字段。姓名不占功能条数，也不改变顺序。缺少姓名的旧快照可继续读取。
+
+订阅类的 `enabled` 和 `locked` 保持原义。`SUB_RENEWAL_SUCCESS` 与 `SUB_UPGRADE_SUCCESS` 各有一个独立的 `emailEnabled`，初始为 `false`。英文和中文使用同一事件开关，文案分开保存。只对事件入库时允许的成功邮件保存变量和当时的中英文邮件文案。领取和实际发送时再次核对开关，按学员的当前语言取出原文案。缺少该快照的历史成功消息不补发。开关发生变化时取消该模板尚未发出的待办，重新开启不追补历史。邮件服务已接收的邮件无法撤回。站内信不受邮件开关影响，Stripe 收据按原规则运行。
+
+成功通知依赖本次账期已经生效且尚未结束。仅补记历史发票、已由新订阅替代、退款或已停止服务的事件，不能单凭发票状态生成续费成功通知。通知判断复用已有权益处理结果，不改订单和权益的写入条件。

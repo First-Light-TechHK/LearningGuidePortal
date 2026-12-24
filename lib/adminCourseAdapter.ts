@@ -375,8 +375,10 @@ function localizedCourseDetail(raw: unknown): ProductCourse["detailByLanguage"] 
   const entries = Object.entries(raw).flatMap(([language, entry]) => {
     if (!isObject(entry)) return [];
     const licensor = nonEmptyString(entry.licensor);
+    const professorName = nonEmptyString(entry.professorName);
     const copy: ProductCourseDetailCopy = {
       ...(licensor ? { licensor } : {}),
+      ...(professorName ? { professorName } : {}),
       shortDescription: nonEmptyString(entry.shortDescription),
       overview: nonEmptyString(entry.overview),
       outcomes: Array.isArray(entry.whatYouLearn) ? stringList(entry.whatYouLearn) : undefined,

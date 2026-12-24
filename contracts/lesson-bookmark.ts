@@ -3,10 +3,20 @@ import type { Locale } from "@/lib/i18n/config";
 export type LessonBookmarkInput = {
   courseId: string; lessonId: string; mode: "video" | "text"; contentId: string | null; language?: Locale;
   contentVersion: string; expectedRevision: number; expectedLessonRevision: number; clientEventId: string;
-  positionMs?: number; paragraphId?: string;
+  positionMs?: number; paragraphId?: string; textOffset?: number; lineOffsetPx?: number;
 };
-const allowedKeys = new Set(["courseId", "lessonId", "mode", "contentId", "language", "contentVersion", "expectedRevision", "expectedLessonRevision", "clientEventId", "positionMs", "paragraphId"]);
+export type LessonBookmarkPosition = Pick<LessonBookmarkInput, "contentId" | "positionMs" | "paragraphId" | "textOffset" | "lineOffsetPx">;
+export const maxReadingLineOffsetPx = 256;
+export const maxReadingTextOffset = 2_000_000;
+
+export function sameLessonBookmarkPosition(a: LessonBookmarkPosition | undefined, b: LessonBookmarkPosition | undefined) {
+  return a?.contentId === b?.contentId && a?.positionMs === b?.positionMs && a?.paragraphId === b?.paragraphId
+    && a?.textOffset === b?.textOffset && a?.lineOffsetPx === b?.lineOffsetPx;
+}
+
+const allowedKeys = new Set(["courseId", "lessonId", "mode", "contentId", "language", "contentVersion", "expectedRevision", "expectedLessonRevision", "clientEventId", "positionMs", "paragraphId", "textOffset", "lineOffsetPx"]);
 const boundedString = (value: unknown, limit: number): value is string => typeof value === "string" && value.trim().length > 0 && value.length <= limit;
+const boundedInteger = (value: unknown, min: number, max: number) => typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 export const lessonBookmarkInput = {
   safeParse(value: unknown): { success: true; data: LessonBookmarkInput } | { success: false } {
     if (!value || typeof value !== "object" || Array.isArray(value)) return { success: false };
@@ -20,8 +30,10 @@ export const lessonBookmarkInput = {
       || typeof input.expectedRevision !== "number" || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0
       || typeof input.expectedLessonRevision !== "number" || !Number.isSafeInteger(input.expectedLessonRevision) || input.expectedLessonRevision < 0
       || (input.mode === "video"
-        ? typeof input.positionMs !== "number" || !Number.isSafeInteger(input.positionMs) || input.positionMs < 0 || input.positionMs > 86_400_000 || input.paragraphId !== undefined
-        : !boundedString(input.paragraphId, 512) || input.positionMs !== undefined)) return { success: false };
+        ? !boundedInteger(input.positionMs, 0, 86_400_000) || input.paragraphId !== undefined || input.textOffset !== undefined || input.lineOffsetPx !== undefined
+        : !boundedString(input.paragraphId, 512) || input.positionMs !== undefined
+          || (input.textOffset !== undefined && !boundedInteger(input.textOffset, 0, maxReadingTextOffset))
+          || (input.lineOffsetPx !== undefined && (input.textOffset === undefined || !boundedInteger(input.lineOffsetPx, -maxReadingLineOffsetPx, maxReadingLineOffsetPx))))) return { success: false };
     return { success: true, data: input as LessonBookmarkInput };
   },
 };

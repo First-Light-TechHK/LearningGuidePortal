@@ -18,7 +18,7 @@ test("subscribed learning renders the shared preview player after session and En
   const state = { user:{id:"user",nickname:"Learner",avatarPath:null} as unknown, allowed:true, courseMode:"text" as string|null, preferredMode:null as string|null, course:course as unknown, calls:[] as string[], bookmarks:{bookmarks:{},versions:{}} as LessonBookmarkSnapshot };
   (globalThis as unknown as {learningRouteState:unknown}).learningRouteState = state;
   const bundle = await build({entryPoints:["app/[locale]/account/learn/[courseId]/page.tsx"],bundle:true,write:false,platform:"node",format:"cjs",jsx:"automatic",external:["react/jsx-runtime"],plugins:[{name:"route-dependencies",setup(b){
-    b.onResolve({filter:/next\/navigation|services\/(productStore|productAuth|lessonContent|courseMediaSigning|courseware|persistence\/s3)$|components\/portal\/(PreviewLessonView|PortalHeader|CourseThumbnail)$/},args=>({path:args.path,namespace:"mock"}));
+    b.onResolve({filter:/next\/navigation|services\/(productStore|productAuth|lessonContent|courseMediaSigning|courseware|persistence\/s3)$|components\/portal\/(PreviewLessonView|PortalLanguageLink|CourseThumbnail)$/},args=>({path:args.path,namespace:"mock"}));
     b.onLoad({filter:/.*/,namespace:"mock"},args=>({contents:
       args.path==="next/navigation" ? "export function redirect(url){throw new Error('redirect:'+url)};export function notFound(){throw new Error('not-found')}"
       : args.path.endsWith("productStore") ? "export async function listPreviewCourseRecommendations(){throw new Error('no upsell on subscribed lessons')};export async function readLessonSession(course,user){const state=globalThis.learningRouteState;state.calls.push(user+':'+course);return {status:'available',course:state.course,entitled:state.allowed,bookmarkSnapshot:state.bookmarks,mode:state.courseMode,preferredMode:state.preferredMode,completion:{completedLessonIds:['private'],completedContentIds:[]}}}"
@@ -28,7 +28,7 @@ test("subscribed learning renders the shared preview player after session and En
       : args.path.endsWith("courseware") ? "export async function publishedCourseware(course,lesson){globalThis.learningRouteState.calls.push('courseware:'+course+':'+lesson);return [null, {id: 'broken'}]}"
       : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(url){return url}"
       : args.path.endsWith("CourseThumbnail") ? "export function courseImageFor(){return '/fallback.jpg'}"
-      : "export const PreviewLessonView=()=>null;export const PortalHeader=()=>null;"}));
+      : "export const PreviewLessonView=()=>null;export const PortalLanguageLink=()=>null;"}));
   }}]});
   await mkdir("test-results/subscribed-learning",{recursive:true});
   const filename=path.resolve("test-results/subscribed-learning/route.cjs");await writeFile(filename,bundle.outputFiles[0].text);
@@ -37,7 +37,7 @@ test("subscribed learning renders the shared preview player after session and En
   for(const locale of ["en-GB","zh-CN"]) {
     state.calls=[];
     const element=await invoke(locale);
-    const props=element.props.children[1].props;
+    const props=element.props.children.props;
     assert.equal(props.lesson.id,"private");assert.equal(props.courseTitle,"Actual Course");assert.equal(props.entitled,true);
     assert.equal(props.description,"Current lesson summary");
     assert.deepEqual(await props.courseware,[]);assert.ok(state.calls.includes("courseware:course:private"));
@@ -46,19 +46,19 @@ test("subscribed learning renders the shared preview player after session and En
     assert.equal(props.trialGate,undefined);assert.equal(await props.posterResource,"/cover.jpg");
     assert.deepEqual((await props.mediaContents).map((content:{id:string})=>content.id),["point-one","point-two","text"],"lesson access includes every knowledge point without completion gates");
     assert.ok(props.outline.every((item:{href:string})=>item.href.startsWith(`/${locale}/account/learn/course?lessonId=`)));
-    const first=(await invoke(locale,"public")).props.children[1].props;
+    const first=(await invoke(locale,"public")).props.children.props;
     assert.equal(first.description,"");
     assert.equal(first.nextHref,`/${locale}/account/learn/course?lessonId=private`);
-    assert.equal((await invoke(locale,"private","video")).props.children[1].props.preferredMode,"text", "completed entry uses the last Course mode");
-    assert.equal((await invoke(locale,"private","video","point-two")).props.children[1].props.initialContentId,null, "completed entry ignores the old cursor");
+    assert.equal((await invoke(locale,"private","video")).props.children.props.preferredMode,"text", "completed entry uses the last Course mode");
+    assert.equal((await invoke(locale,"private","video","point-two")).props.children.props.initialContentId,null, "completed entry ignores the old cursor");
     assert.equal(props.bookmarkRestore,"start");
-    const confirmed = (await route({params:Promise.resolve({locale,courseId:"course"}),searchParams:Promise.resolve({lessonId:"private",viewMode:"video",modeSwitch:"1",autoplay:"1"})})).props.children[1].props;
+    const confirmed = (await route({params:Promise.resolve({locale,courseId:"course"}),searchParams:Promise.resolve({lessonId:"private",viewMode:"video",modeSwitch:"1",autoplay:"1"})})).props.children.props;
     assert.equal(confirmed.preferredMode,"video");
     assert.equal(confirmed.autoPlayVideo,true,"confirmed Video mode reaches the player with autoplay enabled");
     assert.equal(props.autoPlayVideo,false,"ordinary visits keep their existing playback policy");
-    assert.equal((await invoke(locale,"private","invalid")).props.children[1].props.preferredMode,"text");
+    assert.equal((await invoke(locale,"private","invalid")).props.children.props.preferredMode,"text");
     state.bookmarks={versions:{private:{video:'current'}},bookmarks:{private:{video:{mode:'video',contentId:'point-two',positionMs:50_555,contentVersion:'current',revision:1,clientEventId:'review-checkpoint',updatedAt:'2026-11-14T00:00:00Z',lpNumber:'2.2'}}}};
-    const review=(await invoke(locale)).props.children[1].props;
+    const review=(await invoke(locale)).props.children.props;
     assert.equal(review.initialCompleted,true);
     assert.equal(review.preferredMode,'video','completed re-entry uses the saved Lesson mode');
     assert.equal(review.initialContentId,'point-two');
@@ -66,11 +66,11 @@ test("subscribed learning renders the shared preview player after session and En
     assert.equal(review.bookmarkSnapshot.bookmarks.private.video.positionMs,50_555);
     state.preferredMode = "text";
     const fromOldLink = (await route({ params: Promise.resolve({ locale, courseId: "course" }),
-      searchParams: Promise.resolve({ lessonId: "private", viewMode: "video", modeSwitch: "1" }) })).props.children[1].props;
+      searchParams: Promise.resolve({ lessonId: "private", viewMode: "video", modeSwitch: "1" }) })).props.children.props;
     assert.equal(fromOldLink.preferredMode, "text");
     assert.equal(fromOldLink.bookmarkRestore, "start", "a mismatched review bookmark cannot change the chosen mode");
     state.preferredMode = "video";
-    const fallback = (await invoke(locale, "public")).props.children[1].props;
+    const fallback = (await invoke(locale, "public")).props.children.props;
     assert.equal(fallback.preferredMode, "text");
     assert.equal(fallback.preferredCourseMode, "video", "the single-mode Lesson keeps the course choice for navigation");
     state.preferredMode = null;

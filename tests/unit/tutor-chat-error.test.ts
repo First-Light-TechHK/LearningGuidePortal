@@ -27,7 +27,13 @@ test("maps every AI Tutor failure to a fixed line, by code first and then by sta
     [429, JSON.stringify({ ok: false, code: "KS_TUTOR_RATE_LIMITED", error: "slow down" }), "rateLimited"],
     [503, JSON.stringify({ ok: false, code: "KS_TUTOR_NOT_CONFIGURED", error: "AI Tutor service is not configured." }), "unavailable"],
     [502, JSON.stringify({ code: "AI_TUTOR_UPSTREAM_UNAVAILABLE" }), "unavailable"],
-    [504, JSON.stringify({ code: "AI_TUTOR_UPSTREAM_TIMEOUT" }), "unavailable"],
+    [503, JSON.stringify({ code: "KS_TUTOR_UNAVAILABLE" }), "unavailable"],
+    [502, JSON.stringify({ code: "KS_TUTOR_UNAVAILABLE" }), "unavailable"],
+    [504, JSON.stringify({ code: "AI_TUTOR_UPSTREAM_TIMEOUT" }), "timeout"],
+    [504, "Gateway Timeout", "timeout"],
+    [502, JSON.stringify({ code: "KS_HTTP_504" }), "timeout"],
+    [502, JSON.stringify({ code: "KS_TUTOR_EMPTY_STREAM" }), "interrupted"],
+    [502, JSON.stringify({ code: "KS_TUTOR_STREAM_ERROR" }), "interrupted"],
     [502, "upstream exploded at node 7", "generic"],
     [500, "", "generic"],
     [null, "", "generic"],
@@ -38,7 +44,7 @@ test("maps every AI Tutor failure to a fixed line, by code first and then by sta
 test("every line exists in both languages and carries no raw API text", () => {
   for (const locale of ["en-GB", "zh-CN"] as const) {
     const lines = getMessages(locale).learning.tutorErrors;
-    assert.deepEqual(Object.keys(lines).sort(), ["busy", "changed", "generic", "noAccess", "notFound", "offline", "rateLimited", "signIn", "tooLong", "unavailable"]);
+    assert.deepEqual(Object.keys(lines).sort(), ["busy", "changed", "generic", "interrupted", "network", "noAccess", "notFound", "offline", "rateLimited", "signIn", "timeout", "tooLong", "unavailable"]);
     for (const line of Object.values(lines)) {
       assert.ok(line.trim().length > 0);
       assert.doesNotMatch(line, /[{}"]|AI_TUTOR_|KS_TUTOR_/);
@@ -167,7 +173,7 @@ test("the chat shows localised Tutor errors and feedback notices in the same dis
       const alert = page.getByRole("alert");
       await alert.waitFor();
       const text = (await alert.textContent()) || "";
-      assert.equal(text, getMessages(locale).learning.tutorErrors[status === 409 ? "busy" : "unavailable"]);
+      assert.equal(text, getMessages(locale).learning.tutorErrors[status === 409 ? "busy" : status === 504 ? "timeout" : "unavailable"]);
       assert.doesNotMatch(text, /[{}]|AI_TUTOR_|"ok"/);
       const dialog = page.getByRole("dialog");
       assert.equal(await dialog.count(), 1);
@@ -241,7 +247,27 @@ test("the chat shows localised Tutor errors and feedback notices in the same dis
     };
     const refreshLast = async () => page.getByRole("button", { name: getMessages("en-GB").learning.tutorRetry }).last().click();
 
+    const { tutorErrors, tutorPreviousAnswerKept } = getMessages("en-GB").learning;
+    assert.equal(await page.getByRole("alert").textContent(), tutorErrors.unavailable + " " + tutorPreviousAnswerKept);
     await dismiss();
+    for (const [code, expected] of [
+      ["AI_TUTOR_UPSTREAM_TIMEOUT", tutorErrors.timeout],
+      ["KS_TUTOR_STREAM_ERROR", tutorErrors.interrupted],
+      ["", tutorErrors.network],
+    ] as const) {
+      await page.route("**/api/ai-tutor", (route) => code
+        ? route.fulfill({
+            contentType: "application/x-ndjson",
+            body: JSON.stringify({ delta: "Incomplete answer" }) + "\n" + JSON.stringify({ error: { code, message: "Internal error details" } }) + "\n",
+          })
+        : route.abort("internetdisconnected"), { times: 1 });
+      await refreshLast();
+      await page.getByRole("alert").waitFor();
+      assert.equal(await page.getByRole("alert").textContent(), expected + " " + tutorPreviousAnswerKept);
+      assert.equal(await page.getByText("Original answer").count(), 1);
+      assert.equal(await page.getByText("Incomplete answer").count(), 0);
+      await dismiss();
+    }
     responseStatus = 502;
     await ask("Retry this question");
     await page.getByRole("alert").waitFor();
@@ -258,6 +284,7 @@ test("the chat shows localised Tutor errors and feedback notices in the same dis
     omitDone = true;
     await ask("The completion arrived late");
     await page.getByRole("alert").waitFor();
+    assert.equal(await page.getByRole("alert").textContent(), tutorErrors.interrupted);
     const count = submissions.length;
     await dismiss();
     await refreshLast();

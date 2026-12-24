@@ -1,5 +1,5 @@
 import { AMOUNT_VARIABLES, COURSE_CATALOGUE_PATH, DATE_VARIABLES, MANAGE_SUBSCRIPTION_PATH, SYSTEM_LINK_VARIABLES, TEMPLATE_CATEGORY_ORDER, notificationTemplate, templateVariables, TIME_VARIABLES } from "./templates";
-import { formatAmount, formatHktDate, formatHktDateTimeHkt, formatPoints } from "./format";
+import { formatAmount, formatHktDate, formatHktDateTimeHkt, formatPoints, chineseSubscriptionParams } from "./format";
 import type { NotificationChannel, NotificationCopy, NotificationLanguage, NotificationTemplate } from "./types";
 
 export type TemplateCopy = NotificationCopy;
@@ -153,9 +153,22 @@ export function subscriptionSuccessLink(
 export function renderTemplate(template: NotificationTemplate, input: RenderInput): RenderedNotification {
   const language: NotificationLanguage = input.locale.toLowerCase().startsWith("zh") ? "zh" : "en";
   const copy = copyForLanguage(template, language, input.channel);
+  // Localise only when the selected channel actually has Chinese copy.
+  if (template.category === "subscription" && copy === template.zh) {
+    return renderCopy(template, { ...input, params: chineseSubscriptionParams(input.params) }, copy);
+  }
+  return renderCopy(template, input, copy);
+}
+
+/** Compare historical messages against their original labels before migrating display copy. */
+export function originalInboxCopy(template: NotificationTemplate, language: NotificationLanguage, params: RenderInput["params"]) {
+  return renderCopy(template, { locale: language, channel: "in_app", params }, copyForLanguage(template, language, "in_app"));
+}
+
+function renderCopy(template: NotificationTemplate, input: RenderInput, copy: TemplateCopy): RenderedNotification {
   const usedLanguage: NotificationLanguage = copy === template.zh ? "zh" : "en";
   const allowed = allowedVariables(template.id);
-  const params = { ...input.params };
+  const { params } = input;
   const missing = new Set<string>();
   const unknown = new Set<string>();
 
@@ -253,7 +266,7 @@ export function validateTemplateCopy(
   const language = options.language || "en";
   const allowed = allowedVariables(templateId);
   const issues: TemplateValidationIssue[] = [];
-  for (const field of Object.keys(copy) as Array<keyof TemplateCopy>) {
+  for (const [field] of LIMITS[channel]) {
     const value = copy[field];
     if (typeof value !== "string") continue;
     for (const variable of placeholders(value)) {
@@ -265,7 +278,8 @@ export function validateTemplateCopy(
     const value = copy[field];
     if (typeof value === "string" && value.length > max) issues.push({ code: "too_long", field });
   }
-  const hasAny = Object.values(copy).some((value) => typeof value === "string" && value.trim());
+  // The inbox and email each fall back to English independently.
+  const hasAny = LIMITS[channel].some(([field]) => typeof copy[field] === "string" && copy[field]?.trim());
   if (language === "en" ? options.requireEnglish !== false : hasAny && options.requireChinese) {
     for (const field of REQUIRED[channel]) {
       if (!String(copy[field] || "").trim()) issues.push({ code: "missing_required", field });

@@ -1,7 +1,8 @@
 import { BackofficeOrderProblem, type BackofficeOrder, type BackofficeOrderDetail, type BackofficeOrderQuery, type BackofficeOrdersPage } from "@/contracts/backoffice-orders";
 import { ADMIN_COURSE_CATEGORIES } from "@/lib/adminCourseAdapter";
 import { stripeOrderReceipt } from "@/services/paymentService";
-import { confirmBackofficeOrderRefund, readProductData, type ProductOrder, type ProductPlan } from "@/services/productStore";
+import { readProductData, type ProductOrder, type ProductPlan } from "@/services/productStore";
+import { executeOrderRefund } from "./backofficeRefund";
 
 function paymentSynchronising(order: ProductOrder) {
   const attempt = order.checkoutPaymentAttempt;
@@ -101,6 +102,8 @@ export async function backofficeOrderDetail(id: string): Promise<BackofficeOrder
   const attempt = order.checkoutPaymentAttempt;
   return {
     ...row, stripeInvoiceId: order.stripeInvoiceId || null,
+    refundFollowUp: order.refundOperation ? (order.refundOperation.completedAt ? undefined : "retry")
+      : order.refundConfirmedAt && order.stripeSubscriptionId ? "check" : undefined,
     stripePaymentIntentId: order.stripePaymentIntentId || (status === "failed" || status === "processing" ? attempt?.paymentIntentId : null) || null,
     ...(status === "failed" || status === "processing" ? { paymentAttempt: {
       reason: status === "failed" ? attempt?.failureReason || null : null,
@@ -119,7 +122,7 @@ export async function backofficeOrderReceipt(id: string) {
   return receipt;
 }
 
-export async function confirmOrderRefund(id: string, operatorId: string) {
-  const { duplicate } = await confirmBackofficeOrderRefund(id, operatorId);
-  return { order: await backofficeOrderDetail(id), duplicate };
+export async function confirmOrderRefund(id: string, operatorId: string, revision: string) {
+  const result = await executeOrderRefund(id, operatorId, revision);
+  return { order: await backofficeOrderDetail(id), ...result };
 }

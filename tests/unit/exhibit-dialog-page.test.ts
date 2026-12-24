@@ -35,6 +35,54 @@ await page.goto("http://exhibit.test");
     const aside=dialog.locator("aside"),header=dialog.locator("header");
     assert.equal((await aside.boundingBox())!.width,400);assert.equal((await header.boundingBox())!.height,76);
     assert.equal(await dialog.getByRole("group").evaluate(element=>getComputedStyle(element).backgroundColor),"rgb(255, 255, 255)");
+    const toolbar = dialog.getByRole("group");
+    await expect(toolbar).toHaveCSS("height", "44px");
+    const checkHover = async () => {
+      await aside.hover();
+      await expect(toolbar).toHaveCSS("opacity", "0.68");
+      await page.mouse.move(520, 440);
+      await expect(toolbar).toHaveCSS("opacity", "1");
+    };
+    await checkHover();
+    await toolbar.hover();
+    await expect(toolbar).toHaveCSS("opacity", "1");
+    await aside.hover();
+    await expect(toolbar).toHaveCSS("opacity", "0.68");
+    await page.screenshot({path:`test-results/exhibit-dialog/${locale}-idle.png`});
+    await buttons.first().focus();
+    await page.keyboard.press("Tab");
+    await expect(toolbar).toHaveCSS("opacity", "1");
+    await header.locator("button").focus();
+    const checkToolbar = async () => {
+      const stage = (await dialog.locator('img[alt="Garden composition study"]').boundingBox())!;
+      const toolbar = (await dialog.getByRole("group").boundingBox())!;
+      assert.ok(toolbar.y >= stage.y + stage.height);
+      assert.ok(Math.abs(toolbar.x + toolbar.width / 2 - stage.x - stage.width / 2) < 1);
+    };
+    const dragEdge = async (x:number, y:number, dx:number, dy:number) => {
+      await page.mouse.move(x,y);
+      await page.mouse.down();
+      await page.mouse.move(x+dx,y+dy,{steps:4});
+      await page.mouse.up();
+    };
+    await checkToolbar();
+    await dragEdge(1397,512,20,0);
+    assert.deepEqual(await dialog.boundingBox(), {x:20,y:40,width:1400,height:944});
+    await dragEdge(30,50,-20,-40);
+    assert.deepEqual(await dialog.boundingBox(), {x:8,y:8,width:1424,height:1008});
+    await checkToolbar();
+    await dragEdge(1422,1006,-60,-60);
+    assert.deepEqual(await dialog.boundingBox(), {x:40,y:40,width:1360,height:944});
+    await dragEdge(720,43,0,-20);
+    assert.equal((await dialog.boundingBox())!.height,984);
+    await page.keyboard.press("Escape");
+    await mount("image","/portal/exh.jpg");
+    await expect(buttons.first()).toBeEnabled();
+    assert.deepEqual(await dialog.boundingBox(), {x:40,y:40,width:1360,height:944});
+    await page.setViewportSize({width:390,height:844});
+    await checkToolbar();
+    assert.equal(await dialog.locator("[data-edge]:visible").count(),0);
+    await page.setViewportSize({width:1440,height:1024});
     for(const icon of await dialog.locator('img[src$="/zoom-out.svg"],img[src$="/zoom-in.svg"]').all()) {
       await icon.evaluate(image=>(image as HTMLImageElement).decode());assert.equal((await icon.boundingBox())!.width,18);
     }
@@ -47,8 +95,8 @@ await page.goto("http://exhibit.test");
     assert.equal(await aside.getByRole("heading",{name:copy.about,exact:true}).count(),1);
     await buttons.nth(1).click();assert.equal(await output.textContent(),"125%");const image=dialog.locator('img[alt="Garden composition study"]');const box=(await image.boundingBox())!;await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();await page.mouse.move(box.x+box.width/2+80,box.y+box.height/2+40);await page.mouse.up();assert.match(await image.getAttribute("style")||"",/translate\(80px,\s*40px\)/);
     await buttons.last().click();assert.equal(await output.textContent(),"100%");assert.match(await image.getAttribute("style")||"",/translate\(0px,\s*0px\)/);await page.screenshot({path:`test-results/exhibit-dialog/${locale}-image.png`});await page.keyboard.press("Escape");assert.equal(await dialog.count(),0);assert.equal(await page.locator("#before").evaluate(element=>document.activeElement===element),true);
-    await mount("video","/sample.webm");await page.waitForFunction(()=>!document.querySelector('dialog [role="group"] button')?.hasAttribute("disabled"),{},{timeout:15000});await dialog.locator("video").evaluate(video=>{(video as HTMLVideoElement).loop=true;});await dialog.getByRole("button",{name:locale==="en-GB"?"Play":"\u64ad\u653e",exact:true}).click();await page.waitForFunction(()=>{const video=document.querySelector("video");return video && !video.paused && video.currentTime>.2 && video.getVideoPlaybackQuality().totalVideoFrames>0;});await buttons.nth(1).click();assert.equal(await output.textContent(),"125%");await buttons.last().click();assert.equal(await output.textContent(),"100%");await page.screenshot({path:`test-results/exhibit-dialog/${locale}-video.png`});await page.keyboard.press("Escape");
-    await mount("model3d","/sample.obj");await page.waitForFunction(()=>!document.querySelector('dialog [role="group"] button')?.hasAttribute("disabled"));const canvas=dialog.locator("canvas");await canvas.waitFor();const before=await canvas.screenshot();const canvasBox=(await canvas.boundingBox())!;await page.mouse.move(canvasBox.x+canvasBox.width/2,canvasBox.y+canvasBox.height/2);await page.mouse.down();await page.mouse.move(canvasBox.x+canvasBox.width/2+130,canvasBox.y+canvasBox.height/2+40,{steps:12});await page.mouse.up();assert.equal((await canvas.screenshot()).equals(before),false,"drag changes the rendered model view");await buttons.nth(1).click();await page.waitForFunction(()=>document.querySelector("output")?.textContent==="125%");await buttons.last().click();await page.waitForFunction(()=>document.querySelector("output")?.textContent==="100%");
+    await mount("video","/sample.webm");await checkHover();await page.waitForFunction(()=>!document.querySelector('dialog [role="group"] button')?.hasAttribute("disabled"),{},{timeout:15000});await dialog.locator("video").evaluate(video=>{(video as HTMLVideoElement).loop=true;});await dialog.getByRole("button",{name:locale==="en-GB"?"Play":"\u64ad\u653e",exact:true}).click();await page.waitForFunction(()=>{const video=document.querySelector("video");return video && !video.paused && video.currentTime>.2 && video.getVideoPlaybackQuality().totalVideoFrames>0;});await buttons.nth(1).click();assert.equal(await output.textContent(),"125%");await buttons.last().click();assert.equal(await output.textContent(),"100%");await page.screenshot({path:`test-results/exhibit-dialog/${locale}-video.png`});await page.keyboard.press("Escape");
+    await mount("model3d","/sample.obj");await page.waitForFunction(()=>!document.querySelector('dialog [role="group"] button')?.hasAttribute("disabled"));const canvas=dialog.locator("canvas");await canvas.waitFor();await checkHover();const before=await canvas.screenshot();const canvasBox=(await canvas.boundingBox())!;await page.mouse.move(canvasBox.x+canvasBox.width/2,canvasBox.y+canvasBox.height/2);await page.mouse.down();await page.mouse.move(canvasBox.x+canvasBox.width/2+130,canvasBox.y+canvasBox.height/2+40,{steps:12});await page.mouse.up();assert.equal((await canvas.screenshot()).equals(before),false,"drag changes the rendered model view");await buttons.nth(1).click();await page.waitForFunction(()=>document.querySelector("output")?.textContent==="125%");await buttons.last().click();await page.waitForFunction(()=>document.querySelector("output")?.textContent==="100%");
     // A single frame capture can take several seconds with software WebGL.
     await expect.poll(async () => (await canvas.screenshot()).equals(before), {
       timeout: 20_000,

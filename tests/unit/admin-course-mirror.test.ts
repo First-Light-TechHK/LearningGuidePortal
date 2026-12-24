@@ -209,20 +209,77 @@ test("publishing a new version replaces course copy and removes custom items ins
       list: [first], fail: false, detail: null,
     };
     const details = (version: typeof first, provides: string[]) => ({
-      ...DETAIL, ...version, provides, detailByLanguage: { "zh-CN": { ...copy, provides, ...(version === first ? { licensor: "学院甲" } : {}) } },
+      ...DETAIL, ...version, provides, detailByLanguage: {
+        "zh-CN": { ...copy, provides, ...(version === first ? { licensor: "学院甲", professorName: "李老师" } : {}) },
+        "en-GB": { professorName: version === first ? "Ada Lee" : "J. Chen" },
+      },
     });
     state.detail = details(first, ["双模式", "自定义"]);
     installProjection(state);
     const { getProductCourse } = await import("../../services/productStore");
     assert.equal((await getProductCourse(first.slug))?.detailByLanguage?.["zh-CN"]?.licensor, "学院甲");
+    assert.equal((await getProductCourse(first.slug))?.detailByLanguage?.["zh-CN"]?.professorName, "李老师");
+    assert.equal((await getProductCourse(first.slug))?.detailByLanguage?.["en-GB"]?.professorName, "Ada Lee");
     assert.deepEqual((await getProductCourse(first.slug))?.features, ["双模式", "自定义"]);
     state.list = [next];
     state.detail = details(next, ["双模式"]);
     const updated = await getProductCourse(next.slug);
     assert.deepEqual(updated?.features, ["双模式"]);
+    assert.equal(updated?.detailByLanguage?.["en-GB"]?.professorName, "J. Chen");
     assert.deepEqual(updated?.detailByLanguage?.["zh-CN"], {
       shortDescription: "简介", overview: "概览全文", outcomes: ["目标"], features: ["双模式"],
     });
+  } finally {
+    await restore();
+  }
+});
+
+test("the course refresh API distinguishes credit-only publications and respects withdrawal inside the detail TTL", async () => {
+  const { restore } = await isolate("lg-credit-republish-");
+  try {
+    process.env.PORTAL_COURSE_SOURCE = "admin";
+    process.env.ADMIN_PORTAL_BASE_URL = "https://admin.sandbox.test";
+    process.env.ADMIN_PORTAL_API_TOKEN = "service-token";
+    process.env.ADMIN_PORTAL_CACHE_TTL_SECONDS = "3600";
+    const first = { ...SUMMARY, slug: "credit-only", publishedVersionId: "v1" };
+    const next = { ...first, publishedVersionId: "v2" };
+    const english = { licensor: "Academy", professorName: "Ada Lee" };
+    const detail = (summary: typeof first, chinese: { licensor: string | null; professorName: string }) => ({
+      ...DETAIL, ...summary, detailByLanguage: { "zh-CN": chinese, "en-GB": english },
+    });
+    const state: FetchState = {
+      list: [first], fail: false, detail: detail(first, { licensor: "学院甲", professorName: "李老师" }),
+    };
+    const requests = installProjection(state);
+    const { getProductCourse } = await import("../../services/productStore");
+    const { GET } = await import("../../app/api/portal/courses/[slug]/route");
+    const read = async () => {
+      const { slug } = first;
+      const response = await GET(new Request(`http://portal.test/api/portal/courses/${slug}?locale=zh-CN`), { params: Promise.resolve({ slug }) });
+      assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+      return (await response.json()).page;
+    };
+    const before = await read();
+    assert.equal((await getProductCourse(first.slug))?.detailByLanguage?.["zh-CN"]?.professorName, "李老师");
+    state.list = [next];
+    state.detail = detail(next, { licensor: null, professorName: " " });
+    const after = await read();
+    const updated = await getProductCourse(first.slug);
+    assert.deepEqual(updated?.detailByLanguage?.["zh-CN"], {});
+    assert.deepEqual(updated?.detailByLanguage?.["en-GB"], english);
+    assert.equal(requests(), 2, "each publication needs only one detail read");
+    assert.equal(before.publishedVersionId, "v1");
+    assert.equal(after.publishedVersionId, "v2");
+    assert.deepEqual(after, { ...before, publishedVersionId: "v2" }, "study state is unchanged");
+
+    state.list = [];
+    const withdrawn = await read();
+    assert.equal(withdrawn.pageState, "withdrawn");
+    assert.equal(withdrawn.publishedVersionId, undefined);
+    assert.equal(await getProductCourse(first.slug), null);
+    state.list = [next];
+    assert.deepEqual(await read(), after);
+    assert.deepEqual((await getProductCourse(first.slug))?.detailByLanguage?.["zh-CN"], {});
   } finally {
     await restore();
   }

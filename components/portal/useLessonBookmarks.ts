@@ -1,16 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import type { LessonBookmark, LessonBookmarkInput, LessonBookmarkSnapshot, LessonBookmarkRestore } from "@/contracts/lesson-bookmark";
+import { sameLessonBookmarkPosition, type LessonBookmark, type LessonBookmarkInput, type LessonBookmarkPosition, type LessonBookmarkSnapshot, type LessonBookmarkRestore } from "@/contracts/lesson-bookmark";
 import { lessonLanguageSaveEvent, type LessonLanguageSave } from "@/lib/lessonLanguageNavigation";
 import type { LessonContent } from "@/contracts/lesson-content";
 import { bookmarkLessonRevision } from "@/lib/lessonBookmarkDisplay";
 import { createClientEventId } from "@/lib/clientEventId";
-import { readingTargetTop, readingViewportTop } from "@/lib/readingViewport";
+import { readingViewportTop } from "@/lib/readingViewport";
+import { readingLineRect, sampleReadingLine } from "@/lib/readingTextPosition";
 import { sameVideoSource } from "@/lib/videoLessonPoint";
 import { createLessonBookmarkSyncStorage } from "@/lib/lessonBookmarkSync";
 
-type Position = Pick<LessonBookmarkInput, "contentId" | "positionMs" | "paragraphId">;
+type Position = LessonBookmarkPosition;
 const blocks = "p,h1,h2,h3,h4,h5,h6,li,blockquote";
 // Bound both response headers and body consumption, including conflict refreshes.
 // A 1.5 s server write plus the response must finish before navigation.
@@ -95,7 +96,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
         && value.contentVersion === version && (mode !== "video" || validVideoPosition(value, contents))
         && (!stored.latest || mode !== "video" || validVideoPosition(stored.latest, contents))) {
         const revision = bookmarkLessonRevision(snapshot.current!.bookmarks, lessonId);
-        const newer = stored.latest && (stored.latest.contentId !== value.contentId || stored.latest.positionMs !== value.positionMs || stored.latest.paragraphId !== value.paragraphId);
+        const newer = stored.latest && !sameLessonBookmarkPosition(stored.latest, value);
         if (value.expectedRevision === (server?.revision || 0) && value.expectedLessonRevision === revision) {
           pending = value; latest = stored.latest || value; restore = latest; dirty = Boolean(newer);
         } else if (server?.clientEventId === value.clientEventId && newer && revision === value.expectedLessonRevision + 1) {
@@ -110,7 +111,6 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     } else if (!selectedContent.current && initialEntryTarget.current && contents.some(content => content.id === initialEntryTarget.current && content.active !== false)) {
       restoreContent.current(initialEntryTarget.current);
     }
-    const same = (a: Position | undefined, b: Position | undefined) => a?.contentId === b?.contentId && a?.positionMs === b?.positionMs && a?.paragraphId === b?.paragraphId;
     let cacheTimer: ReturnType<typeof setTimeout> | undefined, lastCacheWrite = 0;
     const remember = () => {
       clearTimeout(cacheTimer); cacheTimer = undefined; lastCacheWrite = Date.now();
@@ -126,7 +126,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       if (delay === 0) remember();
       else cacheTimer = setTimeout(remember, delay);
     };
-    const capture = (position: Position) => { if (!blocked && !awaitingInteraction && !same(latest, position)) { latest = position; dirty = true; persistSampleSoon(); } };
+    const capture = (position: Position) => { if (!blocked && !awaitingInteraction && !sameLessonBookmarkPosition(latest, position)) { latest = position; dirty = true; persistSampleSoon(); } };
     const refreshRevision = async () => {
       const response = await fetch(`/api/study/bookmarks?courseId=${encodeURIComponent(courseId)}&language=${encodeURIComponent(language)}`, { cache: "no-store", signal: bookmarkSignal() });
       if (!active || !response.ok) return false;
@@ -247,17 +247,20 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       if (scrollOffset === lastTextScroll || (!settled && lastTextScroll !== undefined && scrollOffset < lastTextScroll)) return;
       lastTextScroll = scrollOffset;
       const bounds = reader.getBoundingClientRect();
-      const header = document.querySelector<HTMLElement>(".portal-header")?.getBoundingClientRect();
-      const headerTop = Math.max(0, header && header.top <= 0 ? header.bottom : 0);
-      const viewportTop = Math.max(readingViewportTop(surface), headerTop);
-      const breadcrumb = surface.querySelector<HTMLElement>("[data-lesson-breadcrumb]")?.getBoundingClientRect();
-      // Returning to the original navigation should retain the last reading position.
-      if (breadcrumb && breadcrumb.bottom > headerTop && breadcrumb.top < innerHeight) return;
+      const viewportTop = readingViewportTop(surface);
       const top = Math.max(viewportTop, bounds.top);
       const bottom = Math.min(innerHeight, bounds.bottom);
       if (bottom <= top) return;
-      const entry = textPositions().find(({ element }) => { const rect = element.getBoundingClientRect(); return rect.height > 0 && rect.bottom > top && rect.top < bottom; });
-      if (entry) capture(entry.position);
+      let fallback: Position | undefined;
+      for (const { element, position } of textPositions()) {
+        const rect = element.getBoundingClientRect();
+        if (rect.height <= 0 || rect.bottom <= top || rect.top >= bottom) continue;
+        fallback ??= position;
+        const line = sampleReadingLine(element, top, bottom);
+        if (line) { capture({ ...position, ...line }); return; }
+        if (!element.textContent?.trim()) break;
+      }
+      if (fallback) capture(fallback);
     };
     const scan = () => {
       if (!active) return;
@@ -274,13 +277,14 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
             : entries.find(entry => entry.position.paragraphId === restore?.paragraphId)?.element;
           const reader = surface.querySelector<HTMLElement>("[data-text-reader]");
           if (target && reader) {
-            const headerTop = readingTargetTop(surface, target);
-            if (getComputedStyle(reader).overflowY === "visible") window.scrollBy(0, target.getBoundingClientRect().top - headerTop - 12);
-            else reader.scrollTop += target.getBoundingClientRect().top - reader.getBoundingClientRect().top - 12;
+            const line = restorePolicy === "position" ? readingLineRect(target, restore?.textOffset) : undefined;
+            const targetTop = (line || target.getBoundingClientRect()).top;
+            const gap = line ? -Math.min(restore?.lineOffsetPx ?? 0, Math.max(0, line.height - 1)) : 12;
+            if (getComputedStyle(reader).overflowY === "visible") window.scrollBy(0, targetTop - readingViewportTop(surface) - gap);
+            else reader.scrollTop += targetTop - reader.getBoundingClientRect().top - gap;
           }
-          // Initial positioning shows the LP heading while retaining the saved paragraph.
           restored = true;
-          // Sticky sidebar limits settle after the compact bar appears. Ignore that layout
+          // Sticky sidebar limits settle after layout. Ignore that layout
           // adjustment just like the initial programmatic LP/paragraph restoration.
           restoreFrame = requestAnimationFrame(() => {
             if (!active) return;

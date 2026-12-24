@@ -1,5 +1,15 @@
 # Phase 1：API contract
 
+`POST /api/study/bookmarks` 的文本书签可附带 `textOffset` 和 `lineOffsetPx`，分别记录正文块内的 UTF-16 字符偏移和阅读区上沿相对该字符所在行的 CSS 像素偏移。两项都是整数，`lineOffsetPx` 需要同时提供 `textOffset`。沿用现有 GET、版本及幂等校验，同一事件的定位字段必须一致。仅含 `paragraphId` 的旧请求继续有效。
+
+`GET/POST /api/subscription`、学习中心订阅摘要和运营订单中的嵌套订阅不返回内部 `stripeEnvironment`。Webhook 环境日志仅供服务端排查，不改变 HTTP 响应、验签或重试规则。
+
+购买与升级回跳使用 `GET /api/my-learning/orders?orderId=<id>`。仅在登录账户内查询，返回 `{ok:true,data:{orders:[{id,status}]}}`，私有且禁止缓存。缺少登录态返回 401，格式错误返回 400，订单不存在或属于其他账户统一返回 404。不带 `orderId` 时保留原有订单列表协议。GET 不调用 Stripe，也不授予权益。
+
+`POST /api/my-learning/orders/:orderId` 的 `check` 继续校验登录态、Origin 和订单归属。同一进程内相同账户、相同订单共享进行中的核对。单笔核对启动间隔至少 1.5 秒，单账户 10 秒最多启动 8 次，达到上限返回 429。前端保持待确认并继续本地观察。多实例之间由原事务和唯一约束保证履约幂等。Webhook、内部补偿、取消与继续付款不复用这项限流。
+
+`POST /api/payment/webhook` 在 `STRIPE_SANDBOX=1` 下先验证原始请求和当前端点签名。明确属于其他环境且未命中本地绑定时返回 HTTP 200 和 `{"ok":true,"ignored":true,"reason":"different_environment"}`，不写入已处理事件。签名错误、Live 事件和归属冲突返回 400。无法确定来源时保留原有业务校验与错误响应。仅从服务端配置、Stripe 对象及本地记录判定归属。
+
 Course learning mode and recovery (2026-12-17). `PUT /api/courses/:courseId/learning-mode` keeps the existing request body. The server checks cancellation and a 4.5 second write budget after verifying the course and again inside the transaction. HTTP 408 `request_expired` indicates cancellation or deadline expiry. HTTP 409 `stale_mode` indicates another choice committed first for the same User, Course and access context. Keep the current Lesson available on either error. A deliberate retry reads a fresh revision. HTTP 409 `access_changed` continues to refresh access.
 
 Admin lesson projection (2026-12-13). A lesson or video learning point title and an exhibit title may contain up to 255 UTF-16 code units. An exhibit description may contain 5,000 and its optional source may contain 2,000. New publications report invalid copy by field and language. Historical Admin labels beyond these limits are shortened with a visible ellipsis when displayed. Media URLs, identity checks, HTML and payload limits remain unchanged. The learner can load a preview thumbnail only for an exhibit included in that preview.
@@ -11,6 +21,8 @@ The existing application assessment GET accepts `view=status&evaluationId=…&kn
 For `POST /api/ai-tutor`, reuse `eventId` when resending the same operation after a connection failure. If its saved reply is still last in the conversation, Portal returns the stored text and the original `X-Tutor-Answer-Id`. Reusing the ID for different input or after a later turn returns HTTP 409 with `AI_TUTOR_CONVERSATION_CHANGED`. Reload the conversation before starting a new operation.
 
 For a published Admin lesson, the application definition includes an opaque `revision` and an empty `reference` array. The browser echoes `displayedRevision`. A changed question, reference or criterion returns HTTP 409 with `ASSESSMENT_SOURCE_CHANGED` on new submissions. Already accepted events keep their original evaluation. Portal derives the commerce course, published version, lesson and effective content language from the entitled course. A learner cannot select an arbitrary course version or send the grading rubric.
+
+For a published question list, new submissions must include `questionId`, `displayedRevision` and `displayedQuestion`. Portal pins the selected question as `applicationQuestionId` and assigns the sole test the server-side identity `default`. The grading service resolves the published answer and any question-specific criteria, falling back to the shared test criteria when the question inherits them. Preparation returns a version-bound `bindingId`. Scoring steps, final results and Tutor must match it. Older evaluations retain their original binding format. The learner definition never includes the grading criteria.
 
 Portal stores `evaluation.courseSource` with the course ID, course version ID, lesson ID, content language and discipline. The internal preparation request omits `releaseId` until Backoffice resolves it. A string pins a KS Release. Explicit null pins course-only mode when enabled. Temporary retrieval errors never select that mode. Retries and Tutor use these same values and verify the question binding. Older evaluations without a course source retain KS matching. A missing course rubric selects subject defaults.
 
@@ -28,7 +40,9 @@ The Node scheduler claims due work in the existing assessment store. The interna
 
 Portal requests `application_feedback.v4` for new evaluations. The report contains a diagnosis and ordered dimensions with a stable key, name, result, process, evidence and reason. The learner sees each reason in the table and the original response once in a collapsed section. Existing v1–v3 results remain readable. Author criteria and teaching card IDs stay on the server.
 
-`POST /api/courses/[courseId]/lessons/[lessonId]/assessments/application/tutor` accepts `evaluationId`, `locale`, `eventId`, `version`, `action` and `message`. Actions are `start`, `send`, `undo` and `regenerate`. Start restores the current submission. For a version conflict, reload via start. Tutor responses contain a chat version, status (`active`, `completed` or `unavailable`), derived completion flag and visible exchanges with optional timestamps. Completion requires explicit evidence. Start repairs a legacy single-message session only when the original evaluation indicates unresolved work and no valid question or completion was saved. Undo and regenerate never count as answers. The server resolves the original answer, question and bound Release before calling the Backoffice tutor endpoint. The grade and chat have independent versions.
+`POST /api/courses/[courseId]/lessons/[lessonId]/assessments/application/tutor` accepts `evaluationId`, `locale`, `eventId`, `version`, `action` and `message`. Actions are `start`, `send`, `undo`, `regenerate` and `retry`. Start restores the current submission. For a version conflict, reload via start. Tutor responses contain a chat version, status (`active`, `completed` or `unavailable`), derived completion flag and visible exchanges with optional timestamps. Completion requires explicit evidence. Start repairs a legacy single-message session only when the original evaluation indicates unresolved work and no valid question or completion was saved. Undo and regenerate never count as answers. The server resolves the original answer, question and bound Release before calling the Backoffice tutor endpoint. The grade and chat have independent versions.
+
+An active session may expose `retryable: true` when the latest answer was saved but its assessment could not be verified. Send `retry` with the current version and a fresh event ID, without a replacement message. The server replays the saved answer against its previous state, retaining its timestamp and replacing only the failed exchange. Redeliver the same event ID after a transport failure. Regenerate is unavailable for pending judgements. Private diagnostic evidence, teaching goals and attempt state stay on the server.
 
 DEV `GET /api/health` returns the build's Git SHA when available. For source archives, `buildCommit` stays null and `version` is the release SHA verified against the built `sourceDigest`, or `unknown` for an unverified deployment. DEV also exposes the Next.js `buildId` to distinguish separate builds of identical source. The managed Node source digest covers every selected input except the root Dockerfile. The independent `archiveDigest` also includes that file. Unverified DEV builds may include ordered short hashes in `sourceParts` to diagnose a mismatch without returning paths or file contents. Readiness still controls HTTP 200/503.
 
@@ -310,7 +324,9 @@ Authorised Lesson access includes all active `LessonContent` knowledge points be
 - Opening an owned historical card checks the version against its original course release. Withdrawal and deletion return HTTP 410 with `COURSEWARE_WITHDRAWN` or `COURSEWARE_DELETED`. Previously issued file tickets also stop serving the affected version. Archiving a published courseware version retains access for existing references.
 
 - The learner route requests `Accept: application/x-ndjson` for `POST /api/ai-tutor`. It receives newline-delimited `delta`, `courseware`, `coursewareSuggestion` and `done` objects. The original text stream is available to callers that omit this media type.
-- Before the Portal starts streaming, an upstream transport failure returns HTTP `502` with `AI_TUTOR_UPSTREAM_UNAVAILABLE`. A recognized upstream timeout returns HTTP `504` with `AI_TUTOR_UPSTREAM_TIMEOUT`. Both codes use the localized temporary-unavailability notice.
+- A personal Tutor POST uses a new `X-Tutor-Request-Id` UUID per attempt. Portal returns it in the response and forwards it to the Backoffice chat endpoint for diagnostics. Keep using `eventId` for operation replay.
+- Before streaming, model transport failures return `502 AI_TUTOR_UPSTREAM_UNAVAILABLE`, unreachable Tutor services return `503 KS_TUTOR_UNAVAILABLE`, and timeouts return `504 AI_TUTOR_UPSTREAM_TIMEOUT`. An interrupted answer can return `502 KS_TUTOR_STREAM_ERROR`. After streaming begins, a failed NDJSON response ends with `{"error":{"code":"..."}}` and no `done`. Retry failures preserve the previous saved answer. Clients display localized notices and never render raw service errors.
+- Personal chat uses a 90-second Backoffice budget with 30-second connection, 40-second first content and 20-second idle limits. Portal defaults to 100 seconds unless the existing timeout setting overrides it. No automatic model retry is added.
 - Regenerating a saved reply uses `action: "retry"` and the saved question's `lastUserAt`. A stale target returns `409 AI_TUTOR_CONVERSATION_CHANGED`. A failed question that was never saved is sent again as a new message in the same conversation.
 - A successful NDJSON `done` event carries `userCreatedAt`, the stored time of that turn's question, for the next Retry request.
 - `DELETE /api/ai-tutor?reset=1` replaces the caller's lesson conversation with an empty conversation and returns `{ ok: true, conversationId }`. The replacement is reserved before the response so a late first reply from the previous chat cannot be saved.
@@ -376,7 +392,7 @@ Category-to-Everything upgrade revision: upgrade quote/order JSON adds `upgradeP
 
 Checkout success URLs (purchase, trial activation and upgrade) are `/{locale}/account/my-learning/subscription?orderId={orderId}` on the trusted Checkout origin. Completed Checkout retries return the same local destination. The order ID selects an owned pending order for UI refresh only; it never proves payment or grants access. Cancellation URLs remain on subscription confirmation.
 
-`POST /api/subscription/quote` accepts `{ planId, kind: "purchase" | "trial" }`. The server resolves the configured lookup key, validates a licensed USD recurring Price with a 6/12-month period, and snapshots Price ID, amount, currency and term. Checkout accepts only the owned quote ID and required consents, never a client-supplied price. All eight Pricing combinations use subscription Checkout. Unavailable/misconfigured prices are disabled; no demo amount is charged as a fallback. Webhooks verify the current provider objects and apply payment, subscription and entitlement state with event deduplication. Existing course/mobile prices are not mapped to category prices.
+`POST /api/subscription/quote` accepts `{ planId, kind: "purchase" | "trial" }`. The server resolves the configured lookup key or Price ID, validates an active licensed recurring per-unit USD Price and saves Price ID, amount, currency, display `termMonths` and `price.billingPeriod` from Stripe `recurring.interval` and `recurring.interval_count`. A client-supplied period is ignored. Checkout revalidates the pinned Price, including the actual interval and count. Only internal test environments permit a different billing period. Mismatches use `price_unavailable` or `quote_expired`. A credit upgrade requires matching periods (12 months and one year are equivalent) and the existing amount and coupon rules. Cross-period credit is unavailable (`upgrade_unavailable`). Checkout accepts only the owned quote ID and required consents, never a client-supplied price. All eight Pricing combinations use subscription Checkout. Unavailable/misconfigured prices are disabled; no demo amount is charged as a fallback. Webhooks verify the current provider objects and apply payment, subscription and entitlement state with event deduplication. Existing course/mobile prices are not mapped to category prices.
 
 Portal login links carry `returnTo=<encoded local pathname + query + hash>`. Email entry, password sign-in, registration switches and OAuth links retain it. The sign-in page validates it with `safeReturnTo`; external, protocol-relative and backslash/control-character URLs fall back to My Learning. Login and registration pages are not used as the source when switching auth entry points. No login API payload or database change is required.
 
@@ -531,7 +547,7 @@ Feedback 使用显式配置的 `TUTOR_FEEDBACK_BACKOFFICE_URL`。该地址留空
 
 ## BackOffice Order Management V1.6
 
-BackOffice 员工会话访问 `GET /api/orders`、`GET /api/orders/:id`、`GET /api/orders/:id/receipt` 和 `POST /api/orders/:id/confirm-refund`。读取要求 Order 的 VIEW 权限，确认要求 EDIT_EXISTING。服务器从员工会话取得操作者，向 Portal 的 `/api/integration/orders` 同名路径转发。列表查询参数为 `search`、`status`、`product`、UTC 支付日 `from/to`、`page/pageSize`。成功收据请求从 BackOffice 重定向到经校验的 Stripe 托管 URL。
+BackOffice 员工会话访问 `GET /api/orders`、`GET /api/orders/:id`、`GET /api/orders/:id/receipt`、`POST /api/orders/:id/refund-preview` 和 `POST /api/orders/:id/confirm-refund`。读取要求 Order 的 VIEW 权限，核验和确认要求 EDIT_EXISTING。服务器从员工会话取得操作者，向 Portal 的 `/api/integration/orders` 同名路径转发。列表查询参数为 `search`、`status`、`product`、UTC 支付日 `from/to`、`page/pageSize`。成功收据请求从 BackOffice 重定向到经校验的 Stripe 托管 URL。
 
 订单列表项的 `purchaseScope` 为所购分类、全站包或无法确认范围的 `null`。Portal 使用订单快照，缺少快照时回查方案。`product=category:<分类规范名称>` 在分页前匹配所购分类，`product=scope:everything` 匹配所有全站包方案，同时支持既有套餐 ID。BackOffice 从课程目录为订单列表附加四个已确认的一级分类选项，目录读取失败时返回 `categories: null`，订单列表和全站包筛选仍可使用。
 
@@ -541,7 +557,11 @@ BackOffice 员工会话访问 `GET /api/orders`、`GET /api/orders/:id`、`GET /
 
 本地旧订单缺少 `paidAt` 时，可从 Portal 根目录运行 `node --env-file=.env.local --require ./scripts/register-tsconfig-paths.cjs --import tsx scripts/backfill-local-stripe-paid-at.ts` 预览。核对后加 `--apply` 写入。脚本仅接受本地 DEV Stripe Sandbox，按已关联的测试 Invoice 核对订阅、币种、金额和实际支付时间，写入前备份受影响记录。
 
-确认以运营已经在 Stripe Dashboard 完成全额退款为前提。Portal 在现有聚合事务中保存订单状态、撤权和审计；重复请求返回相同的当前状态。无法唯一识别历史权限来源时返回 `409 access_unresolved`，订单和权限可在查明后重试。后续独立付款周期、其他订单授权与历史收据分别保留。集成契约见 `contracts/backoffice-orders.ts`。
+运营先在 Stripe Dashboard 退款。打开退款弹窗时才执行预检，返回原实付金额 `amountMinor`、成功退款合计 `refundedMinor` 和核验结果 `none/pending/failed/partial/full`。这些结果只用于弹窗。仅核实全额退款且作用范围明确时返回 `impact` 和 `revision`。确认时提交 `{ revision }`，Portal 重新核验。支付、周期、权限归属不明确时返回 409，Stripe 不可用时返回 503。
+
+当前周期先记录操作，再立即取消对应 Stripe 订阅（不另开票、不按比例结算）。确认已取消后才在本地事务中更新订单、撤销本单授权并写审计。已结束的历史周期只处理原订单，保留后续独立付款、其他授权和收据。已完成的重复确认返回 `duplicate`。详情字段 `refundFollowUp` 为 `retry` 时重新核验并继续处理，为 `check` 时可核对旧人工确认记录。集成契约见 `contracts/backoffice-orders.ts`。
+
+退款预检和确认会核对订单、订阅及 Stripe 对象的沙盒环境标记。环境归属冲突或当前订阅仍有待付款升级时，返回 `409 refund_review`。已核实全额退款并开始停订后，若结果尚未确认，暂不能用这笔付款抵扣升级或恢复续费。管理员重新核验后可继续原操作，无需再次退款。
 
 ## Admin course video segments
 
@@ -551,7 +571,8 @@ For Admin-projected video, a segment timeline entry and its learning point may b
 
 ## Application Tutor · Socratic v2
 
-Portal 的 application/tutor 继续使用 start、send、undo、regenerate、eventId 与 version，内部调用传 dialogueVersion=socratic.v2，沿用 teaching.v1。私有 session.version=2 保存卡片、返回目标和 learning。finished 只表示原题已完成，paused 表示已暂停，均允许继续对话。未带版本的活动记录按原协议恢复。
+Portal 的 application/tutor 继续使用 start、send、undo、regenerate、retry、eventId 与 version，内部调用传 dialogueVersion=socratic.v2，沿用 teaching.v1。私有 session.version=2 保存卡片、返回目标和 learning。finished 只表示原题已完成，paused 表示已暂停，均允许继续对话。未带版本的活动记录按原协议恢复。
+仅当最新回答已保存且判断未完成时返回 `retryable: true`。此时用 `retry` 重放已保存的回答，保留发送时间，不接受替换文本。网络重发使用原 eventId，判断成功后才可重新生成教学回复。
 
 ## Lesson, support and reschedule timing (2026-12-16)
 
@@ -576,3 +597,10 @@ The Admin fields below are optional on earlier published snapshots. They require
 - Subscription queries join the viewer's plans, subscriptions and orders. Personal cards read one snapshot, calculate expiry at read time and only inspect studied syllabuses. Neither read persists expiry or enters the product writer queue.
 - A consenting reporting client sends the opening UUID in `x-reporting-event` on GET /api/reporting/events. The returned `x-reporting-context` binds POST retries to that opening, viewer and Hong Kong day. POST rechecks consent, access, event data and course membership. Legacy clients can still submit once without the header. The browser makes at most three attempts with one event ID and keeps no durable browsing queue. A 409 stops a changed-context or cross-day delivery. Temporary verification failure returns 503. Identical event IDs count at most once.
 - A published public preview is limited to the first public lesson. Hidden records without current enrolment are not distinguishable from absent rows to analytics. A private lesson needs a current grant. An unreachable group course verifier reports 503 rather than a permanent withdrawal.
+
+## 课程署名与可选邮件（2026-12-18）
+
+- Admin 课程详情的 `detailByLanguage[locale].professorName` 为可选字符串。客户端按当前语言读取并去除两端空白。缺失、空值及非字符串均隐藏。
+- `GET /api/integration/notifications/templates` 中，只有续费成功和升级成功模板提供布尔型 `emailEnabled`。渠道列表表示可配置的渠道。对于这两项，只有保存为 `true` 才会向学员发送产品邮件。
+- `PUT /api/integration/notifications/templates/:id` 和带 `id` 的集合 PUT 接受 `emailEnabled`、`en`、`zh` 和 `expectedUpdatedAt`。省略开关会保留原值。旧客户端仅发送站内信字段时保留原邮件文案。邮件使用 `subject`、`emailBody`、`emailButtonText`，中英文分别编辑，中文留空时该渠道使用英文。保存成功后返回更新的 `template`。
+- 非布尔开关、给其他模板传入该开关、关闭锁定模板或变量无效均返回 400。过期版本返回 409。操作者来自后台登录会话。发送测试只使用操作员邮箱，不开启学员投递。

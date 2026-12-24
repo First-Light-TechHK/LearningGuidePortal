@@ -10,7 +10,7 @@ test("public Lesson server props exclude hidden text and media before signing, a
   const state = { user: { id: "user", nickname: "Learner" } as unknown, allowed: false, course: course as unknown, signed: [] as unknown[], preferredMode: null as string | null, recommendationRequests: [] as unknown[], pending: null as Promise<void> | null, badCover: false, coursewareRequests: [] as string[][] };
   (globalThis as unknown as { textPreviewRoute: unknown }).textPreviewRoute = state;
   const bundle = await build({ entryPoints: ["app/[locale]/portal/courses/[slug]/public-lesson/page.tsx"], bundle: true, write: false, platform: "node", format: "cjs", jsx: "automatic", external: ["react/jsx-runtime"], plugins: [{ name: "route-dependencies", setup(b) {
-    b.onResolve({ filter: /next\/navigation|services\/(productStore|productAuth|courseMediaSigning|courseware|persistence\/s3)$|components\/portal\/(PreviewLessonView|PortalHeader|CourseThumbnail)$/ }, args => ({ path: args.path, namespace: "mock" }));
+    b.onResolve({ filter: /next\/navigation|services\/(productStore|productAuth|courseMediaSigning|courseware|persistence\/s3)$|components\/portal\/(PreviewLessonView|PortalLanguageLink|CourseThumbnail)$/ }, args => ({ path: args.path, namespace: "mock" }));
     b.onLoad({ filter: /.*/, namespace: "mock" }, args => ({ contents:
       args.path === "next/navigation" ? "export function redirect(url){throw new Error('redirect:'+url)};export function notFound(){throw new Error('not-found')}"
       : args.path.endsWith("productStore") ? "export async function readLessonSession(){const state=globalThis.textPreviewRoute;return {status:'available',course:state.course,entitled:state.allowed,bookmarkSnapshot:state.allowed?{bookmarks:{},versions:{}}:undefined,mode:'text',preferredMode:state.preferredMode,completion:{completedLessonIds:[],completedContentIds:[]}}};export function publicFirstLesson(course){return course.sections[0].lessons[0]};export async function listPreviewCourseRecommendations(course){globalThis.textPreviewRoute.recommendationRequests.push(course);await globalThis.textPreviewRoute.pending;return [{id:'same',title:'Same category',cover:'/same.jpg'},{id:'other',title:'Other category'}]}"
@@ -19,7 +19,7 @@ test("public Lesson server props exclude hidden text and media before signing, a
       : args.path.endsWith("courseware") ? "export async function publishedCourseware(course,lesson){globalThis.textPreviewRoute.coursewareRequests.push([course,lesson]);return []}"
       : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(url){if(globalThis.textPreviewRoute.badCover && url==='/same.jpg')throw new Error('signing failed');return url}"
       : args.path.endsWith("CourseThumbnail") ? "export function courseImageFor(){return '/fallback.jpg'}"
-      : "export const PreviewLessonView=()=>null;export const PortalHeader=()=>null;" }));
+      : "export const PreviewLessonView=()=>null;export const PortalLanguageLink=()=>null;" }));
   } }] });
   await mkdir("test-results/text-preview", { recursive: true });
   const filename = path.resolve("test-results/text-preview/route.cjs"); await writeFile(filename, bundle.outputFiles[0].text);
@@ -34,7 +34,7 @@ test("public Lesson server props exclude hidden text and media before signing, a
     release();
     state.pending = null;
     assert.ok(result, "the preview lesson must render before recommendations resolve");
-    const props = result.props.children[1].props;
+    const props = result.props.children.props;
     assert.deepEqual(await props.mediaContents, props.lesson.contents);
     assert.equal(props.entitled, false); assert.equal(props.textPreview.rule, "first-point"); assert.equal(props.nextHref, null);
     assert.equal(state.recommendationRequests.at(-1), course);
@@ -44,14 +44,14 @@ test("public Lesson server props exclude hidden text and media before signing, a
     ]);
     assert.doesNotMatch(JSON.stringify(props), /POINT-[23]-SECRET|LEGACY-SECRET|hidden-image/);
     assert.ok(!JSON.stringify(state.signed).includes("hidden-image"), "locked media must be removed before issuing signatures");
-    const positioned = (await invoke(locale, "public", "text-2")).props.children[1].props;
+    const positioned = (await invoke(locale, "public", "text-2")).props.children.props;
     assert.equal(positioned.initialContentId, "text-2", "the preview route retains the server-selected mode position");
     assert.doesNotMatch(JSON.stringify(positioned.lesson), /POINT-[23]-SECRET/);
     assert.equal(state.coursewareRequests.length, coursewareRequestCount);
     state.allowed = true;
     state.preferredMode = "video";
     const requestCount = state.recommendationRequests.length;
-    const entitled = (await invoke(locale)).props.children[1].props;
+    const entitled = (await invoke(locale)).props.children.props;
     assert.equal(entitled.textPreview, undefined); assert.equal(entitled.trialGate, undefined); assert.match(JSON.stringify(entitled.lesson), /POINT-3-SECRET/);
     assert.equal(state.recommendationRequests.length, requestCount);
     assert.deepEqual(state.coursewareRequests.slice(coursewareRequestCount), [["course", "public"]]);
@@ -61,17 +61,17 @@ test("public Lesson server props exclude hidden text and media before signing, a
     state.allowed = false; state.signed = []; state.preferredMode = null;
   }
   state.badCover = true;
-  const covers = await (await invoke()).props.children[1].props.trialGate.recommendations;
+  const covers = await (await invoke()).props.children.props.trialGate.recommendations;
   assert.equal(covers[0].image, null);
   assert.equal(covers[1].image, "/fallback.jpg");
   const unavailable = Promise.withResolvers<void>();
   state.pending = unavailable.promise;
-  const failed = (await invoke()).props.children[1].props.trialGate;
+  const failed = (await invoke()).props.children.props.trialGate;
   unavailable.reject(new Error("catalogue unavailable"));
   assert.equal(await failed.recommendations, null);
   const stalled = Promise.withResolvers<void>();
   state.pending = stalled.promise;
-  const slow = (await invoke()).props.children[1].props.trialGate;
+  const slow = (await invoke()).props.children.props.trialGate;
   const keepAlive = setTimeout(() => stalled.resolve(), 6000);
   try {
     assert.equal(await slow.recommendations, null, "deadlines must close the pending stream");

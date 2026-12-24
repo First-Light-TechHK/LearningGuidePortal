@@ -15,6 +15,48 @@ async function buildSync() {
   });
 }
 
+test("restored course tabs detect credit-only publications without changing Study or polling visitors", async () => {
+  const bundle = await buildSync();
+  const browser = await chromium.launch({ args: ["--mute-audio"] });
+  try {
+    const page = await browser.newPage();
+    const initial = { pageState: "available", cta: "start_preview", actionLessonId: "one", progress: 0, openedLearningPointCount: 0, syllabus: [] };
+    let version = "v1", reads = 0;
+    await page.route("**/*", route => {
+      if (new URL(route.request().url()).pathname.startsWith("/api/portal/courses/")) {
+        reads++;
+        return route.fulfill({ json: { ok: true, page: { ...initial, publishedVersionId: version } } });
+      }
+      return route.fulfill({ contentType: "text/html", body: "<div id='root'></div>" });
+    });
+    await page.goto("http://credit-sync.test/course");
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    const mount = (syncMode: "study" | "publication") => page.evaluate(props =>
+      (window as unknown as { mount: (props: object) => void }).mount(props),
+      { slug: "credit-only", locale: "zh-CN", syncMode, snapshot: { ...initial, publishedVersionId: version } });
+    const refreshes = () => page.evaluate(() => (window as unknown as { refreshCount: number }).refreshCount);
+    const restored = async (expected: number) => {
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+      await page.waitForFunction(n => (window as unknown as { refreshCount: number }).refreshCount >= n, expected, { timeout: 3000 });
+      assert.equal(await refreshes(), expected);
+    };
+    await mount("study");
+    await page.waitForLoadState("networkidle");
+    assert.equal(await refreshes(), 0);
+    assert.equal(reads, 1);
+    version = "v2";
+    await restored(1);
+    await mount("publication");
+    await page.waitForLoadState("networkidle");
+    assert.equal(reads, 2, "visitors do not re-fetch on mount");
+    version = "v3";
+    await restored(2);
+    assert.equal(reads, 3, "one restoration check per visitor");
+  } finally {
+    await browser.close();
+  }
+});
+
 test("course restoration refreshes changed Study/access once and keeps the current page on failed or aborted reads", async () => {
   const bundle = await buildSync();
   const browser = await chromium.launch();
