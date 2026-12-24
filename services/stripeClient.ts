@@ -18,14 +18,28 @@ export function getStripe() {
   return stripe;
 }
 
+export async function retrieveConfiguredPrice(reference: string, expandProduct = false): Promise<Stripe.Price> {
+  const prices = getStripe().prices;
+  if (reference.startsWith("price_")) {
+    try {
+      const price = await prices.retrieve(reference, expandProduct ? { expand: ["product"] } : {});
+      if (price.id !== reference) throw new Error("Stripe price identity mismatch.");
+      return price;
+    } catch (error) {
+      // A lookup key can also begin with price_. Only a definite missing ID permits another lookup.
+      if (!(error instanceof Stripe.errors.StripeInvalidRequestError) || error.code !== "resource_missing") throw error;
+    }
+  }
+  const result = await prices.list({ active: true, lookup_keys: [reference], limit: 2, ...(expandProduct && { expand: ["data.product"] }) });
+  if (result.has_more || result.data.length !== 1) throw new Error("Expected one active Stripe price.");
+  return result.data[0];
+}
+
 export async function resolveStripePrice(planId: string, months: number, amountMinor?: number, currency = "usd") {
   const reference = configuredStripePrice(planId);
   if (!reference) throw new Error(`No Stripe price is configured for ${planId}.`);
-  const prices = reference.startsWith("price_") ? [await getStripe().prices.retrieve(reference)]
-    : (await getStripe().prices.list({ active: true, lookup_keys: [reference], limit: 2 })).data;
-  if (prices.length !== 1) throw new Error(`Expected one active Stripe price for ${planId}.`);
-  const price = prices[0];
-  return validateStripePrice(price, { months, amountMinor, currency });
+  const price = await retrieveConfiguredPrice(reference);
+  return validateStripePrice(price, { months, amountMinor, currency, period: "catalogue" });
 }
 
 export async function getSubscriptionPaymentUrl(subscriptionId: string, customerId: string) {

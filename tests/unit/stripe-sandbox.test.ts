@@ -4,7 +4,7 @@ import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type Stripe from "stripe";
-import { validateStripePrice } from "../../services/stripePrices";
+import { validateStripeBillingPeriod, validateStripePrice } from "../../services/stripePrices";
 
 const originalCwd = process.cwd();
 let directory: string;
@@ -29,6 +29,30 @@ test("annual price validates; accidental monthly, live, amount and currency mism
   assert.throws(() => validateStripePrice({ ...price, livemode: true }, { months: 12 }));
   assert.throws(() => validateStripePrice(price, { months: 12, amountMinor: 3900 }));
   assert.throws(() => validateStripePrice({ ...price, currency: "hkd" }, { months: 12 }));
+});
+
+test("T01-T08 T26-T27: replacement periods require an explicit internal Stripe sandbox and test Price", () => {
+  const original = { ...process.env };
+  try {
+    for (const [app, storage] of [["DEV", "local"], ["DEV", "postgresql"], ["SIT", "postgresql"], ["UAT", "postgresql"]]) {
+      Object.assign(process.env, { APP_ENV: app, STORAGE_BACKEND: storage });
+      for (const [interval, interval_count] of [["day", 1], ["day", 6], ["day", 31], ["week", 1], ["week", 4], ["month", 6], ["month", 12], ["year", 1]] as const) {
+        const remote = { ...price, recurring: { ...price.recurring!, interval, interval_count } };
+        assert.deepEqual(validateStripeBillingPeriod(remote, { months: 6, period: "catalogue" }), { interval, intervalCount: interval_count });
+        assert.throws(() => validateStripeBillingPeriod({ ...remote, livemode: true }, { months: 6, period: "catalogue" }));
+      }
+    }
+    const short = { ...price, recurring: { ...price.recurring!, interval: "day" as const, interval_count: 31 } };
+    assert.throws(() => validateStripePrice(short, { months: 6 }), "a legacy quote has no proof of a day-based term");
+    for (const app of ["SANDBOX", "PROD", "PPE", "", "unknown", "DEV", "SIT", "UAT"]) {
+      for (const flag of ["0", "", "true", "1"]) {
+        Object.assign(process.env, { APP_ENV: app, STRIPE_SANDBOX: flag });
+        if (flag === "1" && ["DEV", "SIT", "UAT"].includes(app)) continue;
+        assert.throws(() => validateStripePrice(short, { months: 6, period: "catalogue" }));
+        assert.equal(validateStripePrice(price, { months: 12, period: "catalogue" }).id, price.id);
+      }
+    }
+  } finally { process.env = original; }
 });
 
 async function fixture() {

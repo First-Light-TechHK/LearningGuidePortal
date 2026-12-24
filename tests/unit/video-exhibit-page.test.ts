@@ -78,9 +78,10 @@ test("video exhibit surfaces follow clip windows and preserve playback across di
       await page.screenshot({path:`test-results/video-exhibit/${locale}-single-video-mode.png`,fullPage:true});
       const lessonVideo = page.locator("video.la-lesson-video");
       assert.equal(await lessonVideo.getAttribute("poster"), null);
-      assert.equal(await lessonVideo.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(0, 0, 0)");
+      assert.equal(await lessonVideo.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
       await page.evaluate(props=>(window as unknown as {mount:(p:unknown)=>void}).mount(props), {...entryProps, key:"real-cover", poster:"/courses/cover.jpg"});
       assert.equal(await lessonVideo.getAttribute("poster"), "/courses/cover.jpg");
+      assert.equal(await lessonVideo.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
       for (const contents of [lesson.contents.filter(item=>item.type==="text"), []]) {
         await page.evaluate(props=>(window as unknown as {mount:(p:unknown)=>void}).mount(props), {...entryProps,lesson:{...lesson,body:contents.length ? "" : "Legacy reading",contents},outline:entryProps.outline.map(item=>({...item,modes:["text"]}))});
         assert.equal(await fixedMode.textContent(), getMessages(locale).previewVideoDesign.textMode);
@@ -103,7 +104,7 @@ test("video exhibit surfaces follow clip windows and preserve playback across di
       await modeSwitch.waitFor();
       const modeControl=page.locator("[data-reading-outline] .lg-ant-select");
       const setMode=async(mode:"text"|"video")=>{await modeSwitch.click();await page.getByRole("option",{name:mode==="text"?getMessages(locale).previewVideoDesign.textMode:getMessages(locale).previewVideoDesign.videoMode,exact:true}).click();};
-      await page.locator('nav [aria-current="page"]').filter({hasText:locale==="en-GB"?"Lesson":"课时"}).waitFor();
+      await page.getByRole("navigation", { name: getMessages(locale).readingNavigation.label }).waitFor();
       assert.ok((await modeControl.boundingBox())!.width<=120);
       await page.waitForLoadState("networkidle");
       assert.notEqual(await page.evaluate(()=>(window as unknown as {refreshed?:boolean}).refreshed),true,"background open saves must not refresh and interrupt the mode dropdown");

@@ -2,6 +2,7 @@ import { processLegacyStripeEvent } from "./stripeLegacyWebhookService";
 import type Stripe from "stripe";
 import { applyVerifiedStripeEvent, isLegacyStripeSubscription, isSnapshotStripeCheckout, readProductData, stripeCategoryOwner } from "./productStore";
 import { getStripe } from "./stripeClient";
+import { readStripeBillingPeriod } from "./stripePrices";
 import { reconcileStripeUpgradeInvoice } from "./stripeUpgradePayment";
 import { backofficeOrderIntegrationEnabled } from "./runtimeConfig";
 import { reconcileStripeCheckout, reconcileStripeCheckoutAttempt } from "./stripeCheckoutPayment";
@@ -54,8 +55,8 @@ async function closeStaleUpgrades(categoryBuyerId: string | undefined) {
   if (categoryBuyerId && !await closeUpgradesAfterSecondCategory(categoryBuyerId)) throw new Error("Pending upgrade payment could not be closed yet.");
 }
 
-async function reconcileCheckout(event: { id: string; type: string; created?: number }, sessionId: string, check: CheckWebhookEnvironment) {
-  const result = await reconcileStripeCheckout(event, sessionId, check);
+async function reconcileCheckout(event: { id: string; type: string; created?: number }, sessionId: string, check: CheckWebhookEnvironment, initialInvoice?: Stripe.Invoice) {
+  const result = await reconcileStripeCheckout(event, sessionId, check, initialInvoice);
   if (!("categoryBuyerId" in result)) return result;
   const { categoryBuyerId, ...response } = result;
   await closeStaleUpgrades(categoryBuyerId);
@@ -146,15 +147,21 @@ export async function processStripeWebhook(rawBody: string, signature: string, t
     }
     const settled = event.type === "invoice.paid" && !sessions.has_more && await alreadyFulfilled(session, subscription, invoice);
     if (!settled) {
-      const checkout = await reconcileCheckout({ id: "checkout:" + session.id, type: "checkout.session.completed" }, session.id, route.check);
+      const initial = invoice.billing_reason === "subscription_create" && invoice.status === "paid" && session.metadata?.kind !== "trial_activation";
+      const checkout = await reconcileCheckout({ id: "checkout:" + session.id, type: "checkout.session.completed" }, session.id, route.check, initial ? invoice : undefined);
       if ("reason" in checkout && checkout.reason === "different_environment") return checkout;
     }
     console.info(JSON.stringify({ type: "payment.invoice_review", checkoutRecovered: !settled }));
-    const line = invoice.lines.data.find(item => item.pricing?.price_details?.price === subscription.items.data[0]?.price.id) || invoice.lines.data[0];
+    const item = subscription.items.data[0];
+    const matches = invoice.lines.data.filter(line => line.pricing?.price_details?.price === item?.price.id);
+    const line = matches[0] || invoice.lines.data[0];
     if (!line || invoice.lines.has_more) throw new Error("Invoice period unavailable.");
+    const invoicePrice = matches.length === 1 && subscription.items.data.length === 1 && !subscription.items.has_more && item.price.recurring
+      ? { id: item.price.id, billingPeriod: readStripeBillingPeriod(item.price) } : undefined;
     const paymentIntentId = identifier(legacy.payment_intent) || (invoice.status === "paid" ? (await stripe.invoicePayments.list({ invoice: invoice.id, status: "paid", limit: 10 })).data
       .map(item => identifier(item.payment.payment_intent)).find(Boolean) : undefined);
-    const result = await applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "invoice", subscriptionId, invoiceId: invoice.id,
+    const result = await applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "invoice", subscriptionId, invoiceId: invoice.id, invoicePrice,
+      customerId: identifier(subscription.customer),
       amountMinor: invoice.amount_paid, amountDueMinor: invoice.amount_due, currency: invoice.currency, status: invoice.status || undefined, billingReason: invoice.billing_reason,
       paidAt: iso(invoice.status_transitions?.paid_at ?? undefined),
       subscriptionStatus: subscription.status, cancelAtPeriodEnd: subscription.cancel_at_period_end,

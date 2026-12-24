@@ -4,6 +4,7 @@ import { PaymentError } from "@/contracts/payment";
 import { getStripe } from "./stripeClient";
 import { assertStripeEnvironment } from "./stripeSandboxEnvironment";
 import { resolveUpgradeCredit } from "./stripeUpgradeCreditPrice";
+import { assertPurchasedPeriod } from "./stripePrices";
 import { invoiceSubscription, stripeIdentity } from "./stripeUpgradeProration";
 import { applyVerifiedStripeEvent, attachStripeCheckoutSession, getQuoteForUser,
   pendingUpgradeCancellations, recordUpgradeCancellation, stripeOrderContext, type ProductOrder } from "./productStore";
@@ -107,6 +108,7 @@ export async function reconcileCreditUpgradeCheckout(event: { id: string; type: 
     || discounts.length !== 1 || typeof discounts[0] === "string" || stripeIdentity(discounts[0].source.coupon) !== credit.couponId
     || !line || invoice.lines.has_more || invoice.lines.data.length !== 1 || line.pricing?.price_details?.price !== order.price?.stripePriceId
     || !line.period.start || !(line.period.end > line.period.start)) throw new Error("Upgrade invoice mismatch.");
+  if (order.status !== "paid" && order.price) assertPurchasedPeriod(subscription.items.data[0].price, order.price);
   const paymentIntentId = payments.data
     .map(item => stripeIdentity(item.payment.payment_intent)).find(Boolean);
   const committing = performance.now();

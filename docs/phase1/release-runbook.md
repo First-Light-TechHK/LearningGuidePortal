@@ -1,5 +1,7 @@
 # Phase 1：发布和上线运行手册
 
+课时导航验收以此为准。分别进入正式学习页和公开预览页，确认文本与视频模式首屏仅显示「返回课程」、居中品牌和「我的学习」。滚动后顶栏保持可见，目录跳转不遮挡正文，返回课程后可恢复已保存的进度。
+
 ## Stripe 共享沙盒验收
 
 无需新增配置或迁移。逐站核对运行版本和各自签名密钥，再按 [沙盒验证](stripe-sandbox.md) 对照同一事件 ID。归属站应只有一笔入账，其他已更新站点应记录 200 和 `different_environment`，订单及权益保持不变。400 时检查验签、本地绑定和身份冲突，500 时检查上游查询，503 时检查 Webhook 配置。回退沿用前版代码，保留已写入的可选字段。
@@ -562,12 +564,13 @@ Run `npm audit --audit-level=high` before release. This was clean for the UAT de
 
 ### Stripe lookup-key rollout
 
-- Set `PAYMENT_MODE=stripe`; keep each `STRIPE_PRICE_*` value as its Stripe lookup key. All eight mapped Prices must be active, licensed recurring USD Prices; six months means `month/6`, one year means `year/1` or `month/12`. A monthly Price is rejected for a yearly selection.
+- Set `PAYMENT_MODE=stripe`. Each of the eight existing subscription `STRIPE_PRICE_*` values accepts a lookup key or Price ID. Require an active licensed recurring per-unit USD Price. Customer SANDBOX, PPE, PROD and unknown environments retain `month/6` and `year/1` or `month/12` checks.
+- Only LOCAL (DEV with local storage), DEV, SIT and UAT with `STRIPE_SANDBOX=1` and a test Price can use a different interval. For an authorised test, replace only the selected value and reload the service. Check the quoted Price and period, then the verified order and access dates. Keep these tests away from customers because the page and pre-payment estimate retain the original term. Restore the prior value and reload for new quotes. Outstanding quotes and subscriptions keep their original Price. Before reverting code, reconcile outstanding short-period payments and subscriptions with a compatible version.
 - With PostgreSQL, apply `db/migrations/009_product_payment_keys.sql` before deploying this version. Product writers now serialize the existing JSON aggregate and commit provider identity uniqueness in the same database transaction. Back up the aggregate first; this migration does not rewrite existing user or purchase records.
 - Run `npm run test:auth`, `npm run test:payment`, and `npm run build`. Then run `node scripts/verify-stripe-checkout.mjs` with test credentials: it uses a disposable local store, creates and expires unpaid Checkout sessions, validates all available choices, and captures bilingual Pricing screenshots. It refuses live keys and does not submit a card.
 - Configure the target endpoint `/api/payment/webhook` for Checkout completion/async success/async failure/expiry, invoice paid/failed, and subscription updated/deleted. Stripe CLI forwarding uses its own signing secret. Verify delivery and retry using the actual endpoint; test helpers alone do not verify deployed webhook configuration.
 - Complete a real Stripe sandbox payment, renewal failure/recovery, cancellation, and Category-to-Everything upgrade before promotion. Check Order, Subscription and Entitlement, both locales, no-email WeChat users, and webhook-before/after-browser-return. The return page refreshes pending state but never grants access itself.
-- Upgrades retain the existing one-time difference collection and change the original recurring subscription only after verified payment, with no proration or new subscription. Source and target must use the same Stripe interval/count so the renewal anchor is preserved.
+- New credit upgrades compare the actual source and target intervals and counts, treating twelve months and one year as equivalent. Verify the existing fixed credit and coupon before Checkout. Previously issued prorated upgrades retain their exact interval/count and renewal anchor checks. Already issued one-time difference Checkouts retain their historical reconciliation path.
 - The remote sandbox verification records the Science annual lookup key correction; see `stripe-sandbox.md`. Revalidate the current catalogue before each release.
 
 ```text

@@ -97,6 +97,67 @@ async function main(): Promise<Record<string, unknown>> {
   await waitForGo();
 
   switch (MODE) {
+    case "payment-renewal-reminders": {
+      Object.assign(process.env, { SMTP_HOST: "smtp.example.test", SMTP_USER: "offline@example.test", SMTP_PASS: "mock" });
+      const { runRenewalReminderJob } = await import("../../../services/notifications/scheduler");
+      let sends = 0;
+      const summary = await runRenewalReminderJob({
+        now: required("LG_IO_NOW"), appUrl: "https://payment.example.test",
+        send: async () => ({ messageId: "mock-" + ROLE + "-" + ++sends }),
+      });
+      return { sends, created: summary.created };
+    }
+    case "backoffice-confirm-refund": {
+      const { getStripe } = await import("../../../services/stripeClient");
+      const { executeOrderRefund, previewOrderRefund } = await import("../../../modules/order-management/backofficeRefund");
+      const orderId = required("LG_IO_ORDER");
+      const data = await store.readProductAggregate();
+      const order = data.orders.find(item => item.id === orderId)!;
+      const subscription = data.subscriptions.find(item => item.stripeSubscriptionId === order.stripeSubscriptionId)!;
+      const owner = { customer: subscription.stripeCustomerId, livemode: false, currency: order.currency, metadata: {} };
+      const period = { start: Date.parse(subscription.validFrom) / 1000, end: Date.parse(subscription.validTo) / 1000 };
+      const remote = { ...owner, id: subscription.stripeSubscriptionId, latest_invoice: order.stripeInvoiceId,
+        collection_method: "charge_automatically", status: process.env.LG_IO_CANCELLED ? "canceled" : "active",
+        items: { data: [{ current_period_start: period.start, current_period_end: period.end }] } };
+      const stripe = getStripe();
+      const charge = { ...owner, id: "ch_" + orderId, payment_intent: order.stripePaymentIntentId, paid: true, captured: true, amount: order.amountMinor };
+      Object.assign(stripe.invoices, { list: async () => ({ data: [] }), retrieve: async () => ({
+        ...owner, id: order.stripeInvoiceId, status: "paid", amount_paid: order.amountMinor,
+        parent: { subscription_details: { subscription: remote.id } }, lines: { data: [{ period }] },
+      }) });
+      Object.assign(stripe.invoiceItems, { list: async () => ({ data: [] }) });
+      Object.assign(stripe.invoicePayments, { list: async () => ({ data: [{ currency: order.currency, status: "paid",
+        amount_paid: order.amountMinor, invoice: order.stripeInvoiceId, payment: { payment_intent: order.stripePaymentIntentId } }] }) });
+      Object.assign(stripe.paymentIntents, { retrieve: async () => ({ ...owner, id: order.stripePaymentIntentId,
+        status: "succeeded", amount_received: order.amountMinor, latest_charge: charge }) });
+      Object.assign(stripe.refunds, { list: async () => ({ data: [{ id: "re_" + orderId, charge: charge.id, currency: order.currency,
+        amount: order.amountMinor, status: "succeeded" }] }) });
+      let calls = 0;
+      Object.assign(stripe.subscriptions, { retrieve: async () => remote, cancel: async () => {
+        calls++;
+        remote.status = "canceled";
+        // Simulate losing the process after Stripe accepted the request, before the local commit.
+        if (process.env.LG_IO_CRASH_AFTER_CANCEL) process.exit(0);
+        if (process.env.LG_IO_READ_ONLY_COMMIT) {
+          // Only the next transaction must fail. Rollback restores writable access for the failure audit.
+          getPool().once("acquire", client => { void client.query("BEGIN READ ONLY"); });
+        }
+        if (process.env.LG_IO_WEBHOOK_FIRST) await store.applyVerifiedStripeEvent({ action: "subscription",
+          subscriptionId: remote.id!, type: "customer.subscription.deleted", id: "evt_cancel_" + orderId, status: "canceled" });
+        return remote;
+      } });
+      try {
+        const revision = process.env.LG_IO_REVISION || (await previewOrderRefund(orderId)).revision!;
+        if (process.env.LG_IO_PREVIEW_ONLY) return { revision };
+        const result = await executeOrderRefund(orderId, ROLE, revision);
+        return { calls, result: result.duplicate ? "duplicate" : "confirmed" };
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "refund_in_progress") return { calls, result: error.code };
+        if (process.env.LG_IO_READ_ONLY_COMMIT && error instanceof Error && "code" in error
+          && error.code === "refund_incomplete") return { calls, result: error.code };
+        throw error;
+      }
+    }
     case "payment-webhook-event": {
       if (process.env.LG_IO_INVOICE) {
         const event = invoiceEvent();

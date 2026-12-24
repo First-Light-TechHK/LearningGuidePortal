@@ -101,9 +101,10 @@ function mockPayment(orders: ProductOrder[]) {
   const current = orders[orders.length - 1];
   const state = { amounts: [[7800, "succeeded"]] as [number, string][], cancelCalls: 0, remote: "active", fail: "", customer: "cus_owner",
     invoice: current.stripeInvoiceId, outstanding: false, wrongCurrency: false, reads: 0, advanceAt: 0,
-    beforeCancel: async () => {} };
+    environment: "", beforeCancel: async () => {} };
   const owner = { customer: "cus_owner", livemode: false, metadata: {}, currency: "usd" };
-  const sub = () => ({ ...owner, id: current.stripeSubscriptionId, customer: state.customer, latest_invoice: state.invoice,
+  const sub = () => ({ ...owner, metadata: state.environment ? { app: "learning_guide", environment: state.environment } : {},
+    id: current.stripeSubscriptionId, customer: state.customer, latest_invoice: state.invoice,
     collection_method: "charge_automatically", status: state.remote, items: { data: [{
       price: { id: current.price?.stripePriceId }, current_period_start: Date.parse(current.servicePeriodStart!) / 1000, current_period_end: Date.parse(current.servicePeriodEnd!) / 1000,
     }] } });
@@ -407,6 +408,44 @@ test("ambiguous historical access keeps the order and permissions intact until a
   failed.orders[1].stripeSubscriptionId = "sub_other";
   await writeProductData(failed);
   assert.equal((await confirm(left.id)).status, 200);
+});
+
+test("a shared Sandbox refund rejects conflicting local or remote environment evidence without cancelling", async () => {
+  const paid = order("environment");
+  const active = subscription("local", paid);
+  const remote = mockPayment([paid]);
+  const grantRow = grant("grant", active, paid.id);
+  await seed([paid], [active], [grantRow]);
+  const { revision } = await (await inspect(paid.id)).json();
+  assert.ok(revision);
+  remote.environment = "SIT";
+  assert.equal((await inspect(paid.id)).status, 409);
+  assert.equal((await confirm(paid.id, "editor", revision)).status, 409);
+  remote.environment = "LOCAL";
+  await seed([{ ...paid, stripeEnvironment: "DEV" }], [active], [grantRow]);
+  assert.equal((await inspect(paid.id)).status, 409);
+  await seed([paid], [{ ...active, stripeEnvironment: "UAT" }], [grantRow]);
+  assert.equal((await inspect(paid.id)).status, 409);
+  assert.equal(remote.cancelCalls, 0);
+  assert.equal((await store.readProductData()).entitlements[0].state, "active");
+});
+
+test("pending upgrades and refunds cannot both consume the same subscription", async () => {
+  const paid = order("source");
+  const active = subscription("source-local", paid);
+  const remote = mockPayment([paid]);
+  const upgrade = { ...order("upgrade"), kind: "upgrade" as const, status: "pending" as const,
+    sourceSubscriptionId: active.id, stripeSubscriptionId: null, stripeCheckoutSessionId: "cs_credit" };
+  await seed([paid, upgrade], [active], [grant("g", active, paid.id)]);
+  assert.equal((await inspect(paid.id)).status, 409);
+  assert.equal(remote.cancelCalls, 0);
+  await seed([paid, { ...upgrade, status: "canceled" }], [active], [grant("g", active, paid.id)]);
+  remote.fail = "lost";
+  assert.equal((await confirm(paid.id)).status, 503);
+  await assert.rejects(store.createUpgradeQuote(paid.userId, active.id), { code: "upgrade_unavailable" });
+  await assert.rejects(store.prepareSubscriptionChange(paid.userId, { subscriptionId: active.id, action: "resume" }), { code: "change_pending" });
+  assert.equal((await confirm(paid.id)).status, 200);
+  assert.equal(remote.cancelCalls, 1);
 });
 
 test("a new invoice after the claim prevents cancellation and leaves the grant intact", async () => {

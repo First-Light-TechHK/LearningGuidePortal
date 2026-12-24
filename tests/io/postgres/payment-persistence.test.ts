@@ -193,6 +193,46 @@ test("two processes delivering the same Stripe webhook event apply it once", asy
   assert.equal(entitlementsAfter[0].validTo, periodEnd, "redelivery must not change the entitlement validTo");
 });
 
+test("T44 T45 T67: separate PostgreSQL processes retain the actual period and claim one reminder", async () => {
+  const store = await loadProductStore();
+  await store.persistDataMigrations();
+  const user = await seedUser(store);
+  const orderId = uniqueId("order"), session = uniqueId("cs"), subscription = uniqueId("sub");
+  const start = "2029-01-01T02:00:00.000Z", end = "2029-02-01T02:00:00.000Z";
+  const billingPeriod = { interval: "day", intervalCount: 31 } as const;
+  await store.editProductData(data => {
+    const learner = data.users.find(u => u.id === user.id)!;
+    learner.status = "active";
+    learner.emailVerifiedAt = start;
+    const plan = withPlanAiPoints(data.plans).find(p => p.id === "chinese-humanities-pc-6")!;
+    data.orders.push({ id: orderId, userId: user.id, paymentMode: "stripe", kind: "purchase", planId: plan.id, planSnapshot: plan,
+      price: { stripePriceId: "price_short", lookupKey: "opaque", termMonths: 6, billingPeriod, currency: "usd", amountMinor: 3900 },
+      quoteId: uniqueId("quote"), amountMinor: 3900, currency: "usd", createdAt: start, status: "pending", stripeCheckoutSessionId: session });
+  });
+  const options = { workerFile: PAYMENT_WORKER_FILE, perWorkerCwd: true };
+  const payment = { mode: "payment-webhook-event", env: paymentEnv({ LG_IO_EVENT_ID: uniqueId("evt"), LG_IO_ORDER: orderId,
+    LG_IO_SESSION: session, LG_IO_SUBSCRIPTION: subscription, LG_IO_PERIOD_START: start, LG_IO_PERIOD_END: end }) };
+  const paid = await runWorkers([payment, payment], options);
+  for (const child of paid) assert.equal(child.exitCode, 0, child.stderr);
+  assert.deepEqual(paid.map(child => workerResult<WebhookResult>(child).duplicate).sort(), [false, true]);
+  const reminder = { mode: "payment-renewal-reminders", env: paymentEnv({ LG_IO_NOW: "2029-01-02T02:00:00.000Z" }) };
+  const runs = await runWorkers([reminder, reminder], options);
+  for (const child of runs) assert.equal(child.exitCode, 0, child.stderr);
+  const summaries = runs.map(child => workerResult<{ created: number; sends: number }>(child));
+  assert.equal(summaries[0].created + summaries[1].created, 1);
+  assert.equal(summaries[0].sends + summaries[1].sends, 1);
+  const data = await store.readProductData();
+  const orders = data.orders.filter(o => o.userId === user.id);
+  assert.equal(orders.length, 1);
+  assert.deepEqual(orders[0].price?.billingPeriod, billingPeriod);
+  assert.equal(orders[0].servicePeriodStart, start);
+  assert.equal(orders[0].servicePeriodEnd, end);
+  assert.deepEqual(data.subscriptions.filter(s => s.userId === user.id).map(s => [s.validFrom, s.validTo]), [[start, end]]);
+  assert.deepEqual(data.entitlements.filter(e => e.userId === user.id).map(e => e.validTo), [end]);
+  assert.equal(data.notifications.filter(n => n.userId === user.id && n.templateId === "SUB_RENEWAL_REMINDER_D30").length, 1);
+  assert.equal(await countScalar("SELECT count(*) FROM orm_rows WHERE table_name = 'orders' AND id = $1 AND payload #>> '{price,billingPeriod,interval}' = 'day' AND payload #>> '{price,billingPeriod,intervalCount}' = '31'", [orderId]), 1);
+});
+
 test("distinct webhook and review identities race on the same paid purchase and credit upgrade", async () => {
   const store = await loadProductStore();
   const user = await seedUser(store);

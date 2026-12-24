@@ -113,7 +113,14 @@ async function verifyPage(page: Page, target: string, locale: Locale, f: Fixture
     const link = page.getByRole("link", { name: switchLabel[locale], exact: true });
     await expect(link).toBeVisible();
     expect(new URL((await link.getAttribute("href"))!, page.url()).pathname).toBe("/" + other(locale) + f.path(target));
-    await expect(page.locator("nav.portal-nav")).toHaveAttribute("aria-label", messages.portal.navigation.primaryLabel);
+    if (target.includes("/learn/") || target.endsWith("/public-lesson")) {
+      const toolbar = page.locator("nav[data-reading-toolbar]");
+      await expect(toolbar).toHaveAttribute("aria-label", messages.readingNavigation.label);
+      await expect(toolbar.getByRole("link", { name: switchLabel[locale], exact: true })).toBeVisible();
+      row.checks += 1;
+    } else {
+      await expect(page.locator("nav.portal-nav")).toHaveAttribute("aria-label", messages.portal.navigation.primaryLabel);
+    }
     row.checks += 3;
   }
   // Only learner-provided data, fixed product names and actual course material.
@@ -278,16 +285,21 @@ async function feedback(page: Page, locale: Locale) {
   await input.fill("invalid");
   await input.press("Enter");
   await expect.poll(() => input.evaluate(node => (node as HTMLInputElement).validationMessage)).toBe(copy.emailInvalid);
-  const heading = page.getByRole("heading", { name: copy.emailEntryTitle }).first();
+  const heading = page.getByRole("heading", { level: 1 });
+  await expect(heading).toHaveText(copy.emailEntryTitle);
   for (const wrong of [copy.signUpTitle, copy.emailEntryTitle + " {name}"]) {
     await heading.evaluate((node, text) => { node.textContent = text; }, wrong);
+    await expect(heading).toHaveText(wrong);
     const observed = await renderedText(page);
     expect(observed).toContain(wrong);
-    // The shortened heading also appears as the submit button on the page, so
-    // the whole-page text still contains the correct label while the heading is
-    // wrong. Prove the copy check against the mutated heading text itself.
-    expect(() => checkCopy([wrong], [wrong.includes('{name}') ? wrong : copy.emailEntryTitle])).toThrow();
-    await page.getByRole("heading", { name: wrong, exact: true }).evaluate((node, text) => { node.textContent = text; }, copy.emailEntryTitle);
+    if (wrong === copy.signUpTitle) {
+      // The header link also says “登录”. It cannot prove the heading is correct.
+      const title = await heading.innerText();
+      expect(() => checkCopy([title], [copy.emailEntryTitle])).toThrow();
+    } else {
+      expect(() => checkCopy(observed, [wrong])).toThrow();
+    }
+    await heading.evaluate((node, text) => { node.textContent = text; }, copy.emailEntryTitle);
   }
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });

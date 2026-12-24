@@ -89,7 +89,17 @@ test("native/fallback fullscreen retains the lesson while real image/video/model
         };
       });
       assert.deepEqual(await fullscreenControls(), { opacity: "1", pointer: "auto", hit: true, inViewport: true, separate: true, fillsFrame: true });
-      assert.equal(await owner.locator(".la-video-markers > span").count(), nodes.length);
+      const markers = owner.locator(".la-video-markers > span");
+      assert.equal(await markers.count(), nodes.length);
+      const marker = await markers.first().boundingBox();
+      const seek = await owner.locator(".la-video-seek").boundingBox();
+      assert.ok(marker && seek);
+      assert.equal(marker.width, 4);
+      assert.equal(marker.height, 4);
+      assert.ok(Math.abs(marker.y + marker.height / 2 - seek.y - seek.height / 2) < 1);
+      if (!fallback) await owner.locator(":scope > .la-video-controls").screenshot({
+        path: `test-results/fullscreen-exhibit/${locale}-markers.png`,
+      });
       await lesson.evaluate(element => (element as HTMLVideoElement).play());
       for (const node of nodes) {
         await lesson.evaluate((element, time) => { const media = element as HTMLVideoElement; media.currentTime = time; media.dispatchEvent(new Event("seeked")); media.dispatchEvent(new Event("timeupdate")); }, node.triggerTime);

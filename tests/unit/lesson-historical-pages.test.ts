@@ -62,7 +62,7 @@ test("historical bilingual learning and trial pages retain the correct edition, 
     for (const locale of locales) await t.test(locale+(entitled?" learn":" trial"),async()=>{
       const route = entitled ? learn : preview;
       const page = await route({params:Promise.resolve({locale,courseId:COURSE_ID,slug:COURSE_ID}),searchParams:Promise.resolve({lessonId:"lesson"})});
-      const props = page.props.children[1].props;
+      const props = page.props.children.props;
       const lesson: ProductLesson = props.lesson;
       assert.equal(Boolean(props.entitled),entitled);
       assert.deepEqual(props.outline.map((row:{number:string})=>row.number),["01","03"]);
