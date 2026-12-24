@@ -224,3 +224,30 @@ export async function getCourse(id: string, enrolled = false, signal?: AbortSign
   }
   return data as AdminCourseDetail;
 }
+
+export type AdminPopularCourses = {
+  /** False until Admin has published an operational Popular Courses selection. */
+  published: boolean;
+  /** Admin course UUIDs in operational `sortOrder`. */
+  courseIds: string[];
+};
+
+/** Read the published Popular Courses selection; callers fall back when it is unavailable. */
+export async function getPopularCourseIds(signal?: AbortSignal): Promise<AdminPopularCourses> {
+  const data = await request("/api/portal/v1/popular-courses", signal);
+  if (!isObject(data) || typeof data.published !== "boolean") {
+    throw new AdminCatalogueError("Admin popular courses are malformed.", "invalid");
+  }
+  if (!data.published) return { published: false, courseIds: [] };
+  if (!Array.isArray(data.courses)) {
+    throw new AdminCatalogueError("Admin popular courses are malformed.", "invalid");
+  }
+  const courseIds: string[] = [];
+  for (const course of data.courses) {
+    if (!isObject(course) || typeof course.id !== "string" || !course.id.trim()) {
+      throw new AdminCatalogueError("Admin popular courses are malformed.", "invalid");
+    }
+    courseIds.push(course.id);
+  }
+  return { published: true, courseIds };
+}

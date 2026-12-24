@@ -597,3 +597,13 @@ The Admin fields below are optional on earlier published snapshots. They require
 - `GET /api/integration/notifications/templates` 中，只有续费成功和升级成功模板提供布尔型 `emailEnabled`。渠道列表表示可配置的渠道。对于这两项，只有保存为 `true` 才会向学员发送产品邮件。
 - `PUT /api/integration/notifications/templates/:id` 和带 `id` 的集合 PUT 接受 `emailEnabled`、`en`、`zh` 和 `expectedUpdatedAt`。省略开关会保留原值。旧客户端仅发送站内信字段时保留原邮件文案。邮件使用 `subject`、`emailBody`、`emailButtonText`，中英文分别编辑，中文留空时该渠道使用英文。保存成功后返回更新的 `template`。
 - 非布尔开关、给其他模板传入该开关、关闭锁定模板或变量无效均返回 400。过期版本返回 409。操作者来自后台登录会话。发送测试只使用操作员邮箱，不开启学员投递。
+
+## Published lesson projection additions (BUG-0471, BUG-0477)
+
+Admin may split a lesson's text into one `text` content per H1 heading. Each projected text content may carry `previewHtml` for preview lessons: a non-blank excerpt is readable for a non-entitled visitor and an empty string locks that content. Projections without `previewHtml` keep Portal's existing first-point preview rule. Entitled access is unchanged; the media proxy and preview study checks enforce the same per-content boundary, and locked content exposes only identity metadata with empty nodes.
+
+`sections[].lessons[].summariesByLanguage` carries the lesson description for every published localization, independent of `learningLanguages`. Portal prefers the requested language's non-blank summary, then the selected `mediaByLanguage` variant summary, then the default lesson `summary`.
+
+## Home Popular Courses (BUG-0472)
+
+`GET /api/portal/v1/popular-courses` (service token `X-API-Key`, standard projection envelope) returns `{ published: boolean, courses: [{ id }] }`. When `published` is true, `courses` lists Admin course UUIDs by operational `sortOrder`, already filtered to ONLINE, visible and non-archived courses; an unpublished selection returns `{ published: false, courses: [] }`. The Portal home page matches these ids against published local courses by `adminCourseId`, shows up to six in that order and ignores unknown ids. Unpublished selections, entirely unmatched ids, store mode, an older Admin without the route and failed or malformed responses keep the existing reversed catalogue fallback.

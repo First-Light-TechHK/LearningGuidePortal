@@ -139,6 +139,53 @@ test("a published lesson summary follows the selected media language", () => {
   );
 });
 
+test("a published lesson summary is localized even when mediaByLanguage omits the requested language", () => {
+  const detail = toProductCourseDetail(
+    {
+      id,
+      slug: "course",
+      title: "Course",
+      defaultContentLanguage: "en-GB",
+      learningLanguages: ["en-GB"],
+      sections: [
+        {
+          id: "s",
+          title: "Section",
+          lessons: [
+            {
+              id: "l",
+              title: "Lesson",
+              titlesByLanguage: { "en-GB": "Lesson", "zh-CN": "中文课时" },
+              summary: "English",
+              summariesByLanguage: { "en-GB": "English", "zh-CN": "中文简介" },
+              mediaByLanguage: { "en-GB": { summary: "English media", contents: [] } },
+            },
+          ],
+        },
+      ],
+    } as Parameters<typeof toProductCourseDetail>[0],
+    "2026-12-13",
+  );
+  const lesson = detail.sections[0].lessons[0];
+  const zh = lessonForLanguage(lesson, "zh-CN", detail.defaultContentLanguage);
+  assert.equal(zh.title, "中文课时");
+  assert.equal(zh.summary, "中文简介");
+  for (const blank of ["", "  "]) {
+    assert.equal(
+      lessonForLanguage({ ...lesson, summariesByLanguage: { "zh-CN": blank } }, "zh-CN", "en-GB").summary,
+      "English media",
+    );
+    assert.equal(
+      lessonForLanguage({
+        ...lesson,
+        summariesByLanguage: { "zh-CN": blank },
+        mediaByLanguage: { "en-GB": { summary: "", durationSeconds: 60, contents: [] } },
+      }, "zh-CN", "en-GB").summary,
+      "English",
+    );
+  }
+});
+
 test("legacy detail pages use the subtitle while home and catalogue cards keep the description", () => {
   const legacy = { subtitle: "Short introduction", description: "Complete overview" };
   for (const locale of ["en-GB", "zh-CN"]) {

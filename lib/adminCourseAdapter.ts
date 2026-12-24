@@ -56,10 +56,10 @@ function stringList(value: unknown): string[] {
   return list(value).filter((item): item is string => typeof item === "string" && item.trim().length > 0);
 }
 
-function titleMap(value: unknown): Record<string, string> | undefined {
+function localizedTextMap(value: unknown): Record<string, string> | undefined {
   if (!isObject(value)) return undefined;
   const entries = Object.entries(value)
-    .map(([language, title]) => [language, nonEmptyString(title)] as const)
+    .map(([language, text]) => [language, nonEmptyString(text)] as const)
     .filter((entry): entry is readonly [string, string] => Boolean(entry[1]));
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
@@ -280,7 +280,8 @@ function mapLesson(adminCourseId: string, raw: unknown, index: number, selected?
   return {
     id: nonEmptyString(payload.id) ?? `lesson-${index}`,
     title: lessonTitle,
-    titlesByLanguage: titleMap(payload.titlesByLanguage),
+    titlesByLanguage: localizedTextMap(payload.titlesByLanguage),
+    summariesByLanguage: localizedTextMap(payload.summariesByLanguage),
     // The projection carries protected text in `contents[].html`, not in `body`.
     body: "",
     summary: stringValue(payload.summary) ?? undefined,
@@ -308,11 +309,15 @@ export function lessonForLanguage<T extends ProductLesson>(lesson: T, language: 
     ? definitions[language] : definitions?.[defaultLanguage || ""] ?? lesson.assessments;
   // Only an entirely absent definition denotes the legacy sample questions.
   const assessments = definition === undefined ? undefined : mapAssessment(definition) ?? { knowledge: [], application: null };
+  // The projection's per-language summary wins over the selected media variant
+  // and the default-language lesson summary; blank strings fall through.
+  const localizedSummary = nonEmptyString(lesson.summariesByLanguage?.[language]);
+  const fallbackSummary = nonEmptyString(lesson.summary);
   const localizedLesson = {
     ...lesson,
     title: localizedTitle(lesson.title, lesson.titlesByLanguage, language),
     body: stringValue(lesson.body) ?? "",
-    summary: stringValue(lesson.summary),
+    summary: localizedSummary ?? fallbackSummary,
     ...(assessments ? { assessments } : {}),
   };
   // Never shift an authored preview boundary by dropping a malformed
@@ -327,7 +332,7 @@ export function lessonForLanguage<T extends ProductLesson>(lesson: T, language: 
   const hasTextCutoff = Object.prototype.hasOwnProperty.call(variant, "textCutoffLearningPointId") || Object.prototype.hasOwnProperty.call(variant, "textCutoffCode");
   return {
     ...localizedLesson,
-    summary: stringValue(variant.summary) ?? localizedLesson.summary,
+    summary: localizedSummary ?? nonEmptyString(variant.summary) ?? fallbackSummary,
     ...(variant.exploration ? { exploration: variant.exploration } : {}),
     contents: variant.contents,
     videoDurationSeconds: variant.durationSeconds,
@@ -405,7 +410,7 @@ function baseCourse(adminCourseId: string, summary: AdminCourseSummary, now: str
     adminCourseId,
     adminPublishedVersionId: nonEmptyString(summary.publishedVersionId),
     title: nonEmptyString(summary.title) ?? slug,
-    titlesByLanguage: titleMap(summary.titlesByLanguage),
+    titlesByLanguage: localizedTextMap(summary.titlesByLanguage),
     ...(isObject(summary.shortDescriptionsByLanguage) ? {
       detailByLanguage: Object.fromEntries(Object.entries(summary.shortDescriptionsByLanguage)
         .filter(([, text]) => typeof text === "string").map(([language, text]) => [language, {shortDescription: text}])),

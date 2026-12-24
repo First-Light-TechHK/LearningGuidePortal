@@ -24,7 +24,8 @@ type VideoExhibitReference = { segment: VideoSegmentIdentity; mediaUrl: string; 
  * a timed exhibit twice: once in its segment timeline and once under its learning
  * point. These two entries refer to the same trigger regardless of arrival order. */
 export class LessonContentIdentities {
-  private readonly entries = new Map<string, { reference: VideoExhibitReference; exhibit: Record<string, unknown>; paired: boolean } | null>();
+  private readonly entries = new Map<string, { reference?: VideoExhibitReference; exhibit: Record<string, unknown>; paired: boolean; content: number } | null>();
+  private content = 0;
 
   private reserve(id: unknown): string {
     if (!isContentId(id) || this.entries.has(id)) throw new LessonContentError("Content and node IDs must be unique.");
@@ -33,21 +34,34 @@ export class LessonContentIdentities {
   }
 
   claimContent(id: unknown): string {
-    return this.reserve(id);
+    const unique = this.reserve(id);
+    this.content++;
+    return unique;
   }
 
   claimExhibit(exhibit: Record<string, unknown>, reference?: VideoExhibitReference): string {
     const id = exhibit.id;
     if (!isContentId(id)) throw new LessonContentError("Content and node IDs must be unique.");
     const previous = this.entries.get(id);
-    if (reference && previous && !previous.paired && previous.reference.entry !== reference.entry
-      && previous.reference.mediaUrl === reference.mediaUrl && isDeepStrictEqual(previous.reference.segment, reference.segment)
-      && isDeepStrictEqual(previous.exhibit, exhibit)) {
-      previous.paired = true;
-      return id;
+    if (previous) {
+      if (previous.reference) {
+        if (reference && !previous.paired && previous.reference.entry !== reference.entry
+          && previous.reference.mediaUrl === reference.mediaUrl && isDeepStrictEqual(previous.reference.segment, reference.segment)
+          && isDeepStrictEqual(previous.exhibit, exhibit)) {
+          previous.paired = true;
+          return id;
+        }
+      } else if (!reference && previous.content !== this.content && isDeepStrictEqual(previous.exhibit, exhibit)) {
+        // Split text points may legitimately share the same authored exhibit or
+        // inline image node; only an identical, unreferenced repeat across
+        // contents reuses its ID. Bind the entry to the current content so the
+        // same ID cannot appear twice inside it.
+        previous.content = this.content;
+        return id;
+      }
     }
     const unique = this.reserve(id);
-    if (reference) this.entries.set(unique, { reference, exhibit, paired: false });
+    this.entries.set(unique, { ...(reference ? { reference } : {}), exhibit, paired: false, content: this.content });
     return unique;
   }
 }

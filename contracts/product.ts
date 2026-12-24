@@ -58,6 +58,7 @@ export type ProductLesson = LessonResources & {
   id: string;
   title: string;
   titlesByLanguage?: Record<string, string>;
+  summariesByLanguage?: Record<string, string>;
   body: string;
   /** Public plain-text syllabus introduction; never derived from protected content. */
   summary?: string;

@@ -78,6 +78,8 @@ export type AdminProjectionLesson = {
   id?: string;
   title?: string;
   titlesByLanguage?: Record<string, string>;
+  /** Descriptive introductions per content language, independent of learningLanguages. */
+  summariesByLanguage?: Record<string, string>;
   summary?: string | null;
   durationSeconds?: number | null;
   isPublic?: boolean;

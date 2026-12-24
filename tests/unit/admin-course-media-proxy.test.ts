@@ -185,6 +185,42 @@ test("preview media cannot be unlocked by comments or script references", async 
   });
 });
 
+test("split text preview media is limited to its projected previewHtml contents", async () => {
+  await withAdminEnv(async () => {
+    const asset = (id: string) => `/api/portal/v1/media/${ADMIN_ID}/assets/${id}`;
+    const text = (id: string, preview: boolean, assetId: string) => ({
+      id, type: "text", mode: "lecture", title: id,
+      html: `<span data-exhibit-card="${id}-node">Read</span><p>${preview ? "Public" : "Locked"}</p>`,
+      previewHtml: preview ? `<span data-exhibit-card="${id}-node">Read</span><p>Public</p>` : "",
+      nodes: [{ id: `${id}-node`, type: "image", title: id, url: asset(assetId), triggerTime: 0 }],
+    });
+    const detail = {
+      ...DETAIL,
+      sections: [{
+        ...DETAIL.sections[0],
+        lessons: [{
+          ...DETAIL.sections[0].lessons[0],
+          contents: [
+            text("text-1", true, "asset-preview-1"),
+            text("text-2", true, "asset-preview-2"),
+            text("text-3", false, "asset-locked-3"),
+          ],
+          trial: { videoCutoffSeconds: 600, textCutoffLearningPointId: "lp-2", textCutoffCode: "T2" },
+        }],
+      }],
+    };
+    await seedMirror(detail);
+    mediaFetch(() => new Response(new Uint8Array([1]), { status: 200 }), detail);
+    const request = new Request("https://portal.test/media");
+    assert.equal((await proxyAdminCourseMedia(request, null, "asset", ADMIN_ID, "asset-preview-1")).status, 200);
+    assert.equal((await proxyAdminCourseMedia(request, null, "asset", ADMIN_ID, "asset-preview-2")).status, 200);
+    await assert.rejects(
+      proxyAdminCourseMedia(request, null, "asset", ADMIN_ID, "asset-locked-3"),
+      error => error instanceof AdminMediaError && error.status === 403,
+    );
+  });
+});
+
 test("public media authorization follows the requested language variant only", async () => {
   await withAdminEnv(async () => {
     await seedMirror();

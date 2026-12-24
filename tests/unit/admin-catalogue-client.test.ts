@@ -4,6 +4,7 @@ import {
   AdminCatalogueError,
   adminCatalogueConfig,
   getCourse,
+  getPopularCourseIds,
   listCourses,
   readCatalogueSnapshot,
   resetAdminCatalogueForTests,
@@ -71,6 +72,43 @@ test("listCourses authenticates with X-API-Key and returns the projection rows",
   assert.match(seenUrl, /^https:\/\/admin\.sandbox\.test\/api\/portal\/v1\/courses\?limit=200&paged=1$/);
   assert.equal(seenHeaders["X-API-Key"], "service-token");
   assert.equal(seenHeaders.Accept, "application/json");
+});
+
+test("getPopularCourseIds reads the operational projection in Admin order", async () => {
+  enableProjection();
+  let seenUrl = "";
+  let seenHeaders: Record<string, string> = {};
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    seenUrl = String(input);
+    seenHeaders = (init?.headers as Record<string, string>) || {};
+    return jsonResponse({
+      success: true,
+      data: { published: true, courses: [{ id: "uuid-2", sortOrder: 0 }, { id: "uuid-1", sortOrder: 1 }] },
+    });
+  }) as typeof fetch;
+
+  assert.deepEqual(await getPopularCourseIds(), { published: true, courseIds: ["uuid-2", "uuid-1"] });
+  assert.equal(seenUrl, "https://admin.sandbox.test/api/portal/v1/popular-courses");
+  assert.equal(seenHeaders["X-API-Key"], "service-token");
+  assert.equal(seenHeaders.Accept, "application/json");
+});
+
+test("getPopularCourseIds reports an unpublished selection and rejects malformed projections", async () => {
+  enableProjection();
+  globalThis.fetch = (async () => jsonResponse({ success: true, data: { published: false, courses: [] } })) as typeof fetch;
+  assert.deepEqual(await getPopularCourseIds(), { published: false, courseIds: [] });
+
+  globalThis.fetch = (async () => jsonResponse({ success: true, data: { published: "yes", courses: [] } })) as typeof fetch;
+  await assert.rejects(getPopularCourseIds(), error => isKind(error, "invalid"));
+
+  globalThis.fetch = (async () => jsonResponse({ success: true, data: { published: true } })) as typeof fetch;
+  await assert.rejects(getPopularCourseIds(), error => isKind(error, "invalid"));
+
+  globalThis.fetch = (async () => jsonResponse({ success: true, data: { published: true, courses: [{ id: "ok" }, { id: " " }] } })) as typeof fetch;
+  await assert.rejects(getPopularCourseIds(), error => isKind(error, "invalid"));
+
+  globalThis.fetch = (async () => new Response("{}", { status: 404 })) as typeof fetch;
+  await assert.rejects(getPopularCourseIds(), error => isKind(error, "http") && error instanceof AdminCatalogueError && error.status === 404);
 });
 
 test("401 is classified as unauthorized and cools down instead of retrying every request", async () => {

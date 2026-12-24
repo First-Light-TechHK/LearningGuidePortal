@@ -19,6 +19,7 @@ test("homepage title and underline stay centred after removing the Why Us label"
       b.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ loader: "tsx", contents:
         args.path.endsWith("productStore") ? "export const listPublishedCourses=async()=>[];export const getPortalContent=async()=>({categories:[]});"
         : args.path.endsWith("productAuth") ? "export const currentProductUser=async()=>null;"
+        : args.path.endsWith("adminCatalogue") ? "export const adminCatalogueEnabled=()=>false;export const getPopularCourseIds=async()=>({published:false,courseIds:[]});"
         : args.path.endsWith("/s3") ? "export const signCourseMediaUrl=async src=>src;"
         : args.path === "next/image" ? "import React from 'react';export default function Image(props){return <img {...props}/>;}"
         : args.path === "next/link" ? "import React from 'react';export default function Link({prefetch,...props}){return <a {...props}/>;}"

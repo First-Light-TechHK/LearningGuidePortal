@@ -25,7 +25,7 @@ test("catalogue and home keep other cards when a display cover cannot be signed"
       b.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ contents:
         args.path.endsWith("productStore") ? "export async function listPublishedCourses(){if(globalThis.coverPageFixture.failCatalogue)throw new Error('catalogue failed');return globalThis.coverPageFixture.courses} export async function getPortalContent(){return {categories:[]}} export async function checkEntitlement(){return {allowed:false}}"
         : args.path.endsWith("productAuth") ? "export const currentProductUser=async()=>null"
-        : args.path.endsWith("adminCatalogue") ? "export const adminCatalogueEnabled=()=>false"
+        : args.path.endsWith("adminCatalogue") ? "export const adminCatalogueEnabled=()=>false;export const getPopularCourseIds=async()=>({published:false,courseIds:[]})"
         : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(src){if(src.startsWith('https://example.test/private-old'))throw new Error('sign failed');return src==='new-cover'?'/signed-new.jpg':src==='new-thumb'?'/signed-thumb.jpg':src}"
         : args.path.endsWith("StreamedContent") ? "export const StreamedContent=({children})=>children"
         : args.path === "next/link" ? "import React from 'react';export default function Link({prefetch,...props}){return React.createElement('a',props)}"
@@ -48,7 +48,7 @@ test("catalogue and home keep other cards when a display cover cannot be signed"
         const cards = [...html.matchAll(/<article class="(?:home-course-card|portal-course-card)"[\s\S]*?<\/article>/g)].map(match => match[0]);
         assert.equal(cards.length, 4);
         const ids = cards.map(card => card.match(/href="[^"]*\/courses\/([^"]+)"/)?.[1]);
-        assert.deepEqual(ids, file.path.includes("courses") ? ["old", "new", "thumb", "empty"] : ["empty", "thumb", "new", "old"]);
+        assert.deepEqual(ids, path.basename(path.dirname(file.path)) === "courses" ? ["old", "new", "thumb", "empty"] : ["empty", "thumb", "new", "old"]);
         const image = (id: string) => cards[ids.indexOf(id)].match(/<img[^>]* src="([^"]+)"/)?.[1];
         assert.equal(image("old"), "/portal/course-study.jpg");
         assert.equal(image("new"), "/signed-new.jpg");

@@ -9,6 +9,7 @@ import { PortalFooter } from "@/components/portal/PortalFooter";
 import { PortalHeader } from "@/components/portal/PortalHeader";
 import { BannerCarousel } from "@/components/portal/BannerCarousel";
 import { signCourseCover } from "@/services/courseCoverSigning";
+import { homePopularCourses } from "@/lib/popularCourses";
 import styles from "@/components/portal/home.module.css";
 
 export default async function PortalHome({ params }: { params: Promise<{ locale: string }> }) {
@@ -17,7 +18,7 @@ export default async function PortalHome({ params }: { params: Promise<{ locale:
   const copy = getMessages(locale).portal;
   const home = getMessages(locale).homeDesign;
   const courses = await listPublishedCourses();
-  const popularCourses = [...courses].reverse().slice(0, 6);
+  const popularCourses = await homePopularCourses(courses);
   const content = await getPortalContent();
   const user = await currentProductUser();
 
