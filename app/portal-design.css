@@ -127,8 +127,6 @@ button.auth-provider-icon { padding:0; border:0; background:transparent; color:i
 .portal-auth-entry-page .portal-nav a { min-height:64px; }
 .portal-auth-entry-page .portal-auth-stage { display:flex; width:100%; min-height:calc(100vh - 64px); align-items:center; justify-content:center; padding:64px 20px; background:linear-gradient(rgb(0 0 0 / 40%),rgb(0 0 0 / 40%)),url('/portal/figma-signin-hero.png') center / cover no-repeat; }
 .portal-auth-entry-page .portal-auth-card { display:flex; width:min(440px,100%); flex-direction:column; gap:24px; padding:40px; border-radius:16px; background:#fff; box-shadow:0 8px 16px rgb(0 0 0 / 18%); transform:none; }
-.auth-entry-brand { display:flex; align-items:center; justify-content:center; gap:8px; color:#111827; font-size:16px; line-height:22px; }
-.auth-entry-brand strong { font-weight:700; }
 .auth-entry-title { display:grid; gap:6px; text-align:center; }
 .auth-entry-title h1 { margin:0; color:#111827; font-size:26px; line-height:31px; font-weight:700; }
 .auth-entry-title p { margin:0; color:#4b5563; font-size:14px; line-height:20px; }

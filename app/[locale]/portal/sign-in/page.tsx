@@ -8,7 +8,6 @@ import { PortalHeader } from "@/components/portal/PortalHeader";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { currentEmailBindingUser } from "@/services/productAuth";
-import Image from "next/image";
 
 export default async function SignInPage({ params, searchParams }: { params: Promise<{ locale: string }>; searchParams: Promise<{ returnTo?: string; oauthError?: string; step?: string; email?: string }> }) {
   const { locale: rawLocale } = await params;
@@ -28,7 +27,6 @@ export default async function SignInPage({ params, searchParams }: { params: Pro
       <PortalHeader locale={locale} active={showPassword ? undefined : "study-groups"} />
       <div className="portal-auth-stage">
         <div className="portal-auth-card">
-          <div className="auth-entry-brand"><Image src="/portal/figma-signin-cap.svg" width={22} height={22} alt="" /><strong>{messages.brand}</strong></div>
           <div className="auth-entry-title">
             <h1>{showPassword ? messages.auth.signInTitle : messages.auth.emailEntryTitle}</h1>
             {showPassword

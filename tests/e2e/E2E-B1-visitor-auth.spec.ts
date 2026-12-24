@@ -30,6 +30,9 @@ for (const [locale, heading, createAccount] of [["en-GB", "Sign in", "Create an 
 
         const card = page.locator(".portal-auth-card");
         await expect(card.getByRole("heading", { level: 1 })).toHaveText(heading);
+        await expect(card.locator(".auth-entry-brand, img[src*='figma-signin-cap']")).toHaveCount(0);
+        await expect(card.getByText(messages.brand, { exact: true })).toHaveCount(0);
+        await page.screenshot({ path: test.info().outputPath(`${locale}-${width}-${entry === signIn ? "email" : "password"}.png`), fullPage: true });
         await expect(card.getByText(messages.auth.backToPortal, { exact: true })).toHaveCount(0);
         const registration = card.getByRole("link", { name: createAccount, exact: true });
         await expect(registration).toHaveAttribute("href", signUp);
