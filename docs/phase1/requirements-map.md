@@ -1,5 +1,7 @@
 # Phase 1：七份 PRD 实施地图
 
+Study 课时导航由 `PreviewLessonView` 和 `ReadingNavigation` 实现。正式学习和公开预览的文本、视频模式均从首屏显示常驻顶栏，取代通用导航和面包屑。回归见 `reading-navigation-page.test.ts` 和 `lesson-tools-page.test.ts`。
+
 Registration & Authentication 登录入口：邮箱页显示「登录」，左上角使用 Portal 共用 Logo。邮箱和密码两步的「创建账号」链接进入同语言注册页，并保留原来的返回地址。实现见 `app/[locale]/portal/sign-in/page.tsx`、`AuthEntryForm.tsx` 和 `app/portal-design.css`。中英文回归见 `tests/e2e/E2E-B1-visitor-auth.spec.ts`。
 
 My Learning 文本续读：有正式学习权限的文本课时重新打开时，`services/lessonEntryPolicy.ts` 选择有效书签，`useLessonBookmarks` 恢复到原来位于阅读区顶部的行。屏宽改变时，`lib/readingTextPosition.ts` 找到保存的字符在新排版中的位置。旧书签恢复到段首，无有效书签时从课时开头进入。已完成的课时也可续读。验证见 `tests/unit/lesson-bookmarks-page.test.ts`、`lesson-course-return-page.test.ts` 和 `lesson-bookmarks-api.test.ts`。

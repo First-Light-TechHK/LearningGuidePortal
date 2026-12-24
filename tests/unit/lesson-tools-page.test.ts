@@ -68,7 +68,8 @@ test("lesson tools show access hints only for unentitled previews and retain ena
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const stickyTop = (await tools.getByRole('heading').boundingBox())!.y;
       assert.ok(Math.abs(stickyTop - (await outlineHeading.boundingBox())!.y) <= 1, 'video sidebars stay aligned after scrolling');
-      assert.ok(Math.abs(stickyTop - 12) <= 1);
+      const toolbarBottom = await page.locator('[data-reading-toolbar]').evaluate(el => el.getBoundingClientRect().bottom);
+      assert.ok(Math.abs(stickyTop - toolbarBottom - 12) <= 1);
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.setViewportSize({ width: 1440, height: 1024 });
       await page.screenshot({ path: `test-results/lesson-tools/${locale}-${entitled ? "active" : "locked"}-layout.png`, fullPage: true });
@@ -204,12 +205,12 @@ test("lesson tools show access hints only for unentitled previews and retain ena
     await mount('long-outline', true, 'text', 'Looking closely', longReading, 40);
     const longOutline = page.locator('[data-reading-outline] nav');
     await page.waitForFunction(() => document.querySelector('[data-reading-outline]')?.getAttribute('data-reading-sticky') === 'true');
-    const waitForToolbar = async (visible: boolean) => page.waitForFunction(expected => {
+    const waitForToolbar = async () => page.waitForFunction(() => {
       const bar = document.querySelector<HTMLElement>('[data-reading-toolbar]');
       const root = document.querySelector<HTMLElement>('[data-reading-outline]');
       const inset = root ? parseFloat(getComputedStyle(root).getPropertyValue('--reading-top-inset')) : NaN;
-      return bar?.getAttribute('data-visible') === String(expected) && inset === (expected ? Math.ceil(bar.getBoundingClientRect().height) : 0);
-    }, visible);
+      return bar?.getAttribute('data-visible') === 'true' && inset === Math.ceil(bar.getBoundingClientRect().height);
+    });
     const atBottom = async () => page.waitForFunction(() => {
       const nav = document.querySelector<HTMLElement>('[data-reading-outline] nav');
       return nav && nav.scrollHeight > nav.clientHeight && nav.scrollTop > 0 && nav.scrollTop >= nav.scrollHeight - nav.clientHeight - 1;
@@ -231,22 +232,21 @@ test("lesson tools show access hints only for unentitled previews and retain ena
       assert.equal(geometry.hit, true, 'the final lesson is not covered');
       assert.equal(geometry.href, '/lesson-39?viewMode=text&modeSwitch=1');
     };
-    // A real wheel gesture reaches the bottom with the toolbar hidden; then the
-    // page scroll reveals the toolbar and shrinks the outline viewport.
+    // The outline stays at the bottom as the page scrolls under the toolbar.
     await page.evaluate(() => window.scrollTo(0, 0));
-    await waitForToolbar(false);
+    await waitForToolbar();
     await longOutline.hover(); await page.mouse.wheel(0, 10000); await atBottom();
     await assertLastVisible();
-    await page.mouse.move(900, 400); await page.mouse.wheel(0, 700); await waitForToolbar(true);
+    await page.mouse.move(900, 400); await page.mouse.wheel(0, 700); await waitForToolbar();
     await assertLastVisible();
     // A reader part-way through the outline must not be moved to the end.
-    await page.evaluate(() => window.scrollTo(0, 0)); await waitForToolbar(false);
+    await page.evaluate(() => window.scrollTo(0, 0)); await waitForToolbar();
     await longOutline.hover(); await page.mouse.wheel(0, -1000);
     await page.waitForFunction(() => { const n=document.querySelector<HTMLElement>('[data-reading-outline] nav');return n && n.scrollTop < n.scrollHeight-n.clientHeight-100; });
     const middle = await longOutline.evaluate(n => n.scrollTop);
     assert.ok(middle > 0, 'the reader is genuinely part-way through the outline');
-    await page.mouse.move(900, 400); await page.mouse.wheel(0, 700); await waitForToolbar(true);
-    assert.equal(await longOutline.evaluate(n => n.scrollTop), middle, 'toolbar reflow preserves a middle position');
+    await page.mouse.move(900, 400); await page.mouse.wheel(0, 700); await waitForToolbar();
+    assert.equal(await longOutline.evaluate(n => n.scrollTop), middle, 'page scrolling preserves a middle position');
     for (const width of [1200, 768, 390, 320]) {
       await page.setViewportSize({ width, height: 900 });
       await mount(`reading-narrow-${width}`, true, 'text', 'Looking closely', longReading);
@@ -261,7 +261,7 @@ test("lesson tools show access hints only for unentitled previews and retain ena
     // Verify a real click reaches the final lesson's destination.
     await page.setViewportSize({ width: 1440, height: 700 });
     await mount('long-outline-click', true, 'text', 'Looking closely', longReading, 40);
-    await page.evaluate(() => window.scrollTo(0, 700)); await waitForToolbar(true);
+    await page.evaluate(() => window.scrollTo(0, 700)); await waitForToolbar();
     await longOutline.hover(); await page.mouse.wheel(0, 10000); await atBottom();
     await assertLastVisible(); await last.click();
     await page.waitForURL('http://tools.test/lesson-39?viewMode=text&modeSwitch=1');

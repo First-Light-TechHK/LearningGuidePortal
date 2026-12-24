@@ -11,6 +11,22 @@ useLocalStore();
 const PASSWORD = "Passw0rd!123";
 
 for (const [locale, heading, createAccount] of [["en-GB", "Sign in", "Create an account"], ["zh-CN", "登录", "创建账号"]] as const) {
+  test(`About opens the home Why Us section in the current language (${locale})`, async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("learning-guide-cookie-preference", "essential"));
+    const home = `/${locale}/portal`;
+    for (const [route, width] of [["/sign-in", 1440], ["/faq", 320], ["", 390]] as const) {
+      await page.setViewportSize({width, height: 844});
+      await page.goto(home + route);
+      const about = page.locator("header .portal-nav a").first();
+      await expect(about).toHaveText(locale === "en-GB" ? "About" : "关于我们");
+      await expect(about).toHaveAttribute("href", home + "#why-us");
+      await about.click();
+      await expect(page).toHaveURL(home + "#why-us");
+      await expect.poll(() => page.locator("#why-us").evaluate(el => Math.abs(el.getBoundingClientRect().top))).toBeLessThan(2);
+      await page.screenshot({path: test.info().outputPath(`about-${locale}-${width}.png`)});
+    }
+  });
+
   test(`sign-in shows the Portal logo and links to registration (${locale})`, async ({ page }) => {
     const messages = getMessages(locale);
     const source = `/${locale}/portal/courses?category=science#courses`;
@@ -30,6 +46,9 @@ for (const [locale, heading, createAccount] of [["en-GB", "Sign in", "Create an 
 
         const card = page.locator(".portal-auth-card");
         await expect(card.getByRole("heading", { level: 1 })).toHaveText(heading);
+        await expect(card.locator(".auth-entry-brand, img[src*='figma-signin-cap']")).toHaveCount(0);
+        await expect(card.getByText(messages.brand, { exact: true })).toHaveCount(0);
+        await page.screenshot({ path: test.info().outputPath(`${locale}-${width}-${entry === signIn ? "email" : "password"}.png`), fullPage: true });
         await expect(card.getByText(messages.auth.backToPortal, { exact: true })).toHaveCount(0);
         const registration = card.getByRole("link", { name: createAccount, exact: true });
         await expect(registration).toHaveAttribute("href", signUp);

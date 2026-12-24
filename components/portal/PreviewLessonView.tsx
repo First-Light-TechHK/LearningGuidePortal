@@ -14,7 +14,7 @@ import { CoursewarePlayer } from "./CoursewarePlayer";
 import type { CoursewareQuestion, CoursewareReference, CoursewareState } from "@/contracts/courseware";
 import { TutorDrawer } from "./TutorDrawer";
 import { ExplorationDialog } from "./ExplorationDialog";
-import { useEffect, useLayoutEffect, useId, useRef, useState, useTransition, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useId, useRef, useState, useTransition } from "react";
 import type { LessonContent } from "@/contracts/lesson-content";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
@@ -38,7 +38,7 @@ import type { ExplorationDisplay } from "@/contracts/exploration";
 
 type PreviewLessonProps = {
   autoPlayVideo?: boolean; bookmarkRestore?: LessonBookmarkRestore; bookmarkSnapshot?: LessonBookmarkSnapshot; bookmarkOwnerId?: string;
-  locale: Locale; courseId: string; courseTitle: string; category: string; description: string;
+  locale: Locale; courseId: string; courseTitle: string; description: string;
   lesson: { id: string; title: string; body: string; durationMinutes: number; contents?: LessonContent[]; preview?: LessonPreviewConfiguration };
   explorationData?: ExplorationDisplay | Promise<ExplorationDisplay | undefined>; assessmentAvailability?: AssessmentAvailability;
   mediaContents?: Promise<LessonContent[]>;
@@ -68,7 +68,7 @@ export function PreviewLessonView(props: PreviewLessonProps) {
   return <LessonSession key={key} {...props} />;
 }
 
-function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapshot, bookmarkOwnerId, locale, courseId, courseTitle, category, description, lesson, outline, poster: fallbackPoster, posterResource, mediaContents, trialGate, textPreview, initialCompleted, completedContentIds, nextHref, entitled, tutorOnline: tutorStatus = true, preferredMode = null, preferredCourseMode = null, initialContentId = null, studyEndpoint = "/api/study/preview", explorationData: explorationResource, assessmentAvailability, courseware: references }: PreviewLessonProps) {
+function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapshot, bookmarkOwnerId, locale, courseId, courseTitle, description, lesson, outline, poster: fallbackPoster, posterResource, mediaContents, trialGate, textPreview, initialCompleted, completedContentIds, nextHref, entitled, tutorOnline: tutorStatus = true, preferredMode = null, preferredCourseMode = null, initialContentId = null, studyEndpoint = "/api/study/preview", explorationData: explorationResource, assessmentAvailability, courseware: references }: PreviewLessonProps) {
   const tutorOnline = useLessonResource(tutorStatus) === true;
   const courseware = useLessonResource(references) ?? [];
   const enrichedContents = useLessonResource(mediaContents, undefined, false);
@@ -135,19 +135,22 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
     if (!page) return;
     const outline = page.querySelector<HTMLElement>("[data-reading-outline]");
     const tools = page.querySelector<HTMLElement>("[data-reading-tools]");
+    const toolbar = page.querySelector<HTMLElement>("[data-reading-toolbar]");
     let frame = 0;
     const update = () => {
       frame = 0;
       const offset = `${Math.ceil(page.getBoundingClientRect().top + window.scrollY)}px`;
       if (page.style.getPropertyValue("--learning-top-offset") !== offset) page.style.setProperty("--learning-top-offset", offset);
+      const inset = Math.ceil(toolbar?.getBoundingClientRect().height ?? 0);
+      page.style.setProperty("--reading-top-inset", `${inset}px`);
       for (const element of [outline, tools]) if (element) {
-        element.dataset.readingSticky = String(mode === "text" || element.getBoundingClientRect().height <= window.innerHeight - 32);
+        element.dataset.readingSticky = String(mode === "text" || element.getBoundingClientRect().height <= window.innerHeight - inset - 32);
       }
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
     update();
     const observer = new ResizeObserver(schedule);
-    for (const element of [page, page.parentElement, outline, tools, page.querySelector("[data-reading-toolbar]"), document.querySelector(".portal-header")]) if (element) observer.observe(element);
+    for (const element of [page, page.parentElement, outline, tools, toolbar]) if (element) observer.observe(element);
     window.addEventListener("resize", schedule);
     window.visualViewport?.addEventListener("resize", schedule);
     return () => {
@@ -155,6 +158,7 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
       window.removeEventListener("resize", schedule);
       window.visualViewport?.removeEventListener("resize", schedule);
       page.style.removeProperty("--learning-top-offset");
+      page.style.removeProperty("--reading-top-inset");
       for (const element of [outline, tools]) if (element) delete element.dataset.readingSticky;
     };
   }, [mode, lesson.id, entitled, tutorOnline]);
@@ -225,18 +229,9 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
   const nextLesson = outline.find(item => item.id === nextLessonId);
   const continuationHref = (nextLesson && lessonOutlineDestination(nextLesson, navigationMode)?.href) || nextHref;
   const courseHref = `/${locale}/portal/courses/${courseId}`;
-  const courseReturnPending = useRef(false);
-  async function returnToCourse(event: MouseEvent<HTMLAnchorElement>) {
-    if (!entitled || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    if (courseReturnPending.current) return;
-    courseReturnPending.current = true;
+  async function saveBeforeLeaving() {
     playback.pauseAll();
-    try {
-      await resume.flush();
-      // Fetch a fresh server page after the checkpoint, rather than a prefetched Course snapshot.
-      if (modeMounted.current) window.location.assign(courseHref);
-    } finally { courseReturnPending.current = false; }
+    await resume.flush();
   }
   const pricingHref = trialGate?.pricingHref || `/${locale}/subscription?courseId=${encodeURIComponent(courseId)}`;
   async function chooseAccessPlan() {
@@ -273,13 +268,7 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
     } : undefined}
   />);
   return <div ref={pageRef} className={`${styles.page} ${mode === "text" ? styles.textPage : ""}`} data-course-id={courseId} data-lesson-id={lesson.id}>
-    {mode === "text" && <ReadingNavigation root={pageRef} locale={locale} courseHref={courseHref} beforeNavigate={entitled ? resume.flush : undefined}/>}
-    <nav className={styles.breadcrumb} aria-label={messages.courseDetailDesign.breadcrumb} data-lesson-breadcrumb>
-      <Link href={`/${locale}/portal/courses`}>{messages.portal.navigation.courses}</Link><span aria-hidden="true">/</span>
-      {category && <><Link href={`/${locale}/portal/courses?category=${encodeURIComponent(category)}`}>{category}</Link><span aria-hidden="true">/</span></>}
-      <Link href={courseHref} prefetch={false} onClick={returnToCourse}>{courseTitle}</Link>
-      <span aria-hidden="true">/</span><span aria-current="page">{messages.courseDetailDesign.lesson}</span>
-    </nav>
+    <ReadingNavigation root={pageRef} locale={locale} courseHref={courseHref} beforeNavigate={entitled ? saveBeforeLeaving : undefined}/>
     <div className={`${styles.layout} ${mode === "text" ? styles.textLayout : ""} ${textPolicy ? styles.textPreviewLayout : ""}`}>
       <aside className={styles.sidebar} data-reading-outline>
         <h2>{courseTitle}</h2>

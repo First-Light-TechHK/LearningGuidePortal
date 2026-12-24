@@ -644,6 +644,7 @@
       "message": "Sandbox environment — test courses and test payments only. Do not use a real card."
     },
     "navigation": {
+      "about": "About",
       "primaryLabel": "Primary navigation",
       "courses": "Courses",
       "studyGroups": "Study Groups",

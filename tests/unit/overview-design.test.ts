@@ -30,10 +30,22 @@ test("Overview matches horizontal Figma cards in both locales and adapts to mobi
     const cards=page.locator("[data-overview-course]");await cards.first().waitFor();assert.equal(await cards.count(),3);
     assert.ok((await page.locator("#overview-heading").textContent())?.includes(name));
     assert.equal(await page.getByText(/Macai/).count(),0);
-    const box=(await cards.first().boundingBox())!;assert.deepEqual({x:box.x,y:box.y,width:box.width,height:box.height},{x:387,y:294,width:946,height:180});
+    const box=(await cards.first().boundingBox())!;assert.deepEqual({x:box.x,y:box.y,width:box.width,height:box.height},{x:387,y:274,width:946,height:154});
     assert.equal((await page.locator('.account-nav').boundingBox())!.x,40,"sidebar uses the same centred account frame as Personal Settings");
     assert.deepEqual(await page.getByRole("progressbar").evaluateAll(nodes=>nodes.map(node=>node.getAttribute("aria-valuenow"))),[]);
-    for(const image of await cards.locator('img[width="191"]').all()){await image.evaluate(image=>(image as HTMLImageElement).decode());const parent=(await image.locator("..").boundingBox())!;assert.equal(parent.width,191);assert.equal(parent.height,130);assert.equal(await image.evaluate(image=>(image as HTMLImageElement).naturalWidth>0),true);}
+    const covers = cards.locator(":scope > div:first-child > img");
+    assert.equal(await covers.count(), 3);
+    for (const image of await covers.all()) await image.evaluate(el => (el as HTMLImageElement).decode());
+    assert.equal((await covers.first().boundingBox())!.width, 191);
+    const checkCovers = async () => {
+      for (const image of await covers.all()) {
+        const frame = (await image.locator("..").boundingBox())!;
+        assert.ok(Math.abs(frame.height - frame.width * 190 / 400) < 0.1);
+        assert.deepEqual(await image.boundingBox(), frame);
+        assert.equal(await image.evaluate(el => getComputedStyle(el).objectFit), "cover");
+      }
+    };
+    await checkCovers();
     assert.equal(await cards.last().getByRole("link").getAttribute("href"),`/${locale}/subscription?courseId=actual-2`);
     assert.equal(await cards.first().getByRole("link").getAttribute("href"),`/${locale}/portal/courses/actual-course-0`);
     assert.equal(await cards.nth(1).getByRole("link").getAttribute("href"),`/${locale}/portal/courses/actual-course-1`);
@@ -53,7 +65,7 @@ test("Overview matches horizontal Figma cards in both locales and adapts to mobi
     await cards.last().getByRole('link',{name:copy.actions.start+': Unstarted course',exact:true}).waitFor();
     assert.equal(await cards.last().locator('[data-course-bookmark],[data-course-completed]').count(),0);
     await page.screenshot({path:`test-results/overview-v1/${locale}-desktop.png`,fullPage:true});
-    for(const width of [2560,1920,1440,1200,768,390,320]){await page.setViewportSize({width,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);if(width>1300){assert.equal((await page.locator(".account-nav").boundingBox())!.x,Math.max(40,(width-1440)/2),"sidebar and content share the centred Personal Settings frame");const cardBox=(await cards.first().boundingBox())!;assert.equal(cardBox.width,946);assert.ok(Math.abs((cardBox.x-280)-(width-cardBox.x-cardBox.width))<1,"wide-screen content is centred beside the sidebar");}if(width===390)await page.screenshot({path:`test-results/overview-v1/${locale}-mobile.png`,fullPage:true});}
+    for(const width of [2560,1920,1440,1200,768,390,320]){await page.setViewportSize({width,height:844});await checkCovers();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);if(width>1300){assert.equal((await page.locator(".account-nav").boundingBox())!.x,Math.max(40,(width-1440)/2),"sidebar and content share the centred Personal Settings frame");const cardBox=(await cards.first().boundingBox())!;assert.equal(cardBox.width,946);assert.ok(Math.abs((cardBox.x-280)-(width-cardBox.x-cardBox.width))<1,"wide-screen content is centred beside the sidebar");}if(width===390)await page.screenshot({path:`test-results/overview-v1/${locale}-mobile.png`,fullPage:true});}
     await page.setViewportSize({width:1440,height:800});
     const textState={...states,courses:states.courses.map((course,index)=>index===0?{...course,mode:"text",bookmark:{mode:"text",lpNumber:"1.2"}}:course)};
     await page.evaluate(props=>(window as unknown as {mount:(p:unknown)=>void}).mount(props),{locale,data:textState});
