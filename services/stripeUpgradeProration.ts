@@ -20,8 +20,8 @@ export async function previewStripeUpgrade(input: { subscriptionId: string; cust
   try {
     const stripe = getStripe();
     const target = await stripe.prices.retrieve(input.price.stripePriceId);
-    validateSubscriptionPrice(target, input.price.termMonths);
-    if (target.unit_amount !== input.price.amountMinor || target.currency !== input.price.currency) throw new PaymentError("quote_expired");
+    validateSubscriptionPrice(target, input.price.termMonths, input.price.billingPeriod);
+    if (target.id !== input.price.stripePriceId || target.unit_amount !== input.price.amountMinor || target.currency !== input.price.currency) throw new PaymentError("quote_expired");
     const subscription = await stripe.subscriptions.retrieve(input.subscriptionId, { expand: ["latest_invoice"] });
     assertStripeEnvironment(subscription);
     const item = subscription.items.data[0];

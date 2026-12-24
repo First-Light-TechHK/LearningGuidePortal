@@ -97,6 +97,16 @@ async function main(): Promise<Record<string, unknown>> {
   await waitForGo();
 
   switch (MODE) {
+    case "payment-renewal-reminders": {
+      Object.assign(process.env, { SMTP_HOST: "smtp.example.test", SMTP_USER: "offline@example.test", SMTP_PASS: "mock" });
+      const { runRenewalReminderJob } = await import("../../../services/notifications/scheduler");
+      let sends = 0;
+      const summary = await runRenewalReminderJob({
+        now: required("LG_IO_NOW"), appUrl: "https://payment.example.test",
+        send: async () => ({ messageId: "mock-" + ROLE + "-" + ++sends }),
+      });
+      return { sends, created: summary.created };
+    }
     case "backoffice-confirm-refund": {
       const { getStripe } = await import("../../../services/stripeClient");
       const { executeOrderRefund, previewOrderRefund } = await import("../../../modules/order-management/backofficeRefund");
