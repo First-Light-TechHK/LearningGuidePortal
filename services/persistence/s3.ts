@@ -31,16 +31,26 @@ export async function s3Put(relativePath: string, body: Buffer, contentType: str
   return Key;
 }
 
-export async function s3Get(s3Key: string) {
+export async function s3Get(s3Key: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const response = await getClient().send(
     new GetObjectCommand({
       Bucket: dataS3Bucket(),
       Key: s3Key
-    })
+    }), { abortSignal: signal }
   );
-  const bytes = await response.Body?.transformToByteArray();
-  if (!bytes) throw new Error(`S3 object empty: ${s3Key}`);
-  return Buffer.from(bytes);
+  const body = response.Body;
+  const stop = () => { if (body instanceof Readable) body.destroy(); };
+  signal?.addEventListener("abort", stop, { once: true });
+  try {
+    if (signal?.aborted) stop();
+    signal?.throwIfAborted();
+    const bytes = await body?.transformToByteArray();
+    if (!bytes) throw new Error(`S3 object empty: ${s3Key}`);
+    return Buffer.from(bytes);
+  } finally {
+    signal?.removeEventListener("abort", stop);
+  }
 }
 
 /** Fetch one inclusive byte range without downloading the rest of the object. */

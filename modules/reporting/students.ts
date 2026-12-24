@@ -1,13 +1,12 @@
 import { readReportFacts } from "@/repositories/reportingRepository";
-import { visitorSummary, type Selection } from "./analytics";
+import { AnalyticsFailure, selectedWindow, visitorSummary, type Selection } from "./analytics";
 import { orderRecordsAvailable } from "./orders";
-import { registrationReport } from "./registrations";
-import { reportingWindow } from "./window";
+import { InvalidRegistrationData, registrationReport } from "./registrations";
 
 export async function studentSummary(selection: Selection, now = new Date()) {
-  const period = typeof selection === "number" ? selection : selection.period;
+  const { period, startDate, endDate, timeZone, todayDate, dates, live } = selectedWindow(selection, now);
   const [accounts, visits] = await Promise.allSettled([
-    readReportFacts("users").then(users => registrationReport(users, period, now)),
+    readReportFacts("users").then(users => registrationReport(users, period, now, live?.window)),
     visitorSummary(selection, undefined, now),
   ]);
   const registrations = accounts.status === "fulfilled" ? accounts.value : null;
@@ -15,9 +14,12 @@ export async function studentSummary(selection: Selection, now = new Date()) {
   if (!registrations && (!visitors || visitors.coverageStatus === "unavailable")) {
     return null;
   }
-  const { startDate, endDate, timeZone, todayDate, dates } = reportingWindow(period, now);
   return {
-    period, startDate, endDate, timeZone,
+    ...live, period, startDate, endDate, timeZone,
+    registrationReason: accounts.status === "fulfilled" ? undefined
+      : accounts.reason instanceof InvalidRegistrationData ? "REGISTRATION_INVALID_DATA" : "REGISTRATION_SOURCE_FAILED",
+    coverageReason: visits.status === "fulfilled" ? visits.value.coverageReason
+      : visits.reason instanceof AnalyticsFailure ? visits.reason.code : "ANALYTICS_QUERY_FAILED",
     uniqueVisitors: visitors?.uniqueVisitors ?? null,
     todayDate,
     todayRegistrations: registrations?.todayRegistrations ?? null,
