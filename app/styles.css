@@ -321,7 +321,7 @@ textarea:not(:where([class*="lg-ant-"])):focus, input:not(:where([class*="lg-ant
 .tutor-answer .katex { font-size:1.08em; }
 .tutor-answer .katex-display { margin:.5em 0; padding:2px 0; overflow-x:auto; overflow-y:hidden; }
 .tutor-answer table { display:block; overflow-x:auto; margin:0 0 .6em; border-collapse:collapse; }
-.tutor-answer th, .tutor-answer td { border:1px solid #e4e7ec; padding:2px 6px; }
+.tutor-answer th, .tutor-answer td { min-width:4em; overflow-wrap:normal; word-break:normal; border:1px solid #e4e7ec; padding:2px 6px; }
 .tutor-answer img { display:block; max-width:100%; height:auto; margin:.5em 0; border-radius:6px; }
 .tutor-answer a { color:inherit; text-decoration:underline; }
 .tutor-answer blockquote { margin:0 0 .6em; padding-left:.8em; border-left:2px solid #d9e2f1; color:#667085; }

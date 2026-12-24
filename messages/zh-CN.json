@@ -978,7 +978,11 @@
     "tutorActionFailed": "操作失败，请重试。",
     "tutorErrorTitle": "AI Tutor 提示",
     "tutorErrorClose": "关闭",
+    "tutorPreviousAnswerKept": "已保留上一次的回答。",
     "tutorErrors": {
+      "timeout": "等待 AI Tutor 回答超时，请再试一次。",
+      "interrupted": "回答中途断开，请再试一次。",
+      "network": "无法连接到 AI Tutor，请检查网络后重试。",
       "unavailable": "AI Tutor 暂时无法使用，请稍后再试。",
       "offline": "本课程暂未开放 AI Tutor。",
       "signIn": "登录已过期，请重新登录。",

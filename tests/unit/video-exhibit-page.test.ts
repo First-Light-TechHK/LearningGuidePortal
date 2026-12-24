@@ -81,6 +81,7 @@ test("video exhibit surfaces follow clip windows and preserve playback across di
       assert.equal(await lessonVideo.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
       await page.evaluate(props=>(window as unknown as {mount:(p:unknown)=>void}).mount(props), {...entryProps, key:"real-cover", poster:"/courses/cover.jpg"});
       assert.equal(await lessonVideo.getAttribute("poster"), "/courses/cover.jpg");
+      assert.equal(await lessonVideo.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
       for (const contents of [lesson.contents.filter(item=>item.type==="text"), []]) {
         await page.evaluate(props=>(window as unknown as {mount:(p:unknown)=>void}).mount(props), {...entryProps,lesson:{...lesson,body:contents.length ? "" : "Legacy reading",contents},outline:entryProps.outline.map(item=>({...item,modes:["text"]}))});
         assert.equal(await fixedMode.textContent(), getMessages(locale).previewVideoDesign.textMode);

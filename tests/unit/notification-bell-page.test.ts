@@ -118,11 +118,15 @@ test("clicking a row marks it read and follows its link; a row without a link go
 test("Escape closes the panel and returns focus to the bell; the unread event updates the badge", async () => {
   const { page } = await open("en-GB", { unreadCount: 3, items: rows(), fail: false });
   await bell(page).click();
-  await page.getByRole("region", { name: "Notifications" }).waitFor();
+  const panel = page.getByRole("region", { name: "Notifications" });
+  // The region can be visible while the notification list is still loading.
+  await panel.locator("li:first-child a:focus").waitFor();
   await page.keyboard.press("Escape");
-  await page.getByRole("region", { name: "Notifications" }).waitFor({ state: "hidden" });
+  await panel.waitFor({ state: "hidden" });
+  await bell(page).and(page.locator(":focus")).waitFor();
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-haspopup")), "true");
   await page.evaluate(() => window.dispatchEvent(new CustomEvent("lg:notifications-unread", { detail: 1 })));
+  await bell(page).locator("[class*='badge']", { hasText: /^1$/ }).waitFor();
   assert.equal((await page.locator("[class*='badge']").textContent()), "1");
   await page.close();
 });

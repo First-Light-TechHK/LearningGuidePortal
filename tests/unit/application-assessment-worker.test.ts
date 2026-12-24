@@ -4,6 +4,38 @@ import { test } from "node:test";
 import { isolate, jsonRequest, setCookie, SESSION_COOKIE } from "../io/harness";
 import { verifiedUser } from "./helpers/my-learning";
 
+test("step contract rejects malformed and replaced private proof, preserving legacy rows", async (t) => {
+  const { restore } = await isolate("lg-proof-");
+  try {
+    process.env.KS_TUTOR_BASE_URL = "https://ks.example.test";
+    process.env.KS_TUTOR_API_KEY = "test-key";
+    const { evaluateStep } = await import("../../services/ksTutorClient");
+    const dims = [{ key: "c1", name: "Claim" }, { key: "c2", name: "Reason" }];
+    const row = { ...dims[0], result: "correct" as const, process: "unknown" as const, reason: "Supported", evidence: "A" };
+    const proof = { scope: "a".repeat(64), result: ["S1@0+1"], process: [] };
+    const prior = { ...row, proof };
+    const input = { evaluationId: "case", attempt: 2, attemptId: "two", externalCourseId: "course",
+      userId: "test", answer: "A", question: "Explain", locale: "en-GB" as const, releaseId: "pin",
+      issues: ["c2.missing"], accepted: [prior] };
+    const data = { evaluationId: "case", releaseId: "pin", attemptId: "two", dimensions: dims,
+      errors: ["c2.missing"], referenceAnswer: { status: "available", contentMarkdown: "Published" } };
+    let returned: unknown = row;
+    t.mock.method(globalThis, "fetch", () => Promise.resolve(Response.json({ data: { ...data, accepted: [returned] } })));
+    const run = (legacy = false) => evaluateStep({ ...input, accepted: legacy ? [row] : [prior] }, "test",
+      new AbortController().signal, { source: "legacy", key: "course" });
+    assert.deepEqual((await run(true)).accepted, [row]);
+    await assert.rejects(run(), /INVALID_STEP_HISTORY/);
+    returned = { ...prior, proof: { ...proof, scope: "b".repeat(64) } };
+    await assert.rejects(run(), /INVALID_STEP_HISTORY/);
+    for (const result of [[], ["S1@0+401"], ["S1@0+1", "S1@0+1"], ["S0"]]) {
+      returned = { ...prior, proof: { ...proof, result } };
+      await assert.rejects(run(), /INVALID_STEP/);
+    }
+  } finally {
+    await restore();
+  }
+});
+
 test("submission survives disconnects, competing workers, a deferred tutor and selective repair", async (t) => {
   const { restore } = await isolate("lg-assessment-worker-");
   try {
@@ -43,12 +75,14 @@ test("submission survives disconnects, competing workers, a deferred tutor and s
       { key: "d1", name: "Payoff" },
       { key: "d2", name: "Equilibrium" },
     ];
+    const proof = { scope: "a".repeat(64), result: ["S1@0+3"], process: [] };
     const accepted = dimensions.map((d) => ({
       ...d,
-      result: "unknown",
+      result: d.key === "d1" ? "partial" : "unknown",
       process: "unknown",
       reason: "No steps",
-      evidence: "Not shown",
+      evidence: d.key === "d1" ? "50%" : "Not shown",
+      ...(d.key === "d1" && { proof }),
     }));
     let limited = false;
     let fail = false,
@@ -96,6 +130,7 @@ test("submission survives disconnects, competing workers, a deferred tutor and s
         return Response.json({ data: { ...meta, accepted: accepted.slice(0, 1), errors: ["d2.missing"] } });
       }
       assert.equal(input.accepted.length, suspend ? 0 : 1);
+      if (!suspend) assert.deepEqual(input.accepted[0].proof, proof);
       assert.equal(input.issues[0], suspend ? undefined : "d2.missing");
       return Response.json({
         data: {
@@ -106,7 +141,7 @@ test("submission survives disconnects, competing workers, a deferred tutor and s
           feedback: {
             schemaVersion: "application_feedback.v4",
             diagnosis: "Please show steps.",
-            dimensions: accepted,
+            dimensions: accepted.map(({ key, name, result, process, reason, evidence }) => ({ key, name, result, process, reason, evidence })),
             overallBand: "needs_review",
             needsReview: false,
             reviewReason: null,
@@ -147,6 +182,7 @@ test("submission survives disconnects, competing workers, a deferred tutor and s
       { params: Promise.resolve({ courseId, lessonId, kind: "application" }) });
     const snapshot = await (await status()).json();
     assert.equal(snapshot.status.progress.rows.length, 1);
+    assert.equal(JSON.stringify(snapshot).includes(proof.scope), false);
     assert.equal(/50%|assessmentJob|teaching|diagnosis|submissions|definition/.test(JSON.stringify(snapshot)), false);
     assert.equal((await (await status("&knownVersion=" + partial!.version)).json()).status.progress, undefined);
     assert.equal((await (await status("&progressToken=" + snapshot.status.progressToken)).json()).status.progress, undefined);
@@ -284,12 +320,17 @@ test("published course pins source across publication, basic mode, replay and tu
     const user = await verifiedUser(store, "course-assessment@example.test");
     const id = randomUUID(), lessonId = randomUUID();
     let version = "v1";
+    let mismatchedBinding = false;
     const calls: unknown[][] = [];
     t.mock.method(globalThis,"fetch",(raw: unknown, init: RequestInit) => {
       const url = new URL(String(raw));
       if (url.hostname === "mirror.invalid") {
         const summary = {id,slug:"modeling-life",title:"Modeling Life",category:"Science",publishedVersionId:version};
-        const application = { id:"L001", paragraphs:["Question"], reference:["Answer " + version], revision:"hash-"+version };
+        const application = { id:"L001", paragraphs:["Question"], reference:["Answer " + version], revision:"hash-"+version,
+          ...(version === "v4" && {questions:[
+            {id:"a",paragraphs:["Question"],reference:["First private answer"]},
+            {id:"b",paragraphs:["Question"],reference:["Answer v4"]},
+          ]}) };
         const data = url.pathname.endsWith("/courses") ? [summary] : {
           ...summary, defaultContentLanguage:version === "v3" ? "zh-CN" : "en-GB", learningLanguages:["en-GB","zh-CN"],
           sections:[{id:"all",title:"Lessons",lessons:[{id:lessonId,title:"First",contents:[],
@@ -298,6 +339,9 @@ test("published course pins source across publication, basic mode, replay and tu
         return Promise.resolve(Response.json({success:true,data}));
       }
       const body = JSON.parse(String(init.body));
+      assert.equal(body.assessmentId, "default");
+      if (body.courseVersionId === "v4") assert.equal(body.applicationQuestionId, "b");
+      assert.equal(body.bindingId, body.attempt === 0 ? undefined : "b".repeat(64));
       calls.push([url.searchParams.get("source"),url.searchParams.get("courseKey"),body.courseVersionId,
         body.lessonId,body.contentLanguage,body.releaseId,body.attempt ?? "tutor"]);
       if(url.pathname.endsWith("/tutor")) return Promise.resolve(Response.json({data:{
@@ -307,7 +351,8 @@ test("published course pins source across publication, basic mode, replay and tu
       const dimension = { key:"d1",name:"Reasoning" };
       const accepted = [{...dimension, result:"unknown",process:"unknown",reason:"No steps",evidence:"Not shown"}];
       return Promise.resolve(Response.json({data:{
-        evaluationId:body.evaluationId,attemptId:body.attemptId,releaseId:null,bindingId:"b".repeat(64),
+        evaluationId:body.evaluationId,attemptId:body.attemptId,releaseId:null,
+        bindingId:(mismatchedBinding && body.attempt !== 0 ? "f" : "b").repeat(64),
         dimensions:[dimension],errors:[],accepted:body.attempt ? accepted : [],
         referenceAnswer:{status:"available",sourceTitle:"Application Test",contentMarkdown:"Answer " + body.courseVersionId},
         ...(body.attempt === undefined && {yourAnswer:body.answer,status:"evaluated"}),
@@ -323,7 +368,7 @@ test("published course pins source across publication, basic mode, replay and tu
     assert.equal(first.definition?.application?.revision,"hash-v1");
     assert.equal(JSON.stringify(first).includes("Answer v1"),false);
     const input = {background:true,expectedVersion:0,clientEventId:randomUUID(),locale:"zh-CN",
-      displayedQuestion:["Question"], displayedRevision:"hash-v1", courseVersionId:"forged", releaseId:"forged",
+      displayedQuestion:["Question"], displayedRevision:"hash-v1", courseVersionId:"forged", assessmentId:"forged", releaseId:"forged",
       attempt:{kind:"application",phase:"answer",answer:"50%"}};
     const submit=(body:typeof input)=>submitApplicationAssessment(user.id,courseId,lessonId,body);
     const queued = await submit(input);
@@ -348,6 +393,32 @@ test("published course pins source across publication, basic mode, replay and tu
     assert.equal(revised.evaluation?.courseSource?.courseVersionId,"v2");
     assert.equal(revised.evaluation?.result?.referenceAnswer.contentMarkdown,"Answer v2");
     assert.equal(calls.at(-1)?.[5],null);
+    version = "v4";
+    const readQuestion = (questionId: string) => readAssessmentBundle(user.id,courseId,lessonId,"application","zh-CN",questionId);
+    const before = JSON.stringify(await readQuestion("b"));
+    assert.doesNotMatch(before, /First private answer|Answer v4/);
+    const multi = {...input, questionId:"b", clientEventId:randomUUID(), displayedRevision:"hash-v4"};
+    await assert.rejects(submit({...multi,displayedRevision:"hash-v2"}),{code:"ASSESSMENT_SOURCE_CHANGED"});
+    const second = await submit(multi);
+    await run();
+    assert.equal((await submit(multi)).evaluation?.id,second.evaluation?.id);
+    await run();
+    assert.equal((await readQuestion("b")).data?.evaluation?.result?.referenceAnswer.contentMarkdown,"Answer v4");
+    assert.ok(!(await readQuestion("a")).data?.evaluation);
+    const savedB = (await readQuestion("b")).data!;
+    mismatchedBinding = true;
+    await assert.rejects(submit({...multi, clientEventId:randomUUID(), expectedVersion:savedB.version, background:false}),
+      {code:"ASSESSMENT_SOURCE_CHANGED"});
+    const failed = (await readQuestion("b")).data!;
+    assert.equal(failed.evaluation?.status,"failed");
+    assert.equal(failed.evaluation?.result,undefined);
+    await submit({...multi, clientEventId:randomUUID(), expectedVersion:failed.version});
+    await run();
+    await run();
+    const stopped = (await readQuestion("b")).data!;
+    assert.equal(stopped.evaluation?.status,"failed");
+    assert.equal(stopped.evaluation?.result,undefined);
+    assert.equal(stopped.submissions?.find(s => s.id === second.evaluation?.id)?.result?.referenceAnswer.contentMarkdown,"Answer v4");
   } finally {
     resetAdminCatalogueForTests();
     resetAdminCourseMirrorForTests();
