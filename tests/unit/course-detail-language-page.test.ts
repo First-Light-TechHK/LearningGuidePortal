@@ -66,7 +66,7 @@ function loadLearnPage() {
           ["@/services/courseCoverSigning", "@/services/lessonEntryPolicy", "@/components/portal/LessonAccessProblem"].includes(args.path)
             ? undefined : ({ path: args.path, namespace: "mock" }));
         builder.onLoad({ filter: /.*/, namespace: "mock" }, args => ({ contents:
-          args.path.endsWith("productStore") ? "export const readLessonSession=(...a)=>globalThis.courseDetailLanguagePage.store.readLessonSession(...a);"
+          args.path.endsWith("productStore") ? "export const readLessonSession=(...a)=>globalThis.courseDetailLanguagePage.store.readLessonSession(...a);export const getPortalContent=(...a)=>globalThis.courseDetailLanguagePage.store.getPortalContent(...a);"
           : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.courseDetailLanguagePage.user}"
           : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(){return ''}"
           : args.path.endsWith("lessonContent") ? "export function sanitiseLessonContents(contents){return contents}"
@@ -99,7 +99,7 @@ function loadPublicLessonPage() {
           ["@/services/courseCoverSigning", "@/services/lessonEntryPolicy", "@/components/portal/LessonAccessProblem"].includes(args.path)
             ? undefined : ({ path: args.path, namespace: "mock" }));
         builder.onLoad({ filter: /.*/, namespace: "mock" }, args => ({ contents:
-          args.path.endsWith("productStore") ? "export const readLessonSession=(...a)=>globalThis.courseDetailLanguagePage.store.readLessonSession(...a);export function publicFirstLesson(course){return globalThis.courseDetailLanguagePage.store.publicFirstLesson(course)}"
+          args.path.endsWith("productStore") ? "export const readLessonSession=(...a)=>globalThis.courseDetailLanguagePage.store.readLessonSession(...a);export function publicFirstLesson(course){return globalThis.courseDetailLanguagePage.store.publicFirstLesson(course)};export const getPortalContent=(...a)=>globalThis.courseDetailLanguagePage.store.getPortalContent(...a)"
           : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.courseDetailLanguagePage.user}"
           : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(){return ''}"
           : args.path.endsWith("courseMediaSigning") ? "export async function prepareCourseMediaReferences(contents){return {initial:contents,enriched:Promise.resolve(contents)}}; export async function signExplorationMedia(display){return display}"

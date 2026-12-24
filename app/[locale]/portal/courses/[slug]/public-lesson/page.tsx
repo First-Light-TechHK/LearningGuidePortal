@@ -4,7 +4,7 @@ import { resolveLessonEntry } from "@/services/lessonEntryPolicy";
 import { nextLessonHref } from "@/lib/lessonContinuation";
 import { notFound, redirect } from "next/navigation";
 import { localeFrom } from "@/lib/i18n/config";
-import { readLessonSession, publicFirstLesson } from "@/services/productStore";
+import { readLessonSession, publicFirstLesson, getPortalContent } from "@/services/productStore";
 import { currentProductUser } from "@/services/productAuth";
 import { type TrialGate } from "@/components/portal/LessonContentPlayer";
 import { PreviewLessonView } from "@/components/portal/PreviewLessonView";
@@ -20,6 +20,7 @@ import { lessonForLanguage } from "@/lib/adminCourseAdapter";
 import { lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
 import { localizedTitle } from "@/lib/courseTitles";
 import { lessonSupplements, previewRecommendations } from "@/services/lessonSupplements";
+import { catalogueCategories } from "@/lib/catalogueCategories";
 
 export const dynamic = "force-dynamic";
 
@@ -62,7 +63,11 @@ export default async function PublicLessonPage({ params, searchParams }: { param
   const contents = media?.initial;
   const poster = courseImageFor(course.slug);
   const posterResource = signCourseCover(course.cover || course.thumbnailPath || poster, poster);
+  const portal = await getPortalContent();
+  const category = course.category || "European Humanities";
+  const categoryLabel = catalogueCategories(portal.categories, [course], course.origin === "admin")
+    .find(item => item.id === category)?.labels[locale] ?? category;
   return <main className="portal-page portal-public-lesson-page">
-    <PreviewLessonView {...entry} preferredCourseMode={preferredCourseMode} autoPlayVideo={resume !== "1" && autoplay === "1" && entry.preferredMode === "video"} bookmarkSnapshot={bookmarkSnapshot} bookmarkOwnerId={session.entitled ? user.id : undefined} mediaContents={media?.enriched} posterResource={posterResource} explorationData={session.entitled ? signExplorationMedia(courseExploration(course, learningLanguage)) : undefined} assessmentAvailability={lessonAssessmentAvailability(lesson)} textPreview={preview.textPreview} completedContentIds={record?.completedContentIds || []} key={`${locale}:${lesson.id}`} locale={locale} learningLanguage={learningLanguage} courseId={course.id} courseTitle={localizedTitle(course.title, course.titlesByLanguage, locale)} category={course.category || ""} description={lesson.summary?.trim() || ""} lesson={{ id: lesson.id, title: lesson.title, body: preview.body, durationMinutes: lesson.durationMinutes, contents, preview: lesson.preview }} outline={previewLessonOutline(course, locale, session.entitled)} poster={poster} trialGate={trialGate} initialCompleted={Boolean(record?.completedLessonIds.includes(lesson.id))} entitled={session.entitled} {...lessonSupplements(course, lesson.id, session.entitled)} nextHref={session.entitled ? nextLessonHref(locale, course.id, course.sections.flatMap(section => section.lessons), lesson.id) : null} learningHeader={session.entitled} />
+    <PreviewLessonView {...entry} preferredCourseMode={preferredCourseMode} autoPlayVideo={resume !== "1" && autoplay === "1" && entry.preferredMode === "video"} bookmarkSnapshot={bookmarkSnapshot} bookmarkOwnerId={session.entitled ? user.id : undefined} mediaContents={media?.enriched} posterResource={posterResource} explorationData={session.entitled ? signExplorationMedia(courseExploration(course, learningLanguage)) : undefined} assessmentAvailability={lessonAssessmentAvailability(lesson)} textPreview={preview.textPreview} completedContentIds={record?.completedContentIds || []} key={`${locale}:${lesson.id}`} locale={locale} learningLanguage={learningLanguage} courseId={course.id} courseTitle={localizedTitle(course.title, course.titlesByLanguage, locale)} category={category} categoryLabel={categoryLabel} description={lesson.summary?.trim() || ""} lesson={{ id: lesson.id, title: lesson.title, body: preview.body, durationMinutes: lesson.durationMinutes, contents, preview: lesson.preview }} outline={previewLessonOutline(course, locale, session.entitled)} poster={poster} trialGate={trialGate} initialCompleted={Boolean(record?.completedLessonIds.includes(lesson.id))} entitled={session.entitled} {...lessonSupplements(course, lesson.id, session.entitled)} nextHref={session.entitled ? nextLessonHref(locale, course.id, course.sections.flatMap(section => section.lessons), lesson.id) : null} learningHeader={session.entitled} />
   </main>;
 }

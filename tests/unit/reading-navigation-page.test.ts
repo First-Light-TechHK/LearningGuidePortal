@@ -68,7 +68,7 @@ test("text reading navigation preserves anchors and silently attempts to save be
       await page.addStyleTag({ content: bundle.outputFiles.find(file => file.path.endsWith("css"))!.text });
       await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith("js"))!.text });
       await page.evaluate(props => (window as unknown as { mount: (props: unknown) => void }).mount(props), {
-        fixtureKey, locale, courseId: "course", courseTitle: "Course", category: "Science", description: "Description", lesson: { id: "lesson", title: "A long Lesson title for reading navigation and narrow screen verification", durationMinutes: 10, body: "", contents },
+        fixtureKey, locale, courseId: "course", courseTitle: "Course", category: "Science", categoryLabel: locale === "zh-CN" ? "科学" : "Science", description: "Description", lesson: { id: "lesson", title: "A long Lesson title for reading navigation and narrow screen verification", durationMinutes: 10, body: "", contents },
         outline: [{ id: "lesson", number: "01", title: "Lesson", href: lessonUrl, modes: ["text", "video"] }, ...Array.from({length:24}, (_, index) => ({id:`other-${index}`, number:String(index+2).padStart(2,"0"), title:`Another long Lesson ${index+2}`, href:`${lessonUrl}?lessonId=other-${index}`, modes:["text"]}))],
         poster: "", entitled: true, tutorOnline: false, initialCompleted: false, nextHref: null,
         preferredMode: "text", initialContentId: "t1", bookmarkRestore: "position", bookmarkSnapshot: snapshot(), bookmarkOwnerId: "owner", ...extra,
@@ -96,6 +96,9 @@ test("text reading navigation preserves anchors and silently attempts to save be
     await page.screenshot({path:`${output}/${locale}-text-entry.png`});
     const crumb = page.locator("[data-lesson-breadcrumb]");
     assert.equal(await crumb.evaluate(element => element.getBoundingClientRect().top >= document.querySelector("[data-learning-header]")!.getBoundingClientRect().bottom - 0.5), true, "the styled breadcrumb sits below the sticky LearningHeader");
+    const categoryCrumb = crumb.locator("a").nth(1);
+    assert.equal(await categoryCrumb.textContent(), locale === "zh-CN" ? "科学" : "Science", "the breadcrumb displays the localized category label");
+    assert.equal(await categoryCrumb.getAttribute("href"), `/${locale}/portal/courses?category=Science`, "the category link keeps the catalogue id");
     const crumbStyle = await crumb.evaluate(element => { const style = getComputedStyle(element), link = getComputedStyle(element.querySelector("a")!); return { minHeight: style.minHeight, color: style.color, background: style.backgroundColor, borderBottom: style.borderBottomWidth, textDecoration: link.textDecorationLine, linkColor: link.color }; });
     assert.deepEqual(crumbStyle, { minHeight: "58px", color: "rgb(100, 116, 139)", background: "rgb(255, 255, 255)", borderBottom: "1px", textDecoration: "none", linkColor: "rgb(100, 116, 139)" }, "the Lesson breadcrumb keeps its restored styles instead of default link styling");
     const documentY = await paragraph("t1", 8).evaluate(element => element.getBoundingClientRect().top + scrollY);

@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { build } from "esbuild";
+import { defaultPortalContent } from "../../lib/portalContent";
 
 const cwd = process.cwd();
 
@@ -49,6 +50,7 @@ function createLoader(entryPoint: string, outputName: string) {
             args.path.endsWith("/productStore") ? `
               export const readLessonSession=(...a)=>globalThis.contentFallbackPage.readLessonSession(...a);
               export function publicFirstLesson(course){return globalThis.contentFallbackPage.publicLesson(course)}
+              export function getPortalContent(){return globalThis.contentFallbackPage.portal}
             `
             : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.contentFallbackPage.user}"
             : args.path.endsWith("courseCoverSigning") ? "export async function signCourseCover(){return '/cover.jpg'}"
@@ -134,11 +136,12 @@ test("learn and public-lesson pages localize lesson metadata to the site locale 
   const renderLearn = await loadLearnPage() as (props: unknown) => Promise<unknown>;
   const renderPublic = await loadPublicLessonPage() as (props: unknown) => Promise<unknown>;
   const { course, lesson, session } = fixture();
-  const state: PageState & { readLessonSession: (...args: unknown[]) => unknown } = {
+  const state: PageState & { readLessonSession: (...args: unknown[]) => unknown; portal: unknown } = {
     session,
     user: { id: "user-1", nickname: "Learner" },
     publicLesson: () => lesson,
     readLessonSession: () => session,
+    portal: { categories: defaultPortalContent.categories },
   };
   (globalThis as unknown as { contentFallbackPage: unknown }).contentFallbackPage = state;
   try {
@@ -156,6 +159,8 @@ test("learn and public-lesson pages localize lesson metadata to the site locale 
       assert.equal(props.lesson?.title, "中文标题", `${name} heading uses the translated title`);
       assert.equal(props.description, "中文简介", `${name} description uses the translated summary`);
       assert.equal(props.outline?.[0]?.title, "中文标题", `${name} outline uses the translated title`);
+      assert.equal(props.category, "Science", `${name} category link keeps the catalogue id`);
+      assert.equal(props.categoryLabel, "科学", `${name} breadcrumb uses the localized category label`);
       assert.deepEqual(props.lesson?.contents?.map(item => item.id), ["en-video", "en-text"], `${name} keeps the English fallback contents`);
     }
   } finally {

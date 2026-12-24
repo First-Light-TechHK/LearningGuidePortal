@@ -39,7 +39,7 @@ import type { ExplorationDisplay } from "@/contracts/exploration";
 
 type PreviewLessonProps = {
   autoPlayVideo?: boolean; bookmarkRestore?: LessonBookmarkRestore; bookmarkSnapshot?: LessonBookmarkSnapshot; bookmarkOwnerId?: string;
-  locale: Locale; learningLanguage?: Locale; courseId: string; courseTitle: string; category: string; description: string;
+  locale: Locale; learningLanguage?: Locale; courseId: string; courseTitle: string; category: string; categoryLabel?: string; description: string;
   lesson: { id: string; title: string; body: string; durationMinutes: number; contents?: LessonContent[]; preview?: LessonPreviewConfiguration };
   explorationData?: ExplorationDisplay | Promise<ExplorationDisplay | undefined>; assessmentAvailability?: AssessmentAvailability;
   mediaContents?: Promise<LessonContent[]>;
@@ -71,7 +71,7 @@ export function PreviewLessonView(props: PreviewLessonProps) {
   return <LessonSession key={key} {...props} />;
 }
 
-function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapshot, bookmarkOwnerId, locale, learningLanguage: learningLanguageProp, courseId, courseTitle, category, description, lesson, outline, poster: fallbackPoster, posterResource, mediaContents, trialGate, textPreview, initialCompleted, completedContentIds, nextHref, entitled, tutorOnline: tutorStatus = true, preferredMode = null, preferredCourseMode = null, initialContentId = null, studyEndpoint = "/api/study/preview", explorationData: explorationResource, assessmentAvailability, courseware: references, learningHeader = true }: PreviewLessonProps) {
+function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapshot, bookmarkOwnerId, locale, learningLanguage: learningLanguageProp, courseId, courseTitle, category, categoryLabel, description, lesson, outline, poster: fallbackPoster, posterResource, mediaContents, trialGate, textPreview, initialCompleted, completedContentIds, nextHref, entitled, tutorOnline: tutorStatus = true, preferredMode = null, preferredCourseMode = null, initialContentId = null, studyEndpoint = "/api/study/preview", explorationData: explorationResource, assessmentAvailability, courseware: references, learningHeader = true }: PreviewLessonProps) {
   const learningLanguage = learningLanguageProp ?? locale;
   const tutorOnline = useLessonResource(tutorStatus) === true;
   const courseware = useLessonResource(references) ?? [];
@@ -284,7 +284,7 @@ function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapsho
       <LearningHeader locale={locale} courseHref={courseHref} beforeNavigate={beforeLeave} />
       <nav className={styles.breadcrumb} aria-label={messages.courseDetailDesign.breadcrumb} data-lesson-breadcrumb>
         <Link href={`/${locale}/portal/courses`}>{messages.portal.navigation.courses}</Link><span aria-hidden="true">/</span>
-        {category && <><Link href={`/${locale}/portal/courses?category=${encodeURIComponent(category)}`}>{category}</Link><span aria-hidden="true">/</span></>}
+        {category && <><Link href={`/${locale}/portal/courses?category=${encodeURIComponent(category)}`}>{categoryLabel || category}</Link><span aria-hidden="true">/</span></>}
         <Link href={courseHref} prefetch={false} onClick={returnToCourse}>{courseTitle}</Link>
         <span aria-hidden="true">/</span><span aria-current="page">{messages.courseDetailDesign.lesson}</span>
       </nav>

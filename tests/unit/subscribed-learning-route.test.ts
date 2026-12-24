@@ -5,6 +5,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
 import type { LessonBookmarkSnapshot } from "../../contracts/lesson-bookmark";
+import { defaultPortalContent } from "../../lib/portalContent";
 
 test("subscribed learning renders the shared preview player after session and Entitlement checks", async () => {
   const course = { id:"course", slug:"course", title:"Actual Course", description:"Course description", category:"Science", status:"published", cover:"/cover.jpg", sections:[{lessons:[
@@ -15,13 +16,13 @@ test("subscribed learning renders the shared preview player after session and En
       {id:"text",title:"2.3",type:"text",html:"Protected content",nodes:[]},
     ]},
   ]}] };
-  const state = { user:{id:"user",nickname:"Learner",avatarPath:null} as unknown, allowed:true, courseMode:"text" as string|null, preferredMode:null as string|null, course:course as unknown, calls:[] as string[], lessonArgs:null as unknown[] | null, bookmarks:{bookmarks:{},versions:{}} as LessonBookmarkSnapshot };
+  const state = { user:{id:"user",nickname:"Learner",avatarPath:null} as unknown, allowed:true, courseMode:"text" as string|null, preferredMode:null as string|null, course:course as unknown, calls:[] as string[], lessonArgs:null as unknown[] | null, bookmarks:{bookmarks:{},versions:{}} as LessonBookmarkSnapshot, portal:{categories:defaultPortalContent.categories} };
   (globalThis as unknown as {learningRouteState:unknown}).learningRouteState = state;
   const bundle = await build({entryPoints:["app/[locale]/account/learn/[courseId]/page.tsx"],bundle:true,write:false,platform:"node",format:"cjs",jsx:"automatic",external:["react/jsx-runtime"],plugins:[{name:"route-dependencies",setup(b){
     b.onResolve({filter:/next\/navigation|services\/(productStore|productAuth|lessonContent|courseMediaSigning|courseware|persistence\/s3)$|components\/portal\/(PreviewLessonView|PortalHeader|CourseThumbnail)$/},args=>({path:args.path,namespace:"mock"}));
     b.onLoad({filter:/.*/,namespace:"mock"},args=>({contents:
       args.path==="next/navigation" ? "export function redirect(url){throw new Error('redirect:'+url)};export function notFound(){throw new Error('not-found')}"
-      : args.path.endsWith("productStore") ? "export async function listPreviewCourseRecommendations(){throw new Error('no upsell on subscribed lessons')};export async function readLessonSession(course,user,locale,lessonId){const state=globalThis.learningRouteState;state.calls.push(user+':'+course);state.lessonArgs=[course,user,locale,lessonId];return {status:'available',course:state.course,entitled:state.allowed,bookmarkSnapshot:state.bookmarks,mode:state.courseMode,preferredMode:state.preferredMode,completion:{completedLessonIds:['private'],completedContentIds:[]}}}"
+      : args.path.endsWith("productStore") ? "export async function getPortalContent(){return globalThis.learningRouteState.portal};export async function listPreviewCourseRecommendations(){throw new Error('no upsell on subscribed lessons')};export async function readLessonSession(course,user,locale,lessonId){const state=globalThis.learningRouteState;state.calls.push(user+':'+course);state.lessonArgs=[course,user,locale,lessonId];return {status:'available',course:state.course,entitled:state.allowed,bookmarkSnapshot:state.bookmarks,mode:state.courseMode,preferredMode:state.preferredMode,completion:{completedLessonIds:['private'],completedContentIds:[]}}}"
       : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.learningRouteState.user}"
       : args.path.endsWith("lessonContent") ? "export function sanitiseLessonContents(contents){return contents}"
       : args.path.endsWith("courseMediaSigning") ? "export async function signExplorationMedia(display){return display} export async function prepareCourseMediaReferences(contents){globalThis.learningRouteState.calls.push('sign');return {initial:contents,enriched:Promise.resolve(contents)}}"
@@ -43,6 +44,8 @@ test("subscribed learning renders the shared preview player after session and En
     assert.deepEqual(state.lessonArgs,["course","user",locale,"private"],"the Learn route resolves the requested Lesson's entry mode");
     const props=previewProps(element);
     assert.equal(props.lesson.id,"private");assert.equal(props.courseTitle,"Actual Course");assert.equal(props.entitled,true);
+    assert.equal(props.category,"Science","the category link keeps the catalogue id");
+    assert.equal(props.categoryLabel,locale==="zh-CN"?"科学":"Science","the breadcrumb displays the localized category label");
     assert.equal(props.description,"Current lesson summary");
     assert.deepEqual(await props.courseware,[]);assert.ok(state.calls.includes("courseware:course:private"));
     assert.doesNotMatch(JSON.stringify(props),/ASSESSMENT-REFERENCE-SECRET/);assert.equal(props.assessmentAvailability.knowledge,1,"pages carry availability only, never test reference answers");
@@ -81,6 +84,16 @@ test("subscribed learning renders the shared preview player after session and En
     state.preferredMode = null;
     state.bookmarks={bookmarks:{},versions:{}};
   }
+  const originalCourse = state.course;
+  state.course = { ...(originalCourse as object), category: "Society", origin: "admin" };
+  assert.equal((await invokeProps("en-GB")).categoryLabel, "Society");
+  assert.equal((await invokeProps("zh-CN")).category, "Society", "admin Society courses keep the catalogue id in links");
+  assert.equal((await invokeProps("zh-CN")).categoryLabel, "社会", "admin Society courses use the catalogue fallback label");
+  state.course = { ...(originalCourse as object), category: undefined };
+  const uncategorised = await invokeProps("zh-CN");
+  assert.equal(uncategorised.category, "European Humanities", "a missing category falls back like the course detail page");
+  assert.equal(uncategorised.categoryLabel, "欧洲人文");
+  state.course = originalCourse;
   state.courseMode=null;
   for(const locale of ['en-GB','zh-CN']) await assert.rejects(()=>invoke(locale),new RegExp('redirect:/'+locale+'/portal/courses/course\\?lessonEntry=private'));
   state.courseMode='text';

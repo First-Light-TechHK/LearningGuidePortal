@@ -59,7 +59,7 @@ test("learning pages show the immersive header instead of site navigation and sa
       await page.addStyleTag({ content: bundle.outputFiles.find(file => file.path.endsWith("css"))!.text });
       await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith("js"))!.text });
       await page.evaluate(props => (window as unknown as { mount: (props: unknown) => void }).mount(props), {
-        fixtureKey, locale, courseId: "course", courseTitle: "Course", category: "Science", description: "Description",
+        fixtureKey, locale, courseId: "course", courseTitle: "Course", category: "Science", categoryLabel: locale === "zh-CN" ? "科学" : "Science", description: "Description",
         lesson: { id: "lesson", title: "A long Lesson title for header verification", durationMinutes: 10, body: "", contents },
         outline: [{ id: "lesson", number: "01", title: "Lesson", href: lessonUrl, modes: ["text", "video"] }, ...Array.from({ length: 12 }, (_, index) => ({ id: `other-${index}`, number: String(index + 2).padStart(2, "0"), title: `Another Lesson ${index + 2}`, href: `${lessonUrl}?lessonId=other-${index}`, modes: ["text"] }))],
         poster: "", entitled: true, tutorOnline: false, initialCompleted: false, nextHref: null,
@@ -89,8 +89,15 @@ test("learning pages show the immersive header instead of site navigation and sa
       assert.equal(await header.getByRole("link").nth(1).getAttribute("href"), accountPath);
       assert.equal(await header.locator("svg").first().getAttribute("aria-hidden"), "true");
       assert.equal(await header.evaluate(element => getComputedStyle(element).position), "sticky");
+      const crumb = page.locator("[data-lesson-breadcrumb]");
+      assert.equal(await crumb.locator("a").nth(1).textContent(), locale === "zh-CN" ? "科学" : "Science", "the breadcrumb displays the localized category label");
+      assert.equal(await crumb.locator("a").nth(1).getAttribute("href"), `/${locale}/portal/courses?category=Science`, "the category link keeps the catalogue id");
     };
 
+    await mount("text");
+    await assertChrome();
+    await mount("category-fallback", { categoryLabel: undefined });
+    assert.equal(await page.locator("[data-lesson-breadcrumb] a").nth(1).textContent(), "Science", "without a localized label the breadcrumb falls back to the stored category id");
     await mount("text");
     await assertChrome();
     await scroll("t1", 8);
