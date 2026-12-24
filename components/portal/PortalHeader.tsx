@@ -72,6 +72,7 @@ export function PortalHeader({ locale, active, signedIn: initialSignedIn = false
           <span>{messages.brand}</span>
         </Link>
         <nav className="portal-nav" aria-label={copy.navigation.primaryLabel}>
+          <a href={`/${locale}/portal#why-us`}>{copy.navigation.about}</a>
           <Link prefetch={false} className={active === "courses" ? "active" : ""} href={`/${locale}/portal/courses`}>{copy.navigation.courses}</Link>
           <Link prefetch={false} className={active === "study-groups" ? "active" : ""} href={`/${locale}/portal/study-groups`}>{copy.navigation.studyGroups}</Link>
           {/* Resolve the current Session and subscription coverage on every entry, including same-page reentry. */}

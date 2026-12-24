@@ -628,6 +628,7 @@
       "message": "沙盒环境 — 仅用于测试课程与测试支付，请勿使用真实银行卡。"
     },
     "navigation": {
+      "about": "关于我们",
       "primaryLabel": "主导航",
       "courses": "课程",
       "studyGroups": "学习小组",

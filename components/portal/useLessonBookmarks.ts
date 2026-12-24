@@ -6,7 +6,7 @@ import { lessonLanguageSaveEvent, type LessonLanguageSave } from "@/lib/lessonLa
 import type { LessonContent } from "@/contracts/lesson-content";
 import { bookmarkLessonRevision } from "@/lib/lessonBookmarkDisplay";
 import { createClientEventId } from "@/lib/clientEventId";
-import { readingTargetTop, readingViewportTop } from "@/lib/readingViewport";
+import { readingViewportTop } from "@/lib/readingViewport";
 import { readingLineRect, sampleReadingLine } from "@/lib/readingTextPosition";
 import { sameVideoSource } from "@/lib/videoLessonPoint";
 import { createLessonBookmarkSyncStorage } from "@/lib/lessonBookmarkSync";
@@ -247,12 +247,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       if (scrollOffset === lastTextScroll || (!settled && lastTextScroll !== undefined && scrollOffset < lastTextScroll)) return;
       lastTextScroll = scrollOffset;
       const bounds = reader.getBoundingClientRect();
-      const header = document.querySelector<HTMLElement>(".portal-header")?.getBoundingClientRect();
-      const headerTop = Math.max(0, header && header.top <= 0 ? header.bottom : 0);
-      const viewportTop = Math.max(readingViewportTop(surface), headerTop);
-      const breadcrumb = surface.querySelector<HTMLElement>("[data-lesson-breadcrumb]")?.getBoundingClientRect();
-      // Returning to the original navigation should retain the last reading position.
-      if (breadcrumb && breadcrumb.bottom > headerTop && breadcrumb.top < innerHeight) return;
+      const viewportTop = readingViewportTop(surface);
       const top = Math.max(viewportTop, bounds.top);
       const bottom = Math.min(innerHeight, bounds.bottom);
       if (bottom <= top) return;
@@ -285,11 +280,11 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
             const line = restorePolicy === "position" ? readingLineRect(target, restore?.textOffset) : undefined;
             const targetTop = (line || target.getBoundingClientRect()).top;
             const gap = line ? -Math.min(restore?.lineOffsetPx ?? 0, Math.max(0, line.height - 1)) : 12;
-            if (getComputedStyle(reader).overflowY === "visible") window.scrollBy(0, targetTop - readingTargetTop(surface, targetTop, gap) - gap);
+            if (getComputedStyle(reader).overflowY === "visible") window.scrollBy(0, targetTop - readingViewportTop(surface) - gap);
             else reader.scrollTop += targetTop - reader.getBoundingClientRect().top - gap;
           }
           restored = true;
-          // Sticky sidebar limits settle after the compact bar appears. Ignore that layout
+          // Sticky sidebar limits settle after layout. Ignore that layout
           // adjustment just like the initial programmatic LP/paragraph restoration.
           restoreFrame = requestAnimationFrame(() => {
             if (!active) return;

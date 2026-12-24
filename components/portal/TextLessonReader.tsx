@@ -6,7 +6,7 @@ import type { TextLessonPreview } from "@/contracts/text-lesson-preview";
 import type { Locale } from "@/lib/i18n/config";
 import { LegacyLessonBody, LessonContentPlayer } from "./LessonContentPlayer";
 import styles from "./text-lesson-reader.module.css";
-import { readingTargetTop, readingViewportTop } from "@/lib/readingViewport";
+import { readingViewportTop } from "@/lib/readingViewport";
 
 function startsWithPointTitle(point: LessonContent, number: string) {
   const opening = point.html?.match(/^\s*<(p|h[1-6])\b[^>]*>([\s\S]*?)<\/\1>/i)?.[2];
@@ -79,7 +79,7 @@ export function TextLessonReader({ contents, body, locale, lessonNumber, initial
         if (getComputedStyle(element).overflowY === "visible") {
           if (target && (navigationRequest || target !== sections[0])) {
             const targetTop = target.getBoundingClientRect().top;
-            window.scrollTo({ top: window.scrollY + targetTop - readingTargetTop(element, targetTop) - 12, behavior: "auto" });
+            window.scrollTo({ top: window.scrollY + targetTop - readingViewportTop(element) - 12, behavior: "auto" });
           }
         } else {
           element.scrollTo({ top: !target || target === sections[0] ? 0 : element.scrollTop + target.getBoundingClientRect().top - element.getBoundingClientRect().top - element.clientTop - 12, behavior: "auto" });
