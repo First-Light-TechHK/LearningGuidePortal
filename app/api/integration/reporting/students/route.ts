@@ -15,6 +15,6 @@ export async function GET(request: Request) {
     const period = Number(raw) as ReportingPeriod;
     const report = await studentSummary(reportSelection(period, request));
     return report ? studentJson(report)
-      : studentJson({ code: "students_unavailable", message: "Student data is unavailable." }, 503);
+      : studentJson({ code: "reporting_sources_failed", message: "Registration and visitor data are unavailable." }, 503);
   } catch (error) { return studentProblem(error, "reporting.students"); }
 }

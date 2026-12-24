@@ -1,10 +1,133 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { courseSummary, reportSelection, visitorSummary } from "@/modules/reporting/analytics";
+import { courseNames } from "@/modules/reporting/courseNames";
+import { StudentProblem } from "@/contracts/student-management";
 import { recordedOrderSummary } from "@/modules/reporting/orders";
 import { GET as orders } from "@/app/api/integration/reporting/orders/route";
 
 const now = new Date("2026-12-08T01:00:00Z");
+
+test("observed reports explain skipped queries without inventing a zero or a database failure", async t => {
+  const previous = { ...process.env };
+  t.after(() => { process.env = previous; });
+  const selection = { period: 30, coverage: "observed" } as const;
+  const unused = async () => { throw new Error("should not query"); };
+  for (const [approved, start, reason] of [
+    ["false", "2026-12-01", "ANALYTICS_DISABLED"],
+    ["true", "2026-11-31", "ANALYTICS_START_INVALID"],
+    ["true", "2026-12-08", "ANALYTICS_OUTSIDE_WINDOW"],
+  ]) {
+    process.env.REPORTING_ANALYTICS_APPROVED = approved;
+    process.env.REPORTING_ANALYTICS_START_DATE = start;
+    const courses = await courseSummary(selection, unused, now);
+    const visitors = await visitorSummary(selection, unused, now);
+    assert.equal(courses.coverageReason, reason);
+    assert.equal(visitors.coverageReason, reason);
+    assert.equal(courses.totalViews, null);
+    assert.equal(visitors.uniqueVisitors, null);
+    assert.equal(courses.endDate, "2026-12-07");
+    assert.equal(courses.daily.length, 30);
+  }
+});
+
+test("unconfirmed absence, verified zero, query failure and broken aggregates remain distinct", async t => {
+  const previous = { ...process.env };
+  t.after(() => { process.env = previous; });
+  process.env.REPORTING_ANALYTICS_APPROVED = "true";
+  process.env.REPORTING_ANALYTICS_START_DATE = "2026-12-01";
+  delete process.env.REPORTING_ANALYTICS_VERIFIED_THROUGH;
+  const selection = { period: 7, coverage: "observed" } as const;
+  const noViews = async () => ({ rows: [{ grouping: 3, views: "0", viewers: "0", courses: "0" }] });
+  const empty = await courseSummary(selection, noViews, now, []);
+  assert.equal(empty.coverageReason, "ANALYTICS_NO_VERIFIED_DATA");
+  assert.equal(empty.totalViews, null);
+  await assert.rejects(courseSummary(7, noViews, now, []), { code: "ANALYTICS_COVERAGE_INCOMPLETE" });
+  process.env.REPORTING_ANALYTICS_VERIFIED_THROUGH = "2026-12-07";
+  const verified = await courseSummary(selection, noViews, now, []);
+  assert.equal(verified.totalViews, 0);
+  assert.equal(verified.coverageReason, undefined);
+  const offline = async () => { throw new Error("private DB detail"); };
+  await assert.rejects(courseSummary(selection, offline, now, []), { code: "ANALYTICS_QUERY_FAILED" });
+  await assert.rejects(visitorSummary(selection, offline, now), { code: "ANALYTICS_QUERY_FAILED" });
+  for (const views of [null, "", -1, "abc", 1]) {
+    const broken = async () => ({ rows: [{ grouping: 3, views, viewers: 0, courses: 0 }] });
+    await assert.rejects(courseSummary(selection, broken, now, []), { code: "ANALYTICS_INVALID_RESULT" });
+  }
+});
+
+test("window=through-today is opt-in and only valid with a single observed coverage parameter", () => {
+  const pick = (query: string) => reportSelection(7, new Request("https://portal.test/?period=7" + query));
+  assert.equal(pick(""), 7);
+  assert.deepEqual(pick("&coverage=observed"), { period: 7, coverage: "observed" });
+  assert.deepEqual(pick("&coverage=observed&window=through-today"), { period: 7, coverage: "observed", window: "through-today" });
+  for (const query of [
+    "&window=through-today",
+    "&window=completed",
+    "&coverage=observed&window=completed",
+    "&coverage=observed&window=last",
+    "&coverage=observed&coverage=observed&window=through-today",
+    "&coverage=observed&window=through-today&window=through-today",
+  ]) {
+    assert.throws(() => pick(query), (error: unknown) =>
+      error instanceof StudentProblem && error.code === "validation_failed" && error.field === "window");
+  }
+});
+
+test("live summaries pass the as-of cutoff, shorten the daily range and fall back to IDs when names fail", async t => {
+  const previous = { ...process.env };
+  t.after(() => { process.env = previous; });
+  process.env.REPORTING_ANALYTICS_APPROVED = "true";
+  process.env.REPORTING_ANALYTICS_START_DATE = "2026-12-05";
+  process.env.REPORTING_ANALYTICS_VERIFIED_THROUGH = "2026-12-07";
+  process.env.STORAGE_BACKEND = "local";
+  const selection = reportSelection(7, new Request("https://portal.test/?period=7&coverage=observed&window=through-today"));
+  const calls: unknown[][] = [];
+  const q = async (sql: string, params: unknown[]) => {
+    calls.push(params);
+    assert.match(sql, /hk_day BETWEEN \$1::date AND \(\$2::date - 1\)/);
+    assert.match(sql, /occurred_at <= \$3::timestamptz/);
+    assert.match(sql, /\(NOT in_daily OR occurred_at >= \(\$2::date::timestamp AT TIME ZONE 'Asia\/Hong_Kong'\)\)/);
+    assert.match(sql, /GROUPING SETS/);
+    if (/COUNT\(DISTINCT visitor_id\) AS n\b/.test(sql)) {
+      return { rows: [{ grouping: 1, n: "1" }, { grouping: 0, date: "2026-12-05", n: "1" }] };
+    }
+    return { rows: [
+      { grouping: 3, views: "2", viewers: "1", courses: "1" },
+      { grouping: 1, date: "2026-12-05", views: "2" },
+      { grouping: 2, course_id: "c1", views: "2", viewers: "1" },
+    ] };
+  };
+  const report = await courseSummary(selection, q, now);
+  assert.deepEqual(calls, [["2026-12-05", "2026-12-08", "2026-12-08T01:00:00.000Z"]]);
+  assert.equal(report.window, "through-today");
+  assert.equal(report.asOf, "2026-12-08T01:00:00.000Z");
+  assert.equal(report.startDate, "2026-12-05");
+  assert.equal(report.endDate, "2026-12-08");
+  assert.equal(report.totalViews, 2);
+  assert.deepEqual(report.daily, [
+    { date: "2026-12-05", views: 2 }, { date: "2026-12-06", views: 0 },
+    { date: "2026-12-07", views: 0 }, { date: "2026-12-08", views: null },
+  ]);
+  assert.equal(report.courseNamesReason, "COURSE_NAMES_UNAVAILABLE");
+  assert.deepEqual(report.courses, [{ courseId: "c1", totalViews: 2, uniqueViewers: 1, courseName: "c1" }]);
+
+  const visits = await visitorSummary(selection, q, now);
+  assert.deepEqual(calls[1], ["2026-12-05", "2026-12-08", "2026-12-08T01:00:00.000Z"]);
+  assert.equal(visits.uniqueVisitors, 1);
+  assert.deepEqual(visits.daily.map((d: { visitors: number | null }) => d.visitors), [null, null, null, 1, 0, 0, null]);
+});
+
+test("course name lookups keep a bounded budget and degrade to stable IDs", async t => {
+  const previous = { ...process.env };
+  t.after(() => { process.env = previous; });
+  process.env.STORAGE_BACKEND = "local";
+  assert.deepEqual(await courseNames(0, 9_000), { titles: new Map() });
+  assert.deepEqual(await courseNames(2, 6_500), { titles: new Map(), reason: "COURSE_NAMES_TIMEOUT" });
+  const named = await courseNames(1, 6_500, [{ id: "portal-slug", adminCourseId: "admin-course", title: "Readable" }]);
+  assert.equal(named.reason, undefined);
+  assert.equal(named.titles.get("admin-course"), "Readable");
+});
 
 test("incomplete periods show observations, confirmed zeros and gaps only to coverage-aware clients", async t => {
   const previous = { ...process.env };
