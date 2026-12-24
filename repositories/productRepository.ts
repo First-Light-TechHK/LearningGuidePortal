@@ -1,5 +1,6 @@
 import type { ProductData } from "@/contracts/product";
 import { productTransaction } from "@/repositories/productTransactionRepository";
+import { readPrivateText } from "@/repositories/readPrivateText";
 import { constants as fsConstants } from "fs";
 import { open as openFile, unlink } from "fs/promises";
 import { atomicWriteJson, ensureDir, readText, systemRoot } from "@/services/fileStore";
@@ -46,9 +47,10 @@ export async function readPersistedProductSnapshot(): Promise<ProductData> {
 }
 
 export async function readProductAggregate({ defaultMissingCategories = true }: ProductReadOptions = {}) {
-  let raw: string;
+  let raw = "";
   try {
-    raw = await readText(productFile());
+    if (persistenceEnabled()) raw = await readText(productFile());
+    else await readPrivateText(productFile(), text => { raw = text; });
   } catch (error) {
     // Only a missing snapshot is a cold start. The first successful command
     // persists defaults under the write lock, never a query or a failed command.
