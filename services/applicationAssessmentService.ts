@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { APPLICATION_TEST_LEGACY_EVALUATION_LIMIT } from "@/contracts/application-test";
 import { APPLICATION_EVALUATION_LEASE_MS, AssessmentError, parseAssessmentWrite, type AssessmentFailureReason, type SavedAssessment } from "@/contracts/lesson-assessment";
 import { assessmentContext, assessmentVariant, readAssessment, writeAssessment, validateApplicationQuestion } from "./lessonAssessmentService";
+import { lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
+import { lessonSlots } from "@/lib/courseSyllabus";
 import { listLessonAssessments, publicAssessment, saveLessonAssessment, type InternalRecord, type JobRecord } from "@/repositories/lessonAssessmentRepository";
 import { evaluateApplication, evaluateStep, KsTutorError, resolveApplicationRelease, tutorCourseRef } from "./ksTutorClient";
 import { getApplicationTestSample } from "./applicationTestSample";
@@ -39,14 +41,15 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   if (locale !== "en-GB" && locale !== "zh-CN") throw new AssessmentError("ASSESSMENT_INVALID");
   const startedAt = Date.now();
   const { course } = await assessmentContext(userId, courseId);
-  const requestHash = createHash("sha256").update(JSON.stringify([input.attempt.answer, locale])).digest("hex");
   const questionId = (value as { questionId?: unknown }).questionId;
   if (questionId !== undefined && (typeof questionId !== "string" || !questionId)) throw new AssessmentError("ASSESSMENT_INVALID");
-  const sourceLessonForQuestion = course.sections.flatMap(section => section.lessons).find(item => item.id === lessonId);
-  if (!sourceLessonForQuestion) throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
-  const selectedLesson = assessmentVariant(course, sourceLessonForQuestion, locale).lesson;
+  const sourceLesson = lessonSlots(course).find(item => item?.id === lessonId);
+  if (!sourceLesson) throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
+  const effectiveLanguage = lessonEffectiveLanguage(course, sourceLesson, locale);
+  const requestHash = createHash("sha256").update(JSON.stringify([input.attempt.answer, effectiveLanguage])).digest("hex");
+  const selectedLesson = assessmentVariant(course, sourceLesson, effectiveLanguage).lesson;
   const selectedQuestion = validateApplicationQuestion(selectedLesson, questionId);
-  const existing = await readAssessment(userId, course.id, lessonId, "application", locale, questionId);
+  const existing = await readAssessment(userId, course.id, lessonId, "application", effectiveLanguage, questionId);
   const deferred = (value as {background?:unknown}).background === true;
   const previous = existing?.evaluation?.eventId === input.clientEventId ? existing.evaluation : undefined;
   const evaluationId = previous?.id ?? randomUUID();
@@ -66,10 +69,8 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   if (existing?.evaluation?.status === "pending" && (existing.evaluation.progress || Date.now() - Date.parse(existing.evaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS)) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
   const signal = AbortSignal.timeout(EVALUATION_REQUEST_MS);
   const courseRef = tutorCourseRef(course);
-  const sourceLesson = course.sections.flatMap(section => section.lessons).find(item => item.id === lessonId);
-  if (!sourceLesson) throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
-  const { lesson, contentLanguage: selected } = assessmentVariant(course, sourceLesson, locale);
-  const language = selected ?? course.defaultContentLanguage ?? "en-GB";
+  const { lesson, contentLanguage: selected } = assessmentVariant(course, sourceLesson, effectiveLanguage);
+  const language = effectiveLanguage;
   const contentLanguage = existing ? existing.contentLanguage : course.origin === "admin" ? language : selected;
   const application = lesson.assessments?.application;
   const discipline = course.category === "Society" ? undefined : course.category;
@@ -97,18 +98,18 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
       throw new AssessmentError("ASSESSMENT_UNAVAILABLE", 503, reason);
     }
     if (!releaseId) {
-      await writeAssessment(userId, course.id, lessonId, "application", input, locale, questionId);
+      await writeAssessment(userId, course.id, lessonId, "application", input, effectiveLanguage, questionId);
       throw new AssessmentError("ASSESSMENT_EVALUATION_LIMIT", 422);
     }
   }
-  const questionParagraphs = previous?.questionParagraphs ?? selectedQuestion?.paragraphs ?? lesson.assessments?.application?.paragraphs ?? getApplicationTestSample(locale).paragraphs;
+  const questionParagraphs = previous?.questionParagraphs ?? selectedQuestion?.paragraphs ?? lesson.assessments?.application?.paragraphs ?? getApplicationTestSample(effectiveLanguage).paragraphs;
   const displayed = (value as { displayedQuestion?: unknown }).displayedQuestion;
   if (displayed !== undefined && JSON.stringify(displayed) !== JSON.stringify(questionParagraphs))
     throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
   const timestamp = new Date().toISOString();
   const submissions = existing?.submissions ?? (existing?.evaluation?.result ? [{ id: existing.evaluation.id, answer: existing.evaluation.result.yourAnswer, submittedAt: existing.updatedAt, result: existing.evaluation.result }] : []);
   const claim: NonNullable<SavedAssessment["evaluation"]> = {
-    id: evaluationId, eventId: input.clientEventId, locale, requestHash, status: "pending",
+    id: evaluationId, eventId: input.clientEventId, locale: effectiveLanguage, requestHash, status: "pending",
     startedAt: timestamp, questionParagraphs, ...(courseSource ? { courseSource } : {}), ...(previous?.releaseId !== undefined ? {releaseId:previous.releaseId} : {}),
   };
   const pending: SavedAssessment = {
@@ -164,7 +165,7 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
       teachingVersion: "teaching.v1" as const, contentLanguage: courseSource?.contentLanguage ?? language,
       ...(courseSource && {courseVersionId: courseSource.courseVersionId, lessonId, applicationQuestionId: courseSource.applicationQuestionId }),
       externalCourseId: course.slug, question: questionParagraphs.join("\n\n"), answer: input.attempt.answer,
-      locale, userId, evaluationId, feedbackVersion: "application_feedback.v4" as const,
+      locale: effectiveLanguage, userId, evaluationId, feedbackVersion: "application_feedback.v4" as const,
       discipline: courseSource ? courseSource.discipline : discipline,
     } satisfies import("@/contracts/application-assessment").ApplicationAssessmentRequest;
     if (courseSource && releaseId === undefined) {

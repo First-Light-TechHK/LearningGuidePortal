@@ -8,7 +8,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ cour
   try {
     const user = await currentProductUserFromRequest(request);
     if (!user) throw new AssessmentError("ASSESSMENT_UNAUTHORISED", 401);
-    return NextResponse.json({ ok: true, data: await getUnderstandingOverview(user.id, (await params).courseId), requestId }, { headers });
+    const requestedLocale = new URL(request.url).searchParams.get("locale");
+    const locale = requestedLocale === "en-GB" || requestedLocale === "zh-CN" ? requestedLocale : undefined;
+    return NextResponse.json({ ok: true, data: await getUnderstandingOverview(user.id, (await params).courseId, locale), requestId }, { headers });
   } catch (error) {
     const failure = error instanceof AssessmentError ? error : new AssessmentError("ASSESSMENT_UNAVAILABLE", 503);
     return NextResponse.json({ ok: false, code: failure.code, message: failure.code, requestId }, { status: failure.status, headers });

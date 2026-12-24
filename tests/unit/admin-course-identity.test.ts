@@ -224,7 +224,7 @@ test("home and catalogue links reach the right learner lesson after alias reuse 
     Object.assign(globalThis, { React: previousReact });
   });
   const { CatalogueCourseCard } = load("../../components/portal/CatalogueCourseCard.tsx") as typeof import("../../components/portal/CatalogueCourseCard");
-  const { default: detail } = load("../../app/[locale]/portal/courses/[slug]/page.tsx") as typeof import("../../app/[locale]/portal/courses/[slug]/page");
+  const { default: detail } = load("../../app/[locale]/portal/courses/[slug]/(detail)/page.tsx") as typeof import("../../app/[locale]/portal/courses/[slug]/(detail)/page");
   const { default: learn } = load("../../app/[locale]/account/learn/[courseId]/page.tsx") as typeof import("../../app/[locale]/account/learn/[courseId]/page");
   const locale = "en-GB";
   for (const card of cards) {

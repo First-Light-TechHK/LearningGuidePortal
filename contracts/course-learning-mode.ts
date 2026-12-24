@@ -1,8 +1,11 @@
+import type { Locale } from "@/lib/i18n/config";
+
 export type CourseLearningMode = "video" | "text";
 export type CourseLearningModeContext = "preview" | "entitled";
 export type CourseLearningModeRevisions = Partial<Record<CourseLearningModeContext, number>>;
 export type CourseLearningModePreferences = Partial<Record<CourseLearningModeContext, CourseLearningMode>>;
-export type CourseLearningModeInput = { mode: CourseLearningMode; lessonId?: string; accessContext?: CourseLearningModeContext; intent?: "entry" };
+export type CourseLearningModeInput = { mode: CourseLearningMode; lessonId?: string; accessContext?: CourseLearningModeContext; intent?: "entry"; language?: Locale };
+export type CourseLearningModeSelectionOptions = { language?: Locale; lessonId?: string };
 export type CourseModePosition = { lessonId: string; contentId: string | null };
 export type CourseLearningModeResult = { courseId: string; mode: CourseLearningMode; position?: CourseModePosition | null };
 export type CourseLearningModeSelection = { preferredMode: CourseLearningMode | null; mode: CourseLearningMode | null };

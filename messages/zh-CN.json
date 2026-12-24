@@ -2,7 +2,7 @@
   "lessonAccessUnavailable": "暂时无法确认课程访问权限，请重新加载。",
   "courseNotFound": "找不到此课程或课时。",
   "readingNavigation": {"myLearning": "我的学习", "label": "阅读导航", "backToCourse": "返回课程", "courses": "课程列表", "outline": "目录", "more": "更多导航", "close": "关闭"},
-  "lessonBookmark": {"reload": "重新加载", "video": "视频 · 已观看至 {lp}", "text": "文字 · 已阅读至 {lp}", "saveError": "无法保存阅读位置。请重试，或重新加载以恢复到最近保存的位置。"},
+  "lessonBookmark": {"reload": "重新加载", "video": "视频 · 上次浏览 {lp}", "text": "文本 · 上次浏览 {lp}", "saveError": "无法保存阅读位置。请重试，或重新加载以恢复到最近保存的位置。"},
   "orderManagement": {
     "success": "付款成功。",
     "confirming": "正在确认付款",
@@ -440,9 +440,19 @@
     "error": "升级价格计算失败。"
   },
   "overviewV1": {
-    "bookmark": {"video": "视频 · 已观看至 {lp}", "text": "文字 · 已阅读至 {lp}"},
+    "bookmark": {"video": "视频 · 上次浏览 {lp}", "text": "文本 · 上次浏览 {lp}"},
     "continueLabel": "继续：",
     "continueLesson": "第 {number} 课时 · {title}",
+    "continueLine": "继续：第 {number} 课时 · {title}",
+    "notStarted": "未开始",
+    "expiredHint": "您的订阅已到期，续订后可继续学习。",
+    "empty": {
+      "title": "暂无课程",
+      "description": "开始学习后，您订阅范围内的课程会显示在这里。",
+      "action": "浏览课程"
+    },
+    "loading": "正在加载…",
+    "retry": "重试",
     "completed": "已完成",
     "learning": "你的学习",
     "description": "你在订阅方案中已开始的课程",
@@ -457,7 +467,7 @@
     "actions": {
       "start": "开始",
       "resume": "继续学习",
-      "review": "回顾课程",
+      "review": "复习课程",
       "plans": "查看订阅方案"
     }
   },
@@ -596,11 +606,11 @@
     "less": "收起",
     "more": "展开",
     "preview": "试看",
-    "start": "开始",
-    "continue": "继续",
-    "review": "回顾",
+    "start": "开始学习",
+    "continue": "继续学习",
+    "review": "复习",
     "completed": "已完成",
-    "lastStudied": "上次学习",
+    "lastStudied": "上次浏览",
     "provides": "本课程提供",
     "licensedFrom": "学习资料授权方",
     "professor": "教授",
@@ -612,7 +622,8 @@
       "双语：中文 / 英文"
     ],
     "included": "包含在分类订阅计划中",
-    "includedInPlan": "已包含在你的方案中",
+    "includedInPlan": "✓ 您订阅的分类已包含该课程",
+    "includedInSubscription": "✓ 已包含在您的订阅中",
     "startLearning": "开始学习",
     "continueLearning": "继续学习",
     "months": "个月",

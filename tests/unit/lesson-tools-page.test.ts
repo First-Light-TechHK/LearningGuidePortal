@@ -68,8 +68,7 @@ test("lesson tools show access hints only for unentitled previews and retain ena
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const stickyTop = (await tools.getByRole('heading').boundingBox())!.y;
       assert.ok(Math.abs(stickyTop - (await outlineHeading.boundingBox())!.y) <= 1, 'video sidebars stay aligned after scrolling');
-      const toolbarBottom = await page.locator('[data-reading-toolbar]').evaluate(el => el.getBoundingClientRect().bottom);
-      assert.ok(Math.abs(stickyTop - toolbarBottom - 12) <= 1);
+      assert.ok(Math.abs(stickyTop - (await page.locator('[data-learning-header]').evaluate(element => element.getBoundingClientRect().bottom)) - 12) <= 1);
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.setViewportSize({ width: 1440, height: 1024 });
       await page.screenshot({ path: `test-results/lesson-tools/${locale}-${entitled ? "active" : "locked"}-layout.png`, fullPage: true });
@@ -191,6 +190,7 @@ test("lesson tools show access hints only for unentitled previews and retain ena
         const toolbar = page.locator('[data-reading-toolbar][data-visible="true"]');
         await toolbar.waitFor({ state: "visible" });
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         const leftTop = (await outline.getByRole('heading').boundingBox())!.y;
         const rightTop = (await tools.getByRole('heading').boundingBox())!.y;
         assert.ok(Math.abs(leftTop - rightTop) <= 1, 'both headings stay aligned after scrolling');
@@ -232,7 +232,8 @@ test("lesson tools show access hints only for unentitled previews and retain ena
       assert.equal(geometry.hit, true, 'the final lesson is not covered');
       assert.equal(geometry.href, '/lesson-39?viewMode=text&modeSwitch=1');
     };
-    // The outline stays at the bottom as the page scrolls under the toolbar.
+    // The immersive header is always sticky, so the outline viewport already
+    // reserves its height; scrolling never resizes it or moves a reader's place.
     await page.evaluate(() => window.scrollTo(0, 0));
     await waitForToolbar();
     await longOutline.hover(); await page.mouse.wheel(0, 10000); await atBottom();

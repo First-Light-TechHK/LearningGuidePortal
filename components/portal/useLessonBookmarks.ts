@@ -1,18 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { sameLessonBookmarkPosition, type LessonBookmark, type LessonBookmarkInput, type LessonBookmarkPosition, type LessonBookmarkSnapshot, type LessonBookmarkRestore } from "@/contracts/lesson-bookmark";
-import { lessonLanguageSaveEvent, type LessonLanguageSave } from "@/lib/lessonLanguageNavigation";
 import type { LessonContent } from "@/contracts/lesson-content";
 import { bookmarkLessonRevision } from "@/lib/lessonBookmarkDisplay";
 import { createClientEventId } from "@/lib/clientEventId";
 import { readingViewportTop } from "@/lib/readingViewport";
 import { readingLineRect, sampleReadingLine } from "@/lib/readingTextPosition";
+import { blockTextAnchor, collectTextAnchorBlocks } from "@/lib/textReadingAnchor";
 import { sameVideoSource } from "@/lib/videoLessonPoint";
 import { createLessonBookmarkSyncStorage } from "@/lib/lessonBookmarkSync";
 
 type Position = LessonBookmarkPosition;
-const blocks = "p,h1,h2,h3,h4,h5,h6,li,blockquote";
+const legacyBlocks = "p,h1,h2,h3,h4,h5,h6,li,blockquote";
 // Bound both response headers and body consumption, including conflict refreshes.
 // A 1.5 s server write plus the response must finish before navigation.
 // Retain unsent events for replay when the request actually stalls.
@@ -50,6 +50,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
   const nextScope = JSON.stringify([ownerId, courseId, lessonId, language, edition?.video, edition?.text]);
   const scope = useRef(nextScope);
   const flushRef = useRef<() => Promise<void>>(async () => {});
+  const saveBeforeUnmount = useRef<() => void>(() => {});
   const restoreContent = useRef(onRestoreContent);
   const selectedContent = useRef(selectedContentId);
   const initialEntryTarget = useRef(initialContentId);
@@ -59,6 +60,9 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
   selectedContent.current = selectedContentId;
   if (requestedRestoreTarget.current && selectedContentId && selectedContentId !== requestedRestoreTarget.current) restoreWasCancelled.current = true;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  // Layout cleanups run before React detaches the DOM, so text block geometry is
+  // still measurable for browser Back/Forward unmounts (passive cleanup is not).
+  useLayoutEffect(() => () => { saveBeforeUnmount.current(); }, []);
 
   useEffect(() => {
     if (scope.current !== nextScope) {
@@ -73,6 +77,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     }
     const version = snapshot.current?.versions[lessonId]?.[mode];
     const surface = root.current;
+    saveBeforeUnmount.current = () => {};
     if (!enabled || !ownerId || !version || !surface) { flushRef.current = async () => {}; return; }
     const key = `learning-guide:bookmark:${ownerId}:${courseId}:${lessonId}:${mode}:${language}`;
     const persistence = createLessonBookmarkSyncStorage(key, undefined, version);
@@ -214,20 +219,31 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     };
 
     let media: HTMLVideoElement | null = null, detachMedia: (() => void) | undefined, applyVideoRestore: () => void = () => {};
-    let sampleVideo: ((reason?: "language") => void) | undefined;
-    let restored = false, restoring = false, restoredVideoTarget: string | null = null, textTimer: ReturnType<typeof setTimeout> | undefined;
+    let sampleVideo: (() => void) | undefined;
+    let restored = false, restoring = false, restoredVideoTarget: string | null = null;
     let restoreFrame = 0, lastTextScroll: number | undefined;
     let restoredTextAnchor: { element: HTMLElement; top: number } | undefined;
     const textScrollOffset = (reader: HTMLElement) => getComputedStyle(reader).overflowY === "visible" ? window.scrollY : reader.scrollTop;
-    const textPositions = () => {
+    const textPositions = (anchorVersion?: 2) => {
       const reader = surface.querySelector<HTMLElement>("[data-text-reader]");
       if (!reader || reader.dataset.bookmarkReady !== "true") return [];
       const result: { element: HTMLElement; position: Position }[] = [];
       reader.querySelectorAll<HTMLElement>("[data-text-point-id]").forEach(point => {
         const id = point.dataset.textPointId || "body";
-        const paragraphs = Array.from(point.querySelectorAll<HTMLElement>(`.la-prose :is(${blocks})`)).filter(element => !element.querySelector(blocks));
+        const contentId = id === "body" ? null : id;
+        if (anchorVersion === 2) {
+          const blocks = collectTextAnchorBlocks(point);
+          if (blocks.length) {
+            blocks.forEach(({ element, index }) => result.push({ element: element as HTMLElement, position: { contentId, ...blockTextAnchor(contentId, index) } }));
+          } else {
+            // PDFs and legacy points without rich HTML keep one content-level anchor.
+            result.push({ element: point, position: { contentId, ...blockTextAnchor(contentId, 0) } });
+          }
+          return;
+        }
+        const paragraphs = Array.from(point.querySelectorAll<HTMLElement>(`.la-prose :is(${legacyBlocks})`)).filter(element => !element.querySelector(legacyBlocks));
         (paragraphs.length ? paragraphs : [point]).forEach((element, index) => result.push({ element, position: {
-          contentId: id === "body" ? null : id, paragraphId: `${id}:paragraph:${index}`,
+          contentId, paragraphId: `${id}:paragraph:${index}`,
         } }));
       });
       return result;
@@ -247,12 +263,17 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       if (scrollOffset === lastTextScroll || (!settled && lastTextScroll !== undefined && scrollOffset < lastTextScroll)) return;
       lastTextScroll = scrollOffset;
       const bounds = reader.getBoundingClientRect();
-      const viewportTop = readingViewportTop(surface);
+      const header = (document.querySelector<HTMLElement>("[data-learning-header]") ?? document.querySelector<HTMLElement>(".portal-header"))?.getBoundingClientRect();
+      const headerTop = Math.max(0, header && header.top <= 0 ? header.bottom : 0);
+      const viewportTop = Math.max(readingViewportTop(surface), headerTop);
+      const breadcrumb = surface.querySelector<HTMLElement>("[data-lesson-breadcrumb]")?.getBoundingClientRect();
+      // Returning to the original navigation should retain the last reading position.
+      if (breadcrumb && breadcrumb.bottom > headerTop && breadcrumb.top < innerHeight) return;
       const top = Math.max(viewportTop, bounds.top);
       const bottom = Math.min(innerHeight, bounds.bottom);
       if (bottom <= top) return;
       let fallback: Position | undefined;
-      for (const { element, position } of textPositions()) {
+      for (const { element, position } of textPositions(2)) {
         const rect = element.getBoundingClientRect();
         if (rect.height <= 0 || rect.bottom <= top || rect.top >= bottom) continue;
         fallback ??= position;
@@ -266,7 +287,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       if (!active) return;
       if (mode === "text") {
         if (restored) return;
-        const entries = textPositions();
+        const entries = textPositions(restore?.anchorVersion === 2 ? 2 : undefined);
         if (!entries.length) return;
         restoring = true;
         // Let the reader's initial LP navigation finish before restoring its paragraph.
@@ -303,15 +324,11 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       if (!media) return;
       const element = media;
       let used = false, timer: ReturnType<typeof setInterval> | undefined;
-      const sample = (reason?: "language" | Event) => {
+      const sample = () => {
         if (restoring || element.seeking || !Number.isFinite(element.currentTime) || element.currentTime < 0) return;
         const contentId = element.dataset.bookmarkContentId;
-        // A deliberate replay can start at zero. Only a language handoff
-        // needs that initial position. Never replace an unresolved checkpoint.
-        const replay = reason === "language" && restorePolicy === "start" && !restore && !pending && !latest
-          && (!server || (restored && restoredVideoTarget === contentId))
-          && (!selectedContent.current || selectedContent.current === contentId);
-        if (!used && !replay) return;
+        // An untouched video has no position to save yet.
+        if (!used) return;
         if (contentId) capture({ contentId, positionMs: Math.round(element.currentTime * 1000) });
       };
       sampleVideo = sample;
@@ -323,7 +340,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       };
       surface.addEventListener("pointerdown", interaction, true); surface.addEventListener("keydown", interaction, true);
       const stop = () => { clearInterval(timer); timer = undefined; };
-      const play = () => { if (!awaitingInteraction) used = true; stop(); timer = setInterval(() => { if (!element.paused && !element.seeking && element.readyState >= 3) { sample(); void flush(); } }, 30_000); };
+      const play = () => { if (!awaitingInteraction) used = true; stop(); timer = setInterval(() => { if (!element.paused && !element.seeking && element.readyState >= 3) { sample(); void flush(); } }, 10_000); };
       const save = () => { sample(); void flush(); };
       const pause = () => { stop(); save(); };
       const seeked = () => { if (restoring || !used) return; save(); };
@@ -369,20 +386,29 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
         element.removeEventListener("seeked", seeked); element.removeEventListener("timeupdate", sample); element.removeEventListener("ended", pause);
       };
     };
-    const sampleAndFlush = (reason?: "language") => {
+    const sampleAndFlush = () => {
       if (mode === "text") sampleText();
-      else sampleVideo?.(reason);
+      else sampleVideo?.();
       return flush();
     };
     flushRef.current = () => sampleAndFlush();
+    saveBeforeUnmount.current = () => {
+      if (mode !== "text") return;
+      if (pending && !inFlight) {
+        sampleText();
+        if (dirty && !blocked) remember();
+        return;
+      }
+      sampleText();
+      void flush();
+    };
     const scroll = () => {
       if (mode !== "text" || !restored || restoring) return;
-      // Buffer a newly reached reading position so even a quick trip up to the breadcrumb can save it.
+      // Track a newly reached reading position in memory so a quick trip up to
+      // the header or breadcrumb still saves where the reader stopped. Text no
+      // longer writes on scroll; it saves on leave, mode/Lesson switches,
+      // visibility changes, pagehide and the 3-minute fallback below.
       sampleText(false);
-      clearTimeout(textTimer);
-      // Sample where a scroll settles. Traversing earlier LPs on the way to the breadcrumb
-      // must not replace the last reading position.
-      textTimer = setTimeout(() => void sampleAndFlush(), 800);
     };
     const deliberateInput = (event: Event) => {
       if (!event.isTrusted || !awaitingInteraction) return;
@@ -406,14 +432,13 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
         }).catch(() => {});
       } else void flush();
     };
-    const languageEvent = (event: Event) => {
-      const detail = (event as CustomEvent<LessonLanguageSave>).detail;
-      detail.setMode(mode); detail.waitUntil(sampleAndFlush("language"));
-    };
     const observer = new MutationObserver(scan);
     observer.observe(surface, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bookmark-ready", "data-bookmark-content-id"] });
     scan(); if (pending || dirty) void flush();
     window.addEventListener("scroll", scroll, true); window.addEventListener("pagehide", leave);
+    const textFallback = mode === "text"
+      ? setInterval(() => { if (document.visibilityState === "visible") void sampleAndFlush(); }, 180_000)
+      : undefined;
     if (mode === "text") {
       window.addEventListener("wheel", deliberateInput, true);
       window.addEventListener("touchmove", deliberateInput, true);
@@ -421,21 +446,20 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       window.addEventListener("keydown", deliberateInput, true);
     }
     window.addEventListener("online", online); document.addEventListener("visibilitychange", visibility);
-    window.addEventListener(lessonLanguageSaveEvent, languageEvent);
     return () => {
+      saveBeforeUnmount.current = () => {};
       // A remount will replay an unacknowledged request. Don't submit it a
       // second time from this effect's cleanup while the new page starts.
       if (pending && !inFlight) {
         if (dirty && !blocked) remember();
       } else void sampleAndFlush();
-      active = false; observer.disconnect(); detachMedia?.(); clearTimeout(textTimer); clearTimeout(cacheTimer); cancelAnimationFrame(restoreFrame);
+      active = false; observer.disconnect(); detachMedia?.(); clearInterval(textFallback); clearTimeout(cacheTimer); cancelAnimationFrame(restoreFrame);
       window.removeEventListener("scroll", scroll, true); window.removeEventListener("pagehide", leave);
       window.removeEventListener("wheel", deliberateInput, true);
       window.removeEventListener("touchmove", deliberateInput, true);
       surface.removeEventListener("click", deliberateInput, true);
       window.removeEventListener("keydown", deliberateInput, true);
       window.removeEventListener("online", online); document.removeEventListener("visibilitychange", visibility);
-      window.removeEventListener(lessonLanguageSaveEvent, languageEvent);
     };
   }, [courseId, lessonId, mode, enabled, ownerId, root, restorePolicy, language, nextScope]);
 

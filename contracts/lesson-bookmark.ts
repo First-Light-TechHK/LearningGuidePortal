@@ -3,18 +3,18 @@ import type { Locale } from "@/lib/i18n/config";
 export type LessonBookmarkInput = {
   courseId: string; lessonId: string; mode: "video" | "text"; contentId: string | null; language?: Locale;
   contentVersion: string; expectedRevision: number; expectedLessonRevision: number; clientEventId: string;
-  positionMs?: number; paragraphId?: string; textOffset?: number; lineOffsetPx?: number;
+  positionMs?: number; paragraphId?: string; textOffset?: number; lineOffsetPx?: number; anchorVersion?: 2;
 };
-export type LessonBookmarkPosition = Pick<LessonBookmarkInput, "contentId" | "positionMs" | "paragraphId" | "textOffset" | "lineOffsetPx">;
+export type LessonBookmarkPosition = Pick<LessonBookmarkInput, "contentId" | "positionMs" | "paragraphId" | "textOffset" | "lineOffsetPx" | "anchorVersion">;
 export const maxReadingLineOffsetPx = 256;
 export const maxReadingTextOffset = 2_000_000;
 
 export function sameLessonBookmarkPosition(a: LessonBookmarkPosition | undefined, b: LessonBookmarkPosition | undefined) {
   return a?.contentId === b?.contentId && a?.positionMs === b?.positionMs && a?.paragraphId === b?.paragraphId
-    && a?.textOffset === b?.textOffset && a?.lineOffsetPx === b?.lineOffsetPx;
+    && a?.textOffset === b?.textOffset && a?.lineOffsetPx === b?.lineOffsetPx && a?.anchorVersion === b?.anchorVersion;
 }
 
-const allowedKeys = new Set(["courseId", "lessonId", "mode", "contentId", "language", "contentVersion", "expectedRevision", "expectedLessonRevision", "clientEventId", "positionMs", "paragraphId", "textOffset", "lineOffsetPx"]);
+const allowedKeys = new Set(["courseId", "lessonId", "mode", "contentId", "language", "contentVersion", "expectedRevision", "expectedLessonRevision", "clientEventId", "positionMs", "paragraphId", "textOffset", "lineOffsetPx", "anchorVersion"]);
 const boundedString = (value: unknown, limit: number): value is string => typeof value === "string" && value.trim().length > 0 && value.length <= limit;
 const boundedInteger = (value: unknown, min: number, max: number) => typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 export const lessonBookmarkInput = {
@@ -29,8 +29,9 @@ export const lessonBookmarkInput = {
       || !boundedString(input.contentVersion, 128) || !boundedString(input.clientEventId, 128)
       || typeof input.expectedRevision !== "number" || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0
       || typeof input.expectedLessonRevision !== "number" || !Number.isSafeInteger(input.expectedLessonRevision) || input.expectedLessonRevision < 0
+      || (input.anchorVersion !== undefined && input.anchorVersion !== 2)
       || (input.mode === "video"
-        ? !boundedInteger(input.positionMs, 0, 86_400_000) || input.paragraphId !== undefined || input.textOffset !== undefined || input.lineOffsetPx !== undefined
+        ? !boundedInteger(input.positionMs, 0, 86_400_000) || input.paragraphId !== undefined || input.textOffset !== undefined || input.lineOffsetPx !== undefined || input.anchorVersion !== undefined
         : !boundedString(input.paragraphId, 512) || input.positionMs !== undefined
           || (input.textOffset !== undefined && !boundedInteger(input.textOffset, 0, maxReadingTextOffset))
           || (input.lineOffsetPx !== undefined && (input.textOffset === undefined || !boundedInteger(input.lineOffsetPx, -maxReadingLineOffsetPx, maxReadingLineOffsetPx))))) return { success: false };

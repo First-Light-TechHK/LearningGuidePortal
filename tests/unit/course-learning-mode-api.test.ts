@@ -115,7 +115,7 @@ test("both locale Course Start entries prompt after preview purchase while detai
   await store.verifyEmailToken(await store.issueEmailVerificationToken(user.id));
   const course = (await store.getProductCourse("modeling-life"))!, lessonId = store.publicFirstLesson(course)!.id;
   (globalThis as any).splitModeEntry = { user, store };
-  const bundle = await build({ absWorkingDir: cwd, entryPoints: ["app/[locale]/portal/courses/[slug]/page.tsx"], bundle: true, write: false,
+  const bundle = await build({ absWorkingDir: cwd, entryPoints: ["app/[locale]/portal/courses/[slug]/(detail)/page.tsx"], bundle: true, write: false,
     platform: "node", format: "cjs", jsx: "automatic", external: ["react/jsx-runtime"], loader: { ".css": "empty" },
     plugins: [{ name: "entry-services", setup(b) {
       b.onResolve({ filter: /^(next\/|@\/services\/|@\/components\/portal\/)/ }, args => ["@/services/courseCoverSigning", "@/components/portal/LessonAccessProblem"].includes(args.path) ? undefined : ({ path: args.path, namespace: "entry" }));
@@ -169,7 +169,13 @@ test("switching a started course updates My Learning before video playback witho
   for (const mode of ["video", "text"] as const) {
     await store.saveCourseLearningMode(user.id, course.id, mode);
     const card: OverviewDisplayCourse = (await getOverviewDisplay(user.id, user.nickname, "en-GB")).courses.find(card => card.courseId === course.id)!;
-    assert.equal(card.mode, mode);assert.equal(new URL(card.href, "https://local.test").searchParams.get("viewMode"), mode);
+    // Design A: My Learning opens the recommended Lesson directly; entry resolves
+    // the saved mode preference on the server rather than forcing viewMode.
+    assert.equal(card.mode, mode);
+    const target = new URL(card.href, "https://local.test");
+    assert.equal(target.pathname, `/en-GB/account/learn/${course.id}`);
+    assert.equal(target.searchParams.get("lessonId"), lesson.id);
+    assert.equal(target.searchParams.has("viewMode"), false, "the URL does not override the saved Course mode");
     assert.equal(card.progress, 0);
     const after = await store.ensureProductData(), record = after.studyRecords.find(record => record.userId === user.id)!;
     assert.deepEqual(record.knowledgePositions, previous.knowledgePositions);
@@ -180,4 +186,60 @@ test("switching a started course updates My Learning before video playback witho
   await store.saveCourseLearningMode(user.id, course.id, "video");
   await store.recordStudyEvent({ userId: user.id, courseId: course.id, lessonId: lesson.id, contentId: text.id, learningMode: "text", event: "open", seconds: 0, clientEventId: "late-previous-text-request" });
   assert.equal((await getOverviewDisplay(user.id, user.nickname, "en-GB")).courses.find(card => card.courseId === course.id)?.mode, "video", "a late request from the old mode cannot override the explicit selection");
+});
+
+test("mode preferences and revisions are bucketed by language while the default language mirrors legacy fields", async () => {
+  const user = await store.registerUser({ email: "language-mode@example.test", password: "password1" });
+  await store.verifyEmailToken(await store.issueEmailVerificationToken(user.id));
+  const token = (await store.createSession(user.id)).token;
+  const course = (await store.getProductCourse("epicureanism"))!;
+  const defaultLanguage = course.defaultContentLanguage === "zh-CN" ? "zh-CN" : "en-GB";
+  const otherLanguage = defaultLanguage === "en-GB" ? "zh-CN" : "en-GB";
+  // Both languages must have study material so each site resolves its own track.
+  const variant = (id: string) => ({
+    contents: [{ id, title: "Text", type: "text" as const, mode: "lecture" as const, html: "<p>Text</p>", nodes: [] }],
+    durationSeconds: 5,
+  });
+  const bilingual = await store.ensureProductData();
+  const courseRow = bilingual.courses.find(item => item.id === "epicureanism")!;
+  for (const lesson of courseRow.sections.flatMap(section => section.lessons)) {
+    lesson.mediaByLanguage = {
+      [defaultLanguage]: variant(`${lesson.id}-default`),
+      [otherLanguage]: variant(`${lesson.id}-other`),
+    };
+  }
+  await writeFile(path.join(directory, "data/knowledge_system/learning_guide/product.json"), JSON.stringify(bilingual));
+  const invoke = (mode: unknown, language: string) => put(new Request("http://localhost:3014/api/courses/epicureanism/learning-mode", {
+    method: "PUT",
+    headers: { origin: "http://localhost:3014", cookie: `learning_guide_session=${token}`, "Content-Language": language },
+    body: JSON.stringify({ mode }),
+  }), { params: Promise.resolve({ courseId: "epicureanism" }) });
+
+  assert.equal((await invoke("video", defaultLanguage)).status, 200);
+  assert.equal((await store.getCourseLearningMode(user.id, "epicureanism", { language: defaultLanguage })), "video");
+  assert.equal((await store.getCourseLearningMode(user.id, "epicureanism", { language: otherLanguage })), null, "a default-language preference does not preselect another language");
+  assert.equal((await invoke("text", otherLanguage)).status, 200);
+  assert.equal((await store.getCourseLearningMode(user.id, "epicureanism", { language: defaultLanguage })), "video");
+  assert.equal((await store.getCourseLearningMode(user.id, "epicureanism", { language: otherLanguage })), "text");
+  assert.equal((await store.getCourseLearningMode(user.id, "epicureanism")), "video", "the legacy no-language read follows the default content language");
+
+  let data = await store.ensureProductData();
+  let saved = data.users.find(item => item.id === user.id)!;
+  assert.deepEqual(saved.courseLearningModePreferencesByLanguage?.["epicureanism"]?.[defaultLanguage], { preview: "video" });
+  assert.deepEqual(saved.courseLearningModePreferencesByLanguage?.["epicureanism"]?.[otherLanguage], { preview: "text" });
+  assert.deepEqual(saved.courseLearningModeRevisionsByLanguage?.["epicureanism"]?.[defaultLanguage], { preview: 1 });
+  assert.deepEqual(saved.courseLearningModeRevisionsByLanguage?.["epicureanism"]?.[otherLanguage], { preview: 1 });
+  assert.deepEqual(saved.courseLearningModePreferences?.["epicureanism"], { preview: "video" }, "only the default language mirrors the legacy flat preference");
+  assert.deepEqual(saved.courseLearningModeRevisions?.["epicureanism"], { preview: 1 }, "only the default language mirrors the legacy revision");
+
+  await assert.rejects(store.saveCourseLearningMode(user.id, "epicureanism", "video", undefined, undefined, undefined, otherLanguage, {
+    signal: new AbortController().signal, expectedByLanguage: { [otherLanguage]: { preview: 0 } },
+  }), /stale_mode/, "the other language revision is checked against its own bucket");
+  assert.equal((await invoke("text", otherLanguage)).status, 200, "repeating the other language choice advances only that language revision");
+  data = await store.ensureProductData();
+  saved = data.users.find(item => item.id === user.id)!;
+  assert.deepEqual(saved.courseLearningModeRevisionsByLanguage?.["epicureanism"]?.[otherLanguage], { preview: 2 });
+  assert.deepEqual(saved.courseLearningModeRevisionsByLanguage?.["epicureanism"]?.[defaultLanguage], { preview: 1 });
+  assert.deepEqual(saved.courseLearningModeRevisions?.["epicureanism"], { preview: 1 });
+  assert.deepEqual(saved.courseLearningModePreferences?.["epicureanism"], { preview: "video" });
 });

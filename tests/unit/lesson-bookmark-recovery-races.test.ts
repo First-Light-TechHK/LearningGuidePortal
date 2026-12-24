@@ -22,8 +22,6 @@ before(async () => {
       import { createRoot } from "react-dom/client";
       import { flushSync } from "react-dom";
       import { useLessonBookmarks } from "./components/portal/useLessonBookmarks";
-      import { saveBeforeLessonLanguageChange } from "./lib/lessonLanguageNavigation";
-      window.saveBeforeLanguage = saveBeforeLessonLanguageChange;
       function Harness(p) {
         const root = useRef(null);
         const [selected, setSelected] = useState(p.initialContentId || p.contents[0]?.id || "");
@@ -216,14 +214,14 @@ const queueKey = "learning-guide:bookmark:owner:course:lesson:video:en-GB";
 const freshLesson = () => ({ courseId: "course", lessonId: "lesson", initialContentId: "a", restorePolicy: "position",
   contents, snapshot: snapshot(), readyIds: ["a"] });
 
-test("language navigation before video metadata does not save an initial zero", async () => {
+test("a flush before video metadata does not save an initial zero", async () => {
   const { page, requests, mount } = await openCase();
   try {
     for (const policy of ["position", "start"]) {
       await mount({ ...freshLesson(), key: "unloaded-" + policy, restorePolicy: policy, initialContentId: null, readyIds: [],
         snapshot: snapshot({ mode: "video", contentId: "a", positionMs: 45555, contentVersion: "version-1", revision: 1, clientEventId: "server" }) });
       await page.waitForFunction(() => (window as any).__hookMounted);
-      assert.equal(await page.evaluate(() => (window as any).saveBeforeLanguage()), "video");
+      await page.evaluate(async () => { await (window as any).__flushBookmark(); });
       assert.equal(requests.length, 0, policy);
     }
   } finally { await page.close(); }
@@ -239,7 +237,7 @@ test("a timed-out save releases navigation and retries the same event on reconne
       (window as any).setVideoTime("a", 2, "pause");
     });
     await waitForRequests(1);
-    await page.evaluate(() => (window as any).saveBeforeLanguage());
+    await page.evaluate(async () => { await (window as any).__flushBookmark(); });
     releasePost();
     await page.evaluate(() => window.dispatchEvent(new Event("online")));
     await waitForRequests(2);

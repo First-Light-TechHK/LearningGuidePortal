@@ -4,6 +4,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { build } from "esbuild";
 import { chromium, type Page } from "playwright";
+import { getMessages } from "../../lib/i18n/messages";
 
 // BUG-0303: "I can't scroll down till the end of text unless I hold the page and move down".
 // The early-November text lesson was an inner scroll box (overscroll-behavior: contain, taller than a
@@ -33,10 +34,14 @@ test("a long text lesson can be read to its end with the wheel, the keyboard and
     const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch });
     const page = await context.newPage();
     const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const completions: unknown[] = [];
     await context.route("http://scroll.test/**", async route => {
       const pathname = new URL(route.request().url()).pathname;
       if (pathname === "/api/study/bookmarks") return route.fulfill({ json: { ok: true, data: { versions: { lesson: { text: "v1", video: "video-v1" } }, bookmarks: {} } } });
-      if (pathname.startsWith("/api/")) return route.fulfill({ json: { ok: true } });
+      if (pathname.startsWith("/api/")) {
+        if (route.request().method() === "POST" && route.request().postDataJSON()?.event === "complete") completions.push(route.request().postDataJSON());
+        return route.fulfill({ json: { ok: true } });
+      }
       if (pathname.startsWith("/portal/")) return route.fulfill({ body: await readFile(path.join("public", pathname)) });
       return route.fulfill({ contentType: "text/html", body: `<meta name="viewport" content="width=device-width,initial-scale=1"><header class="portal-header" style="height:68px"><a href="/en-GB/portal/courses">Courses</a></header><div id="root"></div>` });
     });
@@ -52,7 +57,7 @@ test("a long text lesson can be read to its end with the wheel, the keyboard and
     });
     await page.locator('[data-bookmark-ready="true"]').waitFor();
     await page.waitForTimeout(500);
-    return { page, context, errors };
+    return { page, context, errors, completions };
   };
   const state = (page: Page) => page.evaluate(() => {
     const paragraphs = [...document.querySelectorAll("[data-text-reader] .la-prose p")];
@@ -70,7 +75,7 @@ test("a long text lesson can be read to its end with the wheel, the keyboard and
       if (y === previous) same++; else { same = 0; previous = y; }
     }
   };
-  const check = async (page: Page, label: string) => {
+  const check = async (page: Page, label: string, completions: unknown[]) => {
     const end = await state(page);
     assert.ok(end.content > 3000, `${label}: the fixture lesson is long`);
     assert.ok(end.max - end.y <= 1, `${label}: reached the bottom of the page (${end.y}/${end.max})`);
@@ -78,6 +83,8 @@ test("a long text lesson can be read to its end with the wheel, the keyboard and
     assert.ok(end.triggerVisible, `${label}: the end of the text is visible ${JSON.stringify(end)}`);
     const expectedWidth = end.viewportWidth;
     assert.equal(end.pageWidth, expectedWidth, `${label}: text stays inside its reading layout`);
+    assert.equal(completions.length, 0, `${label}: scrolling to the end never completes the text Lesson`);
+    assert.equal(await page.locator("[data-text-completion] button").innerText(), getMessages("en-GB").videoCompletion.markComplete, `${label}: the text Lesson still waits for manual completion`);
     await page.waitForTimeout(1500);
     assert.equal((await state(page)).y, end.y, `${label}: the position does not jump back`);
   };
@@ -87,24 +94,24 @@ test("a long text lesson can be read to its end with the wheel, the keyboard and
       // The pointer is over the text, then over the lesson list: neither may swallow the wheel
       // (overscroll-behavior: contain on the list did, even when the list had nothing to scroll).
       for (const area of ["text", "sidebar"]) {
-        const { page, context, errors } = await open(viewport, false);
+        const { page, context, errors, completions } = await open(viewport, false);
         const point = await page.evaluate(area => {
           const box = (area === "text" ? document.querySelector("[data-text-reader]")! : document.querySelector('[class*="sidebar"]')!).getBoundingClientRect();
           return { x: box.left + box.width / 2, y: Math.min(innerHeight - 40, Math.max(box.top, 80) + 40) };
         }, area);
         await page.mouse.move(point.x, point.y);
         await until(page, () => page.mouse.wheel(0, 100));
-        await check(page, `${size} wheel over ${area}`);
+        await check(page, `${size} wheel over ${area}`, completions);
         if (area === "text") await page.screenshot({ path: `${output}/${size}-wheel.png` });
         assert.deepEqual(errors, []); await context.close();
       }
       for (const key of ["Space", "PageDown", "End"]) {
-        const { page, context } = await open(viewport, false);
+        const { page, context, completions } = await open(viewport, false);
         await until(page, () => page.keyboard.press(key));
-        await check(page, `${size} ${key}`); await context.close();
+        await check(page, `${size} ${key}`, completions); await context.close();
       }
     }
-    const { page, context } = await open({ width: 390, height: 844 }, true);
+    const { page, context, completions } = await open({ width: 390, height: 844 }, true);
     const cdp = await context.newCDPSession(page);
     // A finger drag: touch start, a run of moves up the screen, touch end.
     await until(page, async () => {
@@ -112,7 +119,7 @@ test("a long text lesson can be read to its end with the wheel, the keyboard and
       for (let step = 1; step <= 10; step++) { await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 195, y: 700 - step * 40 }] }); await page.waitForTimeout(14); }
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     });
-    await check(page, "390x844 touch swipe");
+    await check(page, "390x844 touch swipe", completions);
     await page.screenshot({ path: `${output}/390x844-swipe.png` });
     await context.close();
   } finally { await browser.close(); }

@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Page } from "playwright/test";
 import { locales, type Locale } from "../../lib/i18n/config";
 import { foreignText, renderedText } from "./locale-purity";
-import { getMessages, landmarks, other, redirects, routes, switches, unavailable } from "./locale-routes";
+import { getMessages, immersive, landmarks, other, redirects, routes, switches, unavailable } from "./locale-routes";
 import { COURSE_ID, createGroup, newMember, scheduleSession } from "./study-group-helpers";
 
 type Row = {
@@ -115,6 +115,16 @@ async function verifyPage(page: Page, target: string, locale: Locale, f: Fixture
     expect(new URL((await link.getAttribute("href"))!, page.url()).pathname).toBe("/" + other(locale) + f.path(target));
     await expect(page.locator("nav.portal-nav")).toHaveAttribute("aria-label", messages.portal.navigation.primaryLabel);
     row.checks += 3;
+  }
+  if (immersive.includes(target)) {
+    const header = page.locator("[data-learning-header]");
+    await expect(header).toBeVisible();
+    await expect(page.locator(".portal-language")).toHaveCount(0);
+    await expect(page.locator("nav.portal-nav")).toHaveCount(0);
+    await expect(page.locator(".portal-header")).toHaveCount(0);
+    await expect(header.getByRole("link", { name: messages.readingNavigation.backToCourse, exact: true })).toBeVisible();
+    await expect(header.getByRole("link", { name: messages.readingNavigation.myLearning, exact: true })).toBeVisible();
+    row.checks += 4;
   }
   // Only learner-provided data, fixed product names and actual course material.
   const data = [f.email];
@@ -347,6 +357,36 @@ test("locales × page routes: verify actual language, content and persisted pref
   writeFileSync(report, JSON.stringify({ routes, locales, rows, runtime }, null, 2) + "\n");
   await info.attach("portal-browser", { path: report, contentType: "application/json" });
   expect(failures).toEqual([]);
+});
+
+test("guest auth redirects and missing courses keep their HTTP status at loading boundaries", async ({ browser, baseURL }) => {
+  const origin = baseURL!;
+  const context = await browser.newContext({ baseURL: origin });
+  try {
+    await isolate(context, origin);
+    const lessonId = "pleasure-and-the-good-life";
+    for (const locale of locales) {
+      const destinations = [
+        { path: `/${locale}/account/my-learning`, returnTo: `/${locale}/account/my-learning` },
+        { path: `/${locale}/portal/courses/${COURSE_ID}/public-lesson`, returnTo: `/${locale}/portal/courses/${COURSE_ID}/public-lesson` },
+        { path: `/${locale}/portal/courses/${COURSE_ID}/understanding`, returnTo: `/${locale}/portal/courses/${COURSE_ID}/understanding?lessonId=${lessonId}` },
+      ];
+      for (const { path, returnTo } of destinations) {
+        const response = await context.request.get(path, { maxRedirects: 0 });
+        expect(response.status(), path).toBe(307);
+        const location = new URL(response.headers().location, origin);
+        expect(location.pathname, path).toBe(`/${locale}/portal/sign-in`);
+        expect(location.searchParams.get("returnTo"), path).toBe(returnTo);
+      }
+      for (const suffix of ["public-lesson", "understanding"]) {
+        const path = `/${locale}/portal/courses/missing-course/${suffix}`;
+        const response = await context.request.get(path, { maxRedirects: 0 });
+        expect(response.status(), path).toBe(404);
+      }
+    }
+  } finally {
+    await context.close();
+  }
 });
 
 // These fixed strings represent previously used test devices. The live browser

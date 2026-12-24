@@ -82,4 +82,37 @@ test("event recovery follows the authored edition, including legacy rows without
   events.push(event("a", "a-text-2", "text", { contentLanguage: "zh-CN" }));
   assert.equal(from("zh-CN"), "a-text-2");
   assert.equal(from("en-GB"), "a-text-3");
+
+  events.push(event("a", "a-text-4", "text", { contentLanguage: "en-GB", effectiveContentLanguage: "zh-CN" }));
+  assert.equal(from("zh-CN"), "a-text-4", "the effective-language marker wins over the legacy site language on the event");
+  assert.equal(from("en-GB"), "a-text-3");
+});
+
+test("language-specific cursors win while the legacy aggregate cursor stays on the default or single-track path", () => {
+  const localized = structuredClone(course);
+  localized.defaultContentLanguage = "en-GB";
+  for (const lesson of localized.sections[0].lessons) {
+    const edition = { contents: lesson.contents!, durationSeconds: null };
+    lesson.mediaByLanguage = { "en-GB": structuredClone(edition), "zh-CN": structuredClone(edition) };
+  }
+  const record = {
+    userId: "user", courseId: localized.id,
+    knowledgePositions: { text: { lessonId: "b", contentId: "b-text-2" } },
+    knowledgePositionsByLanguage: {
+      "en-GB": { text: { lessonId: "a", contentId: "a-text-1" } },
+      "zh-CN": { text: { lessonId: "b", contentId: "b-text-3" } },
+    },
+  } as ProductStudyRecord;
+  assert.equal(resolve([], { course: localized, record, language: "zh-CN" })?.contentId, "b-text-3");
+  assert.equal(resolve([], { course: localized, record, language: "en-GB" })?.contentId, "a-text-1");
+  assert.equal(resolve([], { course: localized, record })?.contentId, "b-text-2", "without a requested language the legacy aggregate cursor remains compatible");
+  const legacyOnly = { ...record, knowledgePositionsByLanguage: undefined } as ProductStudyRecord;
+  assert.equal(resolve([], { course: localized, record: legacyOnly, language: "zh-CN" })?.contentId, "a-text-1", "the old cursor is not claimed by a translated language track");
+  assert.equal(resolve([], { course: localized, record: legacyOnly, language: "en-GB" })?.contentId, "b-text-2", "the old cursor remains available for the default language track");
+  const singleTrack = structuredClone(course);
+  singleTrack.defaultContentLanguage = "en-GB";
+  singleTrack.sections[0].lessons.forEach(lesson => {
+    lesson.mediaByLanguage = { "en-GB": { contents: lesson.contents!, durationSeconds: null } };
+  });
+  assert.equal(resolve([], { course: singleTrack, record: legacyOnly, language: "zh-CN" })?.contentId, "b-text-2", "an English-only course still uses its single track cursor on a Chinese site");
 });

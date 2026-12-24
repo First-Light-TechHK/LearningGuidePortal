@@ -1,26 +1,14 @@
-export const lessonLanguageSaveEvent = "learning-guide:save-before-language";
-export type LessonLanguageSave = { waitUntil: (save: Promise<void>) => void; setMode: (mode: "video" | "text") => void };
-
-export async function saveBeforeLessonLanguageChange() {
-  const pending: Promise<void>[] = [];
-  let mode: "video" | "text" | undefined;
-  window.dispatchEvent(new CustomEvent<LessonLanguageSave>(lessonLanguageSaveEvent, { detail: { waitUntil: save => pending.push(save), setMode: value => { mode = value; } } }));
-  await Promise.all(pending);
-  return mode;
-}
-
+/** The site language is decided by the URL; switching only rewrites its locale segment.
+ * The visitor trial lesson keeps its language-switch flow: switching language is a
+ * resume, never a second click on Play, and stale playback parameters are dropped. */
 export function lessonLanguageHref(pathname: string, query: string, locale: string) {
   const path = pathname.replace(/^\/(en-GB|zh-CN)(?=\/|$)/, `/${locale}`);
+  if (!/\/portal\/courses\/[^/]+\/public-lesson$/.test(pathname)) return path + (query ? `?${query}` : "");
   const params = new URLSearchParams(query);
-  const lesson = /\/(?:account\/learn\/[^/]+|portal\/courses\/[^/]+\/public-lesson)$/.test(pathname);
-  if (lesson) {
-    // Initial playback belongs to the mode chooser. A locale link is a resume,
-    // never a second click on "Play".
-    params.delete("autoplay");
-    params.set("resume", "1");
-    params.delete("viewMode");
-    params.delete("contentId");
-    params.delete("modeSwitch");
-  }
-  return { href: path + (params.size ? `?${params}` : ""), lesson };
+  params.delete("autoplay");
+  params.set("resume", "1");
+  params.delete("viewMode");
+  params.delete("contentId");
+  params.delete("modeSwitch");
+  return path + (params.size ? `?${params}` : "");
 }

@@ -5,6 +5,11 @@ export function latestLessonBookmark(bookmarks: LessonBookmarks, lessonId: strin
   return Object.values(bookmarks[lessonId] || {}).filter(bookmark => !versions || versions[bookmark.mode] === bookmark.contentVersion).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
 }
 
+/** The newest checkpoint whose content version still matches this Lesson. */
+export function latestValidBookmarkForLesson(bookmarks: LessonBookmarks | undefined, versions: Partial<Record<"video" | "text", string>> | undefined, lessonId: string): LessonBookmark | undefined {
+  return bookmarks ? latestLessonBookmark(bookmarks, lessonId, versions) : undefined;
+}
+
 export function bookmarkLessonRevision(bookmarks: LessonBookmarks, lessonId: string) {
   return Object.values(bookmarks[lessonId] || {}).reduce((sum, bookmark) => sum + bookmark.revision, 0);
 }

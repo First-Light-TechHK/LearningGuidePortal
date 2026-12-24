@@ -2,8 +2,8 @@ import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
 import { stripeSandboxEnvironment } from "./stripeSandboxEnvironment";
 import type { Locale, ProductUser, ProductLesson, ProductCourse, ProductPlan, ProductQuote, ProductOrder, ProductOrderActivity, ProductSubscription, ProductEntitlement, ProductStudyRecord, ProductStudyEvent, ProductConversationMessage, ProductConversation, ProductNotification, ProductData } from "@/contracts/product";
 import { lessonPreviewLimit, previewVideoAllowed } from "@/lib/lessonVideoSegments";
-import { lessonBookmarkInput, LessonBookmarkError, sameLessonBookmarkPosition } from "@/contracts/lesson-bookmark";
-import { lessonBookmarkSnapshot, localizedStudyPosition, resolveBookmarkLp, studyBookmarkSlots } from "./lessonBookmarkPolicy";
+import { lessonBookmarkInput, LessonBookmarkError, sameLessonBookmarkPosition, type LessonBookmarkSnapshot } from "@/contracts/lesson-bookmark";
+import { lessonBookmarkSnapshot, lessonEffectiveBookmarks, localizedStudyPosition, resolveBookmarkLp, studyBookmarkSlots } from "./lessonBookmarkPolicy";
 import { PaymentError, type VerifiedStripeEvent, type PlanPurchaseAvailability } from "@/contracts/payment";
 import { BackofficeOrderProblem } from "@/contracts/backoffice-orders";
 import type { PaymentReview, OrderAction } from "@/contracts/order-management";
@@ -18,7 +18,10 @@ import { hasCurrentSyllabus, lessonSlots, syllabusMatchesSummary } from "@/lib/c
 import { courseModePosition } from "@/lib/courseModePosition";
 import { projectStudyEvent, validateStudyTarget, publicFirstLesson } from "@/modules/study/progress";
 export { publicFirstLesson } from "@/modules/study/progress";
-import { lessonEditionLanguage, lessonForLanguage, toProductCourseDetail } from "@/lib/adminCourseAdapter";
+import { lessonForLanguage, toProductCourseDetail } from "@/lib/adminCourseAdapter";
+import { completedLessonIdsForEffectiveLanguage, courseTrackLanguage, eventEffectiveLanguage, eventsForEffectiveLanguage, lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
+import { latestValidBookmarkForLesson, recommendContinueLesson, resolveLastViewedLesson } from "@/lib/learningRecommendation";
+import { isLocale, localeFrom } from "@/lib/i18n/config";
 import { resolveUpgradeCredit } from "./stripeUpgradeCreditPrice";
 import { previewStripeUpgrade } from "./stripeUpgradeProration";
 import { resolveLegacyUpgradeSourcePrice } from "./stripeUpgradeSource";
@@ -45,7 +48,7 @@ import type { CoursewareState } from "@/contracts/courseware";
 import { canAuthorCourses, canManageCourse, canOperateBackoffice } from "./backofficeAccess";
 import { AuthoringError, applyCourseDraft, validateCourseMetadata, selectAuthorCourses } from "./courseAuthoring";
 import { isValidAccountName, normaliseName, validateAccountName } from "@/lib/nameValidation";
-import { CourseLearningModeError, isCourseLearningMode, isCourseLearningModeContext, type CourseLearningMode, type CourseLearningModeContext, type CourseLearningModeRevisions, type CourseLearningModeResult, type CourseLearningModeSelection } from "@/contracts/course-learning-mode";
+import { CourseLearningModeError, isCourseLearningMode, isCourseLearningModeContext, type CourseLearningMode, type CourseLearningModeContext, type CourseLearningModeRevisions, type CourseLearningModeResult, type CourseLearningModeSelection, type CourseLearningModeSelectionOptions } from "@/contracts/course-learning-mode";
 import { availableLessonMode, localizedLessonModes } from "@/lib/previewLessonPresentation";
 import { createNotificationInData, recordLegacyNotificationInData } from "./notifications/core";
 import { isLocalRenewalSubscription } from "@/contracts/subscription-records";
@@ -248,32 +251,88 @@ function canResumeQuotedCheckout(data: ProductData, quote: ProductQuote, plan: P
   return conflicts.length === 1 && Boolean(conflicts[0].stripeCheckoutSessionId) && matchesStripeCheckoutQuote(conflicts[0], quote);
 }
 
-function preferredCourseMode(user: ProductUser | undefined, courseId: string, context: CourseLearningModeContext, record?: ProductStudyRecord) {
-  const choices = user?.courseLearningModePreferences;
-  const scoped = choices && Object.hasOwn(choices, courseId) ? choices[courseId]?.[context] : undefined;
-  // Older bookmark writes could overwrite the User preference after an explicit Study selection.
-  if (context === "entitled" && isCourseLearningMode(record?.selectedMode)) return record.selectedMode;
-  return isCourseLearningMode(scoped) ? scoped : null;
+function preferredCourseMode(user: ProductUser | undefined, courseId: string, context: CourseLearningModeContext,
+  language: ReturnType<typeof localeFrom>, defaultLanguage: ReturnType<typeof localeFrom>, record?: ProductStudyRecord) {
+  const byLanguage = user?.courseLearningModePreferencesByLanguage?.[courseId]?.[language]?.[context];
+  if (isCourseLearningMode(byLanguage)) return byLanguage;
+  const selectedByLanguage = record?.selectedModeByLanguage?.[language];
+  if (isCourseLearningMode(selectedByLanguage)) return selectedByLanguage;
+  if (language === defaultLanguage) {
+    const choices = user?.courseLearningModePreferences;
+    const scoped = choices && Object.hasOwn(choices, courseId) ? choices[courseId]?.[context] : undefined;
+    if (isCourseLearningMode(scoped)) return scoped;
+    if (context === "entitled" && isCourseLearningMode(record?.selectedMode)) return record.selectedMode;
+  }
+  return null;
 }
 
-export async function getCourseLearningModeSelection(userId: string, courseId: string): Promise<CourseLearningModeSelection> {
+function preferredLessonSelection(course: ProductCourse, lesson: ProductLesson | undefined, user: ProductUser | undefined,
+  entitled: boolean, siteLanguage: Locale, defaultLanguage: Locale, record: ProductStudyRecord | undefined,
+  events: readonly ProductStudyEvent[], bookmarkSnapshot: LessonBookmarkSnapshot | undefined,
+  completion: { completedLessonIds: string[] } | undefined): CourseLearningModeSelection {
+  const effectiveLanguage = lesson ? lessonEffectiveLanguage(course, lesson, siteLanguage) : courseTrackLanguage(course, siteLanguage);
+  const preferredMode = preferredCourseMode(user, course.id, entitled ? "entitled" : "preview", effectiveLanguage, defaultLanguage, record);
+  let mode: CourseLearningMode | null = null;
+  if (!entitled) mode = preferredMode;
+  else if (lesson) {
+    const bookmark = latestValidBookmarkForLesson(bookmarkSnapshot?.bookmarks, bookmarkSnapshot?.versions[lesson.id], lesson.id);
+    if (bookmark) mode = bookmark.mode;
+    else {
+      const modes = localizedLessonModes(lesson, effectiveLanguage, course.defaultContentLanguage);
+      if (preferredMode) mode = modes.length ? availableLessonMode(modes, preferredMode) : preferredMode;
+      else if (modes.length === 1) mode = modes[0];
+      else if (completion?.completedLessonIds.includes(lesson.id) && bookmarkSnapshot) {
+        const recent = recentModeForTrack(course, bookmarkSnapshot, events, siteLanguage, effectiveLanguage, record);
+        if (recent) mode = modes.length ? availableLessonMode(modes, recent) : recent;
+      }
+    }
+  }
+  return { preferredMode, mode };
+}
+
+function courseTrackSelection(course: ProductCourse, user: ProductUser | undefined, entitled: boolean,
+  siteLanguage: Locale, defaultLanguage: Locale, record: ProductStudyRecord | undefined,
+  events: readonly ProductStudyEvent[], bookmarkSnapshot: LessonBookmarkSnapshot | undefined): CourseLearningModeSelection {
+  const trackLanguage = courseTrackLanguage(course, siteLanguage);
+  const preferredMode = preferredCourseMode(user, course.id, entitled ? "entitled" : "preview", trackLanguage, defaultLanguage, record);
+  let mode: CourseLearningMode | null = preferredMode;
+  if (!mode && entitled && bookmarkSnapshot) {
+    const modes = availableCourseLearningModes(course, trackLanguage);
+    const recent = recentModeForTrack(course, bookmarkSnapshot, events, siteLanguage, trackLanguage, record);
+    if (recent) mode = modes.length ? availableLessonMode(modes, recent) : recent;
+    else if (modes.length === 1) mode = modes[0];
+  }
+  return { preferredMode, mode };
+}
+
+export async function getCourseLearningModeSelection(userId: string, courseId: string, options?: CourseLearningModeSelectionOptions): Promise<CourseLearningModeSelection> {
   const verified = await verifyStudyCourseForRender(courseId, userId);
   const data = await ensureProductData();
   const user = data.users.find(item => item.id === userId && item.status === "active");
   const course = studyCourseById(data, courseId, verified);
   if (!user || !course) return { mode: null, preferredMode: null };
   const entitled = Boolean(learningGrantForCourse(data, userId, course));
-  const record = entitled ? studyHistoryFor(data, userId, course).record : undefined;
-  const preferredMode = preferredCourseMode(user, courseId, entitled ? "entitled" : "preview", record);
-  return { preferredMode, mode: preferredMode || (isCourseLearningMode(record?.currentMode) ? record.currentMode : null) };
+  const history = entitled ? studyHistoryFor(data, userId, course) : undefined;
+  const record = history?.record;
+  const raw = entitled ? data.studyRecords.find(item => item.userId === userId && item.courseId === course.id) : undefined;
+  const defaultLanguage = localeFrom(course.defaultContentLanguage);
+  const siteLanguage = options?.language ? localeFrom(options.language) : defaultLanguage;
+  const bookmarkSnapshot = entitled ? lessonBookmarkSnapshot(course, raw, siteLanguage) : undefined;
+  const events = history?.events ?? [];
+  if (options?.lessonId) {
+    const lesson = lessonSlots(course).find(item => item?.id === options.lessonId) ?? undefined;
+    const completion = history ? courseCompletion(course, history.events, siteLanguage) : undefined;
+    return preferredLessonSelection(course, lesson, user, entitled, siteLanguage, defaultLanguage, record, events, bookmarkSnapshot, completion);
+  }
+  return courseTrackSelection(course, user, entitled, siteLanguage, defaultLanguage, record, events, bookmarkSnapshot);
 }
 
-export async function getCourseLearningMode(userId: string, courseId: string): Promise<CourseLearningMode | null> {
-  return (await getCourseLearningModeSelection(userId, courseId)).mode;
+export async function getCourseLearningMode(userId: string, courseId: string, options?: CourseLearningModeSelectionOptions): Promise<CourseLearningMode | null> {
+  return (await getCourseLearningModeSelection(userId, courseId, options)).mode;
 }
 
 export async function saveCourseLearningMode(userId: string, courseId: string, mode: unknown, lessonId?: string, expectedContext?: CourseLearningModeContext, intent?: "entry", requestedLanguage?: "en-GB" | "zh-CN",
-  request?: { signal: AbortSignal; expected?: CourseLearningModeRevisions }): Promise<CourseLearningModeResult> {
+  request?: { signal: AbortSignal; expected?: CourseLearningModeRevisions; expectedByLanguage?: Partial<Record<Locale, CourseLearningModeRevisions>> }): Promise<CourseLearningModeResult> {
   if (!isCourseLearningMode(mode)) throw new CourseLearningModeError("invalid");
   if (intent !== undefined && (intent !== "entry" || !lessonId)) throw new CourseLearningModeError("invalid");
   if (expectedContext !== undefined && !isCourseLearningModeContext(expectedContext)) throw new CourseLearningModeError("invalid");
@@ -295,14 +354,19 @@ export async function saveCourseLearningMode(userId: string, courseId: string, m
     if (expectedContext !== undefined && expectedContext !== accessContext) throw new CourseLearningModeError("access_changed");
     const history = studyHistoryFor(data, userId, course);
     const record = entitled ? history.record : undefined;
+    const lessons = lessonSlots(course);
+    const selectedLesson = lessonId !== undefined ? lessons.find(lesson => lesson?.id === lessonId) : undefined;
+    if (lessonId !== undefined && (!selectedLesson || !entitled && publicFirstLesson(course)?.id !== lessonId)) throw new CourseLearningModeError("notFound");
+    const defaultLanguage = localeFrom(course.defaultContentLanguage);
+    const requested = requestedLanguage && isLocale(requestedLanguage) ? requestedLanguage : undefined;
+    const effectiveLanguage = selectedLesson
+      ? lessonEffectiveLanguage(course, selectedLesson, requested ?? user.locale ?? course.defaultContentLanguage)
+      : localeFrom(requested ?? course.defaultContentLanguage);
     let position: CourseLearningModeResult["position"];
     if (lessonId !== undefined) {
-      const lessons = lessonSlots(course);
       const preview = publicFirstLesson(course);
-      if (!lessons.some(lesson => lesson?.id === lessonId) || !entitled && preview?.id !== lessonId) throw new CourseLearningModeError("notFound");
-      const contentLanguage = requestedLanguage || user.locale || course.defaultContentLanguage;
-      const localizedPreview = preview ? lessonForLanguage(preview, contentLanguage || "", course.defaultContentLanguage) : null;
-      const accessiblePoints = courseKnowledgePoints(course, mode, contentLanguage).filter(point => {
+      const localizedPreview = preview ? lessonForLanguage(preview, effectiveLanguage, course.defaultContentLanguage) : null;
+      const accessiblePoints = courseKnowledgePoints(course, mode, effectiveLanguage).filter(point => {
         if (entitled) return true;
         if (!preview || point.lessonId !== preview.id) return false;
         if (mode === "text") return !point.contentId || textLessonPreviewPolicy(localizedPreview?.contents || [], localizedPreview?.preview).points[point.contentId] !== "locked";
@@ -312,27 +376,57 @@ export async function saveCourseLearningMode(userId: string, courseId: string, m
       const events = entitled ? history.events : [];
       if (intent === "entry") position = accessiblePoints.find(point => point.lessonId === lessonId) || accessiblePoints[0] || null;
       else {
-        const cursor = localizedStudyPosition(course, record, events, mode, contentLanguage);
-        const localizedRecord = record ? { ...record, knowledgePositions: { [mode]: cursor } } : undefined;
-        position = courseModePosition({ course, mode, userId, record: localizedRecord, events, fallbackLessonId: lessonId, accessiblePoints, language: contentLanguage });
+        const cursor = localizedStudyPosition(course, record, events, mode, effectiveLanguage);
+        const localizedRecord = record ? {
+          ...record,
+          knowledgePositions: { ...record.knowledgePositions, [mode]: cursor },
+          knowledgePositionsByLanguage: {
+            ...record.knowledgePositionsByLanguage,
+            [effectiveLanguage]: { ...record.knowledgePositionsByLanguage?.[effectiveLanguage], [mode]: cursor },
+          },
+        } : undefined;
+        position = courseModePosition({ course, mode, userId, record: localizedRecord, events, fallbackLessonId: lessonId, accessiblePoints, language: effectiveLanguage });
       }
       if (intent === "entry" && !position) throw new CourseLearningModeError("invalid");
     }
     // Compare the authenticated snapshot under the same lock as the choice.
     // A disconnected browser may leave its handler alive on another replica.
-    const versions = user.courseLearningModeRevisions;
-    const current = versions && Object.hasOwn(versions, course.id) ? versions[course.id] : undefined;
-    const revision = current?.[accessContext] ?? 0;
-    if (request && (request.expected?.[accessContext] ?? 0) !== revision) throw new CourseLearningModeError("stale_mode");
-    user.courseLearningModeRevisions = { ...versions, [course.id]: { ...current, [accessContext]: revision + 1 } };
-    const previous = user.courseLearningModePreferences;
-    const scoped = previous && Object.hasOwn(previous, course.id) ? previous[course.id] : {};
-    user.courseLearningModePreferences = { ...previous, [course.id]: { ...scoped, [accessContext]: mode } };
+    const versions = user.courseLearningModeRevisionsByLanguage ?? {};
+    const courseLanguageVersions = versions[course.id] ?? {};
+    const languageVersions = courseLanguageVersions[effectiveLanguage] ?? {};
+    const legacyVersions = user.courseLearningModeRevisions;
+    const legacyCurrent = legacyVersions && Object.hasOwn(legacyVersions, course.id) ? legacyVersions[course.id] : undefined;
+    const revision = languageVersions[accessContext] ?? (effectiveLanguage === defaultLanguage ? legacyCurrent?.[accessContext] : undefined) ?? 0;
+    const expectedForLanguage = request?.expectedByLanguage?.[effectiveLanguage]
+      ?? (effectiveLanguage === defaultLanguage ? request?.expected : undefined);
+    if (request && (expectedForLanguage?.[accessContext] ?? 0) !== revision) throw new CourseLearningModeError("stale_mode");
+    user.courseLearningModeRevisionsByLanguage = {
+      ...versions,
+      [course.id]: { ...courseLanguageVersions, [effectiveLanguage]: { ...languageVersions, [accessContext]: revision + 1 } },
+    };
+    if (effectiveLanguage === defaultLanguage) {
+      user.courseLearningModeRevisions = { ...legacyVersions, [course.id]: { ...legacyCurrent, [accessContext]: revision + 1 } };
+    }
+    const preferences = user.courseLearningModePreferencesByLanguage ?? {};
+    const courseLanguagePreferences = preferences[course.id] ?? {};
+    const languagePreferences = courseLanguagePreferences[effectiveLanguage] ?? {};
+    user.courseLearningModePreferencesByLanguage = {
+      ...preferences,
+      [course.id]: { ...courseLanguagePreferences, [effectiveLanguage]: { ...languagePreferences, [accessContext]: mode } },
+    };
+    if (effectiveLanguage === defaultLanguage) {
+      const previous = user.courseLearningModePreferences;
+      const scoped = previous && Object.hasOwn(previous, course.id) ? previous[course.id] : {};
+      user.courseLearningModePreferences = { ...previous, [course.id]: { ...scoped, [accessContext]: mode } };
+    }
     if (record) {
       const index = data.studyRecords.findIndex(item => item.id === record.id);
       if (index >= 0) data.studyRecords[index] = record;
-      record.selectedMode = mode;
-      record.currentMode = mode;
+      record.selectedModeByLanguage = { ...record.selectedModeByLanguage, [effectiveLanguage]: mode };
+      if (effectiveLanguage === defaultLanguage) {
+        record.selectedMode = mode;
+        record.currentMode = mode;
+      }
       record.updatedAt = now();
     }
     return { courseId: course.id, mode, ...(lessonId !== undefined ? { position } : {}) };
@@ -1119,9 +1213,13 @@ async function learnerCourseAccess(courseId: string, userId?: string, signal?: A
   return { status: "available", course, grant, data } as const;
 }
 
+export type LessonSessionEntryOptions = { entryLesson?: "first" | "public" };
+
 /** Resolve the route, current publication, rights and progress together. Never
- * infer a trial from a failed second lookup or mix two editions of the lesson. */
-export async function readLessonSession(key: string, userId: string | undefined, language: Locale) {
+ * infer a trial from a failed second lookup or mix two editions of the lesson.
+ * Routes without a Lesson parameter name their entry Lesson so mode preferences
+ * come from that Lesson's effective language rather than the course-wide track. */
+export async function readLessonSession(key: string, userId: string | undefined, language: Locale, lessonId?: string, options?: LessonSessionEntryOptions) {
   const access = await learnerCourseAccess(key, userId, undefined, true);
   if (access.status !== "available") return access;
   const { data, course, grant } = access;
@@ -1132,14 +1230,25 @@ export async function readLessonSession(key: string, userId: string | undefined,
   // The public route cannot resolve an alias to a different publication.
   if (!entitled && local && local.slug !== course.slug) return { status: "unavailable" } as const;
   const history = entitled && user ? studyHistoryFor(data, user.id, course) : undefined;
-  const selected = preferredCourseMode(user, course.id, entitled ? "entitled" : "preview", history?.record);
-  const recorded = history?.record?.currentMode;
   const raw = entitled ? data.studyRecords.find(item => item.userId === userId && item.courseId === course.id) : undefined;
+  const siteLanguage = localeFrom(language);
+  const defaultLanguage = localeFrom(course.defaultContentLanguage);
+  const events = history?.events ?? [];
+  const bookmarkSnapshot = entitled ? lessonBookmarkSnapshot(course, raw, siteLanguage) : undefined;
+  const completion = history ? courseCompletion(course, history.events, siteLanguage) : undefined;
+  if (lessonId || options?.entryLesson) {
+    const lesson = lessonId
+      ? lessonSlots(course).find(item => item?.id === lessonId) ?? undefined
+      : options?.entryLesson === "public"
+        ? publicFirstLesson(course) ?? undefined
+        : lessonSlots(course).find((item): item is ProductLesson => Boolean(item)) ?? undefined;
+    return { status: "available" as const, course, entitled, ...preferredLessonSelection(course, lesson, user, entitled, siteLanguage, defaultLanguage, history?.record, events, bookmarkSnapshot, completion), bookmarkSnapshot, completion };
+  }
   return {
     status: "available" as const, course, entitled,
-    mode: selected || (isCourseLearningMode(recorded) ? recorded : null), preferredMode: selected,
-    bookmarkSnapshot: entitled ? lessonBookmarkSnapshot(course, raw, language) : undefined,
-    completion: history ? courseCompletion(course, history.events, language) : undefined,
+    ...courseTrackSelection(course, user, entitled, siteLanguage, defaultLanguage, history?.record, events, bookmarkSnapshot),
+    bookmarkSnapshot,
+    completion,
   };
 }
 
@@ -1201,8 +1310,12 @@ export async function getCoursePage(slug: string, userId?: string | null, locale
     const accessState = accessStateFromSubscriptions(subscriptions);
     const history = studyHistoryFor(data, userId, course);
     const courseEvents = history.events;
-    const openedLessonIds = uniqueOpenedLearningPointIds(courseEvents);
-    const completedLessonIds = [...new Set(courseEvents.filter((event) => event.event === "complete").map((event) => event.lessonId))];
+    const siteLanguage = locale ? localeFrom(locale) : localeFrom(course.defaultContentLanguage);
+    const defaultLanguage = localeFrom(course.defaultContentLanguage);
+    const learningLanguage = courseTrackLanguage(course, siteLanguage);
+    const siteEvents = eventsForEffectiveLanguage(course, courseEvents, siteLanguage);
+    const openedLessonIds = uniqueOpenedLearningPointIds(siteEvents);
+    const completedLessonIds = completedLessonIdsForEffectiveLanguage(course, courseEvents, siteLanguage);
     const accessEnded = data.entitlements.some((item) => item.userId === userId && (item.state === "expired" || item.state === "revoked") && learningGrantCoversCourse(item, course));
 
     const page = buildCoursePage({
@@ -1215,17 +1328,53 @@ export async function getCoursePage(slug: string, userId?: string | null, locale
       completedLessonIds,
     });
     const record = history.record;
-    const preferredMode = preferredCourseMode(data.users.find(user => user.id === userId), course.id, entitlement ? "entitled" : "preview", record);
-    const modesByLesson = new Map(course.sections.flatMap(section => section.lessons.map(lesson => [lesson.id, localizedLessonModes(lesson, locale, course.defaultContentLanguage)] as const)));
-    const snapshot = lessonBookmarkSnapshot(course, record, locale, true);
+    const preferredMode = preferredCourseMode(data.users.find(user => user.id === userId), course.id, entitlement ? "entitled" : "preview", learningLanguage, defaultLanguage, record);
+    const snapshot = lessonBookmarkSnapshot(course, record, siteLanguage, true);
     const continuable = new Set(Object.entries(snapshot.bookmarks).filter(([lessonId, modes]) =>
       !completedLessonIds.includes(lessonId) && Object.values(modes).some(bookmark =>
-        (!preferredMode || bookmark.mode === availableLessonMode(modesByLesson.get(lessonId), preferredMode))
-        && bookmark.contentVersion === snapshot.versions[lessonId]?.[bookmark.mode])).map(([lessonId]) => lessonId));
-    const actionLessonId = !entitlement ? page.actionLessonId : page.pageState === "available" ? record?.currentLessonId || course.sections.flatMap(section => section.lessons)[0]?.id || null : null;
+        Boolean(bookmark && bookmark.contentVersion === snapshot.versions[lessonId]?.[bookmark.mode]))).map(([lessonId]) => lessonId));
+    const lessonMap = new Map(lessonSlots(course).filter((lesson): lesson is ProductLesson => lesson !== null).map(lesson => [lesson.id, lesson]));
+    let lastViewedLessonId: string | null = null;
+    let recommendedLessonId: string | null = null;
+    if (entitlement && page.pageState === "available") {
+      const visibleLessons = page.syllabus.filter(item => item.access === "entitled" && item.openable)
+        .map(item => lessonMap.get(item.lessonId)).filter((lesson): lesson is ProductLesson => Boolean(lesson));
+      const lessonLanguage = (id: string) => {
+        const lesson = lessonMap.get(id);
+        return lesson ? lessonEffectiveLanguage(course, lesson, siteLanguage) : undefined;
+      };
+      const eventLanguage = (event: ProductStudyEvent) => {
+        const lesson = lessonMap.get(event.lessonId);
+        return lesson ? eventEffectiveLanguage(course, lesson, event) : undefined;
+      };
+      // Legacy single-version records mirror their current Lesson only in the
+      // default-language track. Both Course detail and My Learning share this fallback.
+      const legacyTrackLessonId = learningLanguage === defaultLanguage ? record?.currentLessonId ?? null : null;
+      lastViewedLessonId = resolveLastViewedLesson({
+        lessons: visibleLessons, language: siteLanguage, lastViewedByLanguage: record?.lastViewedByLanguage,
+        events: courseEvents, bookmarks: snapshot.bookmarks, versions: snapshot.versions, lessonLanguage, eventLanguage,
+        legacyLessonId: legacyTrackLessonId,
+      });
+      recommendedLessonId = recommendContinueLesson({
+        lessons: visibleLessons, completedLessonIds, lastViewedLessonId, bookmarks: snapshot.bookmarks, versions: snapshot.versions,
+      })?.lessonId ?? null;
+    }
+    const actionFallback = page.syllabus.find(lesson => lesson.openable)?.lessonId ?? page.actionLessonId;
+    const legacyCurrentLessonId = record?.currentLessonId && page.syllabus.some(lesson => lesson.lessonId === record.currentLessonId && lesson.openable)
+      ? record.currentLessonId : null;
+    const currentLessonId = lastViewedLessonId ?? legacyCurrentLessonId ?? actionFallback;
+    const actionLessonId = !entitlement ? page.actionLessonId : page.pageState === "available" ? recommendedLessonId ?? currentLessonId : null;
+    const entitlementScope = entitlement
+      ? (entitlement.scope === "category" ? "category" : entitlement.scope === "everything" || entitlement.courseId === "*" ? "everything" : "course")
+      : undefined;
     const bookmarkRevision = studyBookmarkRevision(course, record);
-    return { ...page, bookmarkRevision, preferredMode, syllabus: page.syllabus.map(lesson => lesson.access !== "entitled" ? lesson : completedLessonIds.includes(lesson.lessonId)
-      ? { ...lesson, completed: true } : continuable.has(lesson.lessonId) ? { ...lesson, continuable: true } : lesson), progress: 0, actionLessonId };
+    return {
+      ...page, bookmarkRevision, preferredMode, recommendedLessonId, lastViewedLessonId,
+      ...(entitlementScope ? { entitlementScope } : {}),
+      syllabus: page.syllabus.map(lesson => lesson.access !== "entitled" ? lesson : completedLessonIds.includes(lesson.lessonId)
+        ? { ...lesson, completed: true } : continuable.has(lesson.lessonId) ? { ...lesson, continuable: true } : lesson),
+      progress: 0, actionLessonId,
+    };
   });
 }
 
@@ -2255,14 +2404,51 @@ export async function completeSubscriptionChange(userId: string, subscriptionId:
 }
 
 function courseCompletion(course: ProductCourse, events: ProductStudyEvent[], language?: string) {
-  const completed = new Set(events.filter(event => event.event === "complete").map(event => event.lessonId));
+  const siteLanguage = language ? localeFrom(language) : localeFrom(course.defaultContentLanguage);
+  const lessons = lessonSlots(course).filter((lesson): lesson is ProductLesson => lesson !== null);
+  const lessonMap = new Map(lessons.map(lesson => [lesson.id, lesson]));
+  const completed = new Set<string>();
+  for (const event of events) {
+    if (event.event !== "complete") continue;
+    const lesson = lessonMap.get(event.lessonId);
+    if (!lesson) continue;
+    if (eventEffectiveLanguage(course, lesson, event) === lessonEffectiveLanguage(course, lesson, siteLanguage)) completed.add(event.lessonId);
+  }
   const contents = new Set<string>();
   if (completed.size) for (const mode of ["text", "video"] as const) {
-    for (const point of courseKnowledgePoints(course, mode, language)) {
-      if (point.contentId && completed.has(point.lessonId)) contents.add(point.contentId);
+    for (const lesson of lessons) {
+      if (!completed.has(lesson.id)) continue;
+      const effective = lessonEffectiveLanguage(course, lesson, siteLanguage);
+      for (const point of courseKnowledgePoints({ sections: [{ id: "", title: "", lessons: [lesson] }], defaultContentLanguage: course.defaultContentLanguage }, mode, effective)) {
+        if (point.contentId) contents.add(point.contentId);
+      }
     }
   }
   return { completedLessonIds: [...completed], completedContentIds: [...contents] };
+}
+
+function recentModeForTrack(course: ProductCourse, snapshot: ReturnType<typeof lessonBookmarkSnapshot>, events: readonly ProductStudyEvent[], siteLanguage: Locale, language: Locale, record?: ProductStudyRecord): CourseLearningMode | null {
+  let mode: CourseLearningMode | null = null;
+  let at = "";
+  const consider = (candidate: CourseLearningMode | null | undefined, timestamp: string) => {
+    if (!isCourseLearningMode(candidate)) return;
+    if (!mode || timestamp >= at) { mode = candidate; at = timestamp; }
+  };
+  if (record && language === localeFrom(course.defaultContentLanguage)) consider(record.currentMode, "");
+  const lessons = new Map(lessonSlots(course).filter((lesson): lesson is ProductLesson => lesson !== null).map(lesson => [lesson.id, lesson]));
+  for (const event of events) {
+    if (!event.learningMode) continue;
+    const lesson = lessons.get(event.lessonId);
+    if (!lesson || eventEffectiveLanguage(course, lesson, event) !== language) continue;
+    consider(event.learningMode, event.createdAt);
+  }
+  for (const [lessonId, modes] of Object.entries(snapshot.bookmarks)) {
+    const lesson = lessons.get(lessonId);
+    if (!lesson || lessonEffectiveLanguage(course, lesson, siteLanguage) !== language) continue;
+    const bookmark = latestValidBookmarkForLesson(snapshot.bookmarks, snapshot.versions[lessonId], lessonId);
+    if (bookmark) consider(bookmark.mode, bookmark.updatedAt);
+  }
+  return mode;
 }
 
 /** The lesson route already resolved access and the published edition.
@@ -2363,6 +2549,7 @@ async function readLearningSnapshot(userId: string, requestedLanguage: "en-GB" |
     .map(course => courseIds.has(course.id) && hasCurrentSyllabus(course) ? course : { ...course, adminDetailSyncedAt: undefined, sections: [] });
   // Server-only. Keep card positions on the same verified revision as their access and syllabus.
   const cardRecords = new Map<string, ProductStudyRecord>();
+  const cardEvents = new Map<string, ProductStudyEvent[]>();
   const courses = [...courseIds].flatMap((courseId) => {
     const course = available.find((item) => item.id === courseId);
     if (!course) return [];
@@ -2370,21 +2557,67 @@ async function readLearningSnapshot(userId: string, requestedLanguage: "en-GB" |
     const { record, events: courseEvents } = studyHistoryFor(data, userId, course);
     if (!record) return [];
     const entitlement = activeLearningEntitlement(data, userId, courseId);
-    if (entitlement) cardRecords.set(courseId, record);
-    const lessons = course.sections.flatMap((section) => section.lessons);
-    const openedLessonIds = uniqueOpenedLearningPointIds(courseEvents);
-    const preferredMode = preferredCourseMode(data.users.find(user => user.id === userId), courseId, "entitled", record);
-    const lastMode = preferredMode || record.currentMode || "text";
-    const contentLanguage = requestedLanguage || data.users.find(user => user.id === userId)?.locale || course.defaultContentLanguage;
-    const modes = availableCourseLearningModes(course, contentLanguage);
+    if (entitlement) {
+      cardRecords.set(courseId, record);
+      cardEvents.set(courseId, courseEvents);
+    }
+    const user = data.users.find(item => item.id === userId);
+    const lessons = lessonSlots(course).filter((lesson): lesson is ProductLesson => lesson !== null);
+    const lessonMap = new Map(lessons.map(lesson => [lesson.id, lesson]));
+    const siteLanguage = localeFrom(requestedLanguage || user?.locale || course.defaultContentLanguage);
+    const defaultLanguage = localeFrom(course.defaultContentLanguage);
+    const learningLanguage = courseTrackLanguage(course, siteLanguage);
+    const siteEvents = eventsForEffectiveLanguage(course, courseEvents, siteLanguage);
+    const openedLessonIds = uniqueOpenedLearningPointIds(siteEvents);
+    const preferredMode = preferredCourseMode(user, courseId, "entitled", learningLanguage, defaultLanguage, record);
+    const snapshot = lessonBookmarkSnapshot(course, record, siteLanguage);
+    let latestBookmarkMode: CourseLearningMode | null = null;
+    let latestBookmarkAt = "";
+    for (const [lessonId, modes] of Object.entries(snapshot.bookmarks)) {
+      for (const candidate of ["video", "text"] as const) {
+        const bookmark = modes[candidate];
+        if (!bookmark || bookmark.contentVersion !== snapshot.versions[lessonId]?.[candidate]) continue;
+        if (!latestBookmarkMode || bookmark.updatedAt >= latestBookmarkAt) {
+          latestBookmarkMode = bookmark.mode;
+          latestBookmarkAt = bookmark.updatedAt;
+        }
+      }
+    }
+    let latestEventMode: CourseLearningMode | null = null;
+    let latestEventAt = "";
+    for (const event of siteEvents) {
+      if (!event.learningMode) continue;
+      if (!latestEventMode || event.createdAt >= latestEventAt) {
+        latestEventMode = event.learningMode;
+        latestEventAt = event.createdAt;
+      }
+    }
+    const lastMode = preferredMode || latestBookmarkMode || latestEventMode
+      || (learningLanguage === defaultLanguage && isCourseLearningMode(record.currentMode) ? record.currentMode : null)
+      || "text";
+    const modes = availableCourseLearningModes(course, learningLanguage);
     const mode = modes.includes(lastMode) ? lastMode : modes[0] || "text";
-    const cursor = localizedStudyPosition(course, record, courseEvents, mode, contentLanguage);
-    const pointProgress = cursor ? knowledgeProgress(course, mode, cursor, contentLanguage) : null;
-    const points = courseKnowledgePoints(course, mode, contentLanguage);
-    const position = pointProgress?.lessonId ? pointProgress : points.find(point => point.lessonId === record.currentLessonId) || points[0];
-    const currentLessonId = position?.lessonId || record.currentLessonId || null;
+    const cursor = localizedStudyPosition(course, record, courseEvents, mode, learningLanguage);
+    const pointProgress = cursor ? knowledgeProgress(course, mode, cursor, learningLanguage) : null;
+    const points = courseKnowledgePoints(course, mode, learningLanguage);
+    const lessonLanguage = (id: string) => {
+      const lesson = lessonMap.get(id);
+      return lesson ? lessonEffectiveLanguage(course, lesson, siteLanguage) : undefined;
+    };
+    const eventLanguage = (event: ProductStudyEvent) => {
+      const lesson = lessonMap.get(event.lessonId);
+      return lesson ? eventEffectiveLanguage(course, lesson, event) : undefined;
+    };
+    const lastViewedLessonId = resolveLastViewedLesson({
+      lessons, language: siteLanguage, lastViewedByLanguage: record.lastViewedByLanguage,
+      events: courseEvents, bookmarks: snapshot.bookmarks, versions: snapshot.versions, lessonLanguage, eventLanguage,
+    });
+    const legacyCurrentLessonId = learningLanguage === defaultLanguage ? record.currentLessonId : null;
+    const position = pointProgress?.lessonId ? pointProgress
+      : points.find(point => point.lessonId === (lastViewedLessonId ?? legacyCurrentLessonId)) || points[0];
+    const currentLessonId = lastViewedLessonId || position?.lessonId || legacyCurrentLessonId || null;
     const computed = { progress: 0, progressFailed: false, completed: false };
-    const { completedLessonIds, completedContentIds } = courseCompletion(course, courseEvents, contentLanguage);
+    const { completedLessonIds, completedContentIds } = courseCompletion(course, courseEvents, siteLanguage);
     const previewLesson = publicFirstLesson(course);
     const previewLessons = previewLesson ? [previewLesson] : [];
     const previewLessonIds = previewLessons.map((lesson) => lesson.id);
@@ -2432,6 +2665,7 @@ async function readLearningSnapshot(userId: string, requestedLanguage: "en-GB" |
       entitlement,
       cardState,
       cta,
+      accessEnded,
     };
   });
   const empty = overviewEmptyState(courses.length, accessState);
@@ -2451,7 +2685,7 @@ async function readLearningSnapshot(userId: string, requestedLanguage: "en-GB" |
     emptyState: empty.emptyState,
     emptyCta: empty.emptyCta,
   };
-  return { overview, cardRecords, courses: available.filter(course => course.status === "published") };
+  return { overview, cardRecords, cardEvents, courses: available.filter(course => course.status === "published") };
 }
 
 export async function getOrderForUser(userId: string, orderId: string) {
@@ -2717,6 +2951,7 @@ export async function recordStudyEvent(input: StudyProgressInput & { userId: str
       timestamp: now(), eventId: id("study_event"),
       recordId: history.record?.id ?? data.studyRecords[rawIndex]?.id ?? id("study"),
       lessonSeconds: target.duration, courseSeconds: courseStudyDurationSeconds(course),
+      defaultContentLanguage: course.defaultContentLanguage,
     });
     data.studyEvents.push(event);
     if (rawIndex >= 0) data.studyRecords[rawIndex] = record;
@@ -3550,10 +3785,14 @@ export async function saveLessonBookmark(userId: string, body: unknown) {
     const raw = rawIndex >= 0 ? data.studyRecords[rawIndex] : undefined;
     let record = studyHistoryFor(data, userId, course).record;
     const lesson = lessonSlots(course).find(lesson => lesson?.id === input.lessonId) ?? undefined;
-    const language = lessonEditionLanguage(lesson, course.defaultContentLanguage, input.language);
+    const site = input.language ?? course.defaultContentLanguage ?? "en-GB";
     const slots = studyBookmarkSlots(course, raw);
-    const languageBookmarks = slots[language];
-    const lessonBookmarks = languageBookmarks?.[input.lessonId];
+    // Snapshot and save must validate the same merged effective-edition view.
+    const effectiveBookmarks = lesson ? lessonEffectiveBookmarks(course, slots, lesson, input.language) : undefined;
+    const language = effectiveBookmarks?.effective ?? localeFrom(site);
+    const defaultLanguage = localeFrom(course.defaultContentLanguage);
+    const mirrorLegacy = language === defaultLanguage;
+    const lessonBookmarks = effectiveBookmarks?.bookmarks;
     const previous = lessonBookmarks?.[input.mode];
     if (previous?.clientEventId === input.clientEventId) {
       if (previous.contentVersion !== input.contentVersion || !sameLessonBookmarkPosition(previous, input)) throw new LessonBookmarkError("event_conflict", 409);
@@ -3571,13 +3810,13 @@ export async function saveLessonBookmark(userId: string, body: unknown) {
     }
     const timestamp = new Date(nextTime).toISOString();
     if (!record) {
-      record = { id: raw?.id || id("study"), lessonBookmarks: raw?.lessonBookmarks, userId, courseId: input.courseId, startedAt: timestamp, updatedAt: timestamp, currentLessonId: input.lessonId,
+      record = { id: raw?.id || id("study"), lessonBookmarks: raw?.lessonBookmarks, userId, courseId: input.courseId, startedAt: timestamp, updatedAt: timestamp,
+        currentLessonId: mirrorLegacy ? input.lessonId : null,
         totalSeconds: 0, progress: 0, completedAt: null, accessContext: "entitled" };
-
     }
     if (rawIndex >= 0) data.studyRecords[rawIndex] = record; else data.studyRecords.unshift(record);
     const { courseId: _course, lessonId: _lesson, expectedRevision: _revision, expectedLessonRevision: _lessonRevision, ...position } = input;
-    const bookmark = { ...position, revision: (previous?.revision || 0) + 1, updatedAt: timestamp, lpNumber };
+    const bookmark = { ...position, language, revision: (previous?.revision || 0) + 1, updatedAt: timestamp, lpNumber };
     // Persist only this slot. Reading through a compatibility filter must
     // never rewrite the checkpoints of other devices, lessons or languages.
     const stored = raw?.lessonBookmarksByLanguage ?? slots;
@@ -3585,9 +3824,19 @@ export async function saveLessonBookmark(userId: string, body: unknown) {
       ...stored,
       [language]: { ...stored[language], [input.lessonId]: { ...stored[language]?.[input.lessonId], [input.mode]: bookmark } },
     };
-    record.currentLessonId = input.lessonId;
-    record.currentMode = input.mode;
-    record.knowledgePositions = { ...record.knowledgePositions, [input.mode]: { lessonId: input.lessonId, contentId: input.contentId } };
+    record.lastViewedByLanguage = {
+      ...record.lastViewedByLanguage,
+      [language]: { lessonId: input.lessonId, contentId: input.contentId ?? null, at: timestamp },
+    };
+    record.knowledgePositionsByLanguage = {
+      ...record.knowledgePositionsByLanguage,
+      [language]: { ...record.knowledgePositionsByLanguage?.[language], [input.mode]: { lessonId: input.lessonId, contentId: input.contentId } },
+    };
+    if (mirrorLegacy) {
+      record.currentLessonId = input.lessonId;
+      record.currentMode = input.mode;
+      record.knowledgePositions = { ...record.knowledgePositions, [input.mode]: { lessonId: input.lessonId, contentId: input.contentId } };
+    }
     record.updatedAt = timestamp;
     return bookmark;
   });

@@ -192,7 +192,12 @@ test("application evaluation uses real persistence, enforces access, replays, re
     assert.ok(!JSON.stringify(recovered).includes("Premature solution"));
     assert.deepEqual(await records.readAssessment(user.id,courseId,lessonId,"application","en-GB"),firstResult);
     assert.deepEqual((await (await post()).json()).data,saved);assert.equal(calls,1,"same event reuses saved result");
-    assert.equal((await post({...value,locale:"zh-CN"})).status,409,"changed payload cannot reuse an event");
+    // The lesson only has English material, so changing the site locale keeps the same
+    // effective learning language and replays the completed evaluation without a conflict.
+    const replay = await post({...value,locale:"zh-CN"});
+    assert.equal(replay.status,200,"effective learning language is unchanged");
+    assert.deepEqual((await replay.json()).data,saved);
+    assert.equal(calls,1);
     assert.equal((await post({...value,attempt:{...value.attempt,answer:"changed"}})).status,409);
     await assert.rejects(records.writeAssessment(user.id,courseId,lessonId,"application",{...value,expectedVersion:saved.version,attempt:{...value.attempt,phase:"submitted"}}),{code:"ASSESSMENT_INVALID"});
     const draft={...value,clientEventId:randomUUID(),expectedVersion:saved.version,attempt:{...value.attempt,answer:"Retake"}};

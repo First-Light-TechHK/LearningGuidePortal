@@ -313,6 +313,15 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
   });
 }
 
+/** Sanitise one text content item's HTML with the same active node IDs and mirror
+ * images that the learning routes pass to sanitiseRichHtml(). */
+export function sanitiseLessonContentHtml(value: unknown, content: Pick<LessonContent, "nodes"> | undefined, courseId: string, mirror?: ReadMirror): string {
+  const nodes = (content?.nodes || []).filter(node => node && node.active !== false);
+  const ids = nodes.map(node => node.id);
+  const images = new Set(nodes.flatMap(node => node.type === "image" && node.url && isAdminMirrorMedia(node.url, mirror) ? [node.url] : []));
+  return sanitiseRichHtml(value, courseId, ids, images);
+}
+
 /** Read defence: malformed stored content is withheld, never returned unsanitised. */
 export function sanitiseLessonContents(value: unknown, courseId: string, mirror?: ReadMirror): LessonContent[] {
   try {

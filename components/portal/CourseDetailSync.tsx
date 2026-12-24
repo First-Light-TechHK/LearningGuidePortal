@@ -11,7 +11,7 @@ import { isCourseLearningMode } from "@/contracts/course-learning-mode";
 export function CourseDetailSync({ locale, slug, snapshot, courseId, syncMode = "study" }: { locale: Locale; slug: string; snapshot: CourseEntrySnapshot; courseId?: string; syncMode?: "study" | "publication" }) {
   useReportingPageView(courseId);
   const router = useRouter();
-  const { publishedVersionId, pageState, cta, actionLessonId, progress, openedLearningPointCount, bookmarkRevision = 0, preferredMode = null } = snapshot;
+  const { publishedVersionId, pageState, cta, actionLessonId, lastViewedLessonId = null, progress, openedLearningPointCount, bookmarkRevision = 0, preferredMode = null } = snapshot;
   const continuationKey = JSON.stringify([...(snapshot.continuableLessonIds || [])].sort());
   const completionKey = JSON.stringify([...(snapshot.completedLessonIds || [])].sort());
   useEffect(() => {
@@ -48,6 +48,7 @@ export function CourseDetailSync({ locale, slug, snapshot, courseId, syncMode = 
         const republished = typeof current.publishedVersionId === "string" && current.publishedVersionId.trim() !== ""
           && current.publishedVersionId !== publishedVersionId;
         if (republished || current.pageState !== pageState || current.cta !== cta || current.actionLessonId !== actionLessonId
+          || (current.lastViewedLessonId ?? null) !== lastViewedLessonId
           || current.progress !== progress || current.openedLearningPointCount !== openedLearningPointCount
           || (current.bookmarkRevision ?? 0) !== bookmarkRevision
           || (current.preferredMode ?? null) !== preferredMode
@@ -102,6 +103,6 @@ export function CourseDetailSync({ locale, slug, snapshot, courseId, syncMode = 
       window.removeEventListener("focus", restore);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [locale, slug, publishedVersionId, pageState, cta, actionLessonId, progress, openedLearningPointCount, bookmarkRevision, preferredMode, continuationKey, completionKey, router, syncMode]);
+  }, [locale, slug, publishedVersionId, pageState, cta, actionLessonId, lastViewedLessonId, progress, openedLearningPointCount, bookmarkRevision, preferredMode, continuationKey, completionKey, router, syncMode]);
   return null;
 }

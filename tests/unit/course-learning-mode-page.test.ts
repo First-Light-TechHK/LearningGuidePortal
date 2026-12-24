@@ -9,7 +9,7 @@ test("course details wait for an explicit Lesson entry before showing the choose
   const state = { user: null as null | { id: string }, savedMode: null as string | null, entitled: false, pageState: "available", hidden: false, lessonCount: 1, learningLanguages: [] as string[], lessons: [] as unknown[] };
   (globalThis as unknown as { modePageState: unknown }).modePageState = state;
   const bundle = await build({
-    entryPoints: ["app/[locale]/portal/courses/[slug]/page.tsx"], bundle: true, write: false,
+    entryPoints: ["app/[locale]/portal/courses/[slug]/(detail)/page.tsx"], bundle: true, write: false,
     platform: "node", format: "cjs", jsx: "automatic", external: ["react/jsx-runtime"], loader: { ".css": "empty" },
     plugins: [{ name: "page-dependencies", setup(builder) {
       builder.onResolve({ filter: /^(next\/(image|link|navigation)|@\/components\/portal\/|@\/services\/)/ }, args => ["@/services/courseCoverSigning", "@/components/portal/LessonAccessProblem"].includes(args.path) ? undefined : ({ path: args.path, namespace: "mock" }));
