@@ -56,8 +56,18 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
   const initialEntryTarget = useRef(initialContentId);
   const requestedRestoreTarget = useRef<string | null>(null);
   const restoreWasCancelled = useRef(false);
+  const previousMode = useRef(mode);
   restoreContent.current = onRestoreContent;
   selectedContent.current = selectedContentId;
+  const modeChanged = previousMode.current !== mode;
+  if (modeChanged) {
+    // An in-Lesson mode switch replaces the selected content with the other
+    // mode's checkpoint. That change belongs to the new mode's restore, not to
+    // a user cancelling the previous mode's pending restore.
+    previousMode.current = mode;
+    requestedRestoreTarget.current = null;
+    restoreWasCancelled.current = false;
+  }
   if (requestedRestoreTarget.current && selectedContentId && selectedContentId !== requestedRestoreTarget.current) restoreWasCancelled.current = true;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   // Layout cleanups run before React detaches the DOM, so text block geometry is
@@ -86,7 +96,10 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     let latest: Position | undefined, inFlight: Promise<void> | undefined, pending: LessonBookmarkInput | undefined, lastRequestSucceeded = false;
     let restore: Position | undefined;
     const server = snapshot.current?.bookmarks[lessonId]?.[mode];
-    if (restorePolicy !== "start" && server?.contentVersion === version && (mode !== "video" || validVideoPosition(server, contents))) restore = server;
+    // A mode switch reads the target mode's checkpoint even when the previous
+    // entry policy was "start"; no checkpoint simply starts the new mode.
+    const effectivePolicy: LessonBookmarkRestore = modeChanged ? "position" : restorePolicy;
+    if (effectivePolicy !== "start" && server?.contentVersion === version && (mode !== "video" || validVideoPosition(server, contents))) restore = server;
     try {
       const stored = persistence.read();
       const value = stored?.request;
@@ -294,11 +307,11 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
         cancelAnimationFrame(restoreFrame);
         restoreFrame = requestAnimationFrame(() => { restoreFrame = requestAnimationFrame(() => {
           if (!active) return;
-          const target = restorePolicy === "lp" ? surface.querySelector<HTMLElement>("[data-text-reader]")?.querySelector<HTMLElement>(`[data-text-point-id="${CSS.escape(restore?.contentId || "body")}"]`)
+          const target = effectivePolicy === "lp" ? surface.querySelector<HTMLElement>("[data-text-reader]")?.querySelector<HTMLElement>(`[data-text-point-id="${CSS.escape(restore?.contentId || "body")}"]`)
             : entries.find(entry => entry.position.paragraphId === restore?.paragraphId)?.element;
           const reader = surface.querySelector<HTMLElement>("[data-text-reader]");
           if (target && reader) {
-            const line = restorePolicy === "position" ? readingLineRect(target, restore?.textOffset) : undefined;
+            const line = effectivePolicy === "position" ? readingLineRect(target, restore?.textOffset) : undefined;
             const targetTop = (line || target.getBoundingClientRect()).top;
             const gap = line ? -Math.min(restore?.lineOffsetPx ?? 0, Math.max(0, line.height - 1)) : 12;
             if (getComputedStyle(reader).overflowY === "visible") window.scrollBy(0, targetTop - readingViewportTop(surface) - gap);
@@ -348,7 +361,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
         const selectedId = selectedContent.current || element.dataset.bookmarkContentId || null;
         if (restoredVideoTarget || restoreWasCancelled.current || !Number.isFinite(element.duration) || element.duration <= 0) return;
         const mediaId = element.dataset.bookmarkContentId || null;
-        if (!restore && restorePolicy === "start" && !pending && !initialEntryTarget.current && selectedId && mediaId === selectedId) {
+        if (!restore && effectivePolicy === "start" && !pending && !initialEntryTarget.current && selectedId && mediaId === selectedId) {
           restoredVideoTarget = selectedId;
           restored = true;
           element.currentTime = 0;

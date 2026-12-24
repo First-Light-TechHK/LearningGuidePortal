@@ -94,6 +94,10 @@ test("text reading navigation preserves anchors and silently attempts to save be
     assert.equal(await page.locator(".portal-language").count(), 0);
     assert.equal(await page.locator("nav.portal-nav").count(), 0);
     await page.screenshot({path:`${output}/${locale}-text-entry.png`});
+    const crumb = page.locator("[data-lesson-breadcrumb]");
+    assert.equal(await crumb.evaluate(element => element.getBoundingClientRect().top >= document.querySelector("[data-learning-header]")!.getBoundingClientRect().bottom - 0.5), true, "the styled breadcrumb sits below the sticky LearningHeader");
+    const crumbStyle = await crumb.evaluate(element => { const style = getComputedStyle(element), link = getComputedStyle(element.querySelector("a")!); return { minHeight: style.minHeight, color: style.color, background: style.backgroundColor, borderBottom: style.borderBottomWidth, textDecoration: link.textDecorationLine, linkColor: link.color }; });
+    assert.deepEqual(crumbStyle, { minHeight: "58px", color: "rgb(100, 116, 139)", background: "rgb(255, 255, 255)", borderBottom: "1px", textDecoration: "none", linkColor: "rgb(100, 116, 139)" }, "the Lesson breadcrumb keeps its restored styles instead of default link styling");
     const documentY = await paragraph("t1", 8).evaluate(element => element.getBoundingClientRect().top + scrollY);
     await scroll("t1", 8);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
