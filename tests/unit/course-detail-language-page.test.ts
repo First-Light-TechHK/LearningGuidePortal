@@ -75,7 +75,7 @@ function loadLearnPage() {
           : args.path.endsWith("CourseThumbnail") ? "export function courseImageFor(){return '/fallback.jpg'}"
           : args.path === "next/navigation" ? "export function notFound(){throw new Error('not-found')};export function redirect(url){throw new Error('redirect:'+url)}"
           : args.path === "next/image" ? "export default function Image(){return null}"
-          : "export const PreviewLessonView=()=>null;export const PortalHeader=()=>null;"
+          : "export const PreviewLessonView=()=>null;export const PortalHeader=()=>null;export const PortalLanguageLink=()=>null;"
         }));
       } }],
     });
@@ -110,6 +110,7 @@ function loadPublicLessonPage() {
           : args.path === "next/image" ? "export default function Image(){return null}"
           : args.path.includes("PreviewLessonView") ? "export const PreviewLessonView=()=>null;"
           : args.path.includes("PortalHeader") ? "export const PortalHeader=()=>null;"
+          : args.path.includes("PortalLanguageLink") ? "export const PortalLanguageLink=()=>null;"
           : "export default ()=>null;"
         }));
       } }],

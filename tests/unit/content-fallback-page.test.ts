@@ -62,7 +62,7 @@ function createLoader(entryPoint: string, outputName: string) {
             : args.path.includes("PreviewLessonView") ? "export const PreviewLessonView='preview-lesson-view';"
             : args.path.includes("PortalHeader") ? "export const PortalHeader='portal-header';"
             : args.path.includes("LessonAccessProblem") ? "export const LessonAccessProblem='lesson-access-problem';"
-            : args.path === "next/navigation" ? "export function notFound(){throw new Error('not-found')};export function redirect(url){throw new Error('redirect:'+url)}"
+            : args.path === "next/navigation" ? "export function notFound(){throw new Error('not-found')};export function redirect(url){throw new Error('redirect:'+url)};export function usePathname(){return '/'};export function useSearchParams(){return new URLSearchParams()}"
             : "export default ()=>null;"
           }));
         } }],
