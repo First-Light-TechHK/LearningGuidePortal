@@ -66,8 +66,9 @@
 .player :global(.la-content-player) { padding:0; border:0; }
 .player :global(.la-content-player) > h3 { display:none; }
 .player :global(.la-video-stage) { position:relative; width:100%; aspect-ratio:16 / 9; overflow:hidden; border-radius:12px; }
-.player :global(.la-video-stage > .la-controlled-video:not(:fullscreen, .la-video-expanded)),
-.player :global(.la-video-stage > .la-controlled-video:not(:fullscreen, .la-video-expanded) > .la-lesson-video) { height:100%; background:transparent; }
+.player :global(.la-video-stage > .la-controlled-video:not(:fullscreen, .la-video-expanded)) { height:100%; background:transparent; }
+.player :global(.la-video-stage > .la-controlled-video:not(:fullscreen, .la-video-expanded) > .la-lesson-video) { height:100%; }
+.player :global(.la-video-stage > .la-controlled-video:not(:fullscreen, .la-video-expanded) > .la-lesson-video[poster]) { background:transparent; }
 .player :global(.la-lesson-video) { width:100%; max-height:none; background:#0f172a; object-fit:contain; }
 .player :global(.la-lesson-video:not([poster])) { background: #000; }
 .player :global(.la-video-play) { pointer-events:none; position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); display:grid; place-items:center; width:70px; height:70px; padding:0 0 0 4px; border:0; border-radius:50%; background:rgba(255,255,255,.94); color:#246bfd; font-size:27px; cursor:pointer; }
