@@ -5,6 +5,8 @@ import { redirect, notFound } from "next/navigation";
 import { currentProductUser } from "@/services/productAuth";
 import { readLessonSession } from "@/services/productStore";
 import { localeFrom } from "@/lib/i18n/config";
+import { PortalLanguageLink } from "@/components/portal/PortalLanguageLink";
+import { getMessages } from "@/lib/i18n/messages";
 import { PreviewLessonView } from "@/components/portal/PreviewLessonView";
 import { lessonLearningModes, previewLessonOutline } from "@/lib/previewLessonPresentation";
 import { courseImageFor } from "@/components/portal/CourseThumbnail";
@@ -54,7 +56,8 @@ export default async function LearningPage({ params, searchParams }: { params: P
   const poster = courseImageFor(course.slug);
   const posterResource = signCourseCover(course.cover || course.thumbnailPath || poster, poster);
   return <main className="portal-page portal-public-lesson-page">
-    <PreviewLessonView {...entry} preferredCourseMode={preferredCourseMode} autoPlayVideo={resume !== "1" && autoplay === "1" && entry.preferredMode === "video"} bookmarkSnapshot={bookmarkSnapshot} bookmarkOwnerId={user.id} mediaContents={media?.enriched} posterResource={posterResource} explorationData={signExplorationMedia(courseExploration(course, locale))} assessmentAvailability={lessonAssessmentAvailability(lesson)} completedContentIds={study?.completedContentIds || []} key={`${locale}:${lesson.id}`} locale={locale} courseId={course.id} courseTitle={localizedTitle(course.title, course.titlesByLanguage, locale)} description={lesson.summary?.trim() || ""}
+    <PreviewLessonView languageSwitch={<PortalLanguageLink locale={locale} label={getMessages(locale).portal.navigation.language} />}
+      {...entry} preferredCourseMode={preferredCourseMode} autoPlayVideo={resume !== "1" && autoplay === "1" && entry.preferredMode === "video"} bookmarkSnapshot={bookmarkSnapshot} bookmarkOwnerId={user.id} mediaContents={media?.enriched} posterResource={posterResource} explorationData={signExplorationMedia(courseExploration(course, locale))} assessmentAvailability={lessonAssessmentAvailability(lesson)} completedContentIds={study?.completedContentIds || []} key={`${locale}:${lesson.id}`} locale={locale} courseId={course.id} courseTitle={localizedTitle(course.title, course.titlesByLanguage, locale)} description={lesson.summary?.trim() || ""}
       lesson={{ id: lesson.id, title: lesson.title, body: lesson.body, durationMinutes: lesson.durationMinutes, contents: lesson.contents, preview: lesson.preview }} outline={previewLessonOutline(course, locale, true)} poster={poster} entitled {...lessonSupplements(course, lesson.id, true)}
       studyEndpoint="/api/study/events" initialCompleted={study?.completedLessonIds.includes(lesson.id) || false} nextHref={nextLessonHref(locale, course.id, lessons, lesson.id)} />
   </main>;
