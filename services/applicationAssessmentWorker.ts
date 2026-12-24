@@ -126,7 +126,9 @@ export async function runAssessmentJob(initial: JobRecord) {
     const ref = tutorCourseRef(course);
     const source = evaluation.courseSource;
     if (source && (ref.source !== "commerce" || ref.key !== source.courseId || source.lessonId !== initial.lessonId ||
-        source.contentLanguage !== job.contentLanguage || (!prepare && releaseId === undefined)))
+        source.contentLanguage !== job.contentLanguage ||
+        (source.applicationQuestionId === "legacy" ? undefined : source.applicationQuestionId) !== initial.applicationQuestionId ||
+        (!prepare && (releaseId === undefined || !current.progress.bindingId))))
       throw new Error("PLAN_CHANGED");
     if (!source && !releaseId) {
       releaseId = await resolveApplicationRelease(course.slug, job.requestId, signal, ref);
@@ -140,7 +142,9 @@ export async function runAssessmentJob(initial: JobRecord) {
     reply = await evaluateStep(
       {
         externalCourseId: course.slug,
-        ...(source && { courseVersionId: source.courseVersionId, lessonId: source.lessonId, applicationQuestionId: source.applicationQuestionId }),
+        ...(source && { courseVersionId: source.courseVersionId, lessonId: source.lessonId,
+          assessmentId: source.assessmentId, applicationQuestionId: source.applicationQuestionId,
+          bindingId: prepare ? undefined : current.progress.bindingId }),
         locale,
         releaseId,
         userId: job.userId,
@@ -161,10 +165,16 @@ export async function runAssessmentJob(initial: JobRecord) {
       signal,
       ref
     );
+    // A retry with only errors has no result to merge. Any supplied binding must still match.
+    if (!prepare && source && reply.bindingId !== undefined && reply.bindingId !== current.progress.bindingId) {
+      reply = undefined;
+      throw new Error("PLAN_CHANGED");
+    }
     if (
       !prepare &&
       reply.dimensions &&
       (reply.bindingId !== current.progress.bindingId ||
+        (source && reply.referenceAnswer?.contentMarkdown !== current.progress.referenceAnswer?.contentMarkdown) ||
         reply.dimensions.length !== current.progress.dimensions.length ||
         reply.dimensions.some(
           (d, i) => d.key !== current.progress!.dimensions[i].key || d.name !== current.progress!.dimensions[i].name

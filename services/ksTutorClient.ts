@@ -52,6 +52,7 @@ async function applicationRequest(path: string, requestId: string, signal: Abort
 
 export type TutorStep = { key: string; outcome: "independent" | "prompted" | "explained" };
 export type ApplicationTutorState = {
+  guidanceVersion?: 1; retryable?: boolean;
   view?: {locale: Locale; locked?: boolean; shown?: [number, number, number, string][]};
   session?: {version: 2; learning?: "demonstrated" | "prompted" | "explained"; paused?: boolean; support?: 'explained' | 'prompted'; recap?: string; anchor?: string; asked?: string[]; generatedAsked?: string[]};
   question: string; key: string; prompted: boolean; completed: TutorStep[]; returns: string[];
@@ -85,6 +86,10 @@ export async function askApplicationTutor(input: ApplicationAssessmentRequest & 
       !Array.isArray(reply.state.completed) || !Array.isArray(reply.state.returns)))) throw new Error("INVALID_TUTOR_REPLY");
   if (reply.state?.session && (reply.state.session.version !== 2 ||
     (reply.state.session.learning && !["demonstrated","prompted","explained"].includes(reply.state.session.learning)))) throw new Error("INVALID_TUTOR_SESSION");
+  if (reply.state?.retryable !== undefined &&
+    (reply.state.guidanceVersion !== 1 || typeof reply.state.retryable !== "boolean" ||
+    (reply.state.retryable && (reply.status !== "active" || reply.state.session?.learning))))
+    throw new Error("INVALID_TUTOR_RECOVERY");
   if (reply.status === "completed") {
     if (reply.state || (!input.regenerate && !["explained","demonstrated"].includes(reply.completion ?? "")))
       throw new Error("INVALID_TUTOR_COMPLETION");
@@ -94,7 +99,20 @@ export async function askApplicationTutor(input: ApplicationAssessmentRequest & 
   return reply;
 }
 
-export type EvaluationRow = NonNullable<ApplicationAssessmentResult["feedback"]["dimensions"]>[number] & {key:string};
+type AssessmentProof = { scope: string; result: string[]; process: string[] };
+export type EvaluationRow = NonNullable<ApplicationAssessmentResult["feedback"]["dimensions"]>[number] & {key:string; proof?: AssessmentProof};
+function validAssessmentProof({ proof, result, process }: EvaluationRow) {
+  if (proof === undefined) return true;
+  if (!proof || typeof proof.scope !== "string" || !/^[a-f0-9]{64}$/.test(proof.scope)) return false;
+  return [proof.result, proof.process].every((refs, index) =>
+    Array.isArray(refs) && refs.length <= 8 &&
+    (refs.length === 0) === ([result, process][index] === "unknown") &&
+    new Set(refs).size === refs.length && refs.every(ref => {
+      const span = typeof ref === "string" && /^S[1-9]\d{0,2}@\d{1,6}\+([1-9]\d{0,2})$/.exec(ref);
+      return span && Number(span[1]) <= 400;
+    })
+  );
+}
 function matchesRelease(input: ApplicationAssessmentRequest, actual: unknown) {
   const valid = actual === null ? !!input.courseVersionId : typeof actual === "string" && actual.length > 0 && actual.length <= 100;
   return valid && (input.releaseId === undefined || actual === input.releaseId);
@@ -119,17 +137,19 @@ export async function evaluateStep(input: ApplicationAssessmentRequest & {
     || (step.stop!==undefined && typeof step.stop!=="boolean")) throw new Error("INVALID_STEP");
   if (!step.dimensions && step.errors.length && !step.feedback && !step.accepted) return step;
   const keys = step.dimensions?.map(d=>d.key);
-  if (!step.dimensions || !step.referenceAnswer || (input.courseVersionId && (!step.bindingId || step.referenceAnswer.status !== "available")) || step.accepted?.length===keys?.length && !step.feedback
+  if (!step.dimensions || !step.referenceAnswer || (input.courseVersionId && (!step.bindingId || step.referenceAnswer.status !== "available")) || step.accepted?.length===keys?.length && !step.feedback && !(input.teachingVersion==="teaching.v1" && !!step.bindingId && step.errors.includes("teaching_incomplete"))
     || (step.bindingId!==undefined && !/^[a-f0-9]{64}$/.test(step.bindingId))) throw new Error("INVALID_STEP");
   if (!keys?.length || keys.length>100 || new Set(keys).size!==keys.length || keys.some(k=>!/^[cd][1-9]\d{0,2}$/.test(k))
     || step.dimensions?.some(d=>typeof d.name!=="string" || !d.name.trim())
     || !step.referenceAnswer || (step.referenceAnswer.status==="available" ? !step.referenceAnswer.contentMarkdown?.trim() :
        step.referenceAnswer.status!=="unavailable" || step.referenceAnswer.contentMarkdown!==null)
     || !Array.isArray(step.accepted) || new Set(step.accepted.map(d=>d.key)).size!==step.accepted.length ||
-    step.accepted.some(d=>!keys.includes(d.key) || d.name!==step.dimensions![keys.indexOf(d.key)].name || !d.reason?.trim() || !d.evidence?.trim() ||
+    step.accepted.some(d=>!d || !validAssessmentProof(d) || !keys.includes(d.key) || d.name!==step.dimensions![keys.indexOf(d.key)].name || !d.reason?.trim() || !d.evidence?.trim() ||
       [d.process,d.result].some(v=>!["partial","correct","incorrect","unknown"].includes(v)))) throw new Error("INVALID_STEP");
   if (input.accepted.some(prior=>!step.accepted!.some(row=>row.key===prior.key && row.result===prior.result &&
-    row.process===prior.process && row.evidence===prior.evidence && row.reason===prior.reason))) throw new Error("INVALID_STEP_HISTORY");
+    row.process===prior.process && row.evidence===prior.evidence && row.reason===prior.reason &&
+    (!prior.proof || (row.proof?.scope===prior.proof.scope && row.proof.result.join(",")===prior.proof.result.join(",")
+      && row.proof.process.join(",")===prior.proof.process.join(",")))))) throw new Error("INVALID_STEP_HISTORY");
   if (step.feedback) {
     step.feedback=parseApplicationFeedback(step.feedback);
     if (step.feedback.schemaVersion!=="application_feedback.v4" || step.errors.length || !step.feedback.dimensions || step.feedback.dimensions.length!==keys.length
