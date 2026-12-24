@@ -56,6 +56,8 @@ export type StaffRecord = { at: string; byId: string; byName: string };
 export type ProductLesson = LessonResources & {
   contents?: LessonContent[];
   id: string;
+  /** Admin-defined Lesson Number; when absent, display falls back to index + 1. */
+  lessonNumber?: number;
   title: string;
   titlesByLanguage?: Record<string, string>;
   body: string;

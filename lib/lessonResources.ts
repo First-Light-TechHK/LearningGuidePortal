@@ -1,4 +1,4 @@
-import { lessonSlots } from "@/lib/courseSyllabus";
+import { formatLessonNumber, lessonSlots } from "@/lib/courseSyllabus";
 import type { LessonResources, AssessmentAvailability } from "@/contracts/lesson-resources";
 import type { ExplorationDisplay } from "@/contracts/exploration";
 import { getKnowledgeTestSamples } from "./knowledgeTestSamples";
@@ -14,6 +14,7 @@ export function lessonAssessmentAvailability(lesson: Pick<LessonResources, "asse
 
 /** Only call after server Course access checks; no authored resources are sent to previews. */
 export function courseExploration(course: {defaultContentLanguage?: string; sections: {lessons: (LessonResources & {
+  lessonNumber?: number;
   mediaByLanguage?: Record<string, {exploration?: ExplorationDisplay}>
 })[]}[]}, locale?: string): ExplorationDisplay | undefined {
   const lessons = lessonSlots(course);
@@ -25,7 +26,7 @@ export function courseExploration(course: {defaultContentLanguage?: string; sect
     const selected = authored(locale) ? locale : authored(course.defaultContentLanguage) ? course.defaultContentLanguage : undefined;
     const resources = selected ? media?.[selected]?.exploration : lesson.exploration;
     if (!resources) return;
-    const lessonNumber = String(index + 1).padStart(2, "0");
+    const lessonNumber = formatLessonNumber(lesson, index);
     // Older localized releases can contain just one collection. Never borrow
     // entries from a different translation to fill the missing collection.
     if (Array.isArray(resources.readings)) for (const item of resources.readings) {

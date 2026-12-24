@@ -8,7 +8,7 @@ import zh from "../../messages/zh-CN.json";
 
 test("curriculum highlights the current unfinished Lesson or the first available unfinished Lesson", () => {
   const syllabus: CourseSyllabusItem[] = Array.from({ length: 5 }, (_, index) => ({
-    lessonId: String(index + 1), title: `Lesson ${index + 1}`, access: "entitled", openable: true,
+    lessonId: String(index + 1), number: index + 1, title: `Lesson ${index + 1}`, access: "entitled", openable: true,
   }));
   const page = { syllabus, actionLessonId: "1" };
   assert.equal(coursePrimaryLessonId(page), "1");

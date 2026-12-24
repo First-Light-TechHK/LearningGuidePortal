@@ -33,6 +33,17 @@ export function syllabusMatchesSummary(course: Pick<ProductCourse, "catalogueLes
   return course.catalogueLessonCount === undefined || course.catalogueLessonCount === count;
 }
 
+/** Positive integer Lesson Number from Admin, or the existing positional fallback. */
+export function effectiveLessonNumber(lesson: { lessonNumber?: number } | null | undefined, fallback: number): number {
+  const number = lesson?.lessonNumber;
+  return typeof number === "number" && Number.isSafeInteger(number) && number >= 1 ? number : fallback;
+}
+
+/** Two-digit Lesson Number string (e.g. "01", "03"); 100 stays "100". */
+export function formatLessonNumber(lesson: { lessonNumber?: number } | null | undefined, index: number): string {
+  return String(effectiveLessonNumber(lesson, index + 1)).padStart(2, "0");
+}
+
 export function hasCurrentSyllabus(course: ProductCourse) {
   return (course.origin !== "admin" || Boolean(course.adminDetailSyncedAt))
     && syllabusMatchesSummary(course.origin === "admin" ? course : {}, course.sections);
