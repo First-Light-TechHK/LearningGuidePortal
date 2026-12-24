@@ -12,8 +12,8 @@
   },
   "lessonBookmark": {
     "reload": "Reload",
-    "video": "Video · Watched to {lp}",
-    "text": "Text · Read to {lp}",
+    "video": "Video · Last viewed {lp}",
+    "text": "Text · Last viewed {lp}",
     "saveError": "Your reading position could not be saved. Retry or reload to resume from the latest saved position."
   },
   "orderManagement": {
@@ -458,7 +458,7 @@
       "text": "Text · Last viewed {lp}"
     },
     "continueLabel": "Continue:",
-    "continueLesson": "Lesson {number} · {title}",
+    "continueLesson": "Continue: Lesson {number} · {title}",
     "completed": "Completed",
     "learning": "Your learning",
     "description": "Courses you’ve started in your plan",
@@ -483,7 +483,9 @@
     "continue": "Continue",
     "currentLesson": "Current: Lesson {number}",
     "detail": "Course detail",
-    "noLearning": "You have not started any courses yet.",
+    "noLearningTitle": "No courses here yet",
+    "noLearning": "Courses in your plan will appear here once you start them.",
+    "browseCourses": "Browse courses",
     "noPreviewed": "You have not previewed any courses yet."
   },
   "brand": "Learning Guide",
@@ -628,7 +630,7 @@
       "Bilingual: Chinese / English"
     ],
     "included": "INCLUDED WITH A CATEGORY PLAN",
-    "includedInPlan": "Included in your plan",
+    "includedInPlan": "✓ Included in your plan",
     "startLearning": "Start learning",
     "continueLearning": "Continue learning",
     "months": "months",

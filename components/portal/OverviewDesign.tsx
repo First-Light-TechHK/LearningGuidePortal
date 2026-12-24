@@ -10,7 +10,7 @@ export function OverviewDesign({ data, locale }: { data: OverviewDisplay; locale
   return <section className={`account-dashboard ${styles.dashboard}`} aria-labelledby="overview-heading">
     <h1 id="overview-heading">{messages.overviewDesign.welcome.replace("{name}",data.name)}</h1>
     <section aria-labelledby="your-learning-heading"><header className={styles.heading}><h2 id="your-learning-heading">{copy.learning}</h2><p>{copy.description}</p></header>
-      {!data.courses.length&&<div className={styles.empty}><p>{messages.learningOverview.noLearning}</p><Link href={`/${locale}/portal/courses`}>{messages.portal.navigation.courses}</Link></div>}
+      {!data.courses.length&&<div className={styles.empty}><h3>{messages.learningOverview.noLearningTitle}</h3><p>{messages.learningOverview.noLearning}</p><Link href={`/${locale}/portal/courses`}>{messages.learningOverview.browseCourses}</Link></div>}
       <div className={styles.list}>{data.courses.map(course=>{
         const completed=course.learningState === "completed";
         const action=course.action==="preview"?messages.overviewDesign.continuePreview:course.action==="detail"?messages.learningOverview.detail:copy.actions[course.action];
