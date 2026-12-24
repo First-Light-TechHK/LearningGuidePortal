@@ -1,9 +1,16 @@
+export type StripeBillingPeriod = {
+  interval: "day" | "week" | "month" | "year";
+  intervalCount: number;
+};
+
 export type StripePriceSnapshot = {
   stripePriceId: string;
   lookupKey: string;
   amountMinor: number;
   currency: "usd";
   termMonths: 6 | 12;
+  // Older snapshots and one-time upgrade charges have no recurring period.
+  billingPeriod?: StripeBillingPeriod;
   productName?: string;
   productImage?: string | null;
   stripeProductId?: string;
@@ -45,6 +52,7 @@ export type CheckoutPaymentAttempt = {
 };
 
 export type VerifiedStripeEvent = {
+  invoicePrice?: { id: string; billingPeriod: StripeBillingPeriod };
   id: string;
   type: string;
   action: "checkout" | "invoice" | "subscription" | "processing_checkout" | "failed_checkout" | "checkout_attempt" | "upgrade_invoice" | "credit_upgrade" | "refund";

@@ -38,12 +38,14 @@ export async function processLegacyStripeEvent(event: Stripe.Event) {
           const remote = await getStripe().subscriptions.retrieve(subscriptionId);
           if (remote.status === "trialing" && !invoice.amount_paid) return { ok: true, ignored: true };
           const paidAt = invoice.status_transitions?.paid_at ? new Date(invoice.status_transitions.paid_at * 1000).toISOString() : undefined;
-          const converted = await convertStripeTrial({ subscriptionId, invoiceId: invoice.id, amountMinor: invoice.amount_paid || 0, paymentIntentId, paidAt });
+          const legacy = remote as unknown as { current_period_start?: number; current_period_end?: number };
+          const start = invoicePeriod?.start || remote.items?.data[0]?.current_period_start || legacy.current_period_start;
+          const end = invoicePeriod?.end || remote.items?.data[0]?.current_period_end || legacy.current_period_end;
+          const paid = { subscriptionId, invoiceId: invoice.id, amountMinor: invoice.amount_paid || 0, paymentIntentId, paidAt,
+            currentPeriodStart: start ? new Date(start * 1000).toISOString() : null, currentPeriodEnd: end ? new Date(end * 1000).toISOString() : null };
+          const converted = await convertStripeTrial(paid);
           if (!converted) {
-            const legacy = remote as unknown as { current_period_start?: number; current_period_end?: number };
-            const start = invoicePeriod?.start || remote.items.data[0]?.current_period_start || legacy.current_period_start;
-            const end = invoicePeriod?.end || remote.items.data[0]?.current_period_end || legacy.current_period_end;
-            const applied = await applyStripePaidInvoice({ subscriptionId, invoiceId: invoice.id, amountMinor: invoice.amount_paid || 0, paymentIntentId, paidAt, currentPeriodStart: start ? new Date(start * 1000).toISOString() : null, currentPeriodEnd: end ? new Date(end * 1000).toISOString() : null, billingReason: invoice.billing_reason });
+            const applied = await applyStripePaidInvoice({ ...paid, billingReason: invoice.billing_reason });
             if (!applied) throw new Error("Subscription is not ready for invoice processing; retry this event.");
           }
         } else if (!failedRenewal || invoice.status === "open") {

@@ -4,6 +4,7 @@ import type { StripeUpgradeCredit } from "@/contracts/stripe-upgrade";
 import { getStripe } from "./stripeClient";
 import { assertStripeEnvironment } from "./stripeSandboxEnvironment";
 import { validateSubscriptionPrice } from "./stripePriceService";
+import { matchesTerm, sameBillingPeriod } from "./stripePrices";
 import { stripeIdentity } from "./stripeUpgradeProration";
 
 export function validateUpgradeCoupon(coupon: Stripe.Coupon, months: 6 | 12, productId: string) {
@@ -24,7 +25,7 @@ export async function resolveUpgradeCredit(input: { sourceOrderId: string; subsc
       stripe.subscriptions.retrieve(input.subscriptionId, { expand: ["latest_invoice"] }),
     ]);
     if (target.id !== price.stripePriceId || coupon.id !== couponId) throw new PaymentError("price_unavailable", 503);
-    validateSubscriptionPrice(target, price.termMonths);
+    const targetPeriod = validateSubscriptionPrice(target, price.termMonths, price.billingPeriod);
     const productId = stripeIdentity(target.product);
     if (!productId || target.unit_amount !== (price.termMonths === 6 ? 9900 : 19800) || target.unit_amount !== price.amountMinor) throw new PaymentError("price_unavailable", 503);
     validateUpgradeCoupon(coupon, price.termMonths, productId);
@@ -35,7 +36,8 @@ export async function resolveUpgradeCredit(input: { sourceOrderId: string; subsc
       || source.cancel_at_period_end || source.pending_update || source.schedule || source.pause_collection || source.collection_method !== "charge_automatically"
       || source.items.data.length !== 1 || !item || item.quantity !== 1 || item.price.id !== input.sourcePriceId || latest?.status !== "paid"
       || process.env.STRIPE_SANDBOX === "1" && source.livemode) throw new PaymentError("upgrade_unavailable");
-    validateSubscriptionPrice(item.price, price.termMonths);
+    const sourcePeriod = validateSubscriptionPrice(item.price, price.termMonths, price.billingPeriod ? "catalogue" : undefined);
+    if (!sameBillingPeriod(sourcePeriod, targetPeriod) && !(matchesTerm(sourcePeriod, 12) && matchesTerm(targetPeriod, 12))) throw new PaymentError("upgrade_unavailable");
     const creditMinor = price.termMonths === 6 ? 3900 : 7800;
     if (item.price.unit_amount !== creditMinor || input.paidAmountMinor !== creditMinor || item.current_period_end <= Date.now() / 1000) throw new PaymentError("upgrade_unavailable");
     return { strategy: "new_subscription_credit", sourceOrderId: input.sourceOrderId, sourceStripeSubscriptionId: source.id,

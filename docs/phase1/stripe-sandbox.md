@@ -45,9 +45,11 @@ Provide the test secret and local Stripe CLI signing secret separately. Never co
 | Chinese Humanities | 39 | 78 | `lg_chinesehumanities` |
 | Science | 39 | 78 | `lg_science` |
 
-Lookup keys end in `_6m` or `_12m`. The Science `_12m` lookup key was moved from an incorrectly monthly test price to a new annual test price; the incorrect price was archived. Existing subscriptions were not migrated.
+Lookup keys are opaque. Suffixes such as `_6m` and `_12m` have no billing meaning. The Science `_12m` lookup key was moved from an incorrectly monthly test price to a new annual test price; the incorrect price was archived. Existing subscriptions were not migrated.
 
-`services/stripePrices.ts` maps each LG plan to its configured lookup key or Price ID. `resolveStripePrice()` verifies the billing period, active status, fixed amount, currency and sandbox flag. Checkout uses the existing Stripe Price ID rather than creating an inline recurring price.
+`services/stripePrices.ts` validates the Price returned for a lookup key or Price ID. Checkout uses the verified Price ID. The actual interval (`day`, `week`, `month` or `year`) and positive count come from `Price.recurring`. Only LOCAL, DEV, SIT and UAT with `STRIPE_SANDBOX=1` and `livemode=false` allow a different period from the selected tier. The customer SANDBOX, PPE, PROD and unidentified environments retain the original term checks.
+
+For an offline example, map `STRIPE_PRICE_CATE_CHINESE_HUMAN_SIX_MONTHS` to an opaque test reference for `day × 31` or `day × 6`. Keep the six-month label and allowance. Use verified service dates for access and D-30/D-5 reminders. Restoring the original reference changes future quotes only. Existing Stripe subscriptions keep renewing on their own Prices. No shared Sandbox operation is needed for this simulation.
 
 Synchronise all eight plans before starting the local application:
 

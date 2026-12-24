@@ -386,7 +386,7 @@ Category-to-Everything upgrade revision: upgrade quote/order JSON adds `upgradeP
 
 Checkout success URLs (purchase, trial activation and upgrade) are `/{locale}/account/my-learning/subscription?orderId={orderId}` on the trusted Checkout origin. Completed Checkout retries return the same local destination. The order ID selects an owned pending order for UI refresh only; it never proves payment or grants access. Cancellation URLs remain on subscription confirmation.
 
-`POST /api/subscription/quote` accepts `{ planId, kind: "purchase" | "trial" }`. The server resolves the configured lookup key, validates a licensed USD recurring Price with a 6/12-month period, and snapshots Price ID, amount, currency and term. Checkout accepts only the owned quote ID and required consents, never a client-supplied price. All eight Pricing combinations use subscription Checkout. Unavailable/misconfigured prices are disabled; no demo amount is charged as a fallback. Webhooks verify the current provider objects and apply payment, subscription and entitlement state with event deduplication. Existing course/mobile prices are not mapped to category prices.
+`POST /api/subscription/quote` accepts `{ planId, kind: "purchase" | "trial" }`. The server resolves the configured lookup key or Price ID, validates an active licensed recurring per-unit USD Price and saves Price ID, amount, currency, display `termMonths` and `price.billingPeriod` from Stripe `recurring.interval` and `recurring.interval_count`. A client-supplied period is ignored. Checkout revalidates the pinned Price, including the actual interval and count. Only internal test environments permit a different billing period. Mismatches use `price_unavailable` or `quote_expired`. A credit upgrade requires matching periods (12 months and one year are equivalent) and the existing amount and coupon rules. Cross-period credit is unavailable (`upgrade_unavailable`). Checkout accepts only the owned quote ID and required consents, never a client-supplied price. All eight Pricing combinations use subscription Checkout. Unavailable/misconfigured prices are disabled; no demo amount is charged as a fallback. Webhooks verify the current provider objects and apply payment, subscription and entitlement state with event deduplication. Existing course/mobile prices are not mapped to category prices.
 
 Portal login links carry `returnTo=<encoded local pathname + query + hash>`. Email entry, password sign-in, registration switches and OAuth links retain it. The sign-in page validates it with `safeReturnTo`; external, protocol-relative and backslash/control-character URLs fall back to My Learning. Login and registration pages are not used as the source when switching auth entry points. No login API payload or database change is required.
 
@@ -554,6 +554,8 @@ BackOffice 员工会话访问 `GET /api/orders`、`GET /api/orders/:id`、`GET /
 运营先在 Stripe Dashboard 退款。打开退款弹窗时才执行预检，返回原实付金额 `amountMinor`、成功退款合计 `refundedMinor` 和核验结果 `none/pending/failed/partial/full`。这些结果只用于弹窗。仅核实全额退款且作用范围明确时返回 `impact` 和 `revision`。确认时提交 `{ revision }`，Portal 重新核验。支付、周期、权限归属不明确时返回 409，Stripe 不可用时返回 503。
 
 当前周期先记录操作，再立即取消对应 Stripe 订阅（不另开票、不按比例结算）。确认已取消后才在本地事务中更新订单、撤销本单授权并写审计。已结束的历史周期只处理原订单，保留后续独立付款、其他授权和收据。已完成的重复确认返回 `duplicate`。详情字段 `refundFollowUp` 为 `retry` 时重新核验并继续处理，为 `check` 时可核对旧人工确认记录。集成契约见 `contracts/backoffice-orders.ts`。
+
+退款预检和确认会核对订单、订阅及 Stripe 对象的沙盒环境标记。环境归属冲突或当前订阅仍有待付款升级时，返回 `409 refund_review`。已核实全额退款并开始停订后，若结果尚未确认，暂不能用这笔付款抵扣升级或恢复续费。管理员重新核验后可继续原操作，无需再次退款。
 
 ## Admin course video segments
 

@@ -3,6 +3,7 @@ import type { CheckoutPaymentAttempt } from "@/contracts/payment";
 import { applyVerifiedStripeEvent, stripeOrderContext, assertStripeUpgradeAllowed, listPendingStripeCategoryCheckouts } from "./productStore";
 import { getStripe } from "./stripeClient";
 import { assertStripeEnvironment } from "./stripeSandboxEnvironment";
+import { assertPurchasedPeriod } from "./stripePrices";
 import type { CheckWebhookEnvironment } from "./stripeWebhookEnvironment";
 import { reconcileCreditUpgradeCheckout } from "./stripeCreditUpgradePayment";
 
@@ -77,8 +78,14 @@ export async function retrieveCheckoutForFulfilment(sessionId: string) {
   return session;
 }
 
-export async function reconcileStripeCheckout(event: CheckoutEvent, sessionId: string, check?: CheckWebhookEnvironment) {
-  return reconcileRetrievedCheckout(event, await retrieveCheckoutForFulfilment(sessionId), check);
+export async function reconcileStripeCheckout(event: CheckoutEvent, sessionId: string, check?: CheckWebhookEnvironment, initialInvoice?: Stripe.Invoice) {
+  const session = await retrieveCheckoutForFulfilment(sessionId);
+  // Invoice may arrive before the Checkout retrieval includes its initial invoice.
+  if (initialInvoice) {
+    if (session.invoice && identifier(session.invoice) !== initialInvoice.id) throw new Error("Initial invoice identity mismatch.");
+    return reconcileRetrievedCheckout(event, { ...session, invoice: initialInvoice }, check);
+  }
+  return reconcileRetrievedCheckout(event, session, check);
 }
 
 // Only reuse a fresh server-side retrieval, never a browser or webhook payload.
@@ -150,6 +157,7 @@ export async function reconcileRetrievedCheckout(event: CheckoutEvent, session: 
   assertStripeEnvironment(subscription);
   if (subscription.items.has_more || subscription.items.data.length !== 1) throw new Error("Unexpected subscription items.");
   const item = subscription.items.data[0];
+  if (!upgrade && order.status !== "paid") assertPurchasedPeriod(item.price, order.price);
   if (order.kind === "purchase" && order.status === "pending" &&
     (identifier(subscription.customer) !== identifier(session.customer) || !identifier(subscription.customer)
       || item.price.id !== order.price.stripePriceId || subscription.status !== "active")) {
@@ -172,12 +180,15 @@ export async function reconcileRetrievedCheckout(event: CheckoutEvent, session: 
       || (initialInvoice.status && initialInvoice.status !== "paid")
       || (initialInvoice.amount_paid != null && initialInvoice.amount_paid !== order.amountMinor)) throw new Error("Initial invoice identity mismatch.");
     if (initialInvoice !== expanded) assertStripeEnvironment(initialInvoice);
-    const line = initialInvoice.lines.data.find(item => item.pricing?.price_details?.price === order.price!.stripePriceId);
+    const matches = initialInvoice.lines.data.filter(item => item.pricing?.price_details?.price === order.price!.stripePriceId);
+    if (order.price.billingPeriod && matches.length !== 1) throw new Error("Initial invoice price mismatch.");
+    const line = matches[0];
     if (!line || initialInvoice.lines.has_more || !line.period?.start || !(line.period.end > line.period.start)) throw new Error("Initial invoice period unavailable.");
     periodStart = iso(line.period.start);
     periodEnd = iso(line.period.end);
     paidAt = iso(initialInvoice.status_transitions?.paid_at) ?? paidAt;
   }
+  if (order.status !== "paid" && (!periodStart || !periodEnd || Date.parse(periodEnd) <= Date.parse(periodStart))) throw new Error("Checkout period unavailable.");
   const started = performance.now();
   const result = await applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "checkout", orderId: order.id, sessionId: session.id,
     subscriptionId: subscription.id, customerId: identifier(subscription.customer), paymentIntentId: identifier(session.payment_intent),

@@ -16,8 +16,8 @@ async function verifySubscriptionCheckoutPrice(price: StripePriceSnapshot | unde
   if (!price) throw new PaymentError("quote_expired");
   // The Quote pins a specific Price even if its lookup key has moved.
   const remote = await getStripe().prices.retrieve(price.stripePriceId);
-  validateSubscriptionPrice(remote, price.termMonths);
-  if (remote.unit_amount !== price.amountMinor || remote.currency !== price.currency) throw new PaymentError("quote_expired");
+  validateSubscriptionPrice(remote, price.termMonths, price.billingPeriod);
+  if (remote.id !== price.stripePriceId || remote.unit_amount !== price.amountMinor || remote.currency !== price.currency) throw new PaymentError("quote_expired");
   return price;
 }
 

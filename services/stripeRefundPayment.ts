@@ -49,7 +49,7 @@ export async function reconcileStripeRefund(event: Stripe.Event, check: CheckWeb
     paymentIntentId, chargeId, amountMinor: charge.amount, currency: charge.currency, refundedAmountMinor });
 }
 
-export async function successfulRefunds(stripe: Stripe, charge: Stripe.Charge) {
+export async function successfulRefunds(stripe: Stripe, charge: Stripe.Charge, verifyRefund?: (refund: Stripe.Refund) => void) {
   const chargeId = charge.id;
   let refundedAmountMinor = 0, cursor: string | undefined;
   let pending = false, failed = false;
@@ -57,6 +57,7 @@ export async function successfulRefunds(stripe: Stripe, charge: Stripe.Charge) {
   for (;;) {
     const page = await stripe.refunds.list({ charge: chargeId, limit: 100, ...(cursor ? { starting_after: cursor } : {}) });
     for (const refund of page.data) {
+      verifyRefund?.(refund);
       if (identity(refund.charge) !== chargeId || refund.currency !== charge.currency || !Number.isSafeInteger(refund.amount) || refund.amount < 0) throw new Error("Refund identity mismatch.");
       if (seen.has(refund.id) || (refund.payment_intent && identity(refund.payment_intent) !== identity(charge.payment_intent))) throw new Error("Refund identity mismatch.");
       seen.add(refund.id);
