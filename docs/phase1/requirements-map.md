@@ -56,7 +56,7 @@ Published exhibits (2026-12-13). Study and Exploration show the same localized d
 
 课程管理的应用测试以正式课程版本的题目、参考答案与选填准则为准。Portal 在首次提交时保存课时和实际内容语言，准备时单独固定 KS Release，旧记录继续沿用原来的 KS 匹配。仅误解卡编辑页管理关联，未关联时 Tutor 自动检索。正式报告保存后才开始辅导。跨版本、空 Release 和重放见 `tests/unit/application-assessment-worker.test.ts`。
 
-Application Test 的评估维度按本题 C 的顺序展示，无 C 时使用通用维度。每行根据结果和过程显示已掌握、部分掌握、需要加强或尚未体现。评估完成后 AI Tutor 依据原答证据选择首问。同步和分批路径分别见 `services/applicationAssessmentService.ts` 与 `services/applicationAssessmentWorker.ts`，展示见 `components/portal/ApplicationReport.tsx`，回归见 `tests/unit/application-assessment-worker.test.ts`。
+已发布的 Application Test 按版本、课时、授课语言、测试和题目 ID 取参考答案。逐题评分标准优先，其次继承测试默认值，无标准时沿用通用维度。每行根据结果和过程显示已掌握、部分掌握、需要加强或尚未体现。评估完成后 AI Tutor 依据原答证据选择首问。同步和分批路径分别见 `services/applicationAssessmentService.ts` 与 `services/applicationAssessmentWorker.ts`，展示见 `components/portal/ApplicationReport.tsx`，回归见 `tests/unit/application-assessment-worker.test.ts` 和 `tests/unit/application-multiple-questions.test.ts`。
 
 Application Test 提交后自动补评。原答和任务一起保存，离开页面后由 Portal 继续处理。先显示核实过的评估项和可折叠的参考答案，正式报告保存后才启动 AI tutor。任务停止时保留可用内容和评估编号。实现见 [任务执行器](../../services/applicationAssessmentWorker.ts)、[状态恢复](../../components/portal/PersistedAssessmentDialog.tsx) 与 [API contract](./api-contracts.md)。回归见 [任务测试](../../tests/unit/application-assessment-worker.test.ts) 和 [双语页面测试](../../tests/unit/application-assessment-page.test.ts)。
 
@@ -806,6 +806,8 @@ Portal 的 TutorChat 在测试环境通过输入指令开启反馈入口，Tutor
 ## Understanding / Assessment · Socratic
 
 ApplicationTestDialog 与 ApplicationTutor 使用 TutorConversation 的输入、消息和复制控件。services/applicationTutorService.ts 分离原答、报告和会话，services/ksTutorClient.ts 校验回包。tests/unit/application-assessment-api.test.ts 与 application-assessment-page.test.ts 覆盖持久化和界面。
+
+评后辅导未能核实已保存的回答时，`ApplicationTutor` 提供重试入口。`services/applicationTutorService.ts` 以原回答、原发送时间及上一轮状态重新判断，合并同一事件的并发重试，保留正式评分。个人 AI Tutor 的超时、中断及服务不可用提示见 `components/portal/tutorChatError.ts`，回归见 `tests/unit/tutor-chat-error.test.ts` 和 `tests/unit/ai-tutor-new-chat.test.ts`。
 
 ## Independent loading on learner paths (2026-12-16)
 

@@ -5,7 +5,7 @@ import zhCN from "../../messages/zh-CN.json";
 
 export const getMessages = (locale: Locale) => ({ "en-GB": enGB, "zh-CN": zhCN })[locale];
 
-export const routes = readdirSync("app/[locale]", { recursive: true }).map(String)
+export const routes = readdirSync("app/[locale]", { recursive: true }).map(name => String(name).replaceAll("\\", "/"))
   .filter(name => /(^|\/)page\.tsx$/.test(name))
   .map(name => "/" + name.replace(/\/?page\.tsx$/, "").split("/").filter(segment => !/^\(.+\)$/.test(segment)).join("/")).sort();
 

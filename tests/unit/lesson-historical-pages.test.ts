@@ -73,9 +73,7 @@ test("historical bilingual learning and trial pages retain the correct edition, 
         });
       }
       const page = await route({params:Promise.resolve({locale,courseId:COURSE_ID,slug:COURSE_ID}),searchParams:Promise.resolve({lessonId:"lesson"})});
-      // Learn renders PreviewLessonView as the only child; public-lesson keeps
-      // PortalHeader for visitors and uses a null placeholder for entitled users.
-      const props = (Array.isArray(page.props.children) ? page.props.children[1] : page.props.children).props;
+      const props = page.props.children.props;
       const lesson: ProductLesson = props.lesson;
       assert.equal(Boolean(props.entitled),entitled);
       assert.deepEqual(props.outline.map((row:{number:string})=>row.number),["01","03"]);

@@ -166,6 +166,7 @@ export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, 
     const fetchHistory = () => fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&locale=${requestLanguage}`, { signal: controller.signal });
     let answerId = pendingRetry?.answerId;
     let courseware = pendingRetry?.courseware;
+    let readingReply = false;
     try {
       if (pendingRetry?.answerId) {
         // The stream may have failed after the server saved the answer.
@@ -193,9 +194,10 @@ export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, 
       const response = await fetch("/api/ai-tutor", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/x-ndjson" }, body: JSON.stringify({ eventId, courseId, lessonId, mode: requestMode, message, conversationId, locale: requestLanguage, ...(retryAt ? { action: "retry", lastUserAt: retryAt } : { courseware }) }), signal: controller.signal });
       if (generationRef.current !== generation) return;
       if (!response.ok) throw new TutorRequestError(response.status, await response.text().catch(() => ""));
+      readingReply = true;
       setConversationId(response.headers.get("X-Conversation-Id") || conversationId);
       answerId = response.headers.get("X-Tutor-Answer-Id") ?? undefined;
-      if (!response.body) throw new TutorRequestError(null, "");
+      if (!response.body) throw new TutorRequestError(502, '{"code":"KS_TUTOR_EMPTY_STREAM"}');
       const reader = response.body.getReader(); const decoder = new TextDecoder(); let answer = "";
       const structured = response.headers.get("Content-Type")?.startsWith("application/x-ndjson");
       let pending = "";
@@ -214,11 +216,12 @@ export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, 
           pending = lines.pop() ?? "";
           for (const line of lines) {
             if (!line) continue;
-            const event = JSON.parse(line) as TutorCoursewareEvent;
+            const event = JSON.parse(line) as TutorCoursewareEvent | { error: { code: string } };
+            if ("error" in event) throw new TutorRequestError(502, JSON.stringify(event.error));
             if ("delta" in event) answer += event.delta;
             else if ("courseware" in event) card = event.courseware;
             else if ("coursewareSuggestion" in event) suggestion = event.coursewareSuggestion;
-            else if ("done" in event) {
+            else if ("done" in event && event.done === true) {
               complete = true;
               userCreatedAt = event.userCreatedAt;
             }
@@ -226,8 +229,9 @@ export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, 
         } else answer += text;
         setMessages([...next.slice(0, -1), { role: "assistant", content: tutorAnswerPreview(answer), createdAt }]);
       }
-      if (structured && !complete) throw new TutorRequestError(null, "");
+      if (structured && (!complete || pending.trim())) throw new TutorRequestError(502, '{"code":"KS_TUTOR_STREAM_ERROR"}');
       if (!structured) answer += decoder.decode();
+      readingReply = false;
       if (generationRef.current === generation) {
         const savedQuestion = { ...question, createdAt: userCreatedAt ?? question.createdAt, retryEventId: undefined };
         beforeSendRef.current = null;
@@ -244,9 +248,16 @@ export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, 
         if (saved && last?.role === "assistant" && (answerId ? last.id === answerId : last.content === answer)) setMessages(saved);
       }
     } catch (requestError) {
-      if (generationRef.current !== generation) return;
+      if (generationRef.current !== generation || controller.signal.aborted) return;
+      if (readingReply) controller.abort();
       // REQ-0140: never show the API body (JSON) to the learner, only a fixed localised line.
-      setError(requestError instanceof TutorRequestError ? tutorErrorMessage(locale, requestError.status, requestError.body) : tutorErrorMessage(locale, null, ""));
+      const reason = requestError instanceof TutorRequestError
+        ? tutorErrorMessage(locale, requestError.status, requestError.body)
+        : readingReply ? actions.tutorErrors.interrupted
+        : requestError instanceof TypeError ? actions.tutorErrors.network
+        : actions.tutorErrors.generic;
+      const keptAnswer = retryAt && retryIndex >= 0 && messages[retryIndex + 1]?.role === "assistant";
+      setError(keptAnswer ? [reason, actions.tutorPreviousAnswerKept].join(locale === "zh-CN" ? "" : " ") : reason);
       setMessages(retryAt
         ? messages.map((item, i) => i === retryIndex ? { ...item, retryEventId: eventId } : item)
         : [...prior, { ...question, pendingRetry: { eventId, mode: requestMode, courseware, answerId } }]);

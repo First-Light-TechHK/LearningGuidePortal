@@ -11,7 +11,7 @@ test("public Lesson server props exclude hidden text and media before signing, a
   const state = { user: { id: "user", nickname: "Learner" } as unknown, allowed: false, course: course as unknown, signed: [] as unknown[], preferredMode: null as string | null, recommendationRequests: [] as unknown[], pending: null as Promise<void> | null, badCover: false, coursewareRequests: [] as string[][], lessonArgs: null as unknown[] | null, portal: { categories: defaultPortalContent.categories } };
   (globalThis as unknown as { textPreviewRoute: unknown }).textPreviewRoute = state;
   const bundle = await build({ entryPoints: ["app/[locale]/portal/courses/[slug]/public-lesson/page.tsx"], bundle: true, write: false, platform: "node", format: "cjs", jsx: "automatic", external: ["react/jsx-runtime"], plugins: [{ name: "route-dependencies", setup(b) {
-    b.onResolve({ filter: /next\/navigation|services\/(productStore|productAuth|courseMediaSigning|courseware|persistence\/s3)$|components\/portal\/(PreviewLessonView|PortalHeader|CourseThumbnail)$/ }, args => ({ path: args.path, namespace: "mock" }));
+    b.onResolve({ filter: /next\/navigation|services\/(productStore|productAuth|courseMediaSigning|courseware|persistence\/s3)$|components\/portal\/(PreviewLessonView|PortalLanguageLink|CourseThumbnail)$/ }, args => ({ path: args.path, namespace: "mock" }));
     b.onLoad({ filter: /.*/, namespace: "mock" }, args => ({ contents:
       args.path === "next/navigation" ? "export function redirect(url){throw new Error('redirect:'+url)};export function notFound(){throw new Error('not-found')}"
       : args.path.endsWith("productStore") ? "export async function getPortalContent(){return globalThis.textPreviewRoute.portal};export async function readLessonSession(...args){const state=globalThis.textPreviewRoute;state.lessonArgs=args;return {status:'available',course:state.course,entitled:state.allowed,bookmarkSnapshot:state.allowed?{bookmarks:{},versions:{}}:undefined,mode:'text',preferredMode:state.preferredMode,completion:{completedLessonIds:[],completedContentIds:[]}}};export function publicFirstLesson(course){return course.sections[0].lessons[0]};export async function listPreviewCourseRecommendations(course){globalThis.textPreviewRoute.recommendationRequests.push(course);await globalThis.textPreviewRoute.pending;return [{id:'same',title:'Same category',cover:'/same.jpg'},{id:'other',title:'Other category'}]}"
@@ -20,7 +20,7 @@ test("public Lesson server props exclude hidden text and media before signing, a
       : args.path.endsWith("courseware") ? "export async function publishedCourseware(course,lesson){globalThis.textPreviewRoute.coursewareRequests.push([course,lesson]);return []}"
       : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(url){if(globalThis.textPreviewRoute.badCover && url==='/same.jpg')throw new Error('signing failed');return url}"
       : args.path.endsWith("CourseThumbnail") ? "export function courseImageFor(){return '/fallback.jpg'}"
-      : "export const PreviewLessonView=()=>null;export const PortalHeader=()=>null;" }));
+      : "export const PreviewLessonView=()=>null;export const PortalLanguageLink=()=>null;" }));
   } }] });
   await mkdir("test-results/text-preview", { recursive: true });
   const filename = path.resolve("test-results/text-preview/route.cjs"); await writeFile(filename, bundle.outputFiles[0].text);

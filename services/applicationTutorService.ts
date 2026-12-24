@@ -18,13 +18,29 @@ export function publicTutor(record: SessionRecord) {
     (!last.status && !last.state && !!last.completed?.length));
   const status = finished ? "completed" : last?.state ? "active" : "unavailable";
   return { version: record.version, finished, status, paused: last?.state?.session?.paused === true,
+    ...(last?.state?.retryable && last.message && turns.length > 1 && !finished && { retryable: true }),
     turns: turns.map(({ message, text, sentAt, receivedAt }) => ({ message, text, sentAt, receivedAt })) };
 }
 
+// Coalesce duplicate deliveries while a retry is in flight. The repository version
+// and event checks below remain authoritative across processes and after reload.
+const pendingRetries = new Map<string, Promise<ReturnType<typeof publicTutor>>>();
+
 export async function applicationTutor(userId: string, courseId: string, lessonId: string, value: unknown, requestId: string, onDelta?: (delta: string) => void) {
+  const execute = () => runApplicationTutor(userId, courseId, lessonId, value, requestId, onDelta);
+  if ((value as { action?: unknown } | null)?.action !== "retry") return execute();
+  const key = createHash("sha256").update(JSON.stringify([userId, courseId, lessonId, value])).digest("hex");
+  const pending = pendingRetries.get(key);
+  if (pending) return pending;
+  const request = execute().finally(() => pendingRetries.delete(key));
+  pendingRetries.set(key, request);
+  return request;
+}
+
+async function runApplicationTutor(userId: string, courseId: string, lessonId: string, value: unknown, requestId: string, onDelta?: (delta: string) => void) {
   if (!value || typeof value !== "object") throw new AssessmentError("ASSESSMENT_INVALID");
   const { evaluationId, action, message, eventId, version, locale } = value as Record<string, unknown>;
-  if (typeof evaluationId !== "string" || typeof action !== "string" || !["start","send","undo","regenerate"].includes(action)
+  if (typeof evaluationId !== "string" || typeof action !== "string" || !["start","send","undo","regenerate","retry"].includes(action)
     || (locale !== "en-GB" && locale !== "zh-CN") || typeof eventId !== "string" || !/^[a-f\d-]{36}$/i.test(eventId)
     || !Number.isSafeInteger(version) || (action === "send" && (typeof message !== "string" || !message.trim() || message.length > 4000)))
     throw new AssessmentError("ASSESSMENT_INVALID");
@@ -41,7 +57,8 @@ export async function applicationTutor(userId: string, courseId: string, lessonI
     (!evaluation.releaseId && !evaluation.courseSource)) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
   const pin = evaluation.courseSource;
   const ref = tutorCourseRef(course);
-  if (pin && (pin.courseId !== ref.key || ref.source !== "commerce" || pin.lessonId !== lessonId || !evaluation.result.bindingId))
+  if (pin && (pin.courseId !== ref.key || ref.source !== "commerce" || pin.lessonId !== lessonId || !evaluation.result.bindingId ||
+      (pin.applicationQuestionId === "legacy" ? undefined : pin.applicationQuestionId) !== (questionId === "legacy" ? undefined : questionId)))
     throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
   const key = JSON.stringify(["application-tutor", lessonId, evaluationId]);
   const existing = await readTutorSession(userId, course.id, key) as SessionRecord | undefined;
@@ -61,8 +78,14 @@ export async function applicationTutor(userId: string, courseId: string, lessonI
   const completed = existing && publicTutor(existing).finished;
   if ((action === "send" && !last?.state && !completed) || (["undo", "regenerate"].includes(action) && turns.length < 2))
     throw new AssessmentError("ASSESSMENT_INVALID");
-  const text = action === "send" ? String(message).trim() : "";
-  const sentAt = new Date().toISOString();
+  const retry = action === "retry";
+  if (retry && (!last?.state?.retryable || !last.message || !turns.at(-2)?.state || completed || message))
+    throw new AssessmentError("ASSESSMENT_INVALID");
+  if (action === "regenerate" && last?.state?.retryable) throw new AssessmentError("ASSESSMENT_INVALID");
+  // A retry replays the saved input against its pre-turn state, never a browser-provided answer.
+  const previousTurn = retry ? turns.at(-2) : last;
+  const text = retry ? last!.message : action === "send" ? String(message).trim() : "";
+  const sentAt = (retry && last?.sentAt) || new Date().toISOString();
   const next = recover ? [] : turns.slice();
   const exposed = new Set(seen);
   if (recover) exposed.add("*");
@@ -73,15 +96,15 @@ export async function applicationTutor(userId: string, courseId: string, lessonI
     const source = await readTutorSession(userId, course.id, lessonId, assessment?.contentLanguage, questionId === "legacy" ? undefined : questionId);
     if (source?.evaluation?.id !== evaluationId || source.evaluation.releaseId !== evaluation.releaseId ||
       source.evaluation.result?.bindingId !== bindingId) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
-    const state = last?.state ?? (completed && last ? {
+    const state = previousTurn?.state ?? (completed && last ? {
       key: "discussion", question: evaluation.questionParagraphs.join("\n\n"), prompted: false, returns: [],
       completed: last.completed ?? [], session: { version: 2 as const, learning: last.completion ?? "explained" as const, recap: last.text },
     } : undefined);
-    const unified = !last || recover || !!state?.session;
+    const unified = !previousTurn || recover || !!state?.session;
     const reply: ApplicationTutorReply = await askApplicationTutor({
       ...(unified && {dialogueVersion: "socratic.v2"}),
       teachingVersion: "teaching.v1", teaching: source.teaching,
-      ...(pin && { courseVersionId: pin.courseVersionId, lessonId, applicationQuestionId: pin.applicationQuestionId }),
+      ...(pin && { courseVersionId: pin.courseVersionId, lessonId, assessmentId: pin.assessmentId, applicationQuestionId: pin.applicationQuestionId }),
       contentLanguage: pin?.contentLanguage ?? assessment?.contentLanguage ?? effectiveLanguage,
       evaluationId, externalCourseId: course.slug, releaseId: evaluation.releaseId, bindingId,
       question: evaluation.questionParagraphs.join("\n\n"), answer,
@@ -110,7 +133,8 @@ export async function applicationTutor(userId: string, courseId: string, lessonI
           ? { ...last.state, question: reply.state.question, asked: reply.state.asked ?? last.state.asked } : last.state,
     };
     else {
-      if (!reply.presentationOnly && last?.state && (reply.state?.prompted || last.state.prompted || reply.state?.session?.support)) exposed.add(last.state.key);
+      if (retry) next.pop();
+      if (!reply.state?.retryable && !reply.presentationOnly && previousTurn?.state && (reply.state?.prompted || previousTurn.state.prompted || reply.state?.session?.support)) exposed.add(previousTurn.state.key);
       for (const step of reply.state?.completed ?? reply.completed ?? []) {
         if (step.outcome === "explained" || step.outcome === "prompted") exposed.add(step.key);
       }

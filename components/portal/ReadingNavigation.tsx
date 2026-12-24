@@ -3,13 +3,14 @@
 import Image from "next/image";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
-import { useEffect, useRef, type RefObject } from "react";
+import { Suspense, useEffect, useRef, type ReactNode, type RefObject } from "react";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import styles from "./reading-navigation.module.css";
 
-export function ReadingNavigation({ root, locale, courseHref, beforeNavigate }: {
+export function ReadingNavigation({ root, locale, courseHref, beforeNavigate, languageSwitch }: {
   root: RefObject<HTMLDivElement | null>; locale: Locale; courseHref: string;
+  languageSwitch?: ReactNode;
   beforeNavigate?: () => Promise<void>;
 }) {
   const { brand, readingNavigation: copy } = getMessages(locale);
@@ -34,6 +35,8 @@ export function ReadingNavigation({ root, locale, courseHref, beforeNavigate }: 
       const anchor = event.target.closest<HTMLAnchorElement>("a[href]");
       if (!anchor || anchor.hasAttribute("download") || anchor.target && anchor.target !== "_self") return;
       if (!anchor.closest("[data-reading-toolbar],[data-reading-tools]")) return;
+      // The language link saves the current mode and position before resuming.
+      if (anchor.closest("[data-reading-language]")) return;
       const destination = new URL(anchor.href, window.location.href);
       if (destination.origin !== window.location.origin || destination.pathname === location.pathname && destination.search === location.search && destination.hash) return;
       event.preventDefault();
@@ -48,7 +51,10 @@ export function ReadingNavigation({ root, locale, courseHref, beforeNavigate }: 
     <div className={styles.row}>
       <Link prefetch={false} className={styles.back} href={courseHref}><ArrowLeft size={16} aria-hidden="true"/>{copy.backToCourse}</Link>
       <span className={styles.brand}><Image src="/portal/logo.png" width={26} height={26} alt=""/><span>{brand}</span></span>
-      <Link prefetch={false} href={`/${locale}/account/my-learning`}>{copy.myLearning}</Link>
+      <div className={styles.actions}>
+        <Link prefetch={false} href={`/${locale}/account/my-learning`}>{copy.myLearning}</Link>
+        {languageSwitch && <span data-reading-language><Suspense fallback={null}>{languageSwitch}</Suspense></span>}
+      </div>
     </div>
   </nav>;
 }

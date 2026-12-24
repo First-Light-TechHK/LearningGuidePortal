@@ -12,7 +12,7 @@ test("persisted application evaluates, retries, renders five regions and restore
     const copy=getMessages(locale),page=await browser.newPage({viewport:{width:1440,height:1024}});
     const errors:string[]=[];page.on("pageerror",error=>errors.push(error.message));
     let record:any={version:1,attempt:{kind:"application",answer:String.raw`\frac{2}{3}`,phase:"answer"}},failed=true,calls=0,writes=0,knowledgeUnavailable=false,conflictOnce=false,evaluationFailsAfterSave=false;
-    let legacyLimit = false, longChat=false;
+    let legacyLimit = false, longChat=false, pendingCheck=false;
     const draftWrites: {expectedVersion:number;clientEventId:string}[]=[];
     const tutorEventIds: string[] = [];
     await page.route("http://assessment.test/**",async route=>{
@@ -27,6 +27,16 @@ test("persisted application evaluates, retries, renders five regions and restore
       const body=route.request().postDataJSON();
       if(url.pathname.endsWith("/tutor")) {
         tutorEventIds.push(body.eventId);
+        if (pendingCheck) {
+          assert.ok(["start","retry"].includes(body.action));
+          if(body.action==="retry"){
+            assert.equal(body.version,2);
+            assert.equal(body.message,"");
+            pendingCheck=false;
+          }
+          return route.fulfill({json:{ok:true,data:{version:pendingCheck?2:3,finished:false,retryable:pendingCheck,
+            turns:[{message:"",text:"What method did you use?"},{message:"My method",text:pendingCheck?"Saved for retry.":"Show your working."}]}}});
+        }
         return route.fulfill({json:{ok:true,data:{
           version:body.version+1,finished:longChat,turns:[{message:"",text:"What was your first step?"},
             ...(longChat ? Array.from({length:15},(_,i)=>({message:"Step "+i,text:"What follows from that condition?"})) : []),
@@ -230,6 +240,15 @@ test("persisted application evaluates, retries, renders five regions and restore
         await page.screenshot({path:`test-results/application-assessment/${locale}-report.png`});
       }
     }
+    pendingCheck=true;
+    await mount();
+    await tutor.getByText("Saved for retry.").waitFor({timeout:5000});
+    assert.equal(await tutor.getByRole("button",{name:report.regenerate}).count(),0);
+    await page.screenshot({path:`test-results/application-assessment/${locale}-tutor-retry.png`});
+    await tutor.getByRole("button",{name:report.retry,exact:true}).click({timeout:3000});
+    await tutor.getByText("Show your working.").waitFor({timeout:5000});
+    assert.equal(await tutor.getByText("My method",{exact:true}).count(),1);
+    assert.equal(await tutor.getByRole("button",{name:report.retry,exact:true}).count(),0);
     longChat=true;
     await mount();
     await tutor.getByText("Step 14",{exact:true}).waitFor({timeout:5000});

@@ -19,7 +19,7 @@ test("subscribed learning renders the shared preview player after session and En
   const state = { user:{id:"user",nickname:"Learner",avatarPath:null} as unknown, allowed:true, courseMode:"text" as string|null, preferredMode:null as string|null, course:course as unknown, calls:[] as string[], lessonArgs:null as unknown[] | null, bookmarks:{bookmarks:{},versions:{}} as LessonBookmarkSnapshot, portal:{categories:defaultPortalContent.categories} };
   (globalThis as unknown as {learningRouteState:unknown}).learningRouteState = state;
   const bundle = await build({entryPoints:["app/[locale]/account/learn/[courseId]/page.tsx"],bundle:true,write:false,platform:"node",format:"cjs",jsx:"automatic",external:["react/jsx-runtime"],plugins:[{name:"route-dependencies",setup(b){
-    b.onResolve({filter:/next\/navigation|services\/(productStore|productAuth|lessonContent|courseMediaSigning|courseware|persistence\/s3)$|components\/portal\/(PreviewLessonView|PortalHeader|CourseThumbnail)$/},args=>({path:args.path,namespace:"mock"}));
+    b.onResolve({filter:/next\/navigation|services\/(productStore|productAuth|lessonContent|courseMediaSigning|courseware|persistence\/s3)$|components\/portal\/(PreviewLessonView|PortalLanguageLink|CourseThumbnail)$/},args=>({path:args.path,namespace:"mock"}));
     b.onLoad({filter:/.*/,namespace:"mock"},args=>({contents:
       args.path==="next/navigation" ? "export function redirect(url){throw new Error('redirect:'+url)};export function notFound(){throw new Error('not-found')}"
       : args.path.endsWith("productStore") ? "export async function getPortalContent(){return globalThis.learningRouteState.portal};export async function listPreviewCourseRecommendations(){throw new Error('no upsell on subscribed lessons')};export async function readLessonSession(course,user,locale,lessonId){const state=globalThis.learningRouteState;state.calls.push(user+':'+course);state.lessonArgs=[course,user,locale,lessonId];return {status:'available',course:state.course,entitled:state.allowed,bookmarkSnapshot:state.bookmarks,mode:state.courseMode,preferredMode:state.preferredMode,completion:{completedLessonIds:['private'],completedContentIds:[]}}}"
@@ -29,7 +29,7 @@ test("subscribed learning renders the shared preview player after session and En
       : args.path.endsWith("courseware") ? "export async function publishedCourseware(course,lesson){globalThis.learningRouteState.calls.push('courseware:'+course+':'+lesson);return [null, {id: 'broken'}]}"
       : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(url){return url}"
       : args.path.endsWith("CourseThumbnail") ? "export function courseImageFor(){return '/fallback.jpg'}"
-      : "export const PreviewLessonView=()=>null;export const PortalHeader=()=>null;"}));
+      : "export const PreviewLessonView=()=>null;export const PortalLanguageLink=()=>null;"}));
   }}]});
   await mkdir("test-results/subscribed-learning",{recursive:true});
   const filename=path.resolve("test-results/subscribed-learning/route.cjs");await writeFile(filename,bundle.outputFiles[0].text);
