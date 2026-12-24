@@ -555,6 +555,8 @@ BackOffice 员工会话访问 `GET /api/orders`、`GET /api/orders/:id`、`GET /
 
 当前周期先记录操作，再立即取消对应 Stripe 订阅（不另开票、不按比例结算）。确认已取消后才在本地事务中更新订单、撤销本单授权并写审计。已结束的历史周期只处理原订单，保留后续独立付款、其他授权和收据。已完成的重复确认返回 `duplicate`。详情字段 `refundFollowUp` 为 `retry` 时重新核验并继续处理，为 `check` 时可核对旧人工确认记录。集成契约见 `contracts/backoffice-orders.ts`。
 
+退款预检和确认会核对订单、订阅及 Stripe 对象的沙盒环境标记。环境归属冲突或当前订阅仍有待付款升级时，返回 `409 refund_review`。已核实全额退款并开始停订后，若结果尚未确认，暂不能用这笔付款抵扣升级或恢复续费。管理员重新核验后可继续原操作，无需再次退款。
+
 ## Admin course video segments
 
 The optional Admin course projection field `mediaByLanguage` carries language-specific video segments, durations, and trial cutoffs. Portal authorizes segment media before proxying Range requests. The player applies the cutoff within the last permitted segment.

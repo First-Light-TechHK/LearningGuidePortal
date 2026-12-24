@@ -5,9 +5,15 @@ import { getStripe } from "./stripeClient";
 import { invoiceSubscription, stripeIdentity } from "./stripeUpgradeProration";
 import { successfulRefunds } from "./stripeRefundPayment";
 import { isProductionEnvironment, paymentMode } from "./runtimeConfig";
+import { assertStripeEnvironment } from "./stripeSandboxEnvironment";
 
 function verify(condition: unknown): asserts condition {
   if (!condition) throw new BackofficeOrderProblem("refund_review");
+}
+
+function verifyEnvironment(object: object) {
+  try { assertStripeEnvironment(object); }
+  catch { throw new BackofficeOrderProblem("refund_review"); }
 }
 
 function matchesOrder(order: ProductOrder, metadata: Stripe.Metadata | null) {
@@ -23,6 +29,7 @@ export async function inspectRefundPayment(order: ProductOrder, customer: string
   let intentId = order.stripePaymentIntentId;
   if (!invoiceId && order.stripeCheckoutSessionId) {
     const session = await stripe.checkout.sessions.retrieve(order.stripeCheckoutSessionId);
+    verifyEnvironment(session);
     verify(session.id === order.stripeCheckoutSessionId && session.livemode === live && session.status === "complete"
       && session.payment_status === "paid" && session.amount_total === order.amountMinor && session.currency === order.currency
       && stripeIdentity(session.customer) === customer && stripeIdentity(session.subscription) === order.stripeSubscriptionId
@@ -36,6 +43,7 @@ export async function inspectRefundPayment(order: ProductOrder, customer: string
   // A renewal belongs to the original invoice, never to the subscription's latest payment by default.
   if (invoiceId) {
     const invoice = await stripe.invoices.retrieve(invoiceId);
+    verifyEnvironment(invoice);
     verify(invoice.id === invoiceId && invoice.livemode === live && invoice.status === "paid" && invoice.amount_paid === order.amountMinor
       && invoice.currency === order.currency && invoiceSubscription(invoice) === order.stripeSubscriptionId
       && stripeIdentity(invoice.customer) === customer && matchesOrder(order, invoice.metadata));
@@ -54,15 +62,17 @@ export async function inspectRefundPayment(order: ProductOrder, customer: string
   }
   verify(intentId);
   const intent = await stripe.paymentIntents.retrieve(intentId, { expand: ["latest_charge"] });
+  verifyEnvironment(intent);
   verify(intent.id === intentId && intent.livemode === live && intent.status === "succeeded" && intent.amount_received === order.amountMinor
     && intent.currency === order.currency && stripeIdentity(intent.customer) === customer && matchesOrder(order, intent.metadata) && intent.latest_charge);
   verify(invoiceId || intent.metadata.orderId === order.id);
   const charge = typeof intent.latest_charge === "string" ? await stripe.charges.retrieve(intent.latest_charge) : intent.latest_charge;
+  verifyEnvironment(charge);
   verify(charge.id === stripeIdentity(intent.latest_charge) && charge.livemode === live && stripeIdentity(charge.customer) === customer
     && stripeIdentity(charge.payment_intent) === intentId && charge.paid && charge.captured && !charge.disputed
     && charge.amount === order.amountMinor && charge.currency === order.currency && matchesOrder(order, charge.metadata)
     && (!order.stripeRefundChargeId || order.stripeRefundChargeId === charge.id));
-  const { refundedAmountMinor, pending, failed } = await successfulRefunds(stripe, charge);
+  const { refundedAmountMinor, pending, failed } = await successfulRefunds(stripe, charge, verifyEnvironment);
   verify(refundedAmountMinor <= order.amountMinor);
   const result: RefundPreview["result"] = pending ? "pending" : refundedAmountMinor === order.amountMinor ? "full"
     : refundedAmountMinor ? "partial" : failed ? "failed" : "none";
@@ -74,6 +84,7 @@ async function currentSubscription(order: ProductOrder, customer: string, invoic
   const id = order.stripeSubscriptionId;
   verify(id);
   const remote = await stripe.subscriptions.retrieve(id);
+  verifyEnvironment(remote);
   verify(remote.id === id && remote.livemode === live && stripeIdentity(remote.customer) === customer
     && (!remote.metadata.userId || remote.metadata.userId === order.userId));
   if (remote.status === "canceled") return null;
@@ -106,5 +117,6 @@ export async function stopRefundedSubscription(order: ProductOrder, customer: st
   if (!subscriptionId) return;
   const stripe = getStripe();
   const canceled = await stripe.subscriptions.cancel(subscriptionId, { invoice_now: false, prorate: false });
+  verifyEnvironment(canceled);
   verify(canceled.id === subscriptionId && canceled.livemode === live && stripeIdentity(canceled.customer) === customer && canceled.status === "canceled");
 }

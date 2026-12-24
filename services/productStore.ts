@@ -1427,6 +1427,9 @@ export async function createQuote(userId: string, planId: string, kind: "purchas
 }
 
 function upgradeCalculation(data: ProductData, userId: string, subscriptionId: string, allowCanceledRenewal = false) {
+  // Do not credit a payment already verified as fully refunded, even after a lost cancellation response.
+  if (data.orders.some(item => item.userId === userId && item.refundOperation?.subscriptionId === subscriptionId
+    && item.refundOperation.stopRenewal && !item.refundOperation.completedAt)) throw new PaymentError("upgrade_unavailable");
   if (subscriptionCoverage(data.subscriptions, data.plans, userId).categoryIds.length >= 2) throw new PaymentError("upgrade_unavailable");
   const source = data.subscriptions.find((item) => item.id === subscriptionId && item.userId === userId);
   if (!source || source.source !== "purchase" || source.scope !== "category" || source.device !== "pc"
@@ -2201,7 +2204,7 @@ export async function prepareSubscriptionChange(userId: string, input: Subscript
     const subscription = data.subscriptions.find(item => item.id === input.subscriptionId && item.userId === userId);
     if (!subscription) throw new SubscriptionManagementError("not_found", 404);
     if (data.orders.some(({ refundOperation: task }) => task?.subscriptionId === subscription.id && task.stopRenewal
-      && !task.completedAt && Date.parse(task.leaseUntil) > Date.now())) throw new SubscriptionManagementError("change_pending", 409);
+      && !task.completedAt && (input.action === "resume" || Date.parse(task.leaseUntil) > Date.now()))) throw new SubscriptionManagementError("change_pending", 409);
     if (subscription.state === "expired" || Date.parse(subscription.validTo) <= Date.now()) throw new SubscriptionManagementError("expired");
     if (input.action === "resume" && !["active", "cancel_at_period_end", ...(subscription.source === "trial" ? ["trial_canceled"] : [])].includes(subscription.state)) throw new SubscriptionManagementError("resume_unavailable");
     const previous = subscription.renewalChange;
@@ -2550,10 +2553,18 @@ export function refundContext(data: ProductData, orderId: string) {
   if (!order.stripeSubscriptionId || matches.length !== 1 || subscription.userId !== order.userId || subscription.source !== "purchase"
     || !subscription.stripeCustomerId || !(start < end) || order.kind === "upgrade" || order.upgradeCredit || order.upgradeProration
     || subscription.supersededBy || (subscription.renewalChange && !subscription.renewalChange.completed)) throw new BackofficeOrderProblem("refund_review");
+  const environment = stripeSandboxEnvironment();
+  if ((order.stripeEnvironment && order.stripeEnvironment !== environment)
+    || (subscription.stripeEnvironment && subscription.stripeEnvironment !== environment)) throw new BackofficeOrderProblem("refund_review");
   const grants = refundGrants(data, order);
   if (!grants || grants.some(grant => !entitlementMatchesSubscription(grant, subscription))) throw new BackofficeOrderProblem("access_unresolved");
   const related = data.orders.filter(item => item.id !== order.id && item.stripeSubscriptionId === order.stripeSubscriptionId && item.status === "paid");
   const historical = end <= Date.parse(subscription.validFrom) && end <= Date.now();
+  // Credit-based upgrades do not have a Stripe subscription ID until their own Checkout completes.
+  if (!historical && data.orders.some(item => item.kind === "upgrade" && item.status === "pending"
+    && (item.sourceSubscriptionId === subscription.id || item.stripeSubscriptionId === order.stripeSubscriptionId))) {
+    throw new BackofficeOrderProblem("refund_review");
+  }
   if (related.some(item => item.userId !== order.userId || !item.servicePeriodStart || !item.servicePeriodEnd
     || !(Date.parse(item.servicePeriodStart) < Date.parse(item.servicePeriodEnd))
     || (Date.parse(item.servicePeriodEnd) > start && (!historical || Date.parse(item.servicePeriodStart) < end)))
