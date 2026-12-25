@@ -37,8 +37,10 @@ export const unavailable: Record<string, string> = {
     ["/backoffice" + path, "Portal host rejects backoffice routes with 404. Requires a separate admin host."])),
 };
 
-export const switches = ["/portal", "/portal/courses", "/portal/courses/[slug]", "/account/learn/[courseId]",
-  "/portal/courses/[slug]/public-lesson", "/portal/study-groups", "/account/my-learning", "/account/my-learning/settings"];
+// v1.7 removes the language switch from the lesson reader. Study routes keep
+// their locale but no longer post /api/me/locale from the reading toolbar.
+export const switches = ["/portal", "/portal/courses", "/portal/courses/[slug]",
+  "/portal/study-groups", "/account/my-learning", "/account/my-learning/settings"];
 
 export function landmarks(locale: Locale): Record<string, string[]> {
   const m = getMessages(locale);

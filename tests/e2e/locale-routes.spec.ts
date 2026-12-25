@@ -113,15 +113,12 @@ async function verifyPage(page: Page, target: string, locale: Locale, f: Fixture
     const link = page.getByRole("link", { name: switchLabel[locale], exact: true });
     await expect(link).toBeVisible();
     expect(new URL((await link.getAttribute("href"))!, page.url()).pathname).toBe("/" + other(locale) + f.path(target));
-    if (target.includes("/learn/") || target.endsWith("/public-lesson")) {
-      const toolbar = page.locator("nav[data-reading-toolbar]");
-      await expect(toolbar).toHaveAttribute("aria-label", messages.readingNavigation.label);
-      await expect(toolbar.getByRole("link", { name: switchLabel[locale], exact: true })).toBeVisible();
-      row.checks += 1;
-    } else {
-      await expect(page.locator("nav.portal-nav")).toHaveAttribute("aria-label", messages.portal.navigation.primaryLabel);
-    }
+    await expect(page.locator("nav.portal-nav")).toHaveAttribute("aria-label", messages.portal.navigation.primaryLabel);
     row.checks += 3;
+  } else if (target.includes("/learn/") || target.endsWith("/public-lesson")) {
+    const toolbar = page.locator("nav[data-reading-toolbar]");
+    await expect(toolbar).toHaveAttribute("aria-label", messages.readingNavigation.label);
+    row.checks += 1;
   }
   // Only learner-provided data, fixed product names and actual course material.
   const data = [f.email];
