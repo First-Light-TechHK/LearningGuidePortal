@@ -73,7 +73,7 @@
 .tools h2 { display:flex; align-items:center; height:24px; margin:0; color:#1d6bff; font-size:16px; line-height:normal; font-weight:600; }
 .toolItem { position:relative; min-width:0; width:100%; }
 .tool { display:flex; gap:10px; align-items:center; box-sizing:border-box; width:100%; min-height:52px; padding:9px 10px; border:1px solid #e4e7ed; border-radius:12px; background:#fff; box-shadow:0 2px 6px rgba(0,0,0,.04); text-align:left; color:#15233a; text-decoration:none; cursor:pointer; font:inherit; }
-.toolTooltip { position:absolute; z-index:5; right:0; bottom:calc(100% + 8px); box-sizing:border-box; width:max-content; max-width:100%; padding:8px 10px; border-radius:6px; background:#15233a; color:#fff; font-size:12px; line-height:16px; text-align:center; pointer-events:none; visibility:hidden; }
+.toolTooltip { flex:none; align-self:center; box-sizing:border-box; width:max-content; max-width:100%; padding:8px 10px; border-radius:6px; background:#15233a; color:#fff; font-size:12px; line-height:16px; text-align:center; pointer-events:none; visibility:hidden; }
 .tools:hover > .toolTooltip,.tools:focus-within > .toolTooltip { visibility:visible; }
 .tools:focus-visible { outline:2px solid #246bfd; outline-offset:3px; border-radius:12px; }
 .exhibitSlot { width:164px; margin:2px 0 0 -2px; }
@@ -98,7 +98,7 @@
 .page a:focus-visible,.page button:focus-visible { outline:2px solid #246bfd; outline-offset:3px; }
 @media(max-width:700px) { .player.textPlayer { padding:20px 16px; height:auto; min-height:0; overflow:visible; overscroll-behavior:auto; } }
 @media(max-width:700px) { .layout { grid-template-columns:270px minmax(0,1fr); }.sidebar { padding:23px 20px; }.main { padding-right:24px; }.tools { position:relative; top:auto; right:auto; width:100%; flex-direction:row; flex-wrap:wrap; align-items:center; gap:12px; margin-top:20px; }.tools h2 { flex-basis:100%; }.toolItem { width:160px; }.banner { padding-right:20px; flex-wrap:wrap; } }
-@media(max-width:700px) { .layout { display:flex; flex-direction:column; min-height:0; }.sidebar { padding:20px; }.outline { max-height:260px; overflow:auto; }.main { padding:24px 20px 40px; }.heading { padding:16px; }.heading h1 { font-size:24px; line-height:32px; }.player { padding:12px; }.tools { gap:10px; }.toolItem { flex:1 1 150px; }.banner h2 { font-size:22px; }.unlock { width:100%; }.player :global(.la-video-play) { width:54px; height:54px; font-size:22px; } }
+@media(max-width:700px) { .layout { display:flex; flex-direction:column; min-height:0; }.sidebar { padding:20px; }.outline { max-height:260px; overflow:auto; }.main { padding:24px 20px 40px; }.heading { padding:16px; }.heading h1 { font-size:24px; line-height:32px; }.player { padding:12px; }.tools { gap:10px; }.toolItem { flex:1 1 150px; }.toolTooltip { flex-basis:100%; }.banner h2 { font-size:22px; }.unlock { width:100%; }.player :global(.la-video-play) { width:54px; height:54px; font-size:22px; } }
 @media(max-width:700px) { .layout > .sidebar { align-self:stretch; } }
 .heading { grid-template-columns:auto minmax(0,1fr) auto; }
 .heading > .introduction { grid-column:1 / -1; }
@@ -131,7 +131,6 @@
 }
 @media(min-width:701px) {
   .textLayout > .tools { max-height:calc(100dvh - var(--reading-top-inset,0px) - 24px); overflow-y:auto; scrollbar-width:thin; }
-  .textLayout > .tools > .toolTooltip { top:0; bottom:auto; }
 }
 
 /* Keep both navigation and tools reachable when the viewport shrinks. */
