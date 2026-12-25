@@ -66,7 +66,8 @@ async function fixtures(browser: Browser, origin: string, locale: Locale) {
     device: `${desktop!.name} · Chrome`,
     path: (route: string) => route.replace("[slug]", COURSE_ID).replace("[courseId]", COURSE_ID)
       .replace("[sessionId]", session).replace("[id]", "00000000-0000-4000-8000-000000000001"),
-    query: (route: string) => route.startsWith("/portal/payment/") ? "?orderId=" + encodeURIComponent(order.id)
+    // A paid orderId redirects /portal/payment/orders back to the subscription summary.
+    query: (route: string) => route.startsWith("/portal/payment/") && route !== "/portal/payment/orders" ? "?orderId=" + encodeURIComponent(order.id)
       : route === "/portal/password-reset-sent" ? "?email=test@example.com" : "",
     close: () => Promise.all([guest.close(), account.close()]),
   };
