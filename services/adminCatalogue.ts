@@ -251,3 +251,129 @@ export async function getPopularCourseIds(signal?: AbortSignal): Promise<AdminPo
   }
   return { published: true, courseIds };
 }
+
+export type AdminDiscoveryBannerCopy = {
+  headline: string;
+  subheading: string;
+  buttonLabel: string;
+};
+
+export type AdminDiscoveryBannerLocalization = {
+  "en-GB": AdminDiscoveryBannerCopy;
+  "zh-CN": AdminDiscoveryBannerCopy;
+};
+
+export type AdminDiscoveryBannerContent = {
+  /** Admin commerce course UUID; Portal resolves it to its mirror by `adminCourseId`. */
+  courseId: string;
+  localized: AdminDiscoveryBannerLocalization;
+};
+
+export type AdminDiscoveryBanner = {
+  /** False until Admin has published a Discovery Banner configuration. */
+  published: boolean;
+  /** Null when Show banner is off, the selected course is unavailable, or copy is incomplete. */
+  banner: AdminDiscoveryBannerContent | null;
+};
+
+const DISCOVERY_BANNER_LOCALES = ["en-GB", "zh-CN"] as const;
+const DISCOVERY_BANNER_FIELDS = ["headline", "subheading", "buttonLabel"] as const;
+
+function discoveryBannerError() {
+  return new AdminCatalogueError("Admin discovery banner is malformed.", "invalid");
+}
+
+function nonEmptyText(value: unknown) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
+function parseDiscoveryBanner(data: unknown): AdminDiscoveryBanner {
+  if (!isObject(data) || typeof data.published !== "boolean") throw discoveryBannerError();
+  if (!data.published) return { published: false, banner: null };
+  if (data.banner === null) return { published: true, banner: null };
+  if (!isObject(data.banner) || Array.isArray(data.banner)) throw discoveryBannerError();
+  const courseId = nonEmptyText(data.banner.courseId);
+  if (!courseId) throw discoveryBannerError();
+  if (!isObject(data.banner.localized) || Array.isArray(data.banner.localized)) throw discoveryBannerError();
+  const localized = {} as AdminDiscoveryBannerLocalization;
+  for (const locale of DISCOVERY_BANNER_LOCALES) {
+    const source = data.banner.localized[locale];
+    if (!isObject(source) || Array.isArray(source)) throw discoveryBannerError();
+    const copy = {} as AdminDiscoveryBannerCopy;
+    for (const field of DISCOVERY_BANNER_FIELDS) {
+      const value = nonEmptyText(source[field]);
+      if (!value) throw discoveryBannerError();
+      copy[field] = value;
+    }
+    localized[locale] = copy;
+  }
+  return { published: true, banner: { courseId, localized } };
+}
+
+/** Read the published Discovery Banner; callers hide the banner when it is unavailable. */
+export async function getDiscoveryBanner(signal?: AbortSignal): Promise<AdminDiscoveryBanner> {
+  return parseDiscoveryBanner(await request("/api/portal/v1/discovery-banner", signal));
+}
+
+export type AdminHomeBannerSlide = {
+  title: string;
+  text: string;
+  cta: string;
+  href: string;
+};
+
+export type AdminHomeBannerLocalization = {
+  "en-GB": AdminHomeBannerSlide[];
+  "zh-CN": AdminHomeBannerSlide[];
+};
+
+export type AdminHomeBanners = {
+  /** False until Admin has published a Homepage Banner configuration. */
+  published: boolean;
+  /** Null when Show homepage banner is off, data is invalid, or the configuration is incomplete. */
+  slides: AdminHomeBannerLocalization | null;
+};
+
+const HOME_BANNER_LOCALES = ["en-GB", "zh-CN"] as const;
+const HOME_BANNER_FIELDS = ["title", "text", "cta", "href"] as const;
+const HOME_BANNER_IMAGE_COUNT = 3;
+
+function homeBannerError() {
+  return new AdminCatalogueError("Admin home banners are malformed.", "invalid");
+}
+
+function isHref(value: string) {
+  return value.startsWith("/") || value.startsWith("https://");
+}
+
+function parseHomeBanners(data: unknown): AdminHomeBanners {
+  if (!isObject(data) || typeof data.published !== "boolean") throw homeBannerError();
+  if (!data.published) return { published: false, slides: null };
+  if (data.slides === null) return { published: true, slides: null };
+  if (!isObject(data.slides) || Array.isArray(data.slides)) throw homeBannerError();
+  const localized = {} as AdminHomeBannerLocalization;
+  for (const locale of HOME_BANNER_LOCALES) {
+    if (!Object.prototype.hasOwnProperty.call(data.slides, locale)) throw homeBannerError();
+    const source = data.slides[locale];
+    if (!Array.isArray(source) || source.length !== HOME_BANNER_IMAGE_COUNT) throw homeBannerError();
+    localized[locale] = source.map(item => {
+      if (!isObject(item) || Array.isArray(item)) throw homeBannerError();
+      const slide = {} as AdminHomeBannerSlide;
+      for (const field of HOME_BANNER_FIELDS) {
+        const value = nonEmptyText(item[field]);
+        if (!value) throw homeBannerError();
+        if (field === "href" && !isHref(value)) throw homeBannerError();
+        slide[field] = value;
+      }
+      return slide;
+    });
+  }
+  return { published: true, slides: localized };
+}
+
+/** Read the published Homepage Banners; callers hide the carousel when it is unavailable. */
+export async function getHomeBanners(signal?: AbortSignal): Promise<AdminHomeBanners> {
+  return parseHomeBanners(await request("/api/portal/v1/home-banners", signal));
+}

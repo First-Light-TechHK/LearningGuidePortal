@@ -4,6 +4,8 @@ import {
   AdminCatalogueError,
   adminCatalogueConfig,
   getCourse,
+  getDiscoveryBanner,
+  getHomeBanners,
   getPopularCourseIds,
   listCourses,
   readCatalogueSnapshot,
@@ -27,6 +29,24 @@ function jsonResponse(body: unknown, status = 200) {
 function isKind(error: unknown, kind: AdminCatalogueError["kind"]) {
   return error instanceof AdminCatalogueError && error.kind === kind;
 }
+
+const discoveryLocalized = {
+  "en-GB": { headline: "Headline EN", subheading: "Subheading EN", buttonLabel: "Start EN" },
+  "zh-CN": { headline: "标题", subheading: "副标题", buttonLabel: "开始" },
+};
+
+const homeBannerSlides = {
+  "en-GB": [
+    { title: "Title EN 1", text: "Text EN 1", cta: "CTA EN 1", href: "/en-GB/portal/courses" },
+    { title: "Title EN 2", text: "Text EN 2", cta: "CTA EN 2", href: "https://example.test/guide" },
+    { title: "Title EN 3", text: "Text EN 3", cta: "CTA EN 3", href: "/en-GB/portal/study-groups" },
+  ],
+  "zh-CN": [
+    { title: "标题 1", text: "正文 1", cta: "按钮 1", href: "/zh-CN/portal/courses" },
+    { title: "标题 2", text: "正文 2", cta: "按钮 2", href: "https://example.test/zh" },
+    { title: "标题 3", text: "正文 3", cta: "按钮 3", href: "/zh-CN/portal/study-groups" },
+  ],
+};
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
@@ -109,6 +129,166 @@ test("getPopularCourseIds reports an unpublished selection and rejects malformed
 
   globalThis.fetch = (async () => new Response("{}", { status: 404 })) as typeof fetch;
   await assert.rejects(getPopularCourseIds(), error => isKind(error, "http") && error instanceof AdminCatalogueError && error.status === 404);
+});
+
+test("getDiscoveryBanner reads the published localized banner with the service token", async () => {
+  enableProjection();
+  let seenUrl = "";
+  let seenHeaders: Record<string, string> = {};
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    seenUrl = String(input);
+    seenHeaders = (init?.headers as Record<string, string>) || {};
+    return jsonResponse({
+      success: true,
+      data: {
+        published: true,
+        banner: {
+          courseId: " uuid-banner ",
+          localized: {
+            "en-GB": { headline: " Headline EN ", subheading: "Subheading EN", buttonLabel: "Start EN" },
+            "zh-CN": { headline: "标题", subheading: "副标题", buttonLabel: "开始" },
+          },
+        },
+      },
+    });
+  }) as typeof fetch;
+
+  assert.deepEqual(await getDiscoveryBanner(), {
+    published: true,
+    banner: { courseId: "uuid-banner", localized: discoveryLocalized },
+  });
+  assert.equal(seenUrl, "https://admin.sandbox.test/api/portal/v1/discovery-banner");
+  assert.equal(seenHeaders["X-API-Key"], "service-token");
+  assert.equal(seenHeaders.Accept, "application/json");
+});
+
+test("getDiscoveryBanner keeps unpublished and banner-null projections hidden", async () => {
+  enableProjection();
+  globalThis.fetch = (async () => jsonResponse({
+    success: true,
+    data: { published: false, banner: { courseId: "uuid-banner", localized: discoveryLocalized } },
+  })) as typeof fetch;
+  assert.deepEqual(await getDiscoveryBanner(), { published: false, banner: null });
+
+  globalThis.fetch = (async () => jsonResponse({ success: true, data: { published: true, banner: null } })) as typeof fetch;
+  assert.deepEqual(await getDiscoveryBanner(), { published: true, banner: null });
+});
+
+test("getDiscoveryBanner rejects malformed projections and classifies 404 and 401", async () => {
+  enableProjection();
+  const malformed: unknown[] = [
+    null,
+    {},
+    { published: "yes", banner: null },
+    { published: 1, banner: null },
+    { published: true },
+    { published: true, banner: "not-an-object" },
+    { published: true, banner: [] },
+    { published: true, banner: { localized: discoveryLocalized } },
+    { published: true, banner: { courseId: " ", localized: discoveryLocalized } },
+    { published: true, banner: { courseId: 42, localized: discoveryLocalized } },
+    { published: true, banner: { courseId: "uuid-banner" } },
+    { published: true, banner: { courseId: "uuid-banner", localized: [] } },
+    { published: true, banner: { courseId: "uuid-banner", localized: { "en-GB": discoveryLocalized["en-GB"] } } },
+    { published: true, banner: { courseId: "uuid-banner", localized: { ...discoveryLocalized, "zh-CN": { ...discoveryLocalized["zh-CN"], headline: "  " } } } },
+    { published: true, banner: { courseId: "uuid-banner", localized: { ...discoveryLocalized, "en-GB": { ...discoveryLocalized["en-GB"], subheading: 7 } } } },
+    { published: true, banner: { courseId: "uuid-banner", localized: { ...discoveryLocalized, "zh-CN": { ...discoveryLocalized["zh-CN"], buttonLabel: null } } } },
+    { published: true, banner: { courseId: "uuid-banner", localized: { "en-GB": { ...discoveryLocalized["en-GB"], buttonLabel: "" }, "zh-CN": discoveryLocalized["zh-CN"] } } },
+  ];
+  for (const data of malformed) {
+    globalThis.fetch = (async () => jsonResponse({ success: true, data })) as typeof fetch;
+    await assert.rejects(getDiscoveryBanner(), error => isKind(error, "invalid"));
+  }
+
+  globalThis.fetch = (async () => new Response("{}", { status: 404 })) as typeof fetch;
+  await assert.rejects(getDiscoveryBanner(), error => error instanceof AdminCatalogueError && isKind(error, "http") && error.status === 404);
+
+  resetAdminCatalogueForTests();
+  globalThis.fetch = (async () => new Response("{}", { status: 401 })) as typeof fetch;
+  await assert.rejects(getDiscoveryBanner(), error => error instanceof AdminCatalogueError && isKind(error, "unauthorized") && error.status === 401);
+});
+
+test("getHomeBanners reads the published localized slides with the service token", async () => {
+  enableProjection();
+  let seenUrl = "";
+  let seenHeaders: Record<string, string> = {};
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    seenUrl = String(input);
+    seenHeaders = (init?.headers as Record<string, string>) || {};
+    return jsonResponse({
+      success: true,
+      data: {
+        published: true,
+        slides: {
+          "en-GB": homeBannerSlides["en-GB"].map((slide, index) => index === 0 ? { ...slide, title: ` ${slide.title} ` } : slide),
+          "zh-CN": homeBannerSlides["zh-CN"],
+        },
+      },
+    });
+  }) as typeof fetch;
+
+  assert.deepEqual(await getHomeBanners(), {
+    published: true,
+    slides: {
+      "en-GB": [{ ...homeBannerSlides["en-GB"][0], title: "Title EN 1" }, ...homeBannerSlides["en-GB"].slice(1)],
+      "zh-CN": homeBannerSlides["zh-CN"],
+    },
+  });
+  assert.equal(seenUrl, "https://admin.sandbox.test/api/portal/v1/home-banners");
+  assert.equal(seenHeaders["X-API-Key"], "service-token");
+  assert.equal(seenHeaders.Accept, "application/json");
+});
+
+test("getHomeBanners keeps unpublished and slides-null projections hidden", async () => {
+  enableProjection();
+  globalThis.fetch = (async () => jsonResponse({ success: true, data: { published: false, slides: homeBannerSlides } })) as typeof fetch;
+  assert.deepEqual(await getHomeBanners(), { published: false, slides: null });
+
+  globalThis.fetch = (async () => jsonResponse({ success: true, data: { published: true, slides: null } })) as typeof fetch;
+  assert.deepEqual(await getHomeBanners(), { published: true, slides: null });
+});
+
+test("getHomeBanners rejects malformed projections and classifies 404 and 401", async () => {
+  enableProjection();
+  const shortEn = homeBannerSlides["en-GB"].slice(0, 2);
+  const longZh = [...homeBannerSlides["zh-CN"], homeBannerSlides["zh-CN"][0]];
+  const malformed: unknown[] = [
+    null,
+    {},
+    [],
+    { published: "yes", slides: null },
+    { published: 1, slides: null },
+    { published: true },
+    { published: true, slides: "not-an-object" },
+    { published: true, slides: [] },
+    { published: true, slides: { "en-GB": homeBannerSlides["en-GB"] } },
+    { published: true, slides: { "zh-CN": homeBannerSlides["zh-CN"] } },
+    { published: true, slides: { ...homeBannerSlides, "en-GB": shortEn } },
+    { published: true, slides: { ...homeBannerSlides, "zh-CN": longZh } },
+    { published: true, slides: { ...homeBannerSlides, "en-GB": "not-an-array" } },
+    { published: true, slides: { ...homeBannerSlides, "zh-CN": {} } },
+    { published: true, slides: { ...homeBannerSlides, "en-GB": [null, ...homeBannerSlides["en-GB"].slice(1)] } },
+    { published: true, slides: { ...homeBannerSlides, "en-GB": [[], ...homeBannerSlides["en-GB"].slice(1)] } },
+    { published: true, slides: { ...homeBannerSlides, "en-GB": [{ ...homeBannerSlides["en-GB"][0], title: "  " }, ...homeBannerSlides["en-GB"].slice(1)] } },
+    { published: true, slides: { ...homeBannerSlides, "zh-CN": [{ ...homeBannerSlides["zh-CN"][0], text: "" }, ...homeBannerSlides["zh-CN"].slice(1)] } },
+    { published: true, slides: { ...homeBannerSlides, "en-GB": [{ ...homeBannerSlides["en-GB"][0], cta: null }, ...homeBannerSlides["en-GB"].slice(1)] } },
+    { published: true, slides: { ...homeBannerSlides, "zh-CN": [{ ...homeBannerSlides["zh-CN"][0], href: 7 }, ...homeBannerSlides["zh-CN"].slice(1)] } },
+    { published: true, slides: { ...homeBannerSlides, "en-GB": [{ ...homeBannerSlides["en-GB"][0], title: 42 }, ...homeBannerSlides["en-GB"].slice(1)] } },
+    { published: true, slides: { ...homeBannerSlides, "en-GB": [{ ...homeBannerSlides["en-GB"][0], href: "javascript:alert(1)" }, ...homeBannerSlides["en-GB"].slice(1)] } },
+    { published: true, slides: { ...homeBannerSlides, "zh-CN": [{ ...homeBannerSlides["zh-CN"][0], href: "http://example.test" }, ...homeBannerSlides["zh-CN"].slice(1)] } },
+    { published: true, slides: { ...homeBannerSlides, "en-GB": [{ ...homeBannerSlides["en-GB"][0], href: "   " }, ...homeBannerSlides["en-GB"].slice(1)] } },
+  ];
+  for (const data of malformed) {
+    globalThis.fetch = (async () => jsonResponse({ success: true, data })) as typeof fetch;
+    await assert.rejects(getHomeBanners(), error => isKind(error, "invalid"));
+  }
+
+  globalThis.fetch = (async () => new Response("{}", { status: 404 })) as typeof fetch;
+  await assert.rejects(getHomeBanners(), error => error instanceof AdminCatalogueError && isKind(error, "http") && error.status === 404);
+
+  resetAdminCatalogueForTests();
+  globalThis.fetch = (async () => new Response("{}", { status: 401 })) as typeof fetch;
+  await assert.rejects(getHomeBanners(), error => error instanceof AdminCatalogueError && isKind(error, "unauthorized") && error.status === 401);
 });
 
 test("401 is classified as unauthorized and cools down instead of retrying every request", async () => {

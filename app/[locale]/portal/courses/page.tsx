@@ -1,5 +1,7 @@
+import type { ReactNode } from "react";
 import Link from "next/link";
 import { catalogueCategories } from "@/lib/catalogueCategories";
+import { resolveDiscoveryBanner } from "@/lib/discoveryBanner";
 import { adminCatalogueEnabled } from "@/services/adminCatalogue";
 import { getMessages } from "@/lib/i18n/messages";
 import { localeFrom } from "@/lib/i18n/config";
@@ -18,11 +20,27 @@ export default async function CoursesPage({ params, searchParams }: { params: Pr
   const copy = messages.portal;
   const courses = await listPublishedCourses();
   const user = await currentProductUser();
-  const featuredCourse = courses.find(course => course.slug === "quintus-horatius-flaccus" || course.id === "quintus-horatius-flaccus");
-  const canStudyFeatured = user && featuredCourse && (await checkEntitlement(user.id, featuredCourse.id)).allowed;
-  const featuredHref = featuredCourse && (canStudyFeatured
-    ? `/${locale}/account/learn/${encodeURIComponent(featuredCourse.id)}`
-    : `/${locale}/portal/courses/${encodeURIComponent(featuredCourse.id)}/public-lesson`);
+  const discovery = await resolveDiscoveryBanner(courses, locale);
+  let hero: ReactNode = null;
+  if (discovery.kind === "legacy") {
+    const featuredCourse = courses.find(course => course.slug === "quintus-horatius-flaccus" || course.id === "quintus-horatius-flaccus");
+    const canStudyFeatured = user && featuredCourse && (await checkEntitlement(user.id, featuredCourse.id)).allowed;
+    const featuredHref = featuredCourse && (canStudyFeatured
+      ? `/${locale}/account/learn/${encodeURIComponent(featuredCourse.id)}`
+      : `/${locale}/portal/courses/${encodeURIComponent(featuredCourse.id)}/public-lesson`);
+    hero = (
+      <section className="courses-design-hero"><div><h1>{copy.coursesHeroTitle}</h1><p>{copy.coursesHeroDescription}</p>{featuredHref && <Link className="portal-button" href={featuredHref}>{canStudyFeatured ? copy.featuredLearningCta : copy.startPreview}</Link>}</div></section>
+    );
+  } else if (discovery.banner) {
+    const { course, headline, subheading, buttonLabel } = discovery.banner;
+    const canStudy = user ? (await checkEntitlement(user.id, course.id)).allowed : false;
+    const href = canStudy
+      ? `/${locale}/account/learn/${encodeURIComponent(course.id)}`
+      : `/${locale}/portal/courses/${encodeURIComponent(course.id)}/public-lesson`;
+    hero = (
+      <section className="courses-design-hero"><div><h1>{headline}</h1><p>{subheading}</p><Link className="portal-button" href={href}>{buttonLabel}</Link></div></section>
+    );
+  }
   const category = ((await searchParams).category || "All").trim();
   const visibleCourses = category === "All" ? courses : courses.filter((course) => (course.category || "European Humanities") === category);
   const content = await getPortalContent();
@@ -32,7 +50,7 @@ export default async function CoursesPage({ params, searchParams }: { params: Pr
     <main className="portal-page portal-catalog-page">
       <StreamedContent>
       <PortalHeader locale={locale} active="courses" signedIn={Boolean(user)} displayName={user?.nickname} avatarUrl={user?.avatarPath ? "/api/my-learning/avatar" : undefined} />
-      <section className="courses-design-hero"><div><h1>{copy.coursesHeroTitle}</h1><p>{copy.coursesHeroDescription}</p>{featuredHref && <Link className="portal-button" href={featuredHref}>{canStudyFeatured ? copy.featuredLearningCta : copy.startPreview}</Link>}</div></section>
+      {hero}
       <section className="portal-section portal-section-first portal-catalog-courses">
         <div className="portal-section-heading"><div><h2>{copy.exploreAllCourses}</h2><p className="portal-section-description">{copy.exploreDescription}</p></div></div>
         <nav className="portal-category-filter" aria-label={copy.category}>{categories.map(item => <Link key={item.id} prefetch={false} className={category === item.id ? "active" : ""} aria-current={category === item.id ? "page" : undefined} href={`/${locale}/portal/courses?category=${encodeURIComponent(item.id)}`}>{item.labels[locale]}</Link>)}</nav>

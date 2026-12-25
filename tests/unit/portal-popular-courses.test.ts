@@ -84,15 +84,15 @@ test("home page renders Popular Courses from Admin's published order and falls b
     outfile: path.join(directory, "page.cjs"), platform: "node", format: "cjs", jsx: "automatic",
     external: ["react", "react/jsx-runtime", "/portal/*"], loader: { ".css": "local-css" },
     plugins: [{ name: "popular-page-fixtures", setup(b) {
-      b.onResolve({ filter: /^(next\/|@\/services\/(productStore|productAuth|adminCatalogue|persistence\/s3)$|@\/components\/portal\/(PortalFooter|PortalHeader|BannerCarousel)$)/ }, args => ({ path: args.path, namespace: "fixture" }));
+      b.onResolve({ filter: /^(next\/|@\/services\/(productStore|productAuth|adminCatalogue|persistence\/s3)$|@\/components\/portal\/(PortalFooter|PortalHeader|BannerCarousel|BannerSlides)$)/ }, args => ({ path: args.path, namespace: "fixture" }));
       b.onLoad({ filter: /.*/, namespace: "fixture" }, args => {
         const contents = args.path.endsWith("productStore") ? "export async function listPublishedCourses(){return globalThis.portalPopularFixture.courses} export async function getPortalContent(){return {categories:[]}}"
           : args.path.endsWith("productAuth") ? "export const currentProductUser=async()=>null"
-          : args.path.endsWith("adminCatalogue") ? "export const adminCatalogueEnabled=()=>globalThis.portalPopularFixture.adminEnabled; export async function getPopularCourseIds(){const state=globalThis.portalPopularFixture;state.calls++;if(state.popular==='error')throw Object.assign(new Error('Admin popular unavailable'),{kind:'http',status:404});return state.popular}"
+          : args.path.endsWith("adminCatalogue") ? "export const adminCatalogueEnabled=()=>globalThis.portalPopularFixture.adminEnabled; export async function getPopularCourseIds(){const state=globalThis.portalPopularFixture;state.calls++;if(state.popular==='error')throw Object.assign(new Error('Admin popular unavailable'),{kind:'http',status:404});return state.popular} export async function getHomeBanners(){return {published:false,slides:null}}"
           : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(src){return src}"
           : args.path === "next/image" ? "import React from 'react';export default function Image({unoptimized,...props}){return React.createElement('img',props)}"
           : args.path === "next/link" ? "import React from 'react';export default function Link({prefetch,...props}){return React.createElement('a',props)}"
-          : "export const PortalFooter=()=>null, PortalHeader=()=>null, BannerCarousel=()=>null;";
+          : "export const PortalFooter=()=>null, PortalHeader=()=>null, BannerCarousel=()=>null, BannerSlides=()=>null;";
         return { contents };
       });
     } }],
