@@ -9,7 +9,7 @@ import type { LessonBookmark, LessonBookmarkInput, LessonBookmarkSnapshot } from
 
 test("text reading navigation preserves anchors and silently attempts to save before leaving", async () => {
   const bundle = await build({
-    stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {PortalLanguageLink} from './components/portal/PortalLanguageLink';import {getMessages} from './lib/i18n/messages';import {PreviewLessonView} from './components/portal/PreviewLessonView';const root=createRoot(document.getElementById('root'));window.mount=props=>flushSync(()=>root.render(<PreviewLessonView languageSwitch={<PortalLanguageLink locale={props.locale} label={getMessages(props.locale).portal.navigation.language}/>} key={props.fixtureKey} {...props}/>));` },
+    stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {PreviewLessonView} from './components/portal/PreviewLessonView';const root=createRoot(document.getElementById('root'));window.mount=props=>flushSync(()=>root.render(<PreviewLessonView key={props.fixtureKey} {...props}/>));` },
     bundle: true, write: false, outfile: "reading.js", platform: "browser", jsx: "automatic",
     loader: { ".css": "local-css", ".woff2": "dataurl" }, external: ["/portal/*"],
     plugins: [{ name: "next", setup(b) {
@@ -134,7 +134,7 @@ test("text reading navigation preserves anchors and silently attempts to save be
         return {shell:root.closest(".portal-public-lesson-page")!.getBoundingClientRect().right,outer:root.getBoundingClientRect().right,layout:layout.getBoundingClientRect().right,toolbar:toolbar.getBoundingClientRect().right};
       });
       assert.ok(frame.outer >= frame.layout && frame.toolbar >= frame.layout && frame.shell >= frame.layout, `${locale}/${width}: text frame covers the content ${JSON.stringify(frame)}`);
-      assert.deepEqual(await bar.getByRole("link").allTextContents(), [copy.backToCourse, copy.myLearning, getMessages(locale).portal.navigation.language]);
+      assert.deepEqual(await bar.getByRole("link").allTextContents(), [copy.backToCourse, copy.myLearning]);
       assert.equal(await bar.locator('details,summary,[title]').count(), 0, "reading bar contains no title or overflow menu");
       if ([1440, 1024, 768, 390].includes(width)) await page.screenshot({ path: `${output}/${locale}-${width}.png` });
       // Trial clicks check for disabled or obscured controls without leaving the lesson.
@@ -237,18 +237,9 @@ test("text reading navigation preserves anchors and silently attempts to save be
     await mount("video", { preferredMode: "video", initialContentId: "video" });
     await bar.waitFor();
     assert.equal(await bar.evaluate(el => el.getBoundingClientRect().top), 0);
-    assert.deepEqual(await bar.getByRole("link").allTextContents(), [copy.backToCourse, copy.myLearning, getMessages(locale).portal.navigation.language]);
+    assert.deepEqual(await bar.getByRole("link").allTextContents(), [copy.backToCourse, copy.myLearning]);
     assert.equal(await page.locator("[data-lesson-breadcrumb]").count(), 0);
-    const opposite = locale === "en-GB" ? "zh-CN" : "en-GB";
-    const [preference] = await Promise.all([
-      page.waitForRequest(request => request.url().endsWith("/api/me/locale") && request.method() === "POST"),
-      bar.locator("[data-reading-language] a").click(),
-    ]);
-    assert.deepEqual(preference.postDataJSON(), { locale: opposite });
-    await page.waitForURL(url => url.pathname === `/${opposite}/account/learn/lesson`);
-    const resumed = new URL(page.url()).searchParams;
-    assert.equal(resumed.get("resume"), "1");
-    assert.equal(resumed.get("viewMode"), "video");
+    assert.equal(await bar.locator("[data-reading-language], button").count(), 0);
     assert.deepEqual(saveFeedback, []);
     assert.deepEqual(errors, []);
     await page.close();

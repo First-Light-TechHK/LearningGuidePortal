@@ -37,7 +37,6 @@ import type { AssessmentAvailability, LessonPreviewConfiguration } from "@/contr
 import type { ExplorationDisplay } from "@/contracts/exploration";
 
 type PreviewLessonProps = {
-  languageSwitch?: React.ReactNode;
   autoPlayVideo?: boolean; bookmarkRestore?: LessonBookmarkRestore; bookmarkSnapshot?: LessonBookmarkSnapshot; bookmarkOwnerId?: string;
   locale: Locale; courseId: string; courseTitle: string; description: string;
   lesson: { id: string; title: string; body: string; durationMinutes: number; contents?: LessonContent[]; preview?: LessonPreviewConfiguration };
@@ -69,7 +68,7 @@ export function PreviewLessonView(props: PreviewLessonProps) {
   return <LessonSession key={key} {...props} />;
 }
 
-function LessonSession({ languageSwitch, autoPlayVideo = false, bookmarkRestore, bookmarkSnapshot, bookmarkOwnerId, locale, courseId, courseTitle, description, lesson, outline, poster: fallbackPoster, posterResource, mediaContents, trialGate, textPreview, initialCompleted, completedContentIds, nextHref, entitled, tutorOnline: tutorStatus = true, preferredMode = null, preferredCourseMode = null, initialContentId = null, studyEndpoint = "/api/study/preview", explorationData: explorationResource, assessmentAvailability, courseware: references }: PreviewLessonProps) {
+function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapshot, bookmarkOwnerId, locale, courseId, courseTitle, description, lesson, outline, poster: fallbackPoster, posterResource, mediaContents, trialGate, textPreview, initialCompleted, completedContentIds, nextHref, entitled, tutorOnline: tutorStatus = true, preferredMode = null, preferredCourseMode = null, initialContentId = null, studyEndpoint = "/api/study/preview", explorationData: explorationResource, assessmentAvailability, courseware: references }: PreviewLessonProps) {
   const tutorOnline = useLessonResource(tutorStatus) === true;
   const courseware = useLessonResource(references) ?? [];
   const enrichedContents = useLessonResource(mediaContents, undefined, false);
@@ -269,7 +268,7 @@ function LessonSession({ languageSwitch, autoPlayVideo = false, bookmarkRestore,
     } : undefined}
   />);
   return <div ref={pageRef} className={`${styles.page} ${mode === "text" ? styles.textPage : ""}`} data-course-id={courseId} data-lesson-id={lesson.id}>
-    <ReadingNavigation languageSwitch={languageSwitch} root={pageRef} locale={locale} courseHref={courseHref} beforeNavigate={entitled ? saveBeforeLeaving : undefined}/>
+    <ReadingNavigation root={pageRef} locale={locale} courseHref={courseHref} beforeNavigate={entitled ? saveBeforeLeaving : undefined}/>
     <div className={`${styles.layout} ${mode === "text" ? styles.textLayout : ""} ${textPolicy ? styles.textPreviewLayout : ""}`}>
       <aside className={styles.sidebar} data-reading-outline>
         <h2>{courseTitle}</h2>
