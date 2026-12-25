@@ -54,7 +54,7 @@ function PaymentConfirmation({ selected, ...props }: OrderProps & { selected: Ma
         if (signal.aborted) return;
         if (response.status === 401) {
           controller.abort();
-          window.location.assign(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(subscriptionOrdersPath(locale, id))}`);
+          window.location.assign(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(subscriptionOrdersPath(locale, id, true))}`);
           return;
         }
         if (!response.ok) throw new Error();
@@ -112,7 +112,7 @@ function OrderList({ initialOrders, locale, returnOrderId, confirmPayment }: Ord
   const dialog = useRef<HTMLDialogElement>(null), router = useRouter();
   const text = getMessages(locale).orderManagement;
   useEffect(() => { setOrders(initialOrders); }, [initialOrders]);
-  const signIn = useCallback(() => window.location.assign(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(subscriptionOrdersPath(locale, returnOrderId))}`), [locale, returnOrderId]);
+  const signIn = useCallback(() => window.location.assign(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(subscriptionOrdersPath(locale, returnOrderId, confirmPayment))}`), [locale, returnOrderId, confirmPayment]);
   const run = useCallback(async (id: string, action: OrderAction, automatic = false, signal?: AbortSignal) => {
     if (lock.current) return;
     lock.current = true; setBusyId(id);

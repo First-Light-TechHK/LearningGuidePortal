@@ -27,7 +27,7 @@ export default async function SubscriptionPage({ params, searchParams }: { param
   const paymentReturn = selectedOrder?.paymentMode === "stripe" && selectedOrder.kind !== "trial_activation";
   if (paymentReturn) {
     console.info(JSON.stringify({ type: "payment.return_read", status: selectedOrder.status, durationMs: Math.round(performance.now() - started) }));
-    if (selectedOrder.status === "pending") redirect(subscriptionOrdersPath(locale, selected) + "&confirm=1");
+    if (selectedOrder.status === "pending") redirect(subscriptionOrdersPath(locale, selectedOrder.id, true));
   }
   if (selectedOrder && selectedOrder.status !== "paid" && selectedOrder.status !== "refunded") redirect(subscriptionOrdersPath(locale, selected));
   const orders = await presentSubscriptionOrders(overview.orders.filter(order => order.status !== "pending"), paymentReturn);

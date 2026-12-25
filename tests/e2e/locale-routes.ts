@@ -15,6 +15,7 @@ export function other(locale: Locale) {
 
 export const redirects: Record<string, string> = {
   "/account/my-learning/help": "/help",
+  "/account/my-learning/subscription/orders": "/portal/payment/orders",
   "/courses": "/portal/courses",
   "/courses/[slug]": "/portal/courses/[slug]",
   "/courses/[slug]/public-lesson": "/portal/courses/[slug]/public-lesson",
@@ -54,7 +55,6 @@ export function landmarks(locale: Locale): Record<string, string[]> {
     "/account/my-learning/notifications": [m.notificationsPage.title, m.notificationsPage.intro],
     "/account/my-learning/settings": [m.settingsPage.title, m.settingsDesign.profile],
     "/account/my-learning/subscription": [m.account.subscription, m.subscriptionDesign.intro],
-    "/account/my-learning/subscription/orders": [m.orderManagement.title],
     "/account/my-learning/support": [m.helpdesk.pageTitle, m.helpdesk.enquiryType],
     "/account/my-learning/support/enquiries": [m.helpdesk.myEnquiries, m.helpdesk.list.intro],
     "/account/my-learning/support/[id]": [m.helpdesk.errors.notFound, m.helpdesk.myEnquiries],
@@ -72,6 +72,7 @@ export function landmarks(locale: Locale): Record<string, string[]> {
     "/portal/forgot-password": [m.auth.forgotPassword, m.auth.resetSend],
     "/portal/password-reset-sent": [m.auth.resetCheckTitle, m.auth.resetCheckDescription],
     "/portal/payment/checkout": [m.learning.checkoutTitle, m.learning.localPayment, m.learning.trialNoCharge, m.learning.paymentReady],
+    "/portal/payment/orders": [m.orderManagement.title],
     "/portal/payment/success": [m.learning.purchaseComplete, m.learning.paymentReady],
     "/portal/reset-password": [m.auth.resetInvalid, m.auth.resetInvalidDescription],
     "/portal/sign-in": [m.auth.emailEntryTitle, m.auth.emailEntryDescription],

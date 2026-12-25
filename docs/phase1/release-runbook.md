@@ -15,6 +15,8 @@
 
 ## Stripe 付款回跳验收
 
+在两种语言下直接从账户菜单进入「我的订阅」，确认已有待处理订单时页面也没有订单卡片、付款确认提示或待处理付款记录。用隔离测试订单复现 30 秒仍未确认的回跳，核对卡片和提示只出现在 `/portal/payment/orders`；旧账户订单链接以及购买冲突的「查看订单」进入同一支付页面。核对登录恢复能保留订单号和确认模式，付款确认后返回「我的订阅」。
+
 分开记录普通购买、半年和全年抵扣升级。核对 `payment.checkout_prepare`（含创建前校验）、`payment.checkout_created`（创建请求）、`payment.checkout_retrieved`、`payment.upgrade_retrieved`、`payment.upgrade_committed` 及 `payment.invoice_review`。阶段可能重叠，禁止相加作为用户等待时间。仅记录受控字段，不保存支付载荷、凭证或完整跳转链接。验证状态查询只返回本人单笔 ID 和状态，重复核对合并或返回 429，发票先到可补偿，错配、超时和非付款状态均不得放行。用新建隔离数据库执行并发测试，禁止在共享库运行清表用例。
 
 在隔离测试环境分别验证 Webhook 先到、回跳先到、查单慢于 Webhook、异步未付、退款及多标签重复查单。对照 Stripe 投递和服务器的 `payment.webhook`、`payment.checkout_retrieved`、`payment.checkout_committed`、`payment.return_read` 耗时，在浏览器保留 Network 记录和 Performance trace，查看订单列表的 Server-Timing 与 `payment.return_confirmation`。按同一笔测试订单核对实际入账、订阅和权益仅一次，不能用事件创建时间代替事务提交时间。

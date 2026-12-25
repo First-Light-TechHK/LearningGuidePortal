@@ -45,7 +45,8 @@ async function main() {
     for (const buyer of buyers) {
       const { locale, pending, missing } = buyer, text = getMessages(locale).orderManagement;
       const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
-      const pathToOrders = `/${locale}/account/my-learning/subscription`;
+      const subscriptionPath = `/${locale}/account/my-learning/subscription`;
+      const paymentOrdersPath = `/${locale}/portal/payment/orders`;
       assert.equal((await context.request.get(`${origin}/api/my-learning/orders`)).status(), 401);
       await context.addCookies([{ name: "learning_guide_session", value: buyer.session.token, url: origin }]);
       const foreignId = buyers.find(item => item.owner.id !== buyer.owner.id)!.pending.order.id;
@@ -55,13 +56,24 @@ async function main() {
       assert.equal(evil.status(), 403);
       const page = await context.newPage(), errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
-      await page.goto(`${origin}${pathToOrders}?orderId=${pending.order.id}`);
+      await page.goto(`${origin}${subscriptionPath}`);
       await page.getByRole("button", { name: getMessages(locale).legal.rejectOptional, exact: true }).click();
+      await expect(page.locator("[data-subscription-id]")).toHaveCount(1);
+      await expect(page.locator("[data-order-id]")).toHaveCount(0);
+      await expect(page.getByText(text.stillChecking, { exact: true })).toHaveCount(0);
+
+      await page.goto(`${origin}${subscriptionPath}?orderId=${missing.order.id}`);
+      await expect(page).toHaveURL(`${origin}${paymentOrdersPath}?orderId=${missing.order.id}&confirm=1`);
+      await expect(page.getByText(text.stillChecking, { exact: true })).toBeVisible();
+      await expect(page.locator(".account-nav")).toHaveCount(0);
+
+      await page.goto(`${origin}${subscriptionPath}/orders?orderId=${pending.order.id}`);
+      await expect(page).toHaveURL(`${origin}${paymentOrdersPath}?orderId=${pending.order.id}`);
       const row = page.locator(`[data-order-id="${pending.order.id}"]`), missingRow = page.locator(`[data-order-id="${missing.order.id}"]`);
       await expect(row.getByRole("button", { name: text.resume, exact: true })).toBeEnabled();
       await expect(missingRow.getByText(text.reasons.missing_payment)).toBeVisible();
       assert.equal(await page.locator(`[data-order-id="${foreignId}"]`).count(), 0);
-      await expect(page.locator('[data-subscription-id]')).toHaveCount(1);
+      await expect(page.locator(".account-nav")).toHaveCount(0);
       for (const width of [1440, 390]) {
         await page.setViewportSize({ width, height: 1100 });
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
@@ -69,7 +81,7 @@ async function main() {
       }
       await row.getByRole("button", { name: text.resume, exact: true }).click();
       await page.waitForURL(url => url.pathname === `/${locale}/portal/payment/checkout` && url.searchParams.get("orderId") === pending.order.id);
-      await page.goto(`${origin}${pathToOrders}`);
+      await page.goto(`${origin}${paymentOrdersPath}`);
       await expect(row.getByRole("button", { name: text.cancel, exact: true })).toBeEnabled();
       await row.getByRole("button", { name: text.cancel, exact: true }).click();
       const dialog = page.getByRole("dialog"); await expect(dialog).toBeVisible();
@@ -78,7 +90,9 @@ async function main() {
       await expect(page.getByRole("heading", { name: `${text.title} (1)`, exact: true })).toBeVisible();
       await page.getByText(`${text.history} (1)`, { exact: true }).click();
       await expect(row.getByText(text.states.canceled, { exact: true })).toBeVisible();
-      await expect(page.locator('[data-subscription-id]')).toHaveCount(1);
+      await page.goto(`${origin}${subscriptionPath}`);
+      await expect(page.locator("[data-subscription-id]")).toHaveCount(1);
+      await expect(page.locator("[data-order-id]")).toHaveCount(0);
       const listed = await context.request.get(`${origin}/api/my-learning/orders`);
       assert.match(listed.headers()["cache-control"], /no-store/);
       const records = (await listed.json()).data.orders;
