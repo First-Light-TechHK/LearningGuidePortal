@@ -113,11 +113,11 @@ test("renewal reminder email renders the fixed layout, HKT date, amount and app 
   assert.match(rendered.html, /data-email-layout="notification-p0"/);
   assert.match(rendered.html, /Learning Guide/);
   assert.match(rendered.html, /Hi Margaret,/);
-  assert.match(rendered.html, /16 Dec 2026/);
+  assert.match(rendered.html, /16 December 2026/);
   assert.match(rendered.html, /US\$149\.00/);
   assert.match(rendered.html, /href="https:\/\/learningguide\.test\/en-GB\/my-learning\/subscription"/);
   assert.match(rendered.html, /Privacy policy/);
-  assert.match(rendered.text, /16 Dec 2026/);
+  assert.match(rendered.text, /16 December 2026/);
   assert.match(rendered.text, /US\$149\.00/);
 });
 
@@ -131,7 +131,7 @@ test("live session email renders session date and time with (HKT), Chinese inclu
     user_name: "Margaret",
   };
   const en = email.renderNotificationEmail({ templateId: "LIVE_SESSION_REMINDER", locale: "en-GB", appUrl: APP_URL, params });
-  assert.match(en.html, /12 Nov 2026/);
+  assert.match(en.html, /12 November 2026/);
   assert.match(en.html, /7:00 PM \(HKT\)/);
   assert.match(en.html, /href="https:\/\/learningguide\.test\/en-GB\/portal\/study-groups\/sessions\/1"/);
   const zh = email.renderNotificationEmail({ templateId: "LIVE_SESSION_REMINDER", locale: "zh-CN", appUrl: APP_URL, params });
@@ -265,7 +265,7 @@ test("renewal reminder job creates one in-app message and one email per billing 
   assert.equal(first.emailsSent, 1);
   assert.equal(mails.length, 1);
   assert.equal(mails[0].subject, "Your subscription renews soon");
-  assert.match(String(mails[0].html), /16 Dec 2026/);
+  assert.match(String(mails[0].html), /16 December 2026/);
 
   const data = await store.ensureProductData();
   const rows = data.notifications.filter((item) => item.userId === user.id && item.templateId === "SUB_RENEWAL_REMINDER");
@@ -386,7 +386,7 @@ test("the dispatcher sends the renewal-failed email written by the subscription 
   assert.equal(first.sent, 1);
   assert.equal(mails.length, 1);
   assert.equal(mails[0].subject, "Action needed: your renewal payment didn't go through");
-  assert.match(String(mails[0].html), /19 Dec 2026/);
+  assert.match(String(mails[0].html), /19 December 2026/);
   assert.match(String(mails[0].html), /US\$149\.00/);
   const second = await email.dispatchPendingNotificationEmails({ appUrl: APP_URL, now: new Date(Date.now() + 11 * 60_000) });
   assert.equal(second.attempted, 0);

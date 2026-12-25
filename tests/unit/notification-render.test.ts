@@ -6,7 +6,9 @@ import { notificationTemplate, NOTIFICATION_TEMPLATES } from "../../services/not
 
 test("HKT date, time and amount follow the PRD presentation rules", () => {
   assert.equal(formatHktDate("2026-11-16T10:00:00.000Z", "en"), "16 Nov 2026");
+  assert.equal(formatHktDate("2026-11-16T10:00:00.000Z", "en", "long"), "16 November 2026");
   assert.equal(formatHktDate("2026-11-16T10:00:00.000Z", "zh"), "2026年11月16日");
+  assert.equal(formatHktDate("2026-11-16T10:00:00.000Z", "zh", "long"), "2026年11月16日");
   assert.equal(formatHktDateTimeHkt("2026-11-12T11:00:00.000Z", "en"), "7:00 PM (HKT)");
   assert.equal(formatHktDateTimeHkt("2026-11-12T11:00:00.000Z", "zh"), "19:00 (HKT)");
   assert.equal(formatAmount(14900, "en"), "US$149.00");
@@ -77,6 +79,24 @@ test("uses the Chinese copy when every required Chinese field is filled", () => 
   assert.equal(rendered.language, "zh");
   assert.match(rendered.body, /2026年11月16日/);
   assert.match(rendered.body, /US\$149\.00/);
+});
+
+test("English email dates spell the month in full while in-app dates stay short", () => {
+  const base = notificationTemplate("SUB_RENEWAL_REMINDER_D30");
+  const template = { ...base, en: { ...base.en, subject: "Your subscription renews soon on {{renewal_date}}" } };
+  const params = { plan_name: "Everything · 12 months", renewal_date: "2026-11-16T10:00:00.000Z", renewal_amount: 14900, user_name: "Margaret" };
+
+  const inApp = renderTemplate(template, { locale: "en-GB", channel: "in_app", params });
+  assert.match(inApp.body, /16 Nov 2026/);
+  assert.doesNotMatch(inApp.body, /16 November 2026/);
+
+  const email = renderTemplate(template, { locale: "en-GB", channel: "email", params });
+  assert.equal(email.subject, "Your subscription renews soon on 16 November 2026");
+  assert.match(email.body ?? "", /16 November 2026/);
+  assert.doesNotMatch(email.body ?? "", /16 Nov 2026/);
+
+  const zhEmail = renderTemplate(template, { locale: "zh-CN", channel: "email", params });
+  assert.match(zhEmail.body ?? "", /2026年11月16日/);
 });
 
 test("missing variable data blocks the send and names the field", () => {
