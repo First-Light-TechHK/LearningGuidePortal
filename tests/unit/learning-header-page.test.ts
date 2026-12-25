@@ -89,15 +89,12 @@ test("learning pages show the immersive header instead of site navigation and sa
       assert.equal(await header.getByRole("link").nth(1).getAttribute("href"), accountPath);
       assert.equal(await header.locator("svg").first().getAttribute("aria-hidden"), "true");
       assert.equal(await header.evaluate(element => getComputedStyle(element).position), "sticky");
-      const crumb = page.locator("[data-lesson-breadcrumb]");
-      assert.equal(await crumb.locator("a").nth(1).textContent(), locale === "zh-CN" ? "科学" : "Science", "the breadcrumb displays the localized category label");
-      assert.equal(await crumb.locator("a").nth(1).getAttribute("href"), `/${locale}/portal/courses?category=Science`, "the category link keeps the catalogue id");
+      assert.equal(await page.locator("[data-lesson-breadcrumb]").count(), 0);
+      const logo = header.locator('img[src="/portal/logo.png"]');
+      assert.equal(await logo.locator("..").textContent(), getMessages(locale).brand);
+      assert.ok(await logo.locator("..").evaluate(el => Math.abs(el.getBoundingClientRect().x + el.getBoundingClientRect().width / 2 - innerWidth / 2) < 1));
     };
 
-    await mount("text");
-    await assertChrome();
-    await mount("category-fallback", { categoryLabel: undefined });
-    assert.equal(await page.locator("[data-lesson-breadcrumb] a").nth(1).textContent(), "Science", "without a localized label the breadcrumb falls back to the stored category id");
     await mount("text");
     await assertChrome();
     await scroll("t1", 8);

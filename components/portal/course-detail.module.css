@@ -10,12 +10,9 @@
 .page .hero h1 { margin: 34px 0 27px; color: #fff; font-size: 48px; font-weight: 500; line-height: 1.21; }
 .page .summary { color: #f1f5f9; max-width: 811px; margin: 0; font-size: 16px; line-height: 1.21; }
 .body { width: min(1280px, calc(100% - 80px)); margin: 33px auto 100px; display: grid; grid-template-columns: minmax(0, 870fr) minmax(0, 390fr); align-items: start; gap: 20px; }
-.body.bodySingle { grid-template-columns: minmax(0, 1fr); }
 .mainColumn, .aside { display: grid; gap: 20px; min-width: 0; }
 .card { padding: 30px; background: #fff; border-radius: 12px; box-shadow: 0 1px 3px rgb(0 0 0 / 10%), 0 1px 2px -1px rgb(0 0 0 / 10%); }
 .page .card h2 { margin: 0; font-size: 24px; line-height: 29px; font-weight: 700; color: #0a0a0a; }
-.curriculumHeading { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.planTag { display: inline-flex; align-items: center; min-height: 26px; padding: 4px 10px; border-radius: 20px; background: #ecf1ff; color: #155dfc; font-size: 12px; font-weight: 600; line-height: 16px; }
 .skeletonTitle { display: block; width: min(240px, 60%); height: 24px; border-radius: 6px; background: #e8eef7; }
 .skeletonLine { display: block; width: 100%; max-width: 772px; height: 14px; margin-top: 14px; border-radius: 6px; background: #eef2f7; }
 .skeletonRow { display: block; width: 100%; height: 80px; margin-top: 16px; border-radius: 10px; background: #eef2f7; }
@@ -23,9 +20,6 @@
 .skeletonOutcomes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 24px; margin-top: 10px; }
 .skeletonOutcomes span { display: block; height: 14px; border-radius: 6px; background: #eef2f7; }
 .overview, .provides { min-height: 368px; }
-/* Entitled learners hide the right column, so the left column becomes the full page width. */
-.bodySingle .overview, .bodySingle .provides { min-height: 0; }
-.bodySingle .lessonList { max-width: none; }
 .provides { padding-bottom: 23px; }
 .overview { display: flex; flex-direction: column; }
 .page .description { max-width: 772px; margin: 12px 0 32px; color: rgb(0 0 0 / 60%); font-size: 14px; line-height: 1.21; white-space: pre-line; }

@@ -4,6 +4,8 @@
 
 `GET/POST /api/subscription`、学习中心订阅摘要和运营订单中的嵌套订阅不返回内部 `stripeEnvironment`。Webhook 环境日志仅供服务端排查，不改变 HTTP 响应、验签或重试规则。
 
+待处理订单和付款确认界面统一位于 `/{locale}/portal/payment/orders`。原账户订单地址转至该页面，保留有效的 `orderId` 和 `confirm=1`。已有 Stripe 回跳地址继续有效，服务端按当前账户的订单状态决定是返回「我的订阅」还是转至支付订单页。付款 API 与数据库结构沿用现有协议。
+
 购买与升级回跳使用 `GET /api/my-learning/orders?orderId=<id>`。仅在登录账户内查询，返回 `{ok:true,data:{orders:[{id,status}]}}`，私有且禁止缓存。缺少登录态返回 401，格式错误返回 400，订单不存在或属于其他账户统一返回 404。不带 `orderId` 时保留原有订单列表协议。GET 不调用 Stripe，也不授予权益。
 
 `POST /api/my-learning/orders/:orderId` 的 `check` 继续校验登录态、Origin 和订单归属。同一进程内相同账户、相同订单共享进行中的核对。单笔核对启动间隔至少 1.5 秒，单账户 10 秒最多启动 8 次，达到上限返回 429。前端保持待确认并继续本地观察。多实例之间由原事务和唯一约束保证履约幂等。Webhook、内部补偿、取消与继续付款不复用这项限流。

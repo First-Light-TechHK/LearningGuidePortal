@@ -10,34 +10,21 @@ test("Understanding page validates login, published course, lesson ownership and
   (globalThis as unknown as {understandingState:unknown}).understandingState=state;
   const bundle=await build({entryPoints:["app/[locale]/portal/courses/[slug]/understanding/page.tsx"],bundle:true,write:false,platform:"node",format:"cjs",jsx:"automatic",plugins:[{name:"route-dependencies",setup(b){
     b.onResolve({filter:/next\/navigation|services\/(product(Store|Auth)|understandingOverview)$|components\/portal\/(LearningHeader|UnderstandingOverview)$/},args=>({path:args.path,namespace:"mock"}));
-    b.onLoad({filter:/.*/,namespace:"mock"},args=>({contents:args.path==="next/navigation" ? "export function redirect(url){throw new Error('redirect:'+url)};export function notFound(){throw new Error('not-found')}" : args.path.endsWith("productStore") ? "export async function getProductCourse(){return globalThis.understandingState.course};export async function getEnrolledCourse(slug,userId){globalThis.understandingState.enrolledReads.push(userId+':'+slug);return globalThis.understandingState.enrolledCourse};export async function checkEntitlement(user,course){globalThis.understandingState.calls.push(user+':'+course);return {allowed:globalThis.understandingState.allowed}};export async function getPortalContent(){return globalThis.understandingState.portal}" : args.path.endsWith("understandingOverview") ? "export async function getUnderstandingOverview(userId,courseId){globalThis.understandingState.calls.push('records:'+userId+':'+courseId);return {lessons:[],completed:0,total:0,percent:0}}" : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.understandingState.user}" : "export const LearningHeader=()=>null;export const UnderstandingOverview=()=>null;"}));
+    b.onLoad({filter:/.*/,namespace:"mock"},args=>({contents:args.path==="next/navigation" ? "export function redirect(url){throw new Error('redirect:'+url)};export function notFound(){throw new Error('not-found')}" : args.path.endsWith("productStore") ? "export async function getProductCourse(){return globalThis.understandingState.course};export async function getEnrolledCourse(slug,userId){globalThis.understandingState.enrolledReads.push(userId+':'+slug);return globalThis.understandingState.enrolledCourse};export async function checkEntitlement(user,course){globalThis.understandingState.calls.push(user+':'+course);return {allowed:globalThis.understandingState.allowed}};" : args.path.endsWith("understandingOverview") ? "export async function getUnderstandingOverview(userId,courseId){globalThis.understandingState.calls.push('records:'+userId+':'+courseId);return {lessons:[],completed:0,total:0,percent:0}}" : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.understandingState.user}" : "export const LearningHeader=()=>null;export const UnderstandingOverview=()=>null;"}));
   }}]});
   await mkdir("test-results/understanding",{recursive:true});const filename=path.resolve("test-results/understanding/route.cjs");await writeFile(filename,bundle.outputFiles[0].text);
   const route=createRequire(import.meta.url)(filename).default;
   const invoke=(query:unknown={lessonId:"lesson & one"},locale="en-GB")=>route({params:Promise.resolve({locale,slug:"course-slug"}),searchParams:Promise.resolve(query)});
   const element=await invoke();
   const header=element.props.children[0];
-  assert.equal(typeof header.type,"function","the Understanding page renders the immersive LearningHeader");
+  assert.equal(typeof header.type,"function","the Understanding page renders the shared LearningHeader");
   assert.equal(header.props.locale,"en-GB");
   assert.equal(header.props.courseHref,"/en-GB/portal/courses/course%20%26%20one");
   assert.equal(element.props.children[1].type.name,"UnderstandingOverview");
   const props=element.props.children[1].props;
-  assert.equal(props.courseId,"course & one");assert.equal(props.courseTitle,"Actual Course");assert.equal(props.data.percent,0);assert.equal(props.backHref,"/en-GB/account/learn/course%20%26%20one?lessonId=lesson%20%26%20one");
-  assert.equal(props.category,"Art");assert.equal(props.categoryLabel,"Art","an uncategorised label falls back to the course's stored category");
-  const originalCourse=state.course;
-  state.course={...originalCourse as object,category:"Science"};
-  for(const [locale,label] of [["en-GB","Science"],["zh-CN","科学"]] as const){
-    const localized=await invoke(undefined,locale);
-    assert.equal(localized.props.children[1].props.category,"Science","the category link keeps the catalogue id");
-    assert.equal(localized.props.children[1].props.categoryLabel,label,"the breadcrumb displays the localized category label");
-  }
-  state.course={...originalCourse as object,id:"admin-course",category:"Society",origin:"admin"};
-  assert.equal((await invoke(undefined,"en-GB")).props.children[1].props.categoryLabel,"Society");
-  assert.equal((await invoke(undefined,"zh-CN")).props.children[1].props.categoryLabel,"社会","admin Society courses use the catalogue fallback label");
-  state.course={...originalCourse as object,category:undefined};
-  assert.equal((await invoke(undefined,"zh-CN")).props.children[1].props.category,"European Humanities");
-  assert.equal((await invoke(undefined,"zh-CN")).props.children[1].props.categoryLabel,"欧洲人文");
-  state.course=originalCourse;
+  assert.equal(props.courseId,"course & one");assert.equal(props.data.percent,0);assert.equal(props.backHref,"/en-GB/account/learn/course%20%26%20one?lessonId=lesson%20%26%20one");
+  const zhHeader=(await invoke(undefined,"zh-CN")).props.children[0];
+  assert.equal(zhHeader.props.courseHref,"/zh-CN/portal/courses/course%20%26%20one");
   assert.deepEqual(state.calls.slice(0,2),["user:course & one","records:user:course & one"]);
   assert.equal((await invoke({lessonId:"lesson & one",from:"preview"})).props.children[1].props.backHref,"/en-GB/portal/courses/course%20%26%20one/public-lesson?lessonId=lesson%20%26%20one");
   state.user=null;state.calls=[];await assert.rejects(invoke(),/redirect:\/en-GB\/portal\/sign-in\?returnTo=/);assert.equal(state.calls.length,0);

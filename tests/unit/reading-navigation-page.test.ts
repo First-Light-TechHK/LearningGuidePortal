@@ -9,7 +9,7 @@ import type { LessonBookmark, LessonBookmarkInput, LessonBookmarkSnapshot } from
 
 test("text reading navigation preserves anchors and silently attempts to save before leaving", async () => {
   const bundle = await build({
-    stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {PortalLanguageLink} from './components/portal/PortalLanguageLink';import {getMessages} from './lib/i18n/messages';import {PreviewLessonView} from './components/portal/PreviewLessonView';const root=createRoot(document.getElementById('root'));window.mount=props=>flushSync(()=>root.render(<PreviewLessonView languageSwitch={<PortalLanguageLink locale={props.locale} label={getMessages(props.locale).portal.navigation.language}/>} key={props.fixtureKey} {...props}/>));` },
+    stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {PreviewLessonView} from './components/portal/PreviewLessonView';const root=createRoot(document.getElementById('root'));window.mount=props=>flushSync(()=>root.render(<PreviewLessonView key={props.fixtureKey} {...props}/>));` },
     bundle: true, write: false, outfile: "reading.js", platform: "browser", jsx: "automatic",
     loader: { ".css": "local-css", ".woff2": "dataurl" }, external: ["/portal/*"],
     plugins: [{ name: "next", setup(b) {
@@ -94,13 +94,7 @@ test("text reading navigation preserves anchors and silently attempts to save be
     assert.equal(await page.locator(".portal-language").count(), 0);
     assert.equal(await page.locator("nav.portal-nav").count(), 0);
     await page.screenshot({path:`${output}/${locale}-text-entry.png`});
-    const crumb = page.locator("[data-lesson-breadcrumb]");
-    assert.equal(await crumb.evaluate(element => element.getBoundingClientRect().top >= document.querySelector("[data-learning-header]")!.getBoundingClientRect().bottom - 0.5), true, "the styled breadcrumb sits below the sticky LearningHeader");
-    const categoryCrumb = crumb.locator("a").nth(1);
-    assert.equal(await categoryCrumb.textContent(), locale === "zh-CN" ? "科学" : "Science", "the breadcrumb displays the localized category label");
-    assert.equal(await categoryCrumb.getAttribute("href"), `/${locale}/portal/courses?category=Science`, "the category link keeps the catalogue id");
-    const crumbStyle = await crumb.evaluate(element => { const style = getComputedStyle(element), link = getComputedStyle(element.querySelector("a")!); return { minHeight: style.minHeight, color: style.color, background: style.backgroundColor, borderBottom: style.borderBottomWidth, textDecoration: link.textDecorationLine, linkColor: link.color }; });
-    assert.deepEqual(crumbStyle, { minHeight: "58px", color: "rgb(100, 116, 139)", background: "rgb(255, 255, 255)", borderBottom: "1px", textDecoration: "none", linkColor: "rgb(100, 116, 139)" }, "the Lesson breadcrumb keeps its restored styles instead of default link styling");
+    assert.equal(await page.locator("[data-lesson-breadcrumb]").count(), 0);
     const documentY = await paragraph("t1", 8).evaluate(element => element.getBoundingClientRect().top + scrollY);
     await scroll("t1", 8);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -150,8 +144,8 @@ test("text reading navigation preserves anchors and silently attempts to save be
         }
       }
       const frame = await page.locator('[data-course-id="course"]').evaluate(root => {
-        const layout=root.querySelector('[data-reading-outline]')!.parentElement!,toolbar=root.querySelector('[data-reading-toolbar]')!,crumb=root.querySelector('[data-lesson-breadcrumb]')!;
-        return {shell:root.closest(".portal-public-lesson-page")!.getBoundingClientRect().right,outer:root.getBoundingClientRect().right,layout:layout.getBoundingClientRect().right,toolbar:toolbar.getBoundingClientRect().right,crumb:crumb.getBoundingClientRect().right,header:document.querySelector("[data-learning-header]")!.getBoundingClientRect().right};
+        const layout=root.querySelector('[data-reading-outline]')!.parentElement!,toolbar=root.querySelector('[data-reading-toolbar]')!;
+        return {shell:root.closest(".portal-public-lesson-page")!.getBoundingClientRect().right,outer:root.getBoundingClientRect().right,layout:layout.getBoundingClientRect().right,toolbar:toolbar.getBoundingClientRect().right,header:document.querySelector("[data-learning-header]")!.getBoundingClientRect().right};
       });
       assert.ok(frame.outer >= frame.layout && frame.toolbar >= frame.layout && frame.shell >= frame.layout, `${locale}/${width}: text frame covers the content ${JSON.stringify(frame)}`);
       assert.deepEqual(await bar.getByRole("link").allTextContents(), [copy.backToCourse, copy.myLearning], "the immersive learning header carries no language switch");
@@ -232,9 +226,8 @@ test("text reading navigation preserves anchors and silently attempts to save be
     await mount("header-navigation");
     await scroll("t2", 17);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await page.locator("[data-lesson-breadcrumb] a").first().click();
-    await page.waitForURL(`http://reading.test/${locale}/portal/courses`);
+    await bar.getByRole("link", { name: copy.backToCourse, exact: true }).click();
+    await page.waitForURL(`http://reading.test${coursePath}`);
     assert.equal(await page.locator("[data-saved]").textContent(), "t2:paragraph:17", "in-lesson navigation also saves the latest reading point");
     await mount("overview-navigation");
     await scroll("t1", 12);
@@ -268,18 +261,10 @@ test("text reading navigation preserves anchors and silently attempts to save be
     assert.equal(await bar.count(), 1, "the visitor text trial keeps the compact ReadingNavigation");
     assert.equal(await bar.getAttribute("data-visible"), "true", "the compact navigation shows from the first render");
     assert.equal(await bar.evaluate(element => element.getBoundingClientRect().top), 0, "the compact navigation sits at the top");
-    assert.deepEqual(await bar.getByRole("link").allTextContents(), [copy.backToCourse, copy.myLearning, getMessages(locale).portal.navigation.language], "upstream's compact navigation keeps the visitor language switch");
+    assert.deepEqual(await bar.getByRole("link").allTextContents(), [copy.backToCourse, copy.myLearning]);
     await bar.getByRole("link", { name: copy.backToCourse, exact: true }).click();
     await page.waitForURL(`http://reading.test${coursePath}`);
     assert.equal(writes.length, previewCount, "preview navigation does not create formal history");
-    await mount("preview-language", { entitled: false, learningHeader: false, bookmarkSnapshot: undefined, bookmarkOwnerId: undefined });
-    const opposite = locale === "en-GB" ? "zh-CN" : "en-GB";
-    const [preference] = await Promise.all([
-      page.waitForRequest(request => request.url().endsWith("/api/me/locale") && request.method() === "POST"),
-      bar.locator("[data-reading-language] a").click(),
-    ]);
-    assert.deepEqual(preference.postDataJSON(), { locale: opposite });
-    await page.waitForURL(url => url.pathname === `/${opposite}/account/learn/lesson`);
     await mount("video", { preferredMode: "video", initialContentId: "video" });
     assert.equal(await bar.count(), 1, "video uses the immersive learning header");
     assert.equal(await bar.evaluate(element => element.getBoundingClientRect().top), 0);

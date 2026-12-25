@@ -45,11 +45,19 @@ test("lesson tools show access hints only for unentitled previews and retain ena
     await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith("js"))!.text });
     const messages = getMessages(locale), copy = messages.previewVideoDesign;
     const mount = (key: string, entitled: boolean, type = "video", title = "Looking closely", readingHtml = "<p>Reading content.</p>", outlineCount = 1) => page.evaluate(props => (window as unknown as { mount: (p: unknown) => void }).mount(props), {
-      key, locale, entitled, courseId: "course", courseTitle: "The Art of Seeing", category: "Art", description: "Learn to observe a work of art with attention, curiosity and confidence.",
+      key, locale, entitled, learningHeader: entitled, courseId: "course", courseTitle: "The Art of Seeing", category: "Art", description: "Learn to observe a work of art with attention, curiosity and confidence.",
       lesson: { id: "lesson", title, body: type === "legacy" ? "Legacy reading content." : "", durationMinutes: 2, contents: type === "legacy" ? [] : [{ id: "content", type, title: "Observe composition", mode: "lecture", nodes: [], ...(type === "text" ? { html: readingHtml } : { url: "/fixture.mp4" }) }] },
       outline: Array.from({ length: outlineCount }, (_, index) => ({ id: index ? `lesson-${index}` : "lesson", title, number: String(index + 1).padStart(2, "0"), href: `/lesson-${index}` })), poster: "/portal/course-study.jpg", initialCompleted: false, nextHref: "/next", studyEndpoint: "/api/study/events",
     });
     const tools = page.getByRole("complementary", { name: copy.deepLearning });
+    const checkHintPosition = async () => {
+      const tip = (await tools.getByRole("tooltip").boundingBox())!;
+      const toolbar = (await page.locator("[data-reading-toolbar]").boundingBox())!;
+      const lastTool = (await tools.locator("button").last().boundingBox())!;
+      assert.ok(tip.y >= toolbar.y + toolbar.height, "preview hint clears the sticky header");
+      assert.ok(tip.y >= lastTool.y + lastTool.height, "preview hint clears all tool buttons");
+      assert.ok(tip.y + tip.height <= page.viewportSize()!.height, "the entire hint is visible");
+    };
     for (const entitled of [true, false]) {
       await mount(`video-${entitled}`, entitled);
       await tools.waitFor();
@@ -68,7 +76,11 @@ test("lesson tools show access hints only for unentitled previews and retain ena
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const stickyTop = (await tools.getByRole('heading').boundingBox())!.y;
       assert.ok(Math.abs(stickyTop - (await outlineHeading.boundingBox())!.y) <= 1, 'video sidebars stay aligned after scrolling');
-      assert.ok(Math.abs(stickyTop - (await page.locator('[data-learning-header]').evaluate(element => element.getBoundingClientRect().bottom)) - 12) <= 1);
+      assert.ok(Math.abs(stickyTop - (await page.locator('[data-reading-toolbar]').evaluate(element => element.getBoundingClientRect().bottom)) - 12) <= 1);
+      if (!entitled) {
+        await controls.first().locator("..").hover();
+        await checkHintPosition();
+      }
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.setViewportSize({ width: 1440, height: 1024 });
       await page.screenshot({ path: `test-results/lesson-tools/${locale}-${entitled ? "active" : "locked"}-layout.png`, fullPage: true });
@@ -108,10 +120,12 @@ test("lesson tools show access hints only for unentitled previews and retain ena
         await wrapper.hover();
         assert.equal(await tooltip.isVisible(), true);
         assert.equal(await tooltip.textContent(), copy.includedWithFullAccess);
+        await checkHintPosition();
         if (index === 1) await page.screenshot({ path: `test-results/lesson-tools/${locale}-${entitled ? "active" : "locked"}.png`, fullPage: true });
         await page.mouse.move(0, 0);
         await tools.focus();
         assert.equal(await tooltip.isVisible(), true, "keyboard focus describes the whole disabled area once");
+        await checkHintPosition();
         await page.keyboard.press("Tab");
         await page.locator("h1").click();
       }
@@ -139,12 +153,16 @@ test("lesson tools show access hints only for unentitled previews and retain ena
         else {
           const canvas = await page.evaluate(() => document.documentElement.scrollWidth);
           const tip = (await tooltip.boundingBox())!;
+          await checkHintPosition();
           assert.ok(tip.x >= 0 && tip.x + tip.width <= canvas, `${locale}/${width}: the hint stays on the stage`);
         }
         if (width === 390) await page.screenshot({ path: `test-results/lesson-tools/${locale}-${entitled ? "active" : "locked"}-mobile.png`, fullPage: true });
       }
       await page.setViewportSize({ width: 1440, height: 1024 });
     }
+    await mount("text-preview", false, "text");
+    await tools.getByRole("heading").hover();
+    await checkHintPosition();
     await mount("long-title", true, "video", "A long lesson title that wraps onto multiple lines to check alignment with the actual player below the heading");
     assert.ok(Math.abs((await tools.getByRole("heading").boundingBox())!.y - (await page.locator("[data-reading-outline] h2").boundingBox())!.y) <= 1);
     await mount("access-change", false); assert.equal(await tools.getByRole("tooltip", { includeHidden: true }).count(), 1);

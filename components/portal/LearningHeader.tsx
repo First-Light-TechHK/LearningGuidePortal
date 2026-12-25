@@ -1,11 +1,12 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
-import styles from "./learning-header.module.css";
+import styles from "./reading-navigation.module.css";
 
 /** Immersive lesson chrome: sticky in-flow header with only the two course/account exits. */
 export function LearningHeader({ locale, courseHref, accountHref, beforeNavigate, onBack }: {
@@ -15,7 +16,7 @@ export function LearningHeader({ locale, courseHref, accountHref, beforeNavigate
   beforeNavigate?: () => Promise<void>;
   onBack?: () => void;
 }) {
-  const copy = getMessages(locale).readingNavigation;
+  const { brand, readingNavigation: copy } = getMessages(locale);
   const bar = useRef<HTMLElement>(null);
   const save = useRef(beforeNavigate), back = useRef(onBack), navigating = useRef(false), mounted = useRef(true);
   save.current = beforeNavigate;
@@ -70,7 +71,7 @@ export function LearningHeader({ locale, courseHref, accountHref, beforeNavigate
       if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
       const anchor = event.target.closest<HTMLAnchorElement>("a[href]");
       if (!anchor || anchor.hasAttribute("download") || anchor.target && anchor.target !== "_self") return;
-      if (!anchor.closest("[data-learning-header],[data-lesson-breadcrumb],[data-reading-toolbar],[data-reading-tools]")) return;
+      if (!anchor.closest("[data-learning-header],[data-reading-toolbar],[data-reading-tools]")) return;
       const destination = new URL(anchor.href, window.location.href);
       if (destination.origin !== window.location.origin || destination.pathname === location.pathname && destination.search === location.search && destination.hash) return;
       event.preventDefault();
@@ -83,7 +84,8 @@ export function LearningHeader({ locale, courseHref, accountHref, beforeNavigate
   return <header ref={bar} className={styles.bar} data-learning-header data-reading-toolbar data-visible="true" aria-label={copy.label}>
     <div className={styles.row}>
       <Link prefetch={false} className={styles.back} href={courseHref}><ArrowLeft size={16} aria-hidden="true" />{copy.backToCourse}</Link>
-      <Link prefetch={false} href={myLearningHref}>{copy.myLearning}</Link>
+      <span className={styles.brand}><Image src="/portal/logo.png" width={26} height={26} alt=""/><span>{brand}</span></span>
+      <Link className={styles.actions} prefetch={false} href={myLearningHref}>{copy.myLearning}</Link>
     </div>
   </header>;
 }

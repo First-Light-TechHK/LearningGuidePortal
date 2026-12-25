@@ -124,7 +124,7 @@ test("course detail hides the plan card for entitled learners and retains purcha
         assert.equal(await page.locator(`nav a[href$="?category=${encodeURIComponent(category)}"]`).textContent(), label);
         assert.equal(await page.locator('[data-preview-available] img[src$="/book.svg"]').count(), 0);
         assert.equal(await page.getByText(/In collaboration with|合作教授/).count(), 0);
-        if (!fixture.included) {
+        {
           const provides = page.locator("aside section").first().locator("li");
           assert.deepEqual(await provides.allTextContents(), [
             copy.licensedFrom + expected.licensor, copy.professor + expected.professorName, ...expected.features,
@@ -135,10 +135,7 @@ test("course detail hides the plan card for entitled learners and retains purcha
         }
         assert.equal(await page.locator('[data-course-plan-status="included"]').count(), 0, `${locale}/${fixture.name}: included-plan card is hidden`);
         assert.equal(await page.locator('[data-course-plan-status="purchase"]').count(), fixture.included ? 0 : 1);
-        const entitlementTag = page.locator("[data-course-entitlement-tag]");
-        if (fixture.name === "category") assert.equal(await entitlementTag.textContent(), copy.includedInPlan, `${locale}/${fixture.name}: category plans show the category tag`);
-        else if (fixture.included) assert.equal(await entitlementTag.textContent(), copy.includedInSubscription, `${locale}/${fixture.name}: subscription access shows the subscription tag`);
-        else assert.equal(await entitlementTag.count(), 0, `${locale}/${fixture.name}: unpaid learners have no entitlement tag`);
+        assert.equal(await page.locator("[data-course-entitlement-tag]").count(), 0);
         assert.equal(await page.getByText(copy.lastStudied, { exact: true }).count(), 0, `${locale}/${fixture.name}: no Lesson is marked Last viewed before this language's history exists`);
         const syllabus = page.locator('[data-syllabus]');
         const entries = syllabus.locator('[data-course-cta-link]');
@@ -150,7 +147,7 @@ test("course detail hides the plan card for entitled learners and retains purcha
             const entry = row.getByRole('link', { name: copy.start, exact: true });
             assert.equal(await entry.count(), 1);
             assert.equal(await entry.getAttribute('href'), `/${locale}/account/learn/${COURSE_ID}?lessonId=${encodeURIComponent(lesson.lessonId)}`);
-            assert.equal(await entry.textContent(), `${copy.start} ›`, `${locale}/${fixture.name}: Start renders the decorative arrow`);
+            assert.equal(await entry.textContent(), await entry.getAttribute("data-course-primary")==="true" ? copy.start : copy.start+" ›");
           } else if (!lesson.openable) assert.equal(await row.getByRole('link').count(), 0);
         }
         if (!fixture.included) {
@@ -168,18 +165,10 @@ test("course detail hides the plan card for entitled learners and retains purcha
           continue;
         }
         assert.equal(await page.getByRole("link", { name: copy.benefits, exact: true }).count(), 0);
-        assert.equal(await page.locator("aside").count(), 0, 'paid learners hide the whole right column including Course provides');
+        assert.equal(await page.locator("aside > section").count(), 1, "paid learners keep Course provides");
         await page.setViewportSize({ width: 1440, height: 1000 });
-        const paidLayout = await page.locator('[data-syllabus]').evaluate(section => {
-          const overview = section.parentElement!.querySelector('section')!;
-          const row = section.querySelector('article')!;
-          const style = getComputedStyle(section);
-          const contentWidth = section.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-          return { overviewMinHeight: getComputedStyle(overview).minHeight, overviewHeight: overview.getBoundingClientRect().height, rowWidth: row.getBoundingClientRect().width, contentWidth };
-        });
-        assert.equal(paidLayout.overviewMinHeight, '0px', `${locale}/${fixture.name}: single-column Overview drops the two-column minimum height`);
-        assert.ok(paidLayout.overviewHeight < 368, `${locale}/${fixture.name}: single-column Overview shrinks to its content instead of leaving an empty card`);
-        assert.ok(Math.abs(paidLayout.rowWidth - paidLayout.contentWidth) <= 1, `${locale}/${fixture.name}: single-column Lesson rows span the full card content width`);
+        assert.equal(await syllabus.locator("article").first().evaluate(el => el.getBoundingClientRect().width), 779);
+        assert.ok(await page.locator("aside").evaluate(el => el.getBoundingClientRect().left >= document.querySelector("[data-syllabus]")!.getBoundingClientRect().right));
         for (const width of [1440, 390, 320]) {
           await page.setViewportSize({ width, height: 1000 });
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
@@ -229,7 +218,7 @@ test("course detail hides the plan card for entitled learners and retains purcha
       assert.equal(await page.locator('[data-syllabus]').getByText(copy.lastStudied,{exact:true}).count(),1,"only the last viewed row carries the tag");
       const continueLink=lessonRow.getByRole('link',{name:copy.continue,exact:true});
       assert.equal(await continueLink.count(),1);
-      assert.equal(await continueLink.textContent(),`${copy.continue} ›`,"Continue renders the decorative arrow even when primary");
+      assert.equal(await continueLink.textContent(),copy.continue);
       assert.equal(await lessonRow.getByRole('link',{name:copy.start,exact:true}).count(),0);
       assert.equal(await continueLink.getAttribute('data-course-primary'),'true');
       assert.equal(await page.locator('[data-course-primary="true"]').count(),1);
@@ -280,10 +269,11 @@ test("course detail hides the plan card for entitled learners and retains purcha
       await page.screenshot({ path: path.join(output, `${locale}-gapped-completion.png`), fullPage: true });
       for (const lessonId of [PRIVATE_LP, 'gap-4']) await store.recordStudyEvent({ userId: owner.id, courseId: COURSE_ID, lessonId, event: 'complete', seconds: 0, clientEventId: `gap-all-complete-${locale}-${lessonId}` });
       await page.locator('#root').evaluate((element, html) => { element.innerHTML = html; }, renderToStaticMarkup(await render({ params: Promise.resolve({ locale, slug: COURSE_ID }) })));
-      assert.equal(await page.locator('[data-course-primary="true"]').count(), 0, 'an all-complete course has no solid primary button');
+      assert.equal(await page.locator('[data-course-primary="true"]').count(), 1);
+      assert.equal(await page.locator('[data-course-primary="true"]').textContent(),copy.review);
       const finalReview=lessonRow.getByRole('link',{name:copy.review,exact:true});
       assert.equal(await finalReview.count(),1);
-      assert.equal(await finalReview.textContent(),`${copy.review} ›`,"Review keeps its decorative arrow without becoming primary");
+      assert.equal(await finalReview.textContent(),await finalReview.getAttribute("data-course-primary")==="true" ? copy.review : copy.review+" ›");
       const restored = await readProductData();
       restored.courses.find((item: { id: string }) => item.id === COURSE_ID).sections = originalSections;
       await writeProductData(restored);
@@ -361,7 +351,7 @@ test("course detail hides the plan card for entitled learners and retains purcha
             assert.ok(layout.status.x + layout.status.width < layout.action.x, `${locale}/${width}: second row separates progress and action`);
           }
           if (width === 1440) {
-            assert.equal(layout.row.width, 1220, `${locale}/${mode}: single-column Lesson rows span the 1220px card content width`);
+            assert.equal(layout.row.width, 779, `${locale}/${mode}: two-column Lesson width`);
             assert.equal(layout.row.height, 80);
             assert.equal(layout.action.width, 100);
             assert.equal(layout.description.y - layout.heading.y, 25);
@@ -371,8 +361,8 @@ test("course detail hides the plan card for entitled learners and retains purcha
               const contentRight = section.getBoundingClientRect().right - parseFloat(getComputedStyle(section).paddingRight);
               return { contentRight, rowRight: row.getBoundingClientRect().right, toggleRight: toggle.getBoundingClientRect().right };
             });
-            assert.ok(Math.abs(edges.rowRight - edges.contentRight) <= 1, `${locale}/${mode}: Lesson rows align with the curriculum card content edge`);
-            assert.ok(Math.abs(edges.toggleRight - edges.contentRight) <= 1, `${locale}/${mode}: the curriculum toggle aligns with the Lesson rows`);
+            assert.ok(edges.rowRight <= edges.contentRight + 1, `${locale}/${mode}: Lesson rows stay within the curriculum card`);
+            assert.ok(Math.abs(edges.toggleRight - edges.contentRight) <= 1, `${locale}/${mode}: the curriculum toggle aligns with the card content edge`);
           }
           if (width === 390) assert.ok(layout.status.height <= 21, `${locale}/${mode}: bookmark status stays on one line at 390px`);
           if (width === 320) assert.ok(geometry.fullWidth > geometry.width, `${locale}: overflowing titles are ellipsised on narrow screens`);

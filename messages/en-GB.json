@@ -17,7 +17,6 @@
     "saveError": "Your reading position could not be saved. Retry or reload to resume from the latest saved position."
   },
   "orderManagement": {
-    "success": "Payment successful.",
     "confirming": "Confirming your payment",
     "confirmingHint": "We’ll update your subscription automatically. You don’t need to pay again.",
     "stillChecking": "We’re still waiting for confirmation. Check the payment status again before trying another payment.",
@@ -459,7 +458,6 @@
     },
     "continueLabel": "Continue:",
     "continueLesson": "Lesson {number} · {title}",
-    "continueLine": "Continue: Lesson {number} · {title}",
     "notStarted": "Not started",
     "expiredHint": "Your plan has expired. Renew to continue learning.",
     "empty": {
