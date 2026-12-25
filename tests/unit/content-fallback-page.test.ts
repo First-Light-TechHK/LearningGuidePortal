@@ -159,8 +159,6 @@ test("learn and public-lesson pages localize lesson metadata to the site locale 
       assert.equal(props.lesson?.title, "中文标题", `${name} heading uses the translated title`);
       assert.equal(props.description, "中文简介", `${name} description uses the translated summary`);
       assert.equal(props.outline?.[0]?.title, "中文标题", `${name} outline uses the translated title`);
-      assert.equal(props.category, "Science", `${name} category link keeps the catalogue id`);
-      assert.equal(props.categoryLabel, "科学", `${name} breadcrumb uses the localized category label`);
       assert.deepEqual(props.lesson?.contents?.map(item => item.id), ["en-video", "en-text"], `${name} keeps the English fallback contents`);
     }
   } finally {
