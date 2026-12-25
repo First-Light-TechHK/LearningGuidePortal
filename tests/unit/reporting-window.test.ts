@@ -2,6 +2,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { hongKongDate, reportingWindow } from "@/modules/reporting/window";
 
+test("the last live point is always today, including midnight, leap days and year changes", () => {
+  for (const instant of ["2026-12-31T15:59:59.999Z", "2026-12-31T16:00:00Z", "2028-02-29T02:30:00Z"]) {
+    for (const period of [1, 7, 30] as const) {
+      const r = reportingWindow(period, new Date(instant), "through-today");
+      assert.equal(r.dates.length, period);
+      assert.equal(r.dates.at(-1), r.todayDate);
+      assert.equal(r.endDate, r.todayDate);
+      assert.equal(r.startDate, r.dates[0]);
+    }
+  }
+});
+
 test("reporting window closes the previous Hong Kong date exactly at local midnight", () => {
   const midnight = Date.parse("2026-12-31T16:00:00.000Z");
   const before = reportingWindow(1, new Date(midnight - 1));

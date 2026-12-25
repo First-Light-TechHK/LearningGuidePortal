@@ -48,6 +48,7 @@ function assertCurriculumActions(page: CoursePage) {
       }
       assert.ok(html.includes(`>${lesson.access === "entitled" ? lesson.completed ? copy.review : lesson.continuable ? copy.continue : copy.start : copy.preview}</`), html);
       if (href) {
+        assert.equal(html.includes('aria-hidden="true"> ›</span>'), lesson.access === "entitled" && !html.includes('data-course-primary="true"'), "entitled Start/Continue/Review actions render the decorative arrow unless they are the primary action; Preview does not");
         assert.ok(html.includes(`href="${href}"`), html);
         assert.ok(!html.includes("disabled"), html);
       } else {

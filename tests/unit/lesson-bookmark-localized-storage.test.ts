@@ -6,7 +6,7 @@ import type { LessonContent } from "../../contracts/lesson-content";
 import type { ProductCourse } from "../../services/productStore";
 import { resolveLessonEntry } from "../../services/lessonEntryPolicy";
 import { isolate } from "../io/harness";
-import { COURSE_ID, PREVIEW_LP, purchaseCourse, readProductData, verifiedUser, writeProductData } from "./helpers/my-learning";
+import { COURSE_ID, PREVIEW_LP, PRIVATE_LP, purchaseCourse, readProductData, verifiedUser, writeProductData } from "./helpers/my-learning";
 
 const lessonId = PREVIEW_LP;
 const video = (id: string, url: string, startSeconds?: number): LessonContent =>
@@ -23,6 +23,7 @@ async function prepareCourse(contents: LessonContent[], variants?: Record<string
     course.defaultContentLanguage = "en-GB";
     lesson.contents = next;
     lesson.mediaByLanguage = mediaByLanguage;
+    if (mediaByLanguage) lesson.body = "";
     await writeProductData(data);
   };
   await updateCourse(contents);
@@ -124,7 +125,7 @@ test("upgrading a legacy video with learning points preserves its checkpoint unt
     const snapshot = await read("en-GB");
     assert.equal(snapshot.bookmarks[lessonId]?.video?.positionMs, 3150);
     assert.equal(snapshot.bookmarks[lessonId]?.video?.contentVersion, snapshot.versions[lessonId].video);
-    assert.equal(snapshot.bookmarks[lessonId]?.video?.lpNumber, "1.3");
+    assert.equal(snapshot.bookmarks[lessonId]?.video?.lpNumber, "1.2", "segment roots do not occupy video LP ordinals");
     assert.deepEqual(resolveLessonEntry({ lessonId, snapshot, completed: false, courseMode: "video" }),
       { preferredMode: "video", initialContentId: chapter.id, bookmarkRestore: "lp" });
     assert.equal((await store.getCoursePage(COURSE_ID, userId)).syllabus.find(item => item.lessonId === lessonId)?.continuable, true);
@@ -160,8 +161,11 @@ test("language-specific mode entry and completion use the requested edition", as
       clientEventId: "zh-complete", learningMode: "video", contentId: zh.id, contentLanguage: "zh-CN",
     });
     assert.equal(record?.totalSeconds, 8);
+    assert.equal(record?.knowledgePositionsByLanguage?.["zh-CN"]?.video?.contentId, zh.id);
     const overview = await store.getLearningOverview(userId, "zh-CN");
     assert.equal(overview.courses.find(course => course.courseId === COURSE_ID)?.mode, "video");
+    assert.ok(overview.courses.find(course => course.courseId === COURSE_ID)?.completedLessonIds.includes(lessonId));
+    assert.equal((await store.getLearningOverview(userId, "en-GB")).courses.find(course => course.courseId === COURSE_ID)?.completedLessonIds.includes(lessonId), false, "Chinese completion does not complete the English track");
   } finally { await restore(); }
 });
 
@@ -296,5 +300,346 @@ test("a historical timestamp or empty slot in another language cannot veto or re
     assert.deepEqual((await read("en-GB")).bookmarks[lessonId].video, saved);
     const persisted = (await readProductData()).studyRecords.find((r: {userId: string}) => r.userId === userId);
     assert.deepEqual(persisted.lessonBookmarksByLanguage["zh-CN"], history);
+  } finally { await restore(); }
+});
+
+const text = (id: string, html: string): LessonContent =>
+  ({ id, title: id, type: "text", mode: "lecture", html, nodes: [] });
+
+test("one Lesson keeps four independent language and mode checkpoints", async () => {
+  const { restore } = await isolate("four-slot-bookmarks-");
+  try {
+    const enVideo = video("en-video", "/en.mp4"), zhVideo = video("zh-video", "/zh.mp4");
+    const enText = text("en-text", "<p>English</p>"), zhText = text("zh-text", "<p>中文</p>");
+    const { read, save, store, userId } = await prepareCourse([enVideo, enText], {
+      "en-GB": { contents: [enVideo, enText], durationSeconds: 8 },
+      "zh-CN": { contents: [zhVideo, zhText], durationSeconds: 8 },
+    });
+    const enVersions = (await read("en-GB")).versions[lessonId], zhVersions = (await read("zh-CN")).versions[lessonId];
+    const saved = [
+      await save({ mode: "video", language: "en-GB", contentId: enVideo.id, contentVersion: enVersions.video!, positionMs: 1100, expectedRevision: 0, expectedLessonRevision: 0, clientEventId: "slot-en-video" }),
+      await save({ mode: "video", language: "zh-CN", contentId: zhVideo.id, contentVersion: zhVersions.video!, positionMs: 2200, expectedRevision: 0, expectedLessonRevision: 0, clientEventId: "slot-zh-video" }),
+      await save({ mode: "text", language: "en-GB", contentId: enText.id, paragraphId: "en-text:paragraph:0", contentVersion: enVersions.text!, expectedRevision: 0, expectedLessonRevision: 1, clientEventId: "slot-en-text" }),
+      await save({ mode: "text", language: "zh-CN", contentId: zhText.id, paragraphId: "zh-text:paragraph:0", contentVersion: zhVersions.text!, expectedRevision: 0, expectedLessonRevision: 1, clientEventId: "slot-zh-text" }),
+    ];
+    assert.deepEqual(saved.map(item => item.revision), [1, 1, 1, 1]);
+    const english = await read("en-GB"), chinese = await read("zh-CN");
+    assert.deepEqual(english.bookmarks[lessonId]?.video, saved[0]);
+    assert.deepEqual(english.bookmarks[lessonId]?.text, saved[2]);
+    assert.deepEqual(chinese.bookmarks[lessonId]?.video, saved[1]);
+    assert.deepEqual(chinese.bookmarks[lessonId]?.text, saved[3]);
+    assert.equal((await store.getCoursePage(COURSE_ID, userId)).bookmarkRevision, 4);
+  } finally { await restore(); }
+});
+
+test("an English-only Lesson keeps English checkpoints and completion on a Chinese site", async () => {
+  const { restore } = await isolate("english-only-progress-");
+  try {
+    const enVideo = video("en", "/en.mp4");
+    const { read, save, store, userId } = await prepareCourse([enVideo], { "en-GB": { contents: [enVideo], durationSeconds: 5 } });
+    const versions = (await read("zh-CN")).versions[lessonId];
+    assert.ok(versions.video, "the effective English edition is available through a Chinese site snapshot");
+    const bookmark = await save({ mode: "video", language: "zh-CN", contentId: enVideo.id, contentVersion: versions.video!, positionMs: 2600, expectedRevision: 0, expectedLessonRevision: 0, clientEventId: "zh-site-en-bookmark" });
+    assert.equal(bookmark.language, "en-GB");
+    assert.deepEqual((await read("en-GB")).bookmarks[lessonId]?.video, bookmark);
+    assert.deepEqual((await read("zh-CN")).bookmarks[lessonId]?.video, bookmark);
+    const record = await store.recordStudyEvent({ userId, courseId: COURSE_ID, lessonId, event: "complete", seconds: 5, clientEventId: "zh-site-en-complete", learningMode: "video", contentId: enVideo.id, contentLanguage: "zh-CN" });
+    assert.equal(record?.knowledgePositionsByLanguage?.["en-GB"]?.video?.contentId, enVideo.id);
+    const stored = (await readProductData()).studyRecords.find((row: { userId: string }) => row.userId === userId);
+    assert.ok(stored.lessonBookmarksByLanguage["en-GB"]?.[lessonId]?.video);
+    assert.equal(stored.lessonBookmarksByLanguage["zh-CN"], undefined);
+    for (const locale of ["en-GB", "zh-CN"] as const) {
+      const course = (await store.getLearningOverview(userId, locale)).courses.find(item => item.courseId === COURSE_ID);
+      assert.ok(course?.completedLessonIds.includes(lessonId), `${locale} shows the English completion`);
+      const page = await store.getCoursePage(COURSE_ID, userId, locale);
+      assert.equal(page.syllabus.find(item => item.lessonId === lessonId)?.completed, true, `${locale} Course page shows the English completion`);
+      assert.equal(page.recommendedLessonId, PRIVATE_LP, `${locale} recommends the next unfinished Lesson`);
+      const session = await store.readLessonSession(COURSE_ID, userId, locale, lessonId);
+      assert.ok(session.status === "available");
+      assert.ok(session.completion?.completedLessonIds.includes(lessonId));
+      assert.ok(session.bookmarkSnapshot?.versions[lessonId]?.video);
+    }
+  } finally { await restore(); }
+});
+
+test("a Chinese-only Lesson keeps Chinese checkpoints and completion on an English site", async () => {
+  const { restore } = await isolate("chinese-only-progress-");
+  try {
+    const zhVideo = video("zh", "/zh.mp4");
+    const { read, save, store, userId } = await prepareCourse([], { "zh-CN": { contents: [zhVideo], durationSeconds: 5 } });
+    const versions = (await read("en-GB")).versions[lessonId];
+    assert.ok(versions.video);
+    const bookmark = await save({ mode: "video", language: "en-GB", contentId: zhVideo.id, contentVersion: versions.video!, positionMs: 1600, expectedRevision: 0, expectedLessonRevision: 0, clientEventId: "en-site-zh-bookmark" });
+    assert.equal(bookmark.language, "zh-CN");
+    assert.deepEqual((await read("zh-CN")).bookmarks[lessonId]?.video, bookmark);
+    assert.deepEqual((await read("en-GB")).bookmarks[lessonId]?.video, bookmark);
+    const record = await store.recordStudyEvent({ userId, courseId: COURSE_ID, lessonId, event: "complete", seconds: 5, clientEventId: "en-site-zh-complete", learningMode: "video", contentId: zhVideo.id, contentLanguage: "en-GB" });
+    assert.equal(record?.knowledgePositionsByLanguage?.["zh-CN"]?.video?.contentId, zhVideo.id);
+    assert.ok((await store.getLearningOverview(userId, "en-GB")).courses.find(item => item.courseId === COURSE_ID)?.completedLessonIds.includes(lessonId));
+    for (const locale of ["en-GB", "zh-CN"] as const) {
+      const page = await store.getCoursePage(COURSE_ID, userId, locale);
+      assert.equal(page.syllabus.find(item => item.lessonId === lessonId)?.completed, true, `${locale} Course page shows the Chinese-only completion`);
+      assert.equal(page.recommendedLessonId, PRIVATE_LP, `${locale} recommends the next unfinished Lesson`);
+      const session = await store.readLessonSession(COURSE_ID, userId, locale, lessonId);
+      assert.ok(session.status === "available");
+      assert.ok(session.completion?.completedLessonIds.includes(lessonId));
+      assert.ok(session.bookmarkSnapshot?.versions[lessonId]?.video);
+    }
+  } finally { await restore(); }
+});
+
+test("new study events keep their effective language after a translation is added while legacy events use the historical edition", async () => {
+  const { restore } = await isolate("effective-marker-progress-");
+  try {
+    const enVideo = video("en", "/en.mp4"), zhVideo = video("zh", "/zh.mp4");
+    const { store, updateCourse, userId } = await prepareCourse([enVideo], { "en-GB": { contents: [enVideo], durationSeconds: 5 } });
+    await store.recordStudyEvent({ userId, courseId: COURSE_ID, lessonId, event: "complete", seconds: 5, clientEventId: "english-before-zh", learningMode: "video", contentId: enVideo.id, contentLanguage: "zh-CN" });
+    let data = await readProductData();
+    const before = data.studyEvents.find((event: { clientEventId: string }) => event.clientEventId === "english-before-zh");
+    assert.equal(before.contentLanguage, "en-GB");
+    assert.equal(before.effectiveContentLanguage, "en-GB");
+    await updateCourse([enVideo], {
+      "en-GB": { contents: [enVideo], durationSeconds: 5 },
+      "zh-CN": { contents: [zhVideo], durationSeconds: 5 },
+    });
+    assert.equal((await store.getLearningOverview(userId, "zh-CN")).courses.find(item => item.courseId === COURSE_ID)?.completedLessonIds.includes(lessonId), false, "adding Chinese material does not reclassify the old English event");
+    assert.ok((await store.getLearningOverview(userId, "en-GB")).courses.find(item => item.courseId === COURSE_ID)?.completedLessonIds.includes(lessonId));
+
+    const legacyUser = await verifiedUser(store, "legacy-event@example.test");
+    await purchaseCourse(store, legacyUser.id);
+    data = await readProductData();
+    data.studyEvents.push({ id: "legacy-study-event", userId: legacyUser.id, courseId: COURSE_ID, lessonId, event: "complete", seconds: 0, clientEventId: "legacy-event", createdAt: new Date(Date.now() + 1000).toISOString(), contentLanguage: "zh-CN", learningMode: "video", contentId: zhVideo.id });
+    data.courses.find((course: ProductCourse) => course.id === COURSE_ID).sections[0].lessons.find((item: { id: string }) => item.id === lessonId).mediaByLanguage = { "en-GB": { contents: [enVideo], durationSeconds: 5 } };
+    await writeProductData(data);
+    assert.ok((await store.getLearningOverview(legacyUser.id, "zh-CN")).courses.find(item => item.courseId === COURSE_ID)?.completedLessonIds.includes(lessonId), "legacy event resolves through the historical effective edition");
+  } finally { await restore(); }
+});
+
+test("a legacy bookmark carrying the old site locale still drives last viewed and recommendation", async () => {
+  const { restore } = await isolate("legacy-bookmark-site-locale-");
+  try {
+    const store = await import("../../services/productStore");
+    const user = await verifiedUser(store, "legacy-site-locale@example.test");
+    await purchaseCourse(store, user.id);
+    const data = await readProductData();
+    const course: ProductCourse = data.courses.find((item: ProductCourse) => item.id === COURSE_ID);
+    course.defaultContentLanguage = "en-GB";
+    const [first, second] = course.sections[0].lessons;
+    first.body = "First body"; first.contents = []; first.mediaByLanguage = undefined;
+    second.body = "Second body"; second.contents = []; second.mediaByLanguage = undefined;
+    await writeProductData(data);
+    const versions = (await store.getLessonBookmarks(user.id, COURSE_ID, "en-GB")).versions[second.id];
+    assert.ok(versions.text);
+    const record = await readProductData();
+    record.studyRecords.push({
+      id: "legacy-site-locale-record", userId: user.id, courseId: COURSE_ID, accessContext: "entitled",
+      startedAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", currentLessonId: null,
+      totalSeconds: 0, progress: 0, completedAt: null,
+      lessonBookmarksByLanguage: {
+        "en-GB": {
+          [second.id]: {
+            text: {
+              mode: "text", contentId: null, paragraphId: "body:paragraph:0", language: "zh-CN",
+              contentVersion: versions.text, revision: 1, updatedAt: "2026-01-01T00:00:00.000Z", clientEventId: "legacy-site-locale",
+            },
+          },
+        },
+      },
+    });
+    await writeProductData(record);
+    const page = await store.getCoursePage(COURSE_ID, user.id, "zh-CN");
+    assert.equal(page.lastViewedLessonId, second.id);
+    assert.equal(page.recommendedLessonId, second.id, "the bookmarked Lesson is recommended instead of the first Lesson");
+    const card = (await store.getLearningOverview(user.id, "zh-CN")).courses.find(item => item.courseId === COURSE_ID)!;
+    assert.equal(card.currentLessonId, second.id);
+  } finally { await restore(); }
+});
+
+test("a partially translated course keeps per-Lesson effective language for cards and preferences", async () => {
+  const { restore } = await isolate("partial-translation-progress-");
+  try {
+    const store = await import("../../services/productStore");
+    const user = await verifiedUser(store, "partial-translation@example.test");
+    await purchaseCourse(store, user.id);
+    const data = await readProductData();
+    const course: ProductCourse = data.courses.find((item: ProductCourse) => item.id === COURSE_ID);
+    course.defaultContentLanguage = "en-GB";
+    const [first, second] = course.sections[0].lessons;
+    const enVideo1 = video("l1-en-video", "/l1-en.mp4");
+    const enText1 = text("l1-en-text", "<p>One</p>");
+    const enVideo2 = video("l2-en-video", "/l2-en.mp4");
+    const enText2 = text("l2-en-text", "<p>Two</p>");
+    const zhVideo2 = video("l2-zh-video", "/l2-zh.mp4");
+    const zhText2 = text("l2-zh-text", "<p>二</p>");
+    first.body = ""; first.contents = [];
+    first.mediaByLanguage = { "en-GB": { contents: [enVideo1, enText1], durationSeconds: 8 } };
+    second.body = ""; second.contents = [];
+    second.mediaByLanguage = {
+      "en-GB": { contents: [enVideo2, enText2], durationSeconds: 8 },
+      "zh-CN": { contents: [zhVideo2, zhText2], durationSeconds: 8 },
+    };
+    await writeProductData(data);
+
+    await store.recordStudyEvent({
+      userId: user.id, courseId: COURSE_ID, lessonId: second.id, event: "open", seconds: 0,
+      learningMode: "text", contentId: zhText2.id, contentLanguage: "zh-CN", clientEventId: "partial-zh-open",
+    });
+    const card = (await store.getLearningOverview(user.id, "zh-CN")).courses.find(item => item.courseId === COURSE_ID)!;
+    assert.equal(card.currentLessonId, second.id);
+    assert.equal(card.currentContentId, zhText2.id, "the card shows the Chinese content the learner opened");
+    assert.ok(card.openedLearningPointCount > 0, "progress is counted on the displayed Chinese track");
+
+    await store.saveCourseLearningMode(user.id, COURSE_ID, "video", second.id, "entitled", "entry", "zh-CN");
+    assert.equal((await store.getCoursePage(COURSE_ID, user.id, "zh-CN")).preferredMode, "video");
+    assert.equal((await store.getCourseLearningModeSelection(user.id, COURSE_ID, { language: "zh-CN" })).preferredMode, "video");
+    const zhSession = await store.readLessonSession(COURSE_ID, user.id, "zh-CN");
+    assert.ok(zhSession.status === "available");
+    assert.equal(zhSession.preferredMode, "video");
+    assert.equal(zhSession.mode, "video");
+    const zhLessonSession = await store.readLessonSession(COURSE_ID, user.id, "zh-CN", second.id);
+    assert.ok(zhLessonSession.status === "available");
+    assert.equal(zhLessonSession.preferredMode, "video");
+    assert.equal(zhLessonSession.mode, "video");
+
+    const firstLesson = await store.getCourseLearningModeSelection(user.id, COURSE_ID, { language: "zh-CN", lessonId: first.id });
+    assert.equal(firstLesson.preferredMode, null, "the untranslated first Lesson uses its English track");
+    assert.equal(firstLesson.mode, null, "the Chinese preference does not preselect an English-only Lesson");
+    assert.equal((await store.getCoursePage(COURSE_ID, user.id, "en-GB")).preferredMode, null, "a Chinese preference does not preselect the English site");
+  } finally { await restore(); }
+});
+
+test("empty site-language variants keep legacy events in the effective language", async () => {
+  const { restore } = await isolate("empty-variant-legacy-event-");
+  try {
+    const store = await import("../../services/productStore");
+    const user = await verifiedUser(store, "empty-variant-event@example.test");
+    await purchaseCourse(store, user.id);
+    const data = await readProductData();
+    const course: ProductCourse = data.courses.find((item: ProductCourse) => item.id === COURSE_ID);
+    const lesson = course.sections.flatMap(section => section.lessons).find(item => item.id === lessonId)!;
+    course.defaultContentLanguage = "en-GB";
+    lesson.body = "Legacy body";
+    lesson.contents = [];
+    lesson.mediaByLanguage = { "zh-CN": { contents: [], durationSeconds: 0 } } as ProductCourse["sections"][number]["lessons"][number]["mediaByLanguage"];
+    data.studyEvents.push({
+      id: "legacy-empty-variant-event", userId: user.id, courseId: COURSE_ID, lessonId, event: "complete",
+      seconds: 0, clientEventId: "legacy-empty-variant", createdAt: new Date(Date.now() + 1000).toISOString(), contentLanguage: "zh-CN",
+    });
+    await writeProductData(data);
+    const chinese = await store.getCoursePage(COURSE_ID, user.id, "zh-CN");
+    const english = await store.getCoursePage(COURSE_ID, user.id, "en-GB");
+    assert.equal(chinese.syllabus.find(item => item.lessonId === lessonId)?.completed, true);
+    assert.equal(english.syllabus.find(item => item.lessonId === lessonId)?.completed, true);
+    for (const locale of ["zh-CN", "en-GB"] as const) {
+      const card = (await store.getLearningOverview(user.id, locale)).courses.find(item => item.courseId === COURSE_ID);
+      assert.ok(card?.completedLessonIds.includes(lessonId), `${locale} keeps the legacy completion`);
+    }
+  } finally { await restore(); }
+});
+
+test("mode preferences and entry checkpoints are scoped by effective language and bookmarks outrank preferences", async () => {  const { restore } = await isolate("localized-entry-mode-");
+  try {
+    const enVideo = video("en-video", "/en.mp4"), zhVideo = video("zh-video", "/zh.mp4");
+    const enText = text("en-text", "<p>Read</p>"), zhText = text("zh-text", "<p>读</p>");
+    const { read, save, store, userId } = await prepareCourse([enVideo, enText], {
+      "en-GB": { contents: [enVideo, enText], durationSeconds: 8 },
+      "zh-CN": { contents: [zhVideo, zhText], durationSeconds: 8 },
+    });
+    await store.saveCourseLearningMode(userId, COURSE_ID, "text", lessonId, "entitled", "entry", "zh-CN");
+    assert.equal((await store.getCourseLearningModeSelection(userId, COURSE_ID, { language: "zh-CN" })).preferredMode, "text");
+    assert.equal((await store.getCourseLearningModeSelection(userId, COURSE_ID, { language: "en-GB" })).preferredMode, null, "a Chinese preference does not preselect English");
+    const zhSession = await store.readLessonSession(COURSE_ID, userId, "zh-CN", lessonId);
+    assert.ok(zhSession.status === "available");
+    assert.equal(zhSession.mode, "text");
+    const enSession = await store.readLessonSession(COURSE_ID, userId, "en-GB", lessonId);
+    assert.ok(enSession.status === "available");
+    assert.equal(enSession.mode, null, "English still asks for a mode");
+    await store.saveCourseLearningMode(userId, COURSE_ID, "video", lessonId, "entitled", "entry", "en-GB");
+    assert.equal((await store.getCourseLearningModeSelection(userId, COURSE_ID, { language: "en-GB" })).preferredMode, "video");
+    assert.equal((await store.getCourseLearningModeSelection(userId, COURSE_ID, { language: "zh-CN" })).preferredMode, "text");
+    const versions = (await read("zh-CN")).versions[lessonId];
+    await save({ mode: "video", language: "zh-CN", contentId: zhVideo.id, contentVersion: versions.video!, positionMs: 1200, expectedRevision: 0, expectedLessonRevision: 0, clientEventId: "zh-video-vs-text-pref" });
+    const zh = await store.readLessonSession(COURSE_ID, userId, "zh-CN", lessonId);
+    assert.ok(zh.status === "available");
+    assert.equal(zh.preferredMode, "text");
+    assert.equal(zh.mode, "video", "the valid bookmark mode is used instead of the saved text preference");
+    assert.deepEqual(resolveLessonEntry({ lessonId, snapshot: zh.bookmarkSnapshot!, completed: false, courseMode: zh.mode, preferredCourseMode: zh.preferredMode, availableModes: ["video", "text"] }),
+      { preferredMode: "video", initialContentId: zhVideo.id, bookmarkRestore: "lp" });
+  } finally { await restore(); }
+});
+
+test("an older edition slot shown in the effective snapshot shares the save revision and is replaced by the effective slot", async () => {
+  const { restore } = await isolate("legacy-edition-slot-revision-");
+  try {
+    const enVideo = video("en-video", "/en.mp4"), enText = text("en-text", "<p>English</p>");
+    const { read, save, userId } = await prepareCourse([enVideo, enText], {
+      "en-GB": { contents: [enVideo, enText], durationSeconds: 8 },
+      // Admin projects an empty site-language variant for an untranslated Lesson.
+      "zh-CN": { contents: [], durationSeconds: 0 },
+    });
+    const legacyTime = "2025-01-01T00:00:00.000Z";
+    const data = await readProductData();
+    data.studyRecords = [
+      ...data.studyRecords.filter((row: { userId: string; courseId: string }) => !(row.userId === userId && row.courseId === COURSE_ID)),
+      {
+        id: "old-zh-edition-record", userId, courseId: COURSE_ID, accessContext: "entitled",
+        startedAt: legacyTime, updatedAt: legacyTime, currentLessonId: null, totalSeconds: 0, progress: 0, completedAt: null,
+        lessonBookmarksByLanguage: {
+          "zh-CN": {
+            [lessonId]: {
+              video: {
+                mode: "video", contentId: enVideo.id, positionMs: 1200, language: "zh-CN", lpNumber: "1.1",
+                contentVersion: "removed-zh-edition", revision: 4, updatedAt: legacyTime, clientEventId: "old-zh-video",
+              },
+            },
+          },
+        },
+      },
+    ];
+    await writeProductData(data);
+    const snapshot = await read("zh-CN");
+    assert.equal(snapshot.bookmarks[lessonId]?.video?.revision, 4, "the legacy edition checkpoint is still shown");
+    const videoSave = await save({
+      mode: "video", language: "zh-CN", contentId: enVideo.id, contentVersion: snapshot.versions[lessonId].video!,
+      positionMs: 2200, expectedRevision: 4, expectedLessonRevision: 4, clientEventId: "effective-video",
+    });
+    assert.equal(videoSave.revision, 5);
+    assert.equal(videoSave.language, "en-GB");
+    const afterVideo = await read("zh-CN");
+    assert.equal(afterVideo.bookmarks[lessonId]?.video?.revision, 5);
+    const textSave = await save({
+      mode: "text", language: "zh-CN", contentId: enText.id, paragraphId: "en-text:paragraph:0",
+      contentVersion: afterVideo.versions[lessonId].text!, expectedRevision: 0, expectedLessonRevision: 5, clientEventId: "effective-text",
+    });
+    assert.equal(textSave.revision, 1);
+    const afterText = await read("zh-CN");
+    assert.equal(afterText.bookmarks[lessonId]?.video?.revision, 5);
+    assert.equal(afterText.bookmarks[lessonId]?.text?.revision, 1);
+    assert.deepEqual((await read("en-GB")).bookmarks[lessonId]?.text, textSave, "reloading the effective site keeps the saved checkpoint");
+
+    // Primary and legacy slots can also hold different modes at the same time.
+    const split = await readProductData();
+    const record = split.studyRecords.find((row: { userId: string; courseId: string }) => row.userId === userId && row.courseId === COURSE_ID);
+    record.lessonBookmarksByLanguage = {
+      "zh-CN": { [lessonId]: { video: { ...videoSave, revision: 4, clientEventId: "old-split-video" } } },
+      "en-GB": { [lessonId]: { text: { ...textSave, revision: 2, clientEventId: "primary-text" } } },
+    };
+    await writeProductData(split);
+    const splitSnapshot = await read("zh-CN");
+    assert.equal(splitSnapshot.bookmarks[lessonId]?.video?.revision, 4);
+    assert.equal(splitSnapshot.bookmarks[lessonId]?.text?.revision, 2);
+    const splitVideo = await save({
+      mode: "video", language: "zh-CN", contentId: enVideo.id, contentVersion: splitSnapshot.versions[lessonId].video!,
+      positionMs: 3200, expectedRevision: 4, expectedLessonRevision: 6, clientEventId: "split-video-save",
+    });
+    assert.equal(splitVideo.revision, 5);
+    const splitText = await save({
+      mode: "text", language: "zh-CN", contentId: enText.id, paragraphId: "en-text:paragraph:0",
+      contentVersion: splitSnapshot.versions[lessonId].text!, expectedRevision: 2, expectedLessonRevision: 7, clientEventId: "split-text-save",
+    });
+    assert.equal(splitText.revision, 3);
+    const settled = await read("zh-CN");
+    assert.equal(settled.bookmarks[lessonId]?.video?.revision, 5);
+    assert.equal(settled.bookmarks[lessonId]?.text?.revision, 3);
   } finally { await restore(); }
 });

@@ -1,6 +1,7 @@
 import { totalCourseMinutes } from "@/lib/courseDuration";
 import type { CourseLearningMode } from "@/contracts/course-learning-mode";
 import { localizedTitle } from "@/lib/courseTitles";
+import { effectiveLessonNumber } from "@/lib/courseSyllabus";
 import {
   courseProgressFromUniqueLearningPoints,
   type AccessState,
@@ -29,6 +30,8 @@ export type CourseSyllabusItem = {
   continuable?: boolean;
   completed?: boolean;
   lessonId: string;
+  /** Effective Lesson Number (Admin lessonNumber when present, else index + 1). */
+  number: number;
   title: string;
   access: SyllabusAccess;
   openable: boolean;
@@ -52,6 +55,11 @@ export type CoursePage = {
   nextPreviewLessonId: string | null;
   /** Recommended resume/preview target; entitled syllabus rows each retain their own entry. */
   actionLessonId: string | null;
+  /** Unique Continue target; null when all visible Lessons are complete or access is not live. */
+  recommendedLessonId: string | null;
+  /** Most recently viewed visible Lesson in the requested language track. */
+  lastViewedLessonId: string | null;
+  entitlementScope?: "course" | "category" | "everything";
 };
 
 type CourseLike = {
@@ -60,7 +68,7 @@ type CourseLike = {
   titlesByLanguage?: Record<string, string>;
   category?: string | null;
   status: string;
-  sections: Array<{ lessons: Array<{ id: string; title: string; titlesByLanguage?: Record<string, string>; isPublic: boolean; durationMinutes?: number; videoDurationSeconds?: number | null }> }>;
+  sections: Array<{ lessons: Array<{ id: string; title: string; titlesByLanguage?: Record<string, string>; isPublic: boolean; durationMinutes?: number; videoDurationSeconds?: number | null; lessonNumber?: number }> }>;
 };
 
 /** D1.1 Identity is title / track / lesson count / preview-available from the store. */
@@ -127,6 +135,8 @@ export function emptyFailedCoursePage(): CoursePage {
     progress: null,
     nextPreviewLessonId: null,
     actionLessonId: null,
+    recommendedLessonId: null,
+    lastViewedLessonId: null,
   };
 }
 
@@ -159,13 +169,13 @@ export function buildCoursePage(input: {
     ...(pageState === "available" && input.course.adminPublishedVersionId
       ? { publishedVersionId: input.course.adminPublishedVersionId } : {}),
     identity: courseIdentityFrom(input.course, input.locale),
-    syllabus: lessons.map((lesson) => {
+    syllabus: lessons.map((lesson, index) => {
       const access = syllabusAccessForLesson({
         pageState,
         hasLiveEntitlement: input.hasLiveEntitlement,
         isPublic: lesson.id === previewLessons[0]?.id,
       });
-      return { lessonId: lesson.id, title: input.locale ? localizedTitle(lesson.title, lesson.titlesByLanguage, input.locale) : lesson.title, access, openable: access === "previewable" || access === "entitled" };
+      return { lessonId: lesson.id, number: effectiveLessonNumber(lesson, index + 1), title: input.locale ? localizedTitle(lesson.title, lesson.titlesByLanguage, input.locale) : lesson.title, access, openable: access === "previewable" || access === "entitled" };
     }),
     cta,
     secondaryCta: resolveCoursePageSecondaryCta(cta),
@@ -175,5 +185,7 @@ export function buildCoursePage(input: {
     progress: computed.progress,
     nextPreviewLessonId: previewLessons.find((lesson) => !input.openedLessonIds.includes(lesson.id))?.id || null,
     actionLessonId: pageState === "available" ? lessons[0]?.id || null : null,
+    recommendedLessonId: null,
+    lastViewedLessonId: null,
   };
 }

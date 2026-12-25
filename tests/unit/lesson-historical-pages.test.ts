@@ -61,6 +61,17 @@ test("historical bilingual learning and trial pages retain the correct edition, 
     });
     for (const locale of locales) await t.test(locale+(entitled?" learn":" trial"),async()=>{
       const route = entitled ? learn : preview;
+      if (entitled && locale === "zh-CN") {
+        // Legacy flat preferences belong to the default content language, so a
+        // first Chinese-site visit asks for a Chinese learning mode.
+        await assert.rejects(() => route({params:Promise.resolve({locale,courseId:COURSE_ID,slug:COURSE_ID}),searchParams:Promise.resolve({lessonId:"lesson"})}), error => {
+          assert.match(String((error as { digest?: string }).digest), /lessonEntry=lesson/);
+          return true;
+        });
+        await store.editProductData(data=>{
+          data.users.find(item=>item.id===user.id)!.courseLearningModePreferencesByLanguage = {[COURSE_ID]:{"zh-CN":{entitled:"video"}}};
+        });
+      }
       const page = await route({params:Promise.resolve({locale,courseId:COURSE_ID,slug:COURSE_ID}),searchParams:Promise.resolve({lessonId:"lesson"})});
       const props = page.props.children.props;
       const lesson: ProductLesson = props.lesson;

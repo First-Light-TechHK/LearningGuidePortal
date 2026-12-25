@@ -3,8 +3,7 @@ import { CourseProvides } from "@/components/portal/CourseProvides";
 import { localizedCourseCopy } from "@/lib/courseTitles";
 import { lessonForLanguage } from "@/lib/adminCourseAdapter";
 import { getLessonBookmarks } from "@/services/productStore";
-import { latestLessonBookmark, lessonModeBookmark } from "@/lib/lessonBookmarkDisplay";
-import { availableLessonMode, localizedLessonModes } from "@/lib/previewLessonPresentation";
+import { latestValidBookmarkForLesson } from "@/lib/lessonBookmarkDisplay";
 import Image from "next/image";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
@@ -17,6 +16,7 @@ import { formatPlanPrice } from "@/lib/planPricing";
 import { getCoursePage, getProductCourse, getCourseLearningMode, getPortalContent, isHiddenAdminCourse, listPlans } from "@/services/productStore";
 import { CourseLearningModeDialog } from "@/components/portal/CourseLearningModeDialog";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
+import { courseTrackLanguage, lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
 import { CourseThumbnail } from "@/components/portal/CourseThumbnail";
 import { CourseCurriculumAction } from "@/components/portal/CourseCurriculumAction";
 import { CourseCurriculumDisclosure } from "@/components/portal/CourseCurriculumDisclosure";
@@ -47,7 +47,6 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const user = await currentProductUser();
   const [page, course, portal] = await Promise.all([getCoursePage(slug, user?.id, locale), getProductCourse(slug), getPortalContent()]);
   if (!course && await isHiddenAdminCourse(slug)) notFound();
-  const savedMode = user && course ? await getCourseLearningMode(user.id, course.id) : null;
   // A visitor signs in to return to the course detail, not to replay the
   // unauthenticated lesson-entry redirect. Preview remains an explicit action.
   const courseDetailHref = `/${locale}/portal/courses/${encodeURIComponent(slug)}`;
@@ -55,10 +54,14 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const entryLessonId = query?.lessonEntry;
   const hasCourseAccess = page.cta === "continue_learning";
   const primaryLessonId = coursePrimaryLessonId(page);
-  const needsMode = !savedMode && Boolean(course && availableCourseLearningModes(course, locale).length > 1);
   const entryLesson = page.pageState === "available" && entryLessonId
     ? page.syllabus.find(lesson => lesson.lessonId === entryLessonId && lesson.openable)
     : null;
+  const courseLessons = new Map(course?.sections.flatMap(section => section.lessons.map(lesson => [lesson.id, lesson] as const)) || []);
+  const entryLessonRaw = entryLesson ? courseLessons.get(entryLesson.lessonId) : undefined;
+  const savedMode = user && course ? await getCourseLearningMode(user.id, course.id, { language: locale, lessonId: entryLesson?.lessonId }) : null;
+  const modeLanguage = course ? (entryLesson ? lessonEffectiveLanguage(course, entryLessonRaw, locale) : courseTrackLanguage(course, locale)) : locale;
+  const needsMode = !savedMode && Boolean(course && availableCourseLearningModes(course, modeLanguage).length > 1);
   const entryDestination = course && entryLesson ? entryLesson.access === "entitled"
     ? `/${locale}/account/learn/${course.id}?lessonId=${encodeURIComponent(entryLesson.lessonId)}`
     : `/${locale}/portal/courses/${course.id}/public-lesson?lessonId=${encodeURIComponent(entryLesson.lessonId)}` : null;
@@ -86,7 +89,6 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const lessonMetadata = new Map(course?.sections.flatMap(section => section.lessons.map(lesson => [lesson.id, {
     // Only public syllabus metadata, never protected lesson body/content.
     description: lessonForLanguage(lesson, locale, course.defaultContentLanguage).summary?.trim() || "",
-    modes: localizedLessonModes(lesson, locale, course.defaultContentLanguage),
   }] as const)) || []);
 
   return (
@@ -101,6 +103,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
           publishedVersionId: course.adminPublishedVersionId,
           bookmarkRevision: page.bookmarkRevision, preferredMode: page.preferredMode,
           pageState: page.pageState, cta: page.cta, actionLessonId: page.actionLessonId,
+          lastViewedLessonId: page.lastViewedLessonId,
           progress: page.progress, openedLearningPointCount: page.openedLearningPointCount,
           continuableLessonIds: page.syllabus.filter(lesson => lesson.continuable).map(lesson => lesson.lessonId),
           completedLessonIds: page.syllabus.filter(lesson => lesson.completed).map(lesson => lesson.lessonId),
@@ -151,21 +154,17 @@ export default async function CourseDetailPage({ params, searchParams }: {
                     <span className={styles.toggle}><span className={styles.less}>{detail.less}</span><span className={styles.more}>{detail.more}</span><Image src={asset("chevron-up")} alt="" width={16} height={16} /></span>
                   </>}>
                   <div className={styles.lessonList}>
-                    {page.syllabus.map((lesson, index) => {
+                    {page.syllabus.map((lesson) => {
                       const lessonHref = !course || !lesson.openable ? null : lesson.access === "entitled"
                         ? `/${locale}/account/learn/${course.id}?lessonId=${encodeURIComponent(lesson.lessonId)}`
                         : `/${locale}/portal/courses/${course.id}/public-lesson?lessonId=${encodeURIComponent(lesson.lessonId)}`;
                       const metadata = lessonMetadata.get(lesson.lessonId);
-                      const lessonMode = page.preferredMode ? availableLessonMode(metadata?.modes, page.preferredMode) : null;
                       const versions = bookmarkSnapshot?.versions[lesson.lessonId];
-                      const latestBookmark = bookmarkSnapshot ? latestLessonBookmark(bookmarkSnapshot.bookmarks, lesson.lessonId, versions) : undefined;
-                      const bookmark = bookmarkSnapshot && lessonMode
-                        ? lessonModeBookmark(bookmarkSnapshot.bookmarks, lesson.lessonId, versions, lessonMode)
-                        : latestBookmark;
-                      const lastStudied = lesson.lessonId === page.actionLessonId && (page.openedLearningPointCount > 0 || Boolean(latestBookmark));
+                      const bookmark = bookmarkSnapshot ? latestValidBookmarkForLesson(bookmarkSnapshot.bookmarks, versions, lesson.lessonId) : undefined;
+                      const lastStudied = hasCourseAccess && lesson.lessonId === page.lastViewedLessonId;
                       return <article className={`${styles.lesson} ${lastStudied ? styles.lastStudied : ""}`} key={lesson.lessonId} data-lesson-id={lesson.lessonId} data-lesson-access={lesson.access} data-lesson-openable={lesson.openable ? "true" : "false"}>
                         <div className={styles.lessonMain}>
-                          <h3><span>{detail.lesson} {index + 1}</span><span className={styles.lessonTitle} title={lesson.title}>{lesson.title}</span></h3>
+                          <h3><span>{detail.lesson} {lesson.number}</span><span className={styles.lessonTitle} title={lesson.title}>{lesson.title}</span></h3>
                           {metadata?.description && <p className={styles.lessonDescription} title={metadata.description}>{metadata.description}</p>}
                         </div>
                         {lastStudied && <span className={styles.lastStudiedTag}>{detail.lastStudied}</span>}

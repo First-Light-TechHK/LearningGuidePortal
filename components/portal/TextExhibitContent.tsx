@@ -6,6 +6,7 @@ import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import { textExhibitPositions } from "@/lib/textExhibitLayout";
 import { textExhibitSamples } from "@/lib/textExhibitSamples";
+import { COURSE_FONT_TAGS, isCourseFontValue } from "@/contracts/course-fonts";
 import { SafeLessonHtml, sanitiseLessonHtml } from "./CourseMediaPreview";
 import { VideoExhibitBar } from "./VideoExhibitBar";
 import { ExhibitDialog } from "./ExhibitDialog";
@@ -25,7 +26,16 @@ export function TextExhibitContent({ html, locale, exhibitMode, nodes = NO_NODES
     const document = new DOMParser().parseFromString(sanitiseLessonHtml(html), "text/html");
     // Inline exhibit references are reading text, including legacy imported markers.
     document.body.querySelectorAll(".instance-node, [data-instance-type], [data-node-id]").forEach(marker => {
-      marker.replaceWith(...Array.from(marker.childNodes));
+      const font = marker.getAttribute("data-font");
+      if (COURSE_FONT_TAGS.has(marker.localName) && isCourseFontValue(font)) {
+        // Keep an author-chosen font when its wrapper marker is removed.
+        const span = document.createElement("span");
+        span.setAttribute("data-font", font);
+        span.append(...Array.from(marker.childNodes));
+        marker.replaceWith(span);
+      } else {
+        marker.replaceWith(...Array.from(marker.childNodes));
+      }
     });
     const elements = Array.from(document.body.childNodes);
     const count = document.body.querySelectorAll(":scope > p").length;

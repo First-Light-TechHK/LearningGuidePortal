@@ -104,7 +104,7 @@ test("video exhibit surfaces follow clip windows and preserve playback across di
       await modeSwitch.waitFor();
       const modeControl=page.locator("[data-reading-outline] .lg-ant-select");
       const setMode=async(mode:"text"|"video")=>{await modeSwitch.click();await page.getByRole("option",{name:mode==="text"?getMessages(locale).previewVideoDesign.textMode:getMessages(locale).previewVideoDesign.videoMode,exact:true}).click();};
-      await page.getByRole("navigation", { name: getMessages(locale).readingNavigation.label }).waitFor();
+      await page.locator("[data-learning-header]").waitFor();
       assert.ok((await modeControl.boundingBox())!.width<=120);
       await page.waitForLoadState("networkidle");
       assert.notEqual(await page.evaluate(()=>(window as unknown as {refreshed?:boolean}).refreshed),true,"background open saves must not refresh and interrupt the mode dropdown");

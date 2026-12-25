@@ -8,7 +8,11 @@ import { CatalogueCourseCard } from "@/components/portal/CatalogueCourseCard";
 import { PortalFooter } from "@/components/portal/PortalFooter";
 import { PortalHeader } from "@/components/portal/PortalHeader";
 import { BannerCarousel } from "@/components/portal/BannerCarousel";
+import { BannerSlides } from "@/components/portal/BannerSlides";
+import { resolveHomeBanners } from "@/lib/homeBanners";
+import { adminCatalogueEnabled } from "@/services/adminCatalogue";
 import { signCourseCover } from "@/services/courseCoverSigning";
+import { homePopularCourses } from "@/lib/popularCourses";
 import styles from "@/components/portal/home.module.css";
 
 export default async function PortalHome({ params }: { params: Promise<{ locale: string }> }) {
@@ -17,14 +21,16 @@ export default async function PortalHome({ params }: { params: Promise<{ locale:
   const copy = getMessages(locale).portal;
   const home = getMessages(locale).homeDesign;
   const courses = await listPublishedCourses();
-  const popularCourses = [...courses].reverse().slice(0, 6);
+  const popularCourses = await homePopularCourses(courses);
   const content = await getPortalContent();
   const user = await currentProductUser();
+  const adminMode = adminCatalogueEnabled();
+  const banners = adminMode ? await resolveHomeBanners(locale) : null;
 
   return (
     <main className={`portal-page portal-home-page ${styles.page}`}>
       <PortalHeader locale={locale} signedIn={Boolean(user)} displayName={user?.nickname} avatarUrl={user?.avatarPath ? "/api/my-learning/avatar" : undefined} />
-      <BannerCarousel locale={locale} home />
+      {adminMode ? banners ? <BannerSlides locale={locale} items={banners} home /> : null : <BannerCarousel locale={locale} home />}
 
       <section className={styles.courses} aria-labelledby="course-heading">
         <h2 id="course-heading">{home.popular}</h2>

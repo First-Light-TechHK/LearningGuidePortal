@@ -229,6 +229,93 @@ test("trial preview configuration keeps zero cutoffs and leaves old or private l
   assert.equal(lessons[3]!.preview, undefined, "private lessons do not receive trial settings");
 });
 
+test("split text contents keep per-content previewHtml boundaries and their cutoff counts", async () => {
+  const { buildTextLessonPreview } = await import("../../services/textLessonPreview");
+  const asset = (id: string) => `/api/portal/v1/media/${detail.id}/assets/${id}`;
+  const splitContents = (preview: string[]) => [
+    { id: "text-1", title: "One", type: "text", mode: "lecture", html: "<h1>One</h1><p>ONE-SECRET</p>", previewHtml: preview[0] ?? "", nodes: [] },
+    { id: "text-2", title: "Two", type: "text", mode: "lecture", html: "<h1>Two</h1><p>TWO-SECRET</p>", previewHtml: preview[1] ?? "", nodes: [] },
+    { id: "text-3", title: "Three", type: "text", mode: "lecture", html: "<h1>Three</h1><p>THREE-SECRET</p>", previewHtml: preview[2] ?? "", nodes: [{ id: "hidden", title: "Hidden", type: "image", url: asset("hidden-asset"), triggerTime: 0 }] },
+  ];
+  const project = (trial: Record<string, unknown>, variant: Record<string, unknown>, contents: unknown[]) =>
+    toProductCourseDetail({
+      ...detail,
+      defaultContentLanguage: "en-GB",
+      learningLanguages: ["en-GB"],
+      sections: [{ id: "all", title: "Lessons", lessons: [{
+        id: "split-lesson", title: "Split lesson", isPublic: true, trial, contents,
+        mediaByLanguage: { "en-GB": { durationSeconds: 60, contents, ...variant } },
+      }] }],
+    }, NOW);
+
+  const cutoffContents = splitContents(["<h1>One</h1><p>ONE-SECRET</p>", "<h1>Two</h1><p>TWO-SECRET</p>", ""]);
+  const cutoff = project(
+    { videoCutoffSeconds: 30, textCutoffLearningPointId: "lp-2", textCutoffCode: "T2" },
+    { videoCutoffSeconds: 30, textCutoffLearningPointId: "lp-2", textCutoffCode: "T2" },
+    cutoffContents,
+  );
+  const lesson = cutoff.sections[0]!.lessons[0]!;
+  assert.deepEqual(lesson.preview, { textPointCount: 1, videoLimitSeconds: 30 });
+  assert.deepEqual(lesson.mediaByLanguage?.["en-GB"].preview, { textPointCount: 1, videoLimitSeconds: 30 });
+  const localized = lessonForLanguage(lesson, "en-GB", cutoff.defaultContentLanguage);
+  assert.equal(localized.preview?.textPointCount, 1);
+  const guest = buildTextLessonPreview(localized, cutoff.id, false, cutoff);
+  assert.deepEqual(guest.textPreview?.points, { "text-1": "full", "text-2": "full", "text-3": "locked" });
+  assert.match(guest.contents[0]!.html!, /ONE-SECRET/);
+  assert.match(guest.contents[1]!.html!, /TWO-SECRET/);
+  assert.deepEqual(guest.contents[2], { id: "text-3", title: "Three", type: "text", mode: "lecture", nodes: [] });
+  assert.doesNotMatch(JSON.stringify(guest), /THREE-SECRET|hidden-asset/);
+  const enrolled = buildTextLessonPreview(localized, cutoff.id, true, cutoff);
+  assert.equal(enrolled.textPreview, undefined);
+  assert.match(enrolled.contents[2]!.html!, /THREE-SECRET/);
+  assert.equal(enrolled.contents[2]!.nodes.length, 1);
+
+  const noneContents = splitContents(["", "", ""]);
+  const none = project(
+    { videoCutoffSeconds: 30, textCutoffLearningPointId: null, textCutoffCode: null },
+    { videoCutoffSeconds: 30, textCutoffLearningPointId: null, textCutoffCode: null },
+    noneContents,
+  );
+  const noneLesson = none.sections[0]!.lessons[0]!;
+  assert.deepEqual(noneLesson.preview, { textPointCount: 0, videoLimitSeconds: 30 });
+  assert.deepEqual(noneLesson.mediaByLanguage?.["en-GB"].preview, { textPointCount: 0, videoLimitSeconds: 30 });
+  const noneLocalized = lessonForLanguage(noneLesson, "en-GB", none.defaultContentLanguage);
+  assert.equal(noneLocalized.preview?.textPointCount, 0);
+  const locked = buildTextLessonPreview(noneLocalized, none.id, false, none);
+  assert.deepEqual(locked.textPreview?.points, { "text-1": "locked", "text-2": "locked", "text-3": "locked" });
+  assert.doesNotMatch(JSON.stringify(locked), /ONE-SECRET|TWO-SECRET|THREE-SECRET|hidden-asset/);
+  for (const content of locked.contents) {
+    assert.equal("html" in content, false);
+    assert.deepEqual(content.nodes, []);
+  }
+});
+
+test("localized lesson summaries prefer summariesByLanguage even without a matching media variant", () => {
+  const course = toProductCourseDetail({
+    ...detail,
+    defaultContentLanguage: "en-GB",
+    learningLanguages: ["en-GB"],
+    sections: [{ id: "all", title: "Lessons", lessons: [{
+      id: "summary-lesson", title: "Lesson", titlesByLanguage: { "en-GB": "Lesson", "zh-CN": "中文课时" },
+      summary: "English default",
+      summariesByLanguage: { "en-GB": "English description", "zh-CN": "中文简介" },
+      mediaByLanguage: { "en-GB": { summary: "English media", durationSeconds: 60, contents: [] } },
+    }] }],
+  }, NOW);
+  const lesson = course.sections[0]!.lessons[0]!;
+  assert.deepEqual(lesson.summariesByLanguage, { "en-GB": "English description", "zh-CN": "中文简介" });
+  const zh = lessonForLanguage(lesson, "zh-CN", course.defaultContentLanguage);
+  assert.equal(zh.title, "中文课时");
+  assert.equal(zh.summary, "中文简介");
+  assert.equal(lessonForLanguage(lesson, "en-GB", course.defaultContentLanguage).summary, "English description");
+  assert.equal(lessonForLanguage(lesson, "en-GB").summary, "English description");
+  for (const blank of ["", "   ", "\t\n"]) {
+    assert.equal(lessonForLanguage({ ...lesson, summariesByLanguage: { "zh-CN": blank } }, "zh-CN", "en-GB").summary, "English media");
+    assert.equal(lessonForLanguage({ ...lesson, summariesByLanguage: { "zh-CN": blank }, mediaByLanguage: { "en-GB": { summary: blank, durationSeconds: 60, contents: [] } } }, "zh-CN", "en-GB").summary, "English default");
+    assert.equal(lessonForLanguage({ ...lesson, summariesByLanguage: { "zh-CN": blank }, mediaByLanguage: { "zh-CN": { summary: "中文媒", durationSeconds: 60, contents: [] } } }, "zh-CN", "en-GB").summary, "中文媒");
+  }
+});
+
 test("unknown categories fall back to European Humanities", () => {
   assert.equal(mapAdminCategory("Science"), "Science");
   assert.equal(mapAdminCategory("science"), "Science", "case differences still match");

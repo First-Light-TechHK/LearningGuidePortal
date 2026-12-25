@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Page } from "playwright/test";
 import { locales, type Locale } from "../../lib/i18n/config";
 import { foreignText, renderedText } from "./locale-purity";
-import { getMessages, landmarks, other, redirects, routes, switches, unavailable } from "./locale-routes";
+import { getMessages, immersive, landmarks, other, redirects, routes, switches, unavailable } from "./locale-routes";
 import { COURSE_ID, createGroup, newMember, scheduleSession } from "./study-group-helpers";
 
 type Row = {
@@ -14,7 +14,8 @@ type Row = {
 };
 const support = "/account/my-learning/support/[id]";
 const settings = "/account/my-learning/settings";
-const pendingReview = ["/terms-of-service", "/portal/payment/checkout", "/portal/payment/success"];
+const paidDemoRoutes = ["/portal/payment/checkout", "/portal/payment/success"];
+const pendingReview = ["/terms-of-service", ...paidDemoRoutes];
 const switchLabel = { "en-GB": "切换到简体中文", "zh-CN": "Switch to English" };
 
 async function isolate(context: BrowserContext, origin: string) {
@@ -66,7 +67,7 @@ async function fixtures(browser: Browser, origin: string, locale: Locale) {
     device: `${desktop!.name} · Chrome`,
     path: (route: string) => route.replace("[slug]", COURSE_ID).replace("[courseId]", COURSE_ID)
       .replace("[sessionId]", session).replace("[id]", "00000000-0000-4000-8000-000000000001"),
-    query: (route: string) => route.startsWith("/portal/payment/") ? "?orderId=" + encodeURIComponent(order.id)
+    query: (route: string) => paidDemoRoutes.includes(route) ? "?orderId=" + encodeURIComponent(order.id)
       : route === "/portal/password-reset-sent" ? "?email=test@example.com" : "",
     close: () => Promise.all([guest.close(), account.close()]),
   };
@@ -116,9 +117,19 @@ async function verifyPage(page: Page, target: string, locale: Locale, f: Fixture
     await expect(page.locator("nav.portal-nav")).toHaveAttribute("aria-label", messages.portal.navigation.primaryLabel);
     row.checks += 3;
   } else if (target.includes("/learn/") || target.endsWith("/public-lesson")) {
-    const toolbar = page.locator("nav[data-reading-toolbar]");
+    const toolbar = page.locator("[data-reading-toolbar]");
     await expect(toolbar).toHaveAttribute("aria-label", messages.readingNavigation.label);
     row.checks += 1;
+  }
+  if (immersive.includes(target)) {
+    const header = page.locator("[data-learning-header]");
+    await expect(header).toBeVisible();
+    await expect(page.locator(".portal-language")).toHaveCount(0);
+    await expect(page.locator("nav.portal-nav")).toHaveCount(0);
+    await expect(page.locator(".portal-header")).toHaveCount(0);
+    await expect(header.getByRole("link", { name: messages.readingNavigation.backToCourse, exact: true })).toBeVisible();
+    await expect(header.getByRole("link", { name: messages.readingNavigation.myLearning, exact: true })).toBeVisible();
+    row.checks += 4;
   }
   // Only learner-provided data, fixed product names and actual course material.
   const data = [f.email];
@@ -180,7 +191,7 @@ async function visit(f: Fixtures, row: Row) {
   const page = signed ? f.account : f.guest;
   const opposite = other(locale);
   row.state = unavailable[route] ? "host restriction" : route === support ? "missing enquiry (404)" : signed ? "learner" : "guest";
-  if (route.startsWith("/portal/payment/")) row.state = "learner, paid demo trial";
+  if (paidDemoRoutes.includes(route)) row.state = "learner, paid demo trial";
   if (route === "/portal/bind-email") row.state = "verified account";
   if (route === "/portal/subscription/confirmation") row.state = "missing quote";
   if (route === "/portal/bind-email/verify" || route === "/portal/reset-password" || route === "/portal/verify-email") row.state = "invalid token";
@@ -351,6 +362,36 @@ test("locales × page routes: verify actual language, content and persisted pref
   writeFileSync(report, JSON.stringify({ routes, locales, rows, runtime }, null, 2) + "\n");
   await info.attach("portal-browser", { path: report, contentType: "application/json" });
   expect(failures).toEqual([]);
+});
+
+test("guest auth redirects and missing courses keep their HTTP status at loading boundaries", async ({ browser, baseURL }) => {
+  const origin = baseURL!;
+  const context = await browser.newContext({ baseURL: origin });
+  try {
+    await isolate(context, origin);
+    const lessonId = "pleasure-and-the-good-life";
+    for (const locale of locales) {
+      const destinations = [
+        { path: `/${locale}/account/my-learning`, returnTo: `/${locale}/account/my-learning` },
+        { path: `/${locale}/portal/courses/${COURSE_ID}/public-lesson`, returnTo: `/${locale}/portal/courses/${COURSE_ID}/public-lesson` },
+        { path: `/${locale}/portal/courses/${COURSE_ID}/understanding`, returnTo: `/${locale}/portal/courses/${COURSE_ID}/understanding?lessonId=${lessonId}` },
+      ];
+      for (const { path, returnTo } of destinations) {
+        const response = await context.request.get(path, { maxRedirects: 0 });
+        expect(response.status(), path).toBe(307);
+        const location = new URL(response.headers().location, origin);
+        expect(location.pathname, path).toBe(`/${locale}/portal/sign-in`);
+        expect(location.searchParams.get("returnTo"), path).toBe(returnTo);
+      }
+      for (const suffix of ["public-lesson", "understanding"]) {
+        const path = `/${locale}/portal/courses/missing-course/${suffix}`;
+        const response = await context.request.get(path, { maxRedirects: 0 });
+        expect(response.status(), path).toBe(404);
+      }
+    }
+  } finally {
+    await context.close();
+  }
 });
 
 // These fixed strings represent previously used test devices. The live browser

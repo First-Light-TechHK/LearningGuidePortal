@@ -3,6 +3,8 @@ import { AssessmentError, type SavedAssessment } from "@/contracts/lesson-assess
 import { readTutorSession, saveLessonAssessment } from "@/repositories/lessonAssessmentRepository";
 import { assessmentContext, readAssessment } from "./lessonAssessmentService";
 import { askApplicationTutor, tutorCourseRef, type ApplicationTutorReply } from "./ksTutorClient";
+import { lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
+import { lessonSlots } from "@/lib/courseSyllabus";
 
 type Exchange = ApplicationTutorReply & { message: string; sentAt?: string; receivedAt?: string };
 type SessionRecord = SavedAssessment & {
@@ -45,6 +47,9 @@ async function runApplicationTutor(userId: string, courseId: string, lessonId: s
   const { course } = await assessmentContext(userId, courseId);
   const questionId = (value as { questionId?: unknown }).questionId;
   if (questionId !== undefined && (typeof questionId !== "string" || !questionId)) throw new AssessmentError("ASSESSMENT_INVALID");
+  const sourceLesson = lessonSlots(course).find(item => item?.id === lessonId);
+  if (!sourceLesson) throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
+  const effectiveLanguage = lessonEffectiveLanguage(course, sourceLesson, locale);
   const assessment = await readAssessment(userId, course.id, lessonId, "application", locale, questionId);
   const evaluation = assessment?.evaluation;
   if (!evaluation?.result || evaluation.status !== "done" || evaluation.id !== evaluationId ||
@@ -100,10 +105,10 @@ async function runApplicationTutor(userId: string, courseId: string, lessonId: s
       ...(unified && {dialogueVersion: "socratic.v2"}),
       teachingVersion: "teaching.v1", teaching: source.teaching,
       ...(pin && { courseVersionId: pin.courseVersionId, lessonId, assessmentId: pin.assessmentId, applicationQuestionId: pin.applicationQuestionId }),
-      contentLanguage: pin?.contentLanguage ?? assessment?.contentLanguage ?? course.defaultContentLanguage ?? "en-GB",
+      contentLanguage: pin?.contentLanguage ?? assessment?.contentLanguage ?? effectiveLanguage,
       evaluationId, externalCourseId: course.slug, releaseId: evaluation.releaseId, bindingId,
       question: evaluation.questionParagraphs.join("\n\n"), answer,
-      locale: evaluation.locale ?? locale, uiLocale: locale, userId, message: text, state, seen: [...exposed],
+      locale: effectiveLanguage, uiLocale: locale, userId, message: text, state, seen: [...exposed],
       assessment: feedback && ["application_feedback.v2","application_feedback.v3","application_feedback.v4"].includes(feedback.schemaVersion) ? feedback : undefined,
       discipline: pin ? pin.discipline : course.category === "Society" ? undefined : course.category,
       regenerate: action === "regenerate" ? last?.text : undefined,

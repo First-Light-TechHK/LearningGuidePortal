@@ -38,7 +38,8 @@ function CloseIcon() {
 }
 
 
-export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLessonCourseware }: { locale: "en-GB" | "zh-CN"; courseId: string; lessonId: string; copy: Copy; onClose?: () => void; getLessonCourseware?: () => CoursewareQuestion | null }) {
+export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, onClose, getLessonCourseware }: { locale: "en-GB" | "zh-CN"; learningLanguage?: "en-GB" | "zh-CN"; courseId: string; lessonId: string; copy: Copy; onClose?: () => void; getLessonCourseware?: () => CoursewareQuestion | null }) {
+  const requestLanguage = learningLanguage ?? locale;
   const actions = getMessages(locale).learning;
   const coursewareCopy = getMessages(locale).courseware;
   const [mode, setMode] = useState<TutorMode>("lecture");
@@ -90,7 +91,7 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
     setAppliedSuggestion(undefined);
     setConversationId("");
     setWelcome("");
-    void fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&locale=${locale}`, { signal: history.signal })
+    void fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&locale=${requestLanguage}`, { signal: history.signal })
       .then(async (response) => {
         if (!response.ok) return null;
         return await response.json() as { conversation?: History; welcome?: string };
@@ -125,7 +126,7 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
     };
     // 2026-10-27：mode 不再作为依赖 —— 切换 Lecture / Socratic 只影响后续请求的提示词注入，
     // 不重置当前聊天会话（对话已按 course+lesson 共享，不再按 mode 隔离）。
-  }, [courseId, lessonId, locale]);
+  }, [courseId, lessonId, locale, requestLanguage]);
 
   useEffect(() => {
     const node = listRef.current;
@@ -162,7 +163,7 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
     const next = [...prior, question, { role: "assistant" as const, content: "", createdAt }];
     beforeSendRef.current = messages;
     setMessages(next);
-    const fetchHistory = () => fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&locale=${locale}`, { signal: controller.signal });
+    const fetchHistory = () => fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&locale=${requestLanguage}`, { signal: controller.signal });
     let answerId = pendingRetry?.answerId;
     let courseware = pendingRetry?.courseware;
     let readingReply = false;
@@ -190,7 +191,7 @@ export function TutorChat({ locale, courseId, lessonId, copy, onClose, getLesson
           ? { referenceId: active.reference.id, instanceId: active.instanceId, state }
           : active || selectedExperiment === "none" ? undefined : lessonExperiment;
       }
-      const response = await fetch("/api/ai-tutor", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/x-ndjson" }, body: JSON.stringify({ eventId, courseId, lessonId, mode: requestMode, message, conversationId, locale, ...(retryAt ? { action: "retry", lastUserAt: retryAt } : { courseware }) }), signal: controller.signal });
+      const response = await fetch("/api/ai-tutor", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/x-ndjson" }, body: JSON.stringify({ eventId, courseId, lessonId, mode: requestMode, message, conversationId, locale: requestLanguage, ...(retryAt ? { action: "retry", lastUserAt: retryAt } : { courseware }) }), signal: controller.signal });
       if (generationRef.current !== generation) return;
       if (!response.ok) throw new TutorRequestError(response.status, await response.text().catch(() => ""));
       readingReply = true;

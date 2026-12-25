@@ -38,6 +38,7 @@
 .actions button,.actions a { border:0; padding:0; background:none; font-size:13px; font-weight:600; line-height:18px; color:#1660d8; cursor:pointer; text-align:left; text-decoration:none; }
 .state[data-state=active] .actions button:first-child { color:#64748b; font-weight:500; }
 .actions button:disabled { opacity:.5; cursor:wait; }
+.actionError { margin:0; color:#b42318; font-size:13px; line-height:18px; overflow-wrap:anywhere; }
 .historyToggle { display:flex; align-items:center; gap:8px; padding:8px 0; border:0; background:none; color:#1a2945; font-size:13px; font-weight:600; cursor:pointer; text-align:left; }
 .historyToggle img,.pastToggle img { flex-shrink:0; }
 .historyToggle img { transition:transform 280ms cubic-bezier(.22,1,.36,1); }

@@ -46,7 +46,7 @@ export function UnderstandingOverview({ locale, courseId, backHref, data }: {
   };
   const refresh=async()=>{
     try {
-      const response=await fetch(`/api/courses/${encodeURIComponent(courseId)}/understanding`,{cache:"no-store"});
+      const response=await fetch(`/api/courses/${encodeURIComponent(courseId)}/understanding?locale=${encodeURIComponent(locale)}`,{cache:"no-store"});
       const body=await response.json();if(!response.ok||!body.ok)throw new Error();
       const newlyUnlocked=(body.data as UnderstandingOverviewDisplay).lessons.filter(lesson=>lesson.state!=="locked"&&view.lessons.find(previous=>previous.id===lesson.id)?.state==="locked").map(lesson=>lesson.id);
       setExpanded(current=>[...new Set([...current,...newlyUnlocked])]);setView(body.data);setError("");

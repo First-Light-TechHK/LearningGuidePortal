@@ -26,6 +26,11 @@ test("application questions isolate drafts, reject unknown IDs and reopen legacy
     const course = data.courses.find((c: { id: string }) => c.id === courseId);
     const lesson = course.sections.flatMap((s: { lessons: unknown[] }) => s.lessons).find((l: { id: string }) => l.id === lessonId);
     course.defaultContentLanguage = "en-GB";
+    const mediaPoint = (id: string) => ({ id, type: "video", mode: "lecture", title: id, url: `/api/course-media/${courseId}/7c831ab8-cc01-4d15-8d71-ef3524d08e09`, nodes: [] });
+    lesson.mediaByLanguage = {
+      "en-GB": { durationSeconds: 60, contents: [mediaPoint("en-media")] },
+      "zh-CN": { durationSeconds: 60, contents: [mediaPoint("zh-media")] },
+    };
     const original = lesson.assessments.application;
     lesson.assessments.application = { ...original, questions: [
       { id: "legacy", paragraphs: original.paragraphs, reference: original.reference },

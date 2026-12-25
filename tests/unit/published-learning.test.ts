@@ -102,13 +102,25 @@ test("lesson links to the course's own static figures work", () => {
   const html = sanitiseRichHtml('<a href="' + local + '">Source</a>', "alpha");
   assert.ok(html.includes('href="' + local + '"'));
 });
-test("a one-shot initial playback request ends when changing language", () => {
-  const { href } = lessonLanguageHref(
-    "/en-GB/account/learn/alpha",
-    "lessonId=two&modeSwitch=1&autoplay=1&viewMode=video",
-    "zh-CN",
+test("language links preserve ordinary queries while the visitor trial resumes without stale playback", () => {
+  // Design A §7.1 removes the learning-page language switch; BRIEF #15 keeps
+  // the visitor trial flow, where switching language is a resume, not a click on Play.
+  assert.equal(
+    lessonLanguageHref(
+      "/en-GB/portal/courses/alpha",
+      "lessonId=two&modeSwitch=1&autoplay=1&viewMode=video",
+      "zh-CN",
+    ),
+    "/zh-CN/portal/courses/alpha?lessonId=two&modeSwitch=1&autoplay=1&viewMode=video",
   );
-  assert.equal(href, "/zh-CN/account/learn/alpha?lessonId=two&resume=1");
+  assert.equal(
+    lessonLanguageHref(
+      "/en-GB/portal/courses/alpha/public-lesson",
+      "lessonId=two&modeSwitch=1&autoplay=1&viewMode=video&contentId=old",
+      "zh-CN",
+    ),
+    "/zh-CN/portal/courses/alpha/public-lesson?lessonId=two&resume=1",
+  );
 });
 test("a published lesson summary follows the selected media language", () => {
   const detail = toProductCourseDetail(
@@ -137,6 +149,53 @@ test("a published lesson summary follows the selected media language", () => {
     lessonForLanguage(detail.sections[0].lessons[0], "zh-CN").summary,
     "中文",
   );
+});
+
+test("a published lesson summary is localized even when mediaByLanguage omits the requested language", () => {
+  const detail = toProductCourseDetail(
+    {
+      id,
+      slug: "course",
+      title: "Course",
+      defaultContentLanguage: "en-GB",
+      learningLanguages: ["en-GB"],
+      sections: [
+        {
+          id: "s",
+          title: "Section",
+          lessons: [
+            {
+              id: "l",
+              title: "Lesson",
+              titlesByLanguage: { "en-GB": "Lesson", "zh-CN": "中文课时" },
+              summary: "English",
+              summariesByLanguage: { "en-GB": "English", "zh-CN": "中文简介" },
+              mediaByLanguage: { "en-GB": { summary: "English media", contents: [] } },
+            },
+          ],
+        },
+      ],
+    } as Parameters<typeof toProductCourseDetail>[0],
+    "2026-12-13",
+  );
+  const lesson = detail.sections[0].lessons[0];
+  const zh = lessonForLanguage(lesson, "zh-CN", detail.defaultContentLanguage);
+  assert.equal(zh.title, "中文课时");
+  assert.equal(zh.summary, "中文简介");
+  for (const blank of ["", "  "]) {
+    assert.equal(
+      lessonForLanguage({ ...lesson, summariesByLanguage: { "zh-CN": blank } }, "zh-CN", "en-GB").summary,
+      "English media",
+    );
+    assert.equal(
+      lessonForLanguage({
+        ...lesson,
+        summariesByLanguage: { "zh-CN": blank },
+        mediaByLanguage: { "en-GB": { summary: "", durationSeconds: 60, contents: [] } },
+      }, "zh-CN", "en-GB").summary,
+      "English",
+    );
+  }
 });
 
 test("legacy detail pages use the subtitle while home and catalogue cards keep the description", () => {

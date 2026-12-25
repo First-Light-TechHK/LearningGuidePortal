@@ -13,6 +13,12 @@
 .mainColumn, .aside { display: grid; gap: 20px; min-width: 0; }
 .card { padding: 30px; background: #fff; border-radius: 12px; box-shadow: 0 1px 3px rgb(0 0 0 / 10%), 0 1px 2px -1px rgb(0 0 0 / 10%); }
 .page .card h2 { margin: 0; font-size: 24px; line-height: 29px; font-weight: 700; color: #0a0a0a; }
+.skeletonTitle { display: block; width: min(240px, 60%); height: 24px; border-radius: 6px; background: #e8eef7; }
+.skeletonLine { display: block; width: 100%; max-width: 772px; height: 14px; margin-top: 14px; border-radius: 6px; background: #eef2f7; }
+.skeletonRow { display: block; width: 100%; height: 80px; margin-top: 16px; border-radius: 10px; background: #eef2f7; }
+.skeletonOutcomeTitle { width: min(180px, 35%); height: 18px; margin-top: 28px; }
+.skeletonOutcomes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 24px; margin-top: 10px; }
+.skeletonOutcomes span { display: block; height: 14px; border-radius: 6px; background: #eef2f7; }
 .overview, .provides { min-height: 368px; }
 .provides { padding-bottom: 23px; }
 .overview { display: flex; flex-direction: column; }
@@ -53,7 +59,7 @@
 .toggle img { transform: rotate(180deg); transition:transform 300ms cubic-bezier(.22,1,.36,1); }
 .disclosure[data-expanded="true"] .toggle img { transform: none; }
 .lessonList { display: grid; gap: 12px; width: 100%; max-width: 779px; margin-top: 16px; }
-.lesson { display: grid; grid-template-columns: minmax(0, 1fr) max-content 110px; align-items: center; gap: 16px; min-height: 80px; padding: 18px 20px; border: 1px solid #dee4ec; border-radius: 10px; font-family: Inter, Arial, sans-serif; }
+.lesson { display: grid; grid-template-columns: minmax(0, 1fr) 160px 110px; align-items: center; gap: 16px; min-height: 80px; padding: 18px 20px; border: 1px solid #dee4ec; border-radius: 10px; font-family: Inter, Arial, sans-serif; }
 .lessonMain { display: flex; flex-direction: column; gap: 6px; width: 100%; min-width: 0; overflow: hidden; }
 .page .lesson h3 { display: flex; gap: 10px; align-items: center; width: 100%; min-width: 0; margin: 0; font-size: 16px; font-weight: 500; line-height: 19px; color: #15233a; }
 .lesson h3 > span:first-child { flex-shrink: 0; color: #637594; font-size: 15px; line-height: 18px; }
@@ -108,3 +114,10 @@
   .page .preview[data-course-cta-link="continue_learning"][data-course-primary="true"]:hover { background:#124ce5; text-decoration: none; box-shadow:0 4px 10px rgb(21 93 252 / 20%); transform:translateY(-1px); }
 }
 @media (max-width: 1199.98px) { .page .lessonBookmark { grid-column: 1; grid-row: 2; width: auto; min-width: 0; justify-content: flex-start; white-space: normal; overflow-wrap: anywhere; } }
+@media (max-width: 540px) {
+  .lesson { grid-template-columns: minmax(0, 1fr) 100px; gap: 12px; padding: 18px 12px; }
+  .page .preview { margin-left: 0; }
+  .page .lessonBookmark { gap: 4px; }
+}
+/* The bookmark phrase needs ~155px beside its icon; keep it on one line when the compressed row has room. */
+@media (min-width: 374px) and (max-width: 540px) { .page .lessonBookmark { white-space: nowrap; } }

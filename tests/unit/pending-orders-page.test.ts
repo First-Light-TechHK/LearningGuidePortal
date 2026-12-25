@@ -44,7 +44,8 @@ test("pending orders expose independent payments, safe actions, cancellation ret
         }
         return route.fulfill({ contentType: "text/html", body: '<main style="max-width:900px;margin:auto;padding:24px"><div id="root"></div></main>' });
       });
-      await page.goto(`http://orders.test/${locale}/account/my-learning/subscription`);
+      const paymentOrders = `http://orders.test/${locale}/portal/payment/orders`;
+      await page.goto(paymentOrders);
       await page.addStyleTag({ content: await readFile("app/styles.css", "utf8") });
       await page.addStyleTag({ content: bundle.outputFiles.find(file => file.path.endsWith("css"))!.text });
       await page.addScriptTag({ content: "window.__name=value=>value" });
@@ -105,6 +106,7 @@ test("pending orders expose independent payments, safe actions, cancellation ret
       await expect(page.getByText(text.confirming, { exact: true })).toBeVisible();
       await page.clock.runFor(30001);
       await expect(page.getByText(text.stillChecking, { exact: true })).toBeVisible();
+      await expect(page).toHaveURL(paymentOrders);
       await expect(card("return").getByRole("button", { name: text.check, exact: true })).toBeEnabled();
       await expect(card("return").getByRole("button", { name: text.resume, exact: true })).toHaveCount(0);
       await expect.poll(() => providerChecks).toBe(2);
@@ -135,6 +137,7 @@ test("pending orders expose independent payments, safe actions, cancellation ret
       assert.ok(reads >= 2);
       assert.equal(providerChecks, 3);
       await page.clock.resume();
+      await page.goto(paymentOrders);
       await page.addScriptTag({ content: "window.__name=value=>value" });
       await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith(".js"))!.text });
       await mount("resume", [fixture("unknown", "awaiting_payment")]);

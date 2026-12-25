@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LessonContent } from "../../contracts/lesson-content";
+import { textLessonPreviewPolicy } from "../../lib/textLessonPreview";
 import { textExhibitCardIds } from "../../lib/textExhibitLayout";
 import { excerptNodes } from "../../services/textExcerptNodes";
 import { buildTextLessonPreview } from "../../services/textLessonPreview";
@@ -100,6 +101,17 @@ test("text preview caps configured and default access at 1.1 and preserves entit
   assert.deepEqual(configured.textPreview, projection.textPreview);
 });
 
+test("an empty projected previewHtml never marks authored text as a readable full point", () => {
+  const source: LessonContent = {
+    ...points[0], id: "zh-text", title: "中文文本",
+    html: "<h1>第一节</h1><p>正文内容</p>", previewHtml: "",
+  };
+  const preview = buildTextLessonPreview({ body: "", contents: [source], preview: { textPointCount: 1, videoLimitSeconds: 30 } }, "course", false);
+  assert.equal(preview.textPreview?.points["zh-text"], "locked");
+  assert.deepEqual(preview.contents[0], { id: "zh-text", title: "中文文本", type: "text", mode: "lecture", nodes: [] });
+  assert.doesNotMatch(JSON.stringify(preview), /正文内容/);
+});
+
 test("a sole numbered text point is complete, legacy bodies keep half-text, and PDF 1.1 stays locked", () => {
   const sole = buildTextLessonPreview({ body: "", contents: [points[0]] }, "course", false);
   assert.equal(sole.contents[0].html, points[0].html);
@@ -132,6 +144,83 @@ test("old Admin projections do not expose a full multi-point chapter while an ol
   const project = (content: LessonContent) => buildTextLessonPreview({ body: "", contents: [content] }, "course", false, { adminCourseId: "upstream" });
   assert.match(project(single).contents[0].html!, /Historical point/);
   assert.doesNotMatch(JSON.stringify(project(multiple)), /AFTER-CUTOFF/);
+});
+
+test("split Admin text contents follow their own projected previewHtml excerpt", () => {
+  const lesson = {
+    body: "",
+    contents: [
+      { id: "text-1", title: "One", type: "text" as const, mode: "lecture" as const, html: "<h1>One</h1><p>FIRST-PUBLIC</p>", previewHtml: "<h1>One</h1><p>FIRST-PUBLIC</p>", nodes: [] },
+      { id: "text-2", title: "Two", type: "text" as const, mode: "lecture" as const, html: "<h1>Two</h1><p>SECOND-PUBLIC</p>", previewHtml: "<h1>Two</h1><p>SECOND-PUBLIC</p>", nodes: [] },
+      { id: "text-3", title: "Three", type: "text" as const, mode: "lecture" as const, html: "<h1>Three</h1><p>THIRD-HIDDEN</p>", previewHtml: "", nodes: [{ id: "hidden", title: "Hidden", type: "image" as const, url: "https://media.test/hidden.png", triggerTime: 0 }] },
+    ],
+    preview: { textPointCount: 1, videoLimitSeconds: 30 },
+  };
+  const guest = buildTextLessonPreview(lesson, "course", false);
+  assert.deepEqual(guest.textPreview?.points, { "text-1": "full", "text-2": "full", "text-3": "locked" });
+  assert.match(guest.contents[0].html!, /FIRST-PUBLIC/);
+  assert.match(guest.contents[1].html!, /SECOND-PUBLIC/);
+  assert.deepEqual(guest.contents[2], { id: "text-3", title: "Three", type: "text", mode: "lecture", nodes: [] });
+  assert.doesNotMatch(JSON.stringify(guest), /THIRD-HIDDEN|hidden\.png/);
+  const full = buildTextLessonPreview(lesson, "course", true);
+  assert.equal(full.textPreview, undefined);
+  assert.match(full.contents[2].html!, /THIRD-HIDDEN/);
+  assert.equal(full.contents[2].nodes.length, 1);
+});
+
+test("empty projected previewHtml locks its content while projections without previewHtml keep first-point access", () => {
+  const blank: LessonContent[] = ["", "   "].map((previewHtml, index) => ({
+    id: `blank-${index + 1}`, title: `Blank ${index + 1}`, type: "text", mode: "lecture",
+    html: `<p>HIDDEN-${index + 1}</p>`, previewHtml, nodes: [],
+  }));
+  const locked = buildTextLessonPreview({ body: "", contents: blank, preview: { textPointCount: 1, videoLimitSeconds: 30 } }, "course", false);
+  assert.deepEqual(locked.textPreview?.points, { "blank-1": "locked", "blank-2": "locked" });
+  assert.doesNotMatch(JSON.stringify(locked), /HIDDEN-/);
+  for (const content of locked.contents) {
+    assert.equal("html" in content, false);
+    assert.deepEqual(content.nodes, []);
+  }
+  const old = buildTextLessonPreview({ body: "", contents: points.slice(0, 2), preview: { textPointCount: 1, videoLimitSeconds: 30 } }, "course", false);
+  assert.deepEqual(old.textPreview?.points, { "text-1": "full", "text-2": "locked" });
+  assert.match(old.contents[0].html!, /SECRET-1/);
+  assert.doesNotMatch(JSON.stringify(old), /SECRET-2/);
+});
+
+test("text preview policy reads previewHtml from mapped contents before sanitisation strips it", () => {
+  const mapped: LessonContent[] = [
+    { ...points[0], id: "text-1", html: "<p>ONE</p>", previewHtml: "<p>ONE</p>" },
+    { ...points[1], id: "text-2", html: "<p>TWO</p>", previewHtml: "<p>TWO</p>" },
+    { ...points[2], id: "text-3", html: "<p>THREE</p>", previewHtml: "" },
+    { ...points[3], id: "text-4", html: "<p>FOUR</p>", previewHtml: "  " },
+  ];
+  assert.deepEqual(textLessonPreviewPolicy(mapped, { textPointCount: 1, videoLimitSeconds: 30 }).points, {
+    "text-1": "full", "text-2": "full", "text-3": "locked", "text-4": "locked",
+  });
+  const legacy = mapped.map(content => { const copy = { ...content }; delete copy.previewHtml; return copy; });
+  assert.deepEqual(textLessonPreviewPolicy(legacy, { textPointCount: 1, videoLimitSeconds: 30 }).points, {
+    "text-1": "full", "text-2": "locked", "text-3": "locked", "text-4": "locked",
+  });
+});
+
+test("preview study validation follows split previewHtml boundaries", async () => {
+  const { toProductCourseDetail } = await import("../../lib/adminCourseAdapter");
+  const { validateStudyTarget } = await import("../../modules/study/progress");
+  const contents = [
+    { id: "text-1", title: "One", type: "text", mode: "lecture", html: "<p>ONE</p>", previewHtml: "<p>ONE</p>", nodes: [] },
+    { id: "text-2", title: "Two", type: "text", mode: "lecture", html: "<p>TWO</p>", previewHtml: "<p>TWO</p>", nodes: [] },
+    { id: "text-3", title: "Three", type: "text", mode: "lecture", html: "<p>THREE</p>", previewHtml: "", nodes: [] },
+  ];
+  const course = toProductCourseDetail({
+    id: "course-id", slug: "split", title: "Split", category: "Science", defaultContentLanguage: "en-GB",
+    sections: [{ id: "s", title: "Section", lessons: [{
+      id: "lesson", title: "Lesson", isPublic: true,
+      trial: { videoCutoffSeconds: 30, textCutoffLearningPointId: "lp-2", textCutoffCode: "T2" },
+      contents,
+    }] }],
+  }, "2026-12-20");
+  const event = { userId: "user", courseId: course.id, lessonId: "lesson", event: "open" as const, seconds: 0, clientEventId: "open", learningMode: "text" as const };
+  assert.equal(validateStudyTarget(course, { ...event, contentId: "text-2" }, "preview"), null);
+  assert.throws(() => validateStudyTarget(course, { ...event, contentId: "text-3" }, "preview"), /outside the preview/);
 });
 
 test("preview study API rejects locked text points and completion after expiry while valid access retains all points", async () => {

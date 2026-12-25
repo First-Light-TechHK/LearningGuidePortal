@@ -84,7 +84,7 @@ Silent text Lesson progress saves (2026-12-01): `PreviewProgress.tsx` records St
 
 Visitor / Trial text preview (2026-11-30): the published public first Lesson exposes only the numbered text point 1.1. Existing zero-point settings still withhold all text, and unnumbered legacy bodies retain their half-text preview. The preview page ends at the blurred access-plan notice, and locked outline buttons are grey and disabled. The delivery projection, Study event validation and both Course media services apply the same point limit. Coverage: text-lesson-preview, text-preview-route/page, course-media, admin-course-media-proxy and course-mode-position.
 
-My Subscription order visibility (2026-11-24): the account menu opens `account/my-learning/subscription`, which omits the pending-order section and pending payment-history entries. The existing `PendingOrders` component runs on `account/my-learning/subscription/orders` for order recovery links and unresolved Checkout returns. Paid returns continue to My Subscription. Coverage: `subscription-order-routes`, `subscription-records-page` and `pending-orders-page`.
+「我的订阅」显示订阅及其付款记录。购买冲突时的「查看订单」与未确认的 Checkout 回跳均使用 `portal/payment/orders`，旧账户订单链接也转至该页面。已确认付款的回跳直接展示「我的订阅」，页面不显示待处理订单、付款结果横幅或整页操作错误提示。主动付款、恢复续费或取消订阅失败时，错误在对应订阅卡片或取消弹窗内显示。覆盖见 `subscription-order-routes`、`subscription-records-page` 和 `pending-orders-page`。
 
 Pending subscription orders (2026-11-24, Purchase / Order Management / Payment Management / Subscription Management): [rules and scenario matrix](domain-model.md#待支付订阅订单规则2026-11-24). `services/productStore.ts` classifies overlaps and reserves the order. `services/orderPaymentService.ts` verifies, resumes or closes owned provider payments. The quote/Checkout routes, `PurchasePanel` and `SubscriptionSelection` resume identical orders. `stripeWebhookService` closes safely cancellable upgrades after a second paid Category takes effect. `stripe-payment.spec.ts` covers the API and Stripe-fixture lifecycle. No SQL migration.
 
@@ -549,6 +549,8 @@ Study Group (PRD v0.10, source doc in `source-prd/Learning_Guide_Study_Group_PRD
 `Exploration`、`Reporting`、Partner 的 `Accounting`、`HR`、`BI/Dashboard` 在 Phase 1 只保留页面或接口位置，不把未给出业务规则的功能写成完成。
 
 Reporting integration read paths. The authenticated student, course-view and test-environment order reports use `repositories/reportingRepository.ts` for product facts and `repositories/reportingEventsRepository.ts` for event aggregates. `modules/reporting/students.ts` combines registration and visitor availability for the same Hong Kong window. Database coverage includes legacy stores, partial mirrors, duplicate identities, malformed data, verified zero and unavailable sources in `tests/io/postgres/reporting-source-integrity.test.ts`.
+
+BUG-0419 and BUG-0420. The current-day option in `modules/reporting/window.ts` is shared by student and course reports. Aggregation clips browsing to available dates independently of account history. `tests/io/postgres/reporting-source-integrity.test.ts` checks the two authenticated routes, legacy observations, partial coverage, delayed titles and recovery. `tests/production-reporting/contract.cjs` exercises completed-window reports against a running build.
 
 ## 3. 不可变规则
 

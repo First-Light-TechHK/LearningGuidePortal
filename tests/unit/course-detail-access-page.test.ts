@@ -48,7 +48,7 @@ async function checkCoverContrast(hero: Locator, file: string) {
 test("course detail hides the plan card for entitled learners and retains purchase for visitors or expired access", async () => {
   const root = process.cwd(), output = path.join(root, "test-results/course-detail-access");
   await mkdir(output, { recursive: true });
-  const bundle = await build({ stdin: { contents: 'export { default } from "./app/[locale]/portal/courses/[slug]/page"; export { CatalogueCourseCard } from "./components/portal/CatalogueCourseCard";', resolveDir: root, loader: "tsx" }, bundle: true, write: false, outfile: path.join(output, "page.cjs"), platform: "node", format: "cjs", jsx: "automatic", external: ["react", "react/jsx-runtime"], loader: { ".css": "local-css" }, plugins: [{ name: "page-context", setup(b) {
+  const bundle = await build({ stdin: { contents: 'export { default } from "./app/[locale]/portal/courses/[slug]/(detail)/page"; export { CatalogueCourseCard } from "./components/portal/CatalogueCourseCard";', resolveDir: root, loader: "tsx" }, bundle: true, write: false, outfile: path.join(output, "page.cjs"), platform: "node", format: "cjs", jsx: "automatic", external: ["react", "react/jsx-runtime"], loader: { ".css": "local-css" }, plugins: [{ name: "page-context", setup(b) {
     b.onResolve({ filter: /^(next\/|@\/services\/|@\/components\/portal\/(PortalHeader|PortalFooter|StreamedContent|CourseLearningModeDialog|CourseDetailSync)$)/ }, args => args.path === "@/services/courseCoverSigning" ? undefined : ({ path: args.path, namespace: "context" }));
     b.onLoad({ filter: /.*/, namespace: "context" }, args => ({ loader: "tsx", resolveDir: root, contents:
       args.path.endsWith("productStore") ? "export const getPortalContent=()=>globalThis.courseCardTest.store.getPortalContent();export const getLessonBookmarks=(...a)=>globalThis.courseCardTest.store.getLessonBookmarks(...a);export const getCoursePage=(...a)=>globalThis.courseCardTest.store.getCoursePage(...a);export const isHiddenAdminCourse=async()=>false;export const getProductCourse=(...a)=>globalThis.courseCardTest.store.getProductCourse(...a);export const getCourseLearningMode=(...a)=>globalThis.courseCardTest.store.getCourseLearningMode(...a);export const listPlans=(...a)=>globalThis.courseCardTest.store.listPlans(...a);"
@@ -118,21 +118,25 @@ test("course detail hides the plan card for entitled learners and retains purcha
         const expected = fixtureCourse.detailByLanguage[locale];
         for (const text of [expected.shortDescription, expected.overview, ...expected.outcomes])
           assert.equal(await page.getByText(text, { exact: true }).count(), 1);
-        const provides = page.locator("aside section").first().locator("li");
-        assert.deepEqual(await provides.allTextContents(), [
-          copy.licensedFrom + expected.licensor, copy.professor + expected.professorName, ...expected.features,
-        ], "the two localized credits do not replace or reorder any of the six features");
         const category = fixtureCourse.category;
         const label = (await store.getPortalContent()).categories.find(item => item.id === category)!.labels[locale];
         assert.equal(await page.locator("[data-course-track]").textContent(), label);
         assert.equal(await page.locator(`nav a[href$="?category=${encodeURIComponent(category)}"]`).textContent(), label);
         assert.equal(await page.locator('[data-preview-available] img[src$="/book.svg"]').count(), 0);
         assert.equal(await page.getByText(/In collaboration with|合作教授/).count(), 0);
-        assert.equal(await provides.first().textContent(), copy.licensedFrom + expected.licensor);
-        assert.equal(await provides.first().locator("img").getAttribute("src"), "/portal/course-detail/professor.svg");
-        assert.equal(await provides.first().evaluate(el => el.scrollWidth > el.clientWidth), false);
+        {
+          const provides = page.locator("aside section").first().locator("li");
+          assert.deepEqual(await provides.allTextContents(), [
+            copy.licensedFrom + expected.licensor, copy.professor + expected.professorName, ...expected.features,
+          ], "the two localized credits do not replace or reorder any of the six features");
+          assert.equal(await provides.first().textContent(), copy.licensedFrom + expected.licensor);
+          assert.equal(await provides.first().locator("img").getAttribute("src"), "/portal/course-detail/professor.svg");
+          assert.equal(await provides.first().evaluate(el => el.scrollWidth > el.clientWidth), false);
+        }
         assert.equal(await page.locator('[data-course-plan-status="included"]').count(), 0, `${locale}/${fixture.name}: included-plan card is hidden`);
         assert.equal(await page.locator('[data-course-plan-status="purchase"]').count(), fixture.included ? 0 : 1);
+        assert.equal(await page.locator("[data-course-entitlement-tag]").count(), 0);
+        assert.equal(await page.getByText(copy.lastStudied, { exact: true }).count(), 0, `${locale}/${fixture.name}: no Lesson is marked Last viewed before this language's history exists`);
         const syllabus = page.locator('[data-syllabus]');
         const entries = syllabus.locator('[data-course-cta-link]');
         const coursePage = await store.getCoursePage(COURSE_ID, fixture.user?.id);
@@ -143,11 +147,28 @@ test("course detail hides the plan card for entitled learners and retains purcha
             const entry = row.getByRole('link', { name: copy.start, exact: true });
             assert.equal(await entry.count(), 1);
             assert.equal(await entry.getAttribute('href'), `/${locale}/account/learn/${COURSE_ID}?lessonId=${encodeURIComponent(lesson.lessonId)}`);
+            assert.equal(await entry.textContent(), await entry.getAttribute("data-course-primary")==="true" ? copy.start : copy.start+" ›");
           } else if (!lesson.openable) assert.equal(await row.getByRole('link').count(), 0);
         }
-        if (!fixture.included) { assert.equal(await page.getByRole("link", { name: copy.benefits, exact: true }).count(), 1);continue; }
+        if (!fixture.included) {
+          assert.equal(await page.getByRole("link", { name: copy.benefits, exact: true }).count(), 1);
+          assert.equal(await page.locator('aside > section').count(), 2, 'unpaid learners keep Course provides and the subscription card');
+          assert.equal(await entries.first().textContent(), copy.preview, `${locale}/${fixture.name}: Preview has no decorative arrow`);
+          await page.setViewportSize({ width: 1440, height: 1000 });
+          const unpaidLayout = await page.locator('[data-syllabus]').evaluate(section => {
+            const overview = section.parentElement!.querySelector('section')!;
+            const row = section.querySelector('article')!;
+            return { overviewMinHeight: getComputedStyle(overview).minHeight, rowWidth: row.getBoundingClientRect().width };
+          });
+          assert.equal(unpaidLayout.overviewMinHeight, '368px', `${locale}/${fixture.name}: unpaid two-column Overview keeps its minimum height`);
+          assert.equal(unpaidLayout.rowWidth, 779, `${locale}/${fixture.name}: unpaid two-column Lesson rows keep the 779px measure`);
+          continue;
+        }
         assert.equal(await page.getByRole("link", { name: copy.benefits, exact: true }).count(), 0);
-        assert.equal(await page.locator('aside > section').count(), 1, 'only Course provides remains in the sidebar');
+        assert.equal(await page.locator("aside > section").count(), 1, "paid learners keep Course provides");
+        await page.setViewportSize({ width: 1440, height: 1000 });
+        assert.equal(await syllabus.locator("article").first().evaluate(el => el.getBoundingClientRect().width), 779);
+        assert.ok(await page.locator("aside").evaluate(el => el.getBoundingClientRect().left >= document.querySelector("[data-syllabus]")!.getBoundingClientRect().right));
         for (const width of [1440, 390, 320]) {
           await page.setViewportSize({ width, height: 1000 });
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
@@ -193,13 +214,17 @@ test("course detail hides the plan card for entitled learners and retains purcha
       const bookmark = page.locator(`[data-lesson-bookmark="${PRIVATE_LP}"]`);
       assert.equal(await bookmark.textContent(), getMessages(locale).lessonBookmark.text.replace('{lp}', saved.lpNumber));
       const lessonRow=page.locator(`[data-lesson-id="${PRIVATE_LP}"]`);
-      assert.equal(await lessonRow.getByRole('link',{name:copy.continue,exact:true}).count(),1);
+      assert.equal(await lessonRow.getByText(copy.lastStudied,{exact:true}).count(),1,"the last viewed row carries its tag");
+      assert.equal(await page.locator('[data-syllabus]').getByText(copy.lastStudied,{exact:true}).count(),1,"only the last viewed row carries the tag");
+      const continueLink=lessonRow.getByRole('link',{name:copy.continue,exact:true});
+      assert.equal(await continueLink.count(),1);
+      assert.equal(await continueLink.textContent(),copy.continue);
       assert.equal(await lessonRow.getByRole('link',{name:copy.start,exact:true}).count(),0);
-      assert.equal(await lessonRow.getByRole('link',{name:copy.continue,exact:true}).getAttribute('data-course-primary'),'true');
+      assert.equal(await continueLink.getAttribute('data-course-primary'),'true');
       assert.equal(await page.locator('[data-course-primary="true"]').count(),1);
       assert.equal(await page.locator('[data-lesson-id="unstarted-fixture"]').getByRole('link',{name:copy.start,exact:true}).getAttribute('data-course-primary'),'false');
       assert.equal(await page.locator(`[data-lesson-id="${course.sections[0].lessons[0].id}"]`).getByRole('link',{name:copy.review,exact:true}).getAttribute('data-course-primary'),'false');
-      assert.deepEqual(await lessonRow.getByRole('link',{name:copy.continue,exact:true}).evaluate(link=>({width:link.getBoundingClientRect().width,height:link.getBoundingClientRect().height})),{width:100,height:40});
+      assert.deepEqual(await continueLink.evaluate(link=>({width:link.getBoundingClientRect().width,height:link.getBoundingClientRect().height})),{width:100,height:40});
       for (const width of [1440, 390, 320]) {
         await page.setViewportSize({ width, height: 1000 });
         await bookmark.scrollIntoViewIfNeeded();
@@ -212,7 +237,9 @@ test("course detail hides the plan card for entitled learners and retains purcha
       await store.recordStudyEvent({userId:owner.id,courseId:COURSE_ID,lessonId:PRIVATE_LP,event:'complete',seconds:0,clientEventId:`completed-label-${locale}`});
       await page.locator('#root').evaluate((element, html) => { element.innerHTML = html; }, renderToStaticMarkup(await render({ params: Promise.resolve({ locale, slug: COURSE_ID }) })));
       assert.equal(await lessonRow.getByRole('link',{name:copy.continue,exact:true}).count(),0,'completed reentry keeps its existing label');
-      assert.equal(await lessonRow.getByRole('link',{name:copy.review,exact:true}).count(),1);
+      const reviewLink=lessonRow.getByRole('link',{name:copy.review,exact:true});
+      assert.equal(await reviewLink.count(),1);
+      assert.equal(await reviewLink.textContent(),`${copy.review} ›`,"Review renders the decorative arrow");
       assert.equal(await lessonRow.locator('[data-lesson-completed]').textContent(),copy.completed);
       assert.equal(await lessonRow.locator('[data-lesson-bookmark]').count(),0);
       const completedIcon=lessonRow.locator('[data-lesson-completed] img');await completedIcon.evaluate(image=>(image as HTMLImageElement).decode());
@@ -243,7 +270,10 @@ test("course detail hides the plan card for entitled learners and retains purcha
       for (const lessonId of [PRIVATE_LP, 'gap-4']) await store.recordStudyEvent({ userId: owner.id, courseId: COURSE_ID, lessonId, event: 'complete', seconds: 0, clientEventId: `gap-all-complete-${locale}-${lessonId}` });
       await page.locator('#root').evaluate((element, html) => { element.innerHTML = html; }, renderToStaticMarkup(await render({ params: Promise.resolve({ locale, slug: COURSE_ID }) })));
       assert.equal(await page.locator('[data-course-primary="true"]').count(), 1);
-      assert.equal(await page.locator('[data-course-primary="true"]').textContent(), copy.review);
+      assert.equal(await page.locator('[data-course-primary="true"]').textContent(),copy.review);
+      const finalReview=lessonRow.getByRole('link',{name:copy.review,exact:true});
+      assert.equal(await finalReview.count(),1);
+      assert.equal(await finalReview.textContent(),await finalReview.getAttribute("data-course-primary")==="true" ? copy.review : copy.review+" ›");
       const restored = await readProductData();
       restored.courses.find((item: { id: string }) => item.id === COURSE_ID).sections = originalSections;
       await writeProductData(restored);
@@ -321,12 +351,20 @@ test("course detail hides the plan card for entitled learners and retains purcha
             assert.ok(layout.status.x + layout.status.width < layout.action.x, `${locale}/${width}: second row separates progress and action`);
           }
           if (width === 1440) {
-            assert.equal(layout.row.width, 779);
+            assert.equal(layout.row.width, 779, `${locale}/${mode}: two-column Lesson width`);
             assert.equal(layout.row.height, 80);
             assert.equal(layout.action.width, 100);
             assert.equal(layout.description.y - layout.heading.y, 25);
             assert.equal(await title.evaluate(element => getComputedStyle(element).textOverflow), "ellipsis");
+            const edges = await page.locator('[data-syllabus]').evaluate(section => {
+              const row = section.querySelector('article')!, toggle = section.querySelector('button[aria-expanded]')!;
+              const contentRight = section.getBoundingClientRect().right - parseFloat(getComputedStyle(section).paddingRight);
+              return { contentRight, rowRight: row.getBoundingClientRect().right, toggleRight: toggle.getBoundingClientRect().right };
+            });
+            assert.ok(edges.rowRight <= edges.contentRight + 1, `${locale}/${mode}: Lesson rows stay within the curriculum card`);
+            assert.ok(Math.abs(edges.toggleRight - edges.contentRight) <= 1, `${locale}/${mode}: the curriculum toggle aligns with the card content edge`);
           }
+          if (width === 390) assert.ok(layout.status.height <= 21, `${locale}/${mode}: bookmark status stays on one line at 390px`);
           if (width === 320) assert.ok(geometry.fullWidth > geometry.width, `${locale}: overflowing titles are ellipsised on narrow screens`);
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
           await page.screenshot({path:path.join(output,`modeling-life-title-${locale}-${mode}-${width}.png`),fullPage:true});

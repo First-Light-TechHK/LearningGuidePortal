@@ -4,16 +4,17 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
+import { defaultPortalContent } from "../../lib/portalContent";
 
 test("public Lesson server props exclude hidden text and media before signing, and only live access receives the complete Lesson", async () => {
   const course = { id: "course", slug: "course", title: "Course", category: "Science", status: "published", sections: [{ lessons: [{ id: "public", title: "Lesson", body: "LEGACY-SECRET", isPublic: true, durationMinutes: 2, contents: [1, 2, 3].map(index => ({ id: `text-${index}`, title: `Point ${index}`, type: "text", mode: "lecture", html: `<p>POINT-${index}-SECRET</p>`, nodes: index === 3 ? [{ id: "hidden-exhibit", title: "Hidden", type: "image", url: "https://media.test/hidden-image.jpg", triggerTime: 0 }] : [] })) }, { id: "private", title: "Private", isPublic: false, body: "PRIVATE-SECRET", contents: [] }] }] };
-  const state = { user: { id: "user", nickname: "Learner" } as unknown, allowed: false, course: course as unknown, signed: [] as unknown[], preferredMode: null as string | null, recommendationRequests: [] as unknown[], pending: null as Promise<void> | null, badCover: false, coursewareRequests: [] as string[][] };
+  const state = { user: { id: "user", nickname: "Learner" } as unknown, allowed: false, course: course as unknown, signed: [] as unknown[], preferredMode: null as string | null, recommendationRequests: [] as unknown[], pending: null as Promise<void> | null, badCover: false, coursewareRequests: [] as string[][], lessonArgs: null as unknown[] | null, portal: { categories: defaultPortalContent.categories } };
   (globalThis as unknown as { textPreviewRoute: unknown }).textPreviewRoute = state;
   const bundle = await build({ entryPoints: ["app/[locale]/portal/courses/[slug]/public-lesson/page.tsx"], bundle: true, write: false, platform: "node", format: "cjs", jsx: "automatic", external: ["react/jsx-runtime"], plugins: [{ name: "route-dependencies", setup(b) {
     b.onResolve({ filter: /next\/navigation|services\/(productStore|productAuth|courseMediaSigning|courseware|persistence\/s3)$|components\/portal\/(PreviewLessonView|PortalLanguageLink|CourseThumbnail)$/ }, args => ({ path: args.path, namespace: "mock" }));
     b.onLoad({ filter: /.*/, namespace: "mock" }, args => ({ contents:
       args.path === "next/navigation" ? "export function redirect(url){throw new Error('redirect:'+url)};export function notFound(){throw new Error('not-found')}"
-      : args.path.endsWith("productStore") ? "export async function readLessonSession(){const state=globalThis.textPreviewRoute;return {status:'available',course:state.course,entitled:state.allowed,bookmarkSnapshot:state.allowed?{bookmarks:{},versions:{}}:undefined,mode:'text',preferredMode:state.preferredMode,completion:{completedLessonIds:[],completedContentIds:[]}}};export function publicFirstLesson(course){return course.sections[0].lessons[0]};export async function listPreviewCourseRecommendations(course){globalThis.textPreviewRoute.recommendationRequests.push(course);await globalThis.textPreviewRoute.pending;return [{id:'same',title:'Same category',cover:'/same.jpg'},{id:'other',title:'Other category'}]}"
+      : args.path.endsWith("productStore") ? "export async function getPortalContent(){return globalThis.textPreviewRoute.portal};export async function readLessonSession(...args){const state=globalThis.textPreviewRoute;state.lessonArgs=args;return {status:'available',course:state.course,entitled:state.allowed,bookmarkSnapshot:state.allowed?{bookmarks:{},versions:{}}:undefined,mode:'text',preferredMode:state.preferredMode,completion:{completedLessonIds:[],completedContentIds:[]}}};export function publicFirstLesson(course){return course.sections[0].lessons[0]};export async function listPreviewCourseRecommendations(course){globalThis.textPreviewRoute.recommendationRequests.push(course);await globalThis.textPreviewRoute.pending;return [{id:'same',title:'Same category',cover:'/same.jpg'},{id:'other',title:'Other category'}]}"
       : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.textPreviewRoute.user}"
       : args.path.endsWith("courseMediaSigning") ? "export async function signExplorationMedia(display){return display} export async function prepareCourseMediaReferences(value){globalThis.textPreviewRoute.signed.push(value);return {initial:value,enriched:Promise.resolve(value)}}"
       : args.path.endsWith("courseware") ? "export async function publishedCourseware(course,lesson){globalThis.textPreviewRoute.coursewareRequests.push([course,lesson]);return []}"
@@ -34,9 +35,12 @@ test("public Lesson server props exclude hidden text and media before signing, a
     release();
     state.pending = null;
     assert.ok(result, "the preview lesson must render before recommendations resolve");
+    assert.deepEqual(state.lessonArgs,["course","user",locale,"public"],"the public route resolves the requested Lesson's entry mode");
     const props = result.props.children.props;
+    assert.equal(props.learningHeader, false, "visitor preview keeps the compact ReadingNavigation instead of the immersive header");
     assert.deepEqual(await props.mediaContents, props.lesson.contents);
     assert.equal(props.entitled, false); assert.equal(props.textPreview.rule, "first-point"); assert.equal(props.nextHref, null);
+    assert.equal(props.languageSwitch, undefined);
     assert.equal(state.recommendationRequests.at(-1), course);
     assert.deepEqual(await props.trialGate.recommendations, [
       { title: "Same category", href: `/${locale}/portal/courses/same`, image: "/same.jpg" },
@@ -48,10 +52,19 @@ test("public Lesson server props exclude hidden text and media before signing, a
     assert.equal(positioned.initialContentId, "text-2", "the preview route retains the server-selected mode position");
     assert.doesNotMatch(JSON.stringify(positioned.lesson), /POINT-[23]-SECRET/);
     assert.equal(state.coursewareRequests.length, coursewareRequestCount);
+    state.preferredMode = "video";
+    const explicitVideo = (await route({ params: Promise.resolve({ locale, slug: "course" }), searchParams: Promise.resolve({ lessonId: "public", viewMode: "video", autoplay: "1" }) }));
+    assert.equal(explicitVideo.props.children.props.autoPlayVideo, true, "an explicit Video entry may autoplay");
+    const resumedVideo = (await route({ params: Promise.resolve({ locale, slug: "course" }), searchParams: Promise.resolve({ lessonId: "public", viewMode: "video", autoplay: "1", resume: "1" }) }));
+    assert.equal(resumedVideo.props.children.props.autoPlayVideo, false, "a visitor language switch resumes without autoplaying again");
+    state.preferredMode = null;
     state.allowed = true;
     state.preferredMode = "video";
     const requestCount = state.recommendationRequests.length;
-    const entitled = (await invoke(locale)).props.children.props;
+    const entitledResult = await invoke(locale);
+    const entitled = entitledResult.props.children.props;
+    assert.equal(entitled.learningHeader, true, "entitled public-lesson renders the immersive LearningHeader");
+    assert.equal(entitled.languageSwitch, undefined);
     assert.equal(entitled.textPreview, undefined); assert.equal(entitled.trialGate, undefined); assert.match(JSON.stringify(entitled.lesson), /POINT-3-SECRET/);
     assert.equal(state.recommendationRequests.length, requestCount);
     assert.deepEqual(state.coursewareRequests.slice(coursewareRequestCount), [["course", "public"]]);

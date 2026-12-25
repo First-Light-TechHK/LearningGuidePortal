@@ -91,6 +91,14 @@ test("only an identical root and learning-point reference within the same author
   assert.equal(read([root, lp, { ...lp, id: "another-point" }]).length, 0);
   const foreign = { ...lp.nodes[0], url: "/api/admin-course-media/another-course/assets/diagram" };
   assert.equal(read([{ ...root, nodes: [foreign] }, { ...lp, nodes: [foreign] }]).length, 0);
+  const article: LessonContent = {
+    id: "text", type: "text", title: "Text", mode: "lecture",
+    html: '<div data-exhibit-card="exhibit"></div>',
+    nodes: [{ ...exhibit, type: "image" }],
+  };
+  assert.equal(read([root, article]).length, 0);
+  assert.equal(read([article, root]).length, 0);
+  assert.equal(read([root, lp, article]).length, 0);
 });
 
 test("the lesson identity registry keeps exhibit references and content IDs in one namespace", () => {

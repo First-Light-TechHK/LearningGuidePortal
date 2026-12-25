@@ -58,17 +58,25 @@ test("Reporting preserves source integrity and historical course identity", {
     const request = (report: string, period = 1) => new Request(`https://portal.example/api/integration/reporting/${report}?period=${period}`, {
       headers: { authorization: "Bearer reporting-test-token" },
     });
+    const live = (report: string, period = 30) => {
+      const base = request(report, period);
+      return new Request(base.url + "&coverage=observed&window=through-today", { headers: base.headers });
+    };
 
     await t.test("missing product stays unknown, verified empty snapshot is zero, and both sources missing gives 503", async () => {
       process.env.APP_ENV = "DEV";
       const absent = await (await getStudents(request("students"))).json();
+      assert.equal(absent.registrationReason, "REGISTRATION_SOURCE_FAILED");
       assert.equal(absent.totalRegisteredStudents, null);
       assert.equal(absent.uniqueVisitors, 1);
       const unverified = request("students", 7);
-      assert.equal((await getStudents(unverified)).status, 503);
+      const bothFailed = await getStudents(unverified);
+      assert.equal(bothFailed.status, 503);
+      assert.equal((await bothFailed.json()).code, "reporting_sources_failed");
       await writeProductFixture(JSON.stringify({ version: 1, users: [], sessions: [], courses: [] }));
       const empty = await (await getStudents(unverified)).json();
       assert.equal(empty.uniqueVisitors, null);
+      assert.equal(empty.coverageReason, "ANALYTICS_COVERAGE_INCOMPLETE");
       assert.equal(empty.totalRegisteredStudents, 0);
       assert.equal(empty.todayRegistrations, 0);
       assert.equal(empty.daily.length, 7);
@@ -168,6 +176,11 @@ test("Reporting preserves source integrity and historical course identity", {
         assert.equal(calls, 1);
         assert.deepEqual(rows, [current]);
         await assert.rejects(readReportFacts("users", async () => Buffer.from("{}")), /Incomplete/);
+        const controller = new AbortController();
+        await assert.rejects(readReportFacts("users", async () => {
+          controller.abort();
+          return source;
+        }, controller.signal), /abort/i);
       } finally {
         await query("DELETE FROM orm_rows WHERE table_name='users'");
       }
@@ -285,10 +298,96 @@ test("Reporting preserves source integrity and historical course identity", {
       await assertProductUnchanged();
       assert.equal(response.status, 200);
       const report = await response.json();
+      assert.equal(report.courseNamesReason, "COURSE_NAMES_UNAVAILABLE");
       assert.equal(Object.hasOwn(report, "todayDate"), false);
       assert.equal(Object.hasOwn(report, "todayRegistrations"), false);
       assert.equal(report.totalViews, 1);
       assert.deepEqual(report.courses, [{ courseId: "historical-course", courseName: "historical-course", totalViews: 1, uniqueViewers: 1 }]);
+    });
+
+    await t.test("live windows count today once, keep registrations independent, and shorten the course range", async () => {
+      const timestamps = ["2026-11-29T00:00:00Z", "2026-12-03T15:59:59Z", "2026-12-03T16:00:00Z",
+        "2026-12-04T03:00:00Z", "2026-12-04T03:00:00.001Z"];
+      const users = timestamps.map((createdAt, id) => ({ id: String(id), createdAt, status: "active" }));
+      await writeProductFixture(JSON.stringify({ version: 1, users, courses: [], sessions: [] }));
+      const ids: string[] = [];
+      try {
+        // Same visitor before and after midnight. Mix legacy and projected rows.
+        for (const [i, time] of timestamps.entries()) {
+          for (const type of ["course", "visit"]) {
+            const id = randomUUID();
+            ids.push(id);
+            await query("INSERT INTO reporting_page_events(event_id,visitor_id,event_type,course_id,occurred_at,in_daily) VALUES ($1,$2,$3,$4,$5,$6)",
+              [id, visitorId, type, type === "visit" ? null : "historical-course", time, i % 2 === 0]);
+          }
+        }
+        for (const [period, expected] of [[1, 2], [7, 4], [30, 4]]) {
+          const student = await (await getStudents(live("students", period))).json();
+          assert.equal(student.todayRegistrations, 2);
+          assert.equal(student.newRegistrations, expected);
+          assert.equal(student.totalRegisteredStudents, 4);
+          assert.equal(student.daily.length, period);
+          assert.equal(student.daily.at(-1).registrations, 2);
+          assert.equal(student.daily.at(-1).date, student.todayDate);
+          assert.equal(student.uniqueVisitors, 1);
+          const course = await (await getCourseViews(live("course-views", period))).json();
+          assert.equal(course.window, "through-today");
+          assert.equal(course.asOf, "2026-12-04T03:00:00.000Z");
+          assert.equal(course.startDate, period === 1 ? "2026-12-04" : "2026-12-03");
+          assert.equal(course.endDate, "2026-12-04");
+          assert.equal(course.totalViews, expected);
+          assert.equal(course.uniqueViewers, 1);
+          assert.equal(course.courses[0].totalViews, expected);
+          assert.deepEqual(course.daily.map((d: { views: number }) => d.views), period === 1 ? [2] : [2, 2]);
+        }
+        const legacy = await (await getCourseViews(request("course-views"))).json();
+        assert.equal(legacy.totalViews, 2);
+        assert.equal(legacy.endDate, "2026-12-03");
+        const invalid = await getStudents(new Request(request("students").url + "&window=through-today", { headers: request("students").headers }));
+        assert.equal(invalid.status, 400);
+      } finally {
+        await query("DELETE FROM reporting_page_events WHERE event_id=ANY($1::uuid[])", [ids]);
+      }
+    });
+
+    await t.test("locked titles time out independently, fall back to IDs and recover on the next request", async () => {
+      await writeProductFixture(JSON.stringify({ version: 1, users: [], sessions: [], courses: [{ id: "historical-course", title: "Readable" }] }));
+      await client.query("BEGIN");
+      try {
+        await client.query(`LOCK TABLE ${schema}.app_files IN ACCESS EXCLUSIVE MODE`);
+        const response = await getCourseViews(live("course-views"));
+        const report = await response.json();
+        assert.equal(response.status, 200);
+        assert.equal(report.courseNamesReason, "COURSE_NAMES_TIMEOUT");
+        assert.equal(report.totalViews, 1);
+        assert.equal(report.courses[0].courseName, "historical-course");
+      } finally {
+        await client.query("ROLLBACK");
+      }
+      const recovered = await (await getCourseViews(live("course-views"))).json();
+      assert.equal(recovered.courseNamesReason, undefined);
+      assert.equal(recovered.courses[0].courseName, "Readable");
+    });
+
+    await t.test("query failures and invalid registration dates cannot become empty reports or leak details", async () => {
+      await writeProductFixture(JSON.stringify({ version: 1, users: [{ id: "a", createdAt: "broken" }], sessions: [], courses: [] }));
+      const damaged = await (await getStudents(live("students"))).json();
+      assert.equal(damaged.registrationReason, "REGISTRATION_INVALID_DATA");
+      assert.equal(damaged.uniqueVisitors, 1);
+      await writeProductFixture(JSON.stringify({ version: 1, users: [], courses: [], sessions: [] }));
+      await query("ALTER TABLE reporting_daily_visitors RENAME TO hidden_for_test");
+      try {
+        const response = await getCourseViews(live("course-views"));
+        assert.equal(response.status, 503);
+        const failure = await response.json();
+        assert.equal(failure.code, "analytics_query_failed");
+        assert.doesNotMatch(JSON.stringify(failure), /reporting_daily|relation|SELECT/i);
+        const mixed = await (await getStudents(live("students"))).json();
+        assert.equal(mixed.coverageReason, "ANALYTICS_QUERY_FAILED");
+        assert.equal(mixed.todayRegistrations, 0);
+      } finally {
+        await query("ALTER TABLE hidden_for_test RENAME TO reporting_daily_visitors");
+      }
     });
 
     await t.test("Admin course views stay grouped when the visible slug changes", async () => {

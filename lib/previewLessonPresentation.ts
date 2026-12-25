@@ -1,5 +1,6 @@
-import { lessonSlots } from "@/lib/courseSyllabus";
+import { formatLessonNumber, lessonSlots } from "@/lib/courseSyllabus";
 import { lessonForLanguage } from "@/lib/adminCourseAdapter";
+import { lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
 import type { ProductCourse, ProductLesson } from "@/services/productStore";
 import type { CourseLearningMode } from "@/contracts/course-learning-mode";
 import { localizedTitle } from "@/lib/courseTitles";
@@ -27,8 +28,8 @@ export function previewLessonOutline(course: ProductCourse, locale: string, enti
     return [{
       id: lesson.id,
       title: localizedTitle(lesson.title, lesson.titlesByLanguage, locale),
-      number: String(index + 1).padStart(2, "0"),
-      modes: localizedLessonModes(lesson, locale, course.defaultContentLanguage),
+      number: formatLessonNumber(lesson, index),
+      modes: localizedLessonModes(lesson, lessonEffectiveLanguage(course, lesson, locale), course.defaultContentLanguage),
       href: entitled ? `/${locale}/account/learn/${course.id}?lessonId=${encodeURIComponent(lesson.id)}` : index === 0 && lesson.isPublic === true
         ? `/${locale}/portal/courses/${course.id}/public-lesson?lessonId=${encodeURIComponent(lesson.id)}`
         : null,

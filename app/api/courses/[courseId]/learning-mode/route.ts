@@ -30,7 +30,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ cour
       "accessContext" in body && isCourseLearningModeContext(body.accessContext) ? body.accessContext : undefined,
       "intent" in body && body.intent === "entry" ? "entry" : undefined,
       language && isLocale(language) ? language : undefined,
-      { signal, expected: user.courseLearningModeRevisions?.[courseId] });
+      { signal, expected: user.courseLearningModeRevisions?.[courseId], expectedByLanguage: user.courseLearningModeRevisionsByLanguage?.[courseId] });
     return NextResponse.json({ ok: true, code: "saved", message: "Learning mode saved.", data });
   } catch (error) {
     if (error instanceof CourseLearningModeError) return NextResponse.json({ ok: false, code: error.code, message: error.message }, { status: { invalid: 400, notFound: 404, unauthorised: 401, access_changed: 409, request_expired: 408, stale_mode: 409 }[error.code] });

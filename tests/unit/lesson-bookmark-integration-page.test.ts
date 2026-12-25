@@ -75,8 +75,10 @@ test("entitled Lesson restores video and paragraph positions without video or te
     assert.equal(writes.filter(write => write.mode === "text").length, 0, "restoring the heading alone does not overwrite the saved paragraph");
     const textCheckpoint = page.waitForResponse(response => response.url().endsWith('/api/study/bookmarks') && response.request().postDataJSON()?.mode === 'text');
     await paragraph.locator(".la-prose p").nth(23).evaluate(element => window.scrollTo(0, element.getBoundingClientRect().top + scrollY - (document.querySelector("[data-reading-toolbar]")?.getBoundingClientRect().height || 0) + 2));
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     const savedText = (await (await textCheckpoint).json()).data;
     assert.equal(savedText.lpNumber, '1.1', 'text position still saves without a sidebar label');
+    assert.equal(savedText.anchorVersion, 2, 'text checkpoints use v2 block anchors');
 
     assert.equal(writes.at(-1).paragraphId,"t1:paragraph:23");
     assert.equal(await page.locator('[data-lesson-bookmark]').count(),0);
@@ -89,6 +91,7 @@ test("entitled Lesson restores video and paragraph positions without video or te
     const rejected = page.waitForResponse(response => response.url().endsWith('/api/study/bookmarks') && response.status() === 409);
     const revalidated = page.waitForResponse(response => response.url().includes('/api/study/bookmarks?courseId=course') && response.request().method() === "GET");
     await paragraph.locator('.la-prose p').last().evaluate(element => element.scrollIntoView());
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     await rejected;
     await revalidated;
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -96,8 +99,7 @@ test("entitled Lesson restores video and paragraph positions without video or te
     assert.equal(await page.getByRole('button', { name: getMessages(locale).lessonBookmark.reload, exact: true }).count(), 0);
     const rejectedWrite = writes.at(-1);
     bookmarkFailure = undefined;
-    // Neither a modifier nor a late image changing the height above the
-    // reader expresses intent to replace the checkpoint on the other device.
+    // Scrolling no longer saves by itself; a reflow after Shift must leave the newer device intact.
     const beforeShift = writes.length;
     await page.keyboard.press("Shift");
     await paragraph.locator(".la-prose p").nth(2).evaluate(element => {
@@ -105,11 +107,17 @@ test("entitled Lesson restores video and paragraph positions without video or te
       placeholder.style.height = "375px";
       element.before(placeholder);
     });
-    await page.waitForTimeout(1100); // beyond the reader's 800 ms settle interval
+    await page.waitForTimeout(1100);
     assert.equal(writes.length, beforeShift, "reflow after Shift must leave the newer device intact");
     const nextSave = () => page.waitForResponse(response => response.url().endsWith('/api/study/bookmarks') && response.ok(), { timeout: 6000 });
     const afterConflict = nextSave();
     await page.getByRole("button", { name: /Next chapter/ }).click();
+    await page.waitForFunction(() => {
+      const point = document.querySelector('[data-text-point-id="t2"]');
+      return point && point.getBoundingClientRect().top < innerHeight / 2;
+    });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     await afterConflict;
     assert.equal(writes.at(-1).contentId, "t2");
     assert.equal(writes.at(-1).expectedRevision, savedText.revision + 1);
@@ -118,6 +126,7 @@ test("entitled Lesson restores video and paragraph positions without video or te
     assert.equal(writes.filter(write => write.clientEventId === rejectedWrite.clientEventId).length, 1, "a rejected older position is never replayed");
     const backToReading = nextSave();
     await paragraph.locator(".la-prose p").nth(27).evaluate(element => window.scrollTo(0, element.getBoundingClientRect().top + scrollY - (document.querySelector("[data-reading-toolbar]")?.getBoundingClientRect().height || 0) + 2));
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     await backToReading;
     assert.equal(writes.at(-1).paragraphId, "t1:paragraph:27");
     await mkdir('test-results/lesson-bookmarks',{recursive:true});

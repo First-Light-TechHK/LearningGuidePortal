@@ -1,4 +1,5 @@
 import { deliveryIssue, deliverySizeIssue, fitPublishedCopy, LESSON_COPY_LIMITS, type LessonCopyField } from "@/contracts/lesson-delivery";
+import { COURSE_FONT_TAGS, isCourseFontValue } from "@/contracts/course-fonts";
 import { isLocale } from "@/lib/i18n/config";
 import { parseVideoSegmentIdentity } from "@/lib/lessonVideoSegments";
 import sanitizeHtml from "sanitize-html";
@@ -24,7 +25,8 @@ type VideoExhibitReference = { segment: VideoSegmentIdentity; mediaUrl: string; 
  * a timed exhibit twice: once in its segment timeline and once under its learning
  * point. These two entries refer to the same trigger regardless of arrival order. */
 export class LessonContentIdentities {
-  private readonly entries = new Map<string, { reference: VideoExhibitReference; exhibit: Record<string, unknown>; paired: boolean } | null>();
+  private readonly entries = new Map<string, { reference?: VideoExhibitReference; exhibit: Record<string, unknown>; paired: boolean; content: number } | null>();
+  private content = 0;
 
   private reserve(id: unknown): string {
     if (!isContentId(id) || this.entries.has(id)) throw new LessonContentError("Content and node IDs must be unique.");
@@ -33,21 +35,34 @@ export class LessonContentIdentities {
   }
 
   claimContent(id: unknown): string {
-    return this.reserve(id);
+    const unique = this.reserve(id);
+    this.content++;
+    return unique;
   }
 
   claimExhibit(exhibit: Record<string, unknown>, reference?: VideoExhibitReference): string {
     const id = exhibit.id;
     if (!isContentId(id)) throw new LessonContentError("Content and node IDs must be unique.");
     const previous = this.entries.get(id);
-    if (reference && previous && !previous.paired && previous.reference.entry !== reference.entry
-      && previous.reference.mediaUrl === reference.mediaUrl && isDeepStrictEqual(previous.reference.segment, reference.segment)
-      && isDeepStrictEqual(previous.exhibit, exhibit)) {
-      previous.paired = true;
-      return id;
+    if (previous) {
+      if (previous.reference) {
+        if (reference && !previous.paired && previous.reference.entry !== reference.entry
+          && previous.reference.mediaUrl === reference.mediaUrl && isDeepStrictEqual(previous.reference.segment, reference.segment)
+          && isDeepStrictEqual(previous.exhibit, exhibit)) {
+          previous.paired = true;
+          return id;
+        }
+      } else if (!reference && previous.content !== this.content && isDeepStrictEqual(previous.exhibit, exhibit)) {
+        // Split text points may legitimately share the same authored exhibit or
+        // inline image node; only an identical, unreferenced repeat across
+        // contents reuses its ID. Bind the entry to the current content so the
+        // same ID cannot appear twice inside it.
+        previous.content = this.content;
+        return id;
+      }
     }
     const unique = this.reserve(id);
-    if (reference) this.entries.set(unique, { reference, exhibit, paired: false });
+    this.entries.set(unique, { ...(reference ? { reference } : {}), exhibit, paired: false, content: this.content });
     return unique;
   }
 }
@@ -87,13 +102,14 @@ export function sanitiseRichHtml(value: unknown, courseId: string, nodeIds: Iter
   return sanitizeHtml(value, {
     allowedTags: ["p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "em", "i", "u", "s", "del", "mark", "sub", "sup", "blockquote", "pre", "code", "ul", "ol", "li", "span", "a", "img", "table", "thead", "tbody", "tfoot", "tr", "th", "td", "label", "input", "div"],
     allowedAttributes: {
-      a: ["href", "title", "rel", "data-node-id"],
-      span: ["data-exhibit-card", "data-node-id", "style", "data-image-align", "data-image-inline", "data-caption", "class", "data-instance-type", "data-instance-answer-type", "data-instance-answer-result"],
+      ...Object.fromEntries([...COURSE_FONT_TAGS].map(tag => [tag, ["data-font"]])),
+      a: ["href", "title", "rel", "data-node-id", "data-font"],
+      span: ["data-exhibit-card", "data-node-id", "style", "data-image-align", "data-image-inline", "data-caption", "class", "data-instance-type", "data-instance-answer-type", "data-instance-answer-result", "data-font"],
       img: ["data-exhibit-card", "src", "alt", "title", "width", "height", "data-align", "data-inline", "data-image-align", "data-image-inline", "data-caption"],
-      ul: ["data-type"], li: ["data-type", "data-checked"], input: ["type", "checked", "disabled"],
-      p: ["style"], h1: ["style"], h2: ["style"], h3: ["style"], h4: ["style"], h5: ["style"], h6: ["style"], mark: ["style"],
-      div: ["data-exhibit-card"],
-      th: ["colspan", "rowspan"], td: ["colspan", "rowspan"], ol: ["start"],
+      ul: ["data-type"], li: ["data-type", "data-checked", "data-font"], input: ["type", "checked", "disabled"],
+      p: ["style", "data-font"], h1: ["style", "data-font"], h2: ["style", "data-font"], h3: ["style", "data-font"], h4: ["style", "data-font"], h5: ["style", "data-font"], h6: ["style", "data-font"], mark: ["style", "data-font"],
+      div: ["data-exhibit-card", "data-font"],
+      th: ["colspan", "rowspan", "data-font"], td: ["colspan", "rowspan", "data-font"], ol: ["start"],
     },
     allowedStyles: { "*": { "text-align": [/^(left|right|center|justify)$/], color: [/^#[0-9a-f]{3,8}$/i], "background-color": [/^#[0-9a-f]{3,8}$/i] } },
     allowedSchemes: ["https", "http"],
@@ -118,6 +134,7 @@ export function sanitiseRichHtml(value: unknown, courseId: string, nodeIds: Iter
           if (key in attribs && !["left", "center", "right"].includes(attribs[key])) delete attribs[key];
         }
         if (attribs["data-caption"] && attribs["data-caption"].length > 2000) delete attribs["data-caption"];
+        if ("data-font" in attribs && !isCourseFontValue(attribs["data-font"])) delete attribs["data-font"];
         if (tagName === "span" && attribs["class"] !== "instance-node") delete attribs["class"];
         if (tagName === "span" && "data-instance-type" in attribs) {
           if (!/^[1-6]$/.test(attribs["data-instance-type"])) delete attribs["data-instance-type"];
@@ -294,6 +311,15 @@ function validateLessonContentsInternal(value: unknown, courseId: string, option
     }
     return result;
   });
+}
+
+/** Sanitise one text content item's HTML with the same active node IDs and mirror
+ * images that the learning routes pass to sanitiseRichHtml(). */
+export function sanitiseLessonContentHtml(value: unknown, content: Pick<LessonContent, "nodes"> | undefined, courseId: string, mirror?: ReadMirror): string {
+  const nodes = (content?.nodes || []).filter(node => node && node.active !== false);
+  const ids = nodes.map(node => node.id);
+  const images = new Set(nodes.flatMap(node => node.type === "image" && node.url && isAdminMirrorMedia(node.url, mirror) ? [node.url] : []));
+  return sanitiseRichHtml(value, courseId, ids, images);
 }
 
 /** Read defence: malformed stored content is withheld, never returned unsanitised. */

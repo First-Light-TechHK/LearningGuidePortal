@@ -107,6 +107,17 @@ test("text previews stop inline, blur withheld material and open access plans on
     await mount("entitled", props.lesson, true, "text-4");
     assert.equal(await titleCta.count(), 0); assert.equal(await end.count(), 0); await page.getByText("WITHHELD-SECRET-3", { exact: true }).waitFor();
     assert.equal(await locked.isEnabled(), true);
+    const split: LessonContent[] = [
+      { id: "split-1", title: "First excerpt", type: "text", mode: "lecture", html: "<h1>First</h1><p>FIRST-PUBLIC</p>", previewHtml: "<h1>First</h1><p>FIRST-PUBLIC</p>", nodes: [] },
+      { id: "split-2", title: "Second excerpt", type: "text", mode: "lecture", html: "<h1>Second</h1><p>SECOND-PUBLIC</p>", previewHtml: "<h1>Second</h1><p>SECOND-PUBLIC</p>", nodes: [] },
+      { id: "split-3", title: "Locked excerpt", type: "text", mode: "lecture", html: "<h1>Locked</h1><p>THIRD-HIDDEN</p>", previewHtml: "", nodes: [{ id: "lock-node", title: "Private", type: "image", url: "https://media.test/private.png", triggerTime: 0 }] },
+    ];
+    await mount("split-preview", { ...props.lesson, contents: split });
+    await end.waitFor();
+    assert.equal(await page.getByText("FIRST-PUBLIC", { exact: true }).count(), 1);
+    assert.equal(await page.getByText("SECOND-PUBLIC", { exact: true }).count(), 1);
+    assert.equal(await page.getByText(/THIRD-HIDDEN|Private/).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "1.3 Locked excerpt", exact: true }).isDisabled(), true);
     await mount("expired", props.lesson, false, "text-4"); await end.waitFor(); assert.equal(await titleCta.count(), 1);
     await titleCta.click(); await dialog.waitFor(); await mount("expired", props.lesson, true, "text-4"); assert.equal(await dialog.count(), 0);
     assert.equal(study.some(event => event.event === "complete"), false); assert.deepEqual(errors, []); await page.close();

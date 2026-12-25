@@ -7,7 +7,7 @@ export const getMessages = (locale: Locale) => ({ "en-GB": enGB, "zh-CN": zhCN }
 
 export const routes = readdirSync("app/[locale]", { recursive: true }).map(name => String(name).replaceAll("\\", "/"))
   .filter(name => /(^|\/)page\.tsx$/.test(name))
-  .map(name => "/" + name.replace(/\/?page\.tsx$/, "")).sort();
+  .map(name => "/" + name.replace(/\/?page\.tsx$/, "").split("/").filter(segment => !/^\(.+\)$/.test(segment)).join("/")).sort();
 
 export function other(locale: Locale) {
   return locales[(locales.indexOf(locale) + 1) % locales.length];
@@ -15,6 +15,7 @@ export function other(locale: Locale) {
 
 export const redirects: Record<string, string> = {
   "/account/my-learning/help": "/help",
+  "/account/my-learning/subscription/orders": "/portal/payment/orders",
   "/courses": "/portal/courses",
   "/courses/[slug]": "/portal/courses/[slug]",
   "/courses/[slug]/public-lesson": "/portal/courses/[slug]/public-lesson",
@@ -37,21 +38,23 @@ export const unavailable: Record<string, string> = {
     ["/backoffice" + path, "Portal host rejects backoffice routes with 404. Requires a separate admin host."])),
 };
 
-// v1.7 removes the language switch from the lesson reader. Study routes keep
-// their locale but no longer post /api/me/locale from the reading toolbar.
 export const switches = ["/portal", "/portal/courses", "/portal/courses/[slug]",
   "/portal/study-groups", "/account/my-learning", "/account/my-learning/settings"];
 
+// Learning pages replace the site header and language switch with the lesson
+// header (immersive LearningHeader when entitled, compact reading navigation otherwise).
+export const immersive = ["/account/learn/[courseId]",
+  "/portal/courses/[slug]/public-lesson", "/portal/courses/[slug]/understanding"];
+
 export function landmarks(locale: Locale): Record<string, string[]> {
   const m = getMessages(locale);
-  const reading = [m.previewVideoDesign.textMode, m.previewVideoDesign.outline];
+  const reading = [m.previewVideoDesign.textMode, m.previewVideoDesign.outline, m.readingNavigation.backToCourse, m.readingNavigation.myLearning];
   return {
     "/account/learn/[courseId]": reading,
     "/account/my-learning": [m.overviewDesign.welcome.replace("{name}", "12345"), m.overviewV1.learning],
     "/account/my-learning/notifications": [m.notificationsPage.title, m.notificationsPage.intro],
     "/account/my-learning/settings": [m.settingsPage.title, m.settingsDesign.profile],
     "/account/my-learning/subscription": [m.account.subscription, m.subscriptionDesign.intro],
-    "/account/my-learning/subscription/orders": [m.orderManagement.title],
     "/account/my-learning/support": [m.helpdesk.pageTitle, m.helpdesk.enquiryType],
     "/account/my-learning/support/enquiries": [m.helpdesk.myEnquiries, m.helpdesk.list.intro],
     "/account/my-learning/support/[id]": [m.helpdesk.errors.notFound, m.helpdesk.myEnquiries],
@@ -64,11 +67,12 @@ export function landmarks(locale: Locale): Record<string, string[]> {
     "/portal/courses": [m.portal.coursesHeroTitle, m.portal.exploreAllCourses, m.portal.category],
     "/portal/courses/[slug]": [m.courseDetailDesign.overview, m.courseDetailDesign.curriculum],
     "/portal/courses/[slug]/public-lesson": reading,
-    "/portal/courses/[slug]/understanding": [m.understandingOverview.title, m.understandingOverview.description],
+    "/portal/courses/[slug]/understanding": [m.understandingOverview.title, m.understandingOverview.description, m.readingNavigation.backToCourse, m.readingNavigation.myLearning],
     "/portal/faq": [m.helpPage.title, m.helpPage.categories[0].title],
     "/portal/forgot-password": [m.auth.forgotPassword, m.auth.resetSend],
     "/portal/password-reset-sent": [m.auth.resetCheckTitle, m.auth.resetCheckDescription],
     "/portal/payment/checkout": [m.learning.checkoutTitle, m.learning.localPayment, m.learning.trialNoCharge, m.learning.paymentReady],
+    "/portal/payment/orders": [m.orderManagement.title],
     "/portal/payment/success": [m.learning.purchaseComplete, m.learning.paymentReady],
     "/portal/reset-password": [m.auth.resetInvalid, m.auth.resetInvalidDescription],
     "/portal/sign-in": [m.auth.emailEntryTitle, m.auth.emailEntryDescription],

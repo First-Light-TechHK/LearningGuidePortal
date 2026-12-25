@@ -30,15 +30,16 @@ test("invalid non-public text cannot expose a legacy body on preview", () => {
   assert.deepEqual(result.contents, []);
 });
 
-test("a partial translated resource does not affect the other array, lessons or language",()=>{
+test("readings follow en-GB and missing exhibits fall back to the default language",()=>{
   const book = (id:string) => ({id,kind:"book",title:id,author:"",description:""});
   const resource = (id:string) => ({node:{...note,id},thumbnail:""});
   const course = {sections:[{lessons:["a","b","c"].map(id=>({mediaByLanguage:{
     "en-GB":{exploration:{readings:[book(id)], exhibits:[resource(id)]}},
     "zh-CN":{exploration:id==="b"?{exhibits:[null,resource(id)]}:{readings:[book(id)]}}
   }}))}]} as unknown as Parameters<typeof courseExploration>[0];
-  assert.deepEqual(courseExploration(course,"zh-CN")?.readings.map(x=>x.id), ["a","c"]);
-  assert.deepEqual(courseExploration(course,"zh-CN")?.exhibits.map(x=>x.lessonNumber), ["02"]);
+  assert.deepEqual(courseExploration(course,"zh-CN")?.readings.map(x=>x.id), ["a","b","c"]);
+  assert.deepEqual(courseExploration(course,"zh-CN")?.exhibits.map(x=>x.lessonNumber), ["01","02","03"]);
+  assert.deepEqual(courseExploration(course,"zh-CN")?.exhibits.map(x=>x.node.id), ["a","b","c"]);
   assert.deepEqual(courseExploration(course,"en-GB")?.exhibits.map(x=>x.node.id), ["a","b","c"]);
 });
 

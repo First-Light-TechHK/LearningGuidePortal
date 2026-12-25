@@ -27,3 +27,17 @@ test('mirror media preserves only a supported language selector in its URL', () 
   assert.equal(sanitiseLessonContents(localizedContent,'course-slug',mirror)[0]?.url,localized);
   assert.deepEqual(sanitiseLessonContents([{...contents[0]!,url:`${url}?language=zh-CN&x=1`}],'course-slug',mirror),[]);
 });
+
+test('enabled preview keeps split text points that share an identical exhibit node', () => {
+  const exhibit = { id: 'shared-exhibit', title: 'Diagram', type: 'image' as const, triggerTime: 0, url };
+  const split: LessonContent[] = [
+    { id: 'L001-text-T1', title: 'One', type: 'text', mode: 'lecture', html: '<div data-exhibit-card="shared-exhibit"></div><p>One</p>', nodes: [exhibit] },
+    { id: 'L001-text-T2', title: 'Two', type: 'text', mode: 'lecture', html: '<div data-exhibit-card="shared-exhibit"></div><p>Two</p>', nodes: [{ ...exhibit }] },
+  ];
+  const preview = buildTextLessonPreview({ body: '', contents: split }, 'course-slug', true, mirror);
+  assert.deepEqual(preview.contents.map(item => item.id), ['L001-text-T1', 'L001-text-T2']);
+  for (const item of preview.contents) {
+    assert.deepEqual(item.nodes.map(node => node.id), ['shared-exhibit']);
+    assert.match(item.html!, /data-exhibit-card="shared-exhibit"/);
+  }
+});

@@ -39,7 +39,7 @@ test("Course percentages stay retired across revisits, modes, concurrency and Le
     assert.equal((await send(PREVIEW_LP, "v1", "video"))!.progress, 0, "switching mode retains the course maximum");
     await Promise.all([send(PRIVATE_LP, "t4", "text"), send(PREVIEW_LP, "v2", "video")]);
     assert.equal((await store.getLearningOverview(user.id)).courses[0].progress, 0);
-    assert.equal((await store.getCoursePage(COURSE_ID, user.id)).actionLessonId, PREVIEW_LP, "Start follows the latest Lesson cursor");
+    assert.equal((await store.getCoursePage(COURSE_ID, user.id)).actionLessonId, PRIVATE_LP, "completed review lessons are skipped in favour of the next unfinished lesson");
     const final = await store.recordStudyEvent({ ...complete, lessonId: PRIVATE_LP, clientEventId: randomUUID() });
     assert.equal(final!.progress, 0); assert.equal(final!.completedAt, null);
     await send(PREVIEW_LP, "t1", "text");

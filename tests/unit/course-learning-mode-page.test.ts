@@ -9,7 +9,7 @@ test("course details wait for an explicit Lesson entry before showing the choose
   const state = { user: null as null | { id: string }, savedMode: null as string | null, entitled: false, pageState: "available", hidden: false, lessonCount: 1, learningLanguages: [] as string[], lessons: [] as unknown[] };
   (globalThis as unknown as { modePageState: unknown }).modePageState = state;
   const bundle = await build({
-    entryPoints: ["app/[locale]/portal/courses/[slug]/page.tsx"], bundle: true, write: false,
+    entryPoints: ["app/[locale]/portal/courses/[slug]/(detail)/page.tsx"], bundle: true, write: false,
     platform: "node", format: "cjs", jsx: "automatic", external: ["react/jsx-runtime"], loader: { ".css": "empty" },
     plugins: [{ name: "page-dependencies", setup(builder) {
       builder.onResolve({ filter: /^(next\/(image|link|navigation)|@\/components\/portal\/|@\/services\/)/ }, args => ["@/services/courseCoverSigning", "@/components/portal/LessonAccessProblem"].includes(args.path) ? undefined : ({ path: args.path, namespace: "mock" }));
@@ -20,7 +20,7 @@ test("course details wait for an explicit Lesson entry before showing the choose
           export async function isHiddenAdminCourse(){return globalThis.modePageState.hidden};
           export async function getPortalContent(){return {categories:[]}};export async function getLessonBookmarks(){return {bookmarks:{},versions:{}}};export async function getCourseLearningMode(){return globalThis.modePageState.savedMode};
           export async function listPlans(){return []};
-          export async function getCoursePage(){const entitled=globalThis.modePageState.entitled;return {pageState:globalThis.modePageState.pageState,identity:{title:'Course',track:'Art',lessonCount:globalThis.modePageState.lessonCount,totalMinutes:1},syllabus:[{lessonId:'lesson',title:'Lesson',openable:true,access:entitled?'entitled':'previewable'}],cta:entitled?'continue_learning':'start_preview',accessState:entitled?'active':'none',actionLessonId:'lesson'}};
+          export async function getCoursePage(){const entitled=globalThis.modePageState.entitled;return {pageState:globalThis.modePageState.pageState,identity:{title:'Course',track:'Art',lessonCount:globalThis.modePageState.lessonCount,totalMinutes:1},syllabus:[{lessonId:'lesson',number:1,title:'Lesson',openable:true,access:entitled?'entitled':'previewable'}],cta:entitled?'continue_learning':'start_preview',accessState:entitled?'active':'none',actionLessonId:'lesson'}};
         ` : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.modePageState.user}"
         : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(){return ''}"
         : args.path === "next/navigation" ? "export function notFound(){throw new Error('not-found')};export function redirect(url){throw new Error('redirect:'+url)}"

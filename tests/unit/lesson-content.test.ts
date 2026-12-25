@@ -97,6 +97,54 @@ test("IDs, node limits, malformed collections and trigger times fail closed", ()
   assert.equal(sanitiseRichHtml("<b>ignored</b>", "../x"), "");
 });
 
+test("split text contents may share identical unreferenced exhibit and inline image nodes", () => {
+  const exhibit = { id: "video-exhibit-card", title: "Diagram", type: "image", triggerTime: 0, url };
+  const inline = { id: `inline-${assetId}`, title: "Image", type: "image", triggerTime: 0, url };
+  const first = { id: "lesson-text-1", title: "One", type: "text", mode: "lecture", html: `<div data-exhibit-card="video-exhibit-card"></div><img src="${url}"><p>One</p>`, nodes: [exhibit, inline] };
+  const second = { id: "lesson-text-2", title: "Two", type: "text", mode: "lecture", html: `<span data-exhibit-card="video-exhibit-card">Diagram</span><img src="${url}"><p>Two</p>`, nodes: [{ ...exhibit }, { ...inline }] };
+  for (const source of [[first, second], [second, first]]) {
+    const clean = sanitiseLessonContents(source, courseId);
+    assert.equal(clean.length, 2);
+    const byId = new Map(clean.map(row => [row.id, row]));
+    for (const id of ["lesson-text-1", "lesson-text-2"]) {
+      assert.deepEqual(byId.get(id)!.nodes.map(node => node.id), ["video-exhibit-card", `inline-${assetId}`]);
+      assert.match(byId.get(id)!.html!, /data-exhibit-card="video-exhibit-card"/);
+      assert.match(byId.get(id)!.html!, new RegExp(`<img src="${url}" />`));
+    }
+    assert.equal(validateLessonContents(source, courseId).length, 2);
+  }
+});
+
+test("split text contents still reject conflicting repeated node and content identities", () => {
+  const exhibit = { id: "shared-card", title: "Diagram", type: "image", triggerTime: 0, url };
+  const first = { id: "lesson-text-1", title: "One", type: "text", mode: "lecture", html: '<div data-exhibit-card="shared-card"></div>', nodes: [exhibit] };
+  const second = { id: "lesson-text-2", title: "Two", type: "text", mode: "lecture", html: '<div data-exhibit-card="shared-card"></div>', nodes: [{ ...exhibit }] };
+  const changed = [{ ...exhibit, title: "Another diagram" }];
+  assert.deepEqual(sanitiseLessonContents([first, { ...second, nodes: changed }], courseId), []);
+  assert.throws(() => validateLessonContents([first, { ...second, nodes: changed }], courseId), LessonContentError);
+  assert.deepEqual(sanitiseLessonContents([first, { ...second, id: "lesson-text-1" }], courseId), []);
+  assert.deepEqual(sanitiseLessonContents([{ ...first, nodes: [exhibit, { ...exhibit }] }], courseId), []);
+  assert.deepEqual(sanitiseLessonContents([first, { ...second, nodes: [{ ...exhibit, id: "lesson-text-1" }] }], courseId), []);
+});
+
+test("reused split-text nodes still reject duplicate IDs inside the same content", () => {
+  const exhibit = { id: "shared-card", title: "Diagram", type: "image", triggerTime: 0, url };
+  const inline = { id: `inline-${assetId}`, title: "Image", type: "image", triggerTime: 0, url };
+  const contentWith = (index: number, nodes: Array<Record<string, unknown>>) => ({ id: `lesson-text-${index}`, title: "Split", type: "text", mode: "lecture", html: "<p>Text</p>", nodes });
+  for (const node of [exhibit, inline]) {
+    const reusedThenRepeated = [contentWith(1, [node]), contentWith(2, [node, { ...node }])];
+    const repeatedThenReused = [contentWith(1, [node, { ...node }]), contentWith(2, [node])];
+    for (const source of [reusedThenRepeated, repeatedThenReused]) {
+      assert.deepEqual(sanitiseLessonContents(source, courseId), []);
+      assert.throws(() => validateLessonContents(source, courseId), LessonContentError);
+    }
+  }
+  // Reusing the same unreferenced node across three contents remains valid.
+  const shared = [contentWith(1, [exhibit, inline]), contentWith(2, [{ ...exhibit }, { ...inline }]), contentWith(3, [{ ...exhibit }, { ...inline }])];
+  assert.equal(validateLessonContents(shared, courseId).length, 3);
+  assert.equal(sanitiseLessonContents(shared, courseId).length, 3);
+});
+
 test("quiz validation supports free answers and multi-select without invalid answer indexes", () => {
   const node = { id: "quiz", title: "Question", type: "exercise", triggerTime: 5, question: "Choose two", options: ["First", "Second", "Third"], correctOptions: [2, 0] };
   const run = (changes: object) => validateLessonContents([{ ...content(), nodes: [{ ...node, ...changes }] }], courseId);

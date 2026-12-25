@@ -2,6 +2,7 @@ import type { LearningOverviewDisplay, OverviewCourseIdentity } from "@/contract
 import type { ProductCourse } from "@/services/productStore";
 import { getLearningDashboard } from "@/services/productStore";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
+import { effectiveLessonNumber } from "@/lib/courseSyllabus";
 import { signCourseCover } from "@/services/courseCoverSigning";
 
 /** Temporary presentation samples requested for Overview design acceptance.
@@ -19,7 +20,7 @@ export function sampleLearningOverview(courses: ProductCourse[]): LearningOvervi
       const progress = progressSamples[index % progressSamples.length];
       const lessons = course.sections.flatMap(section => section.lessons);
       const currentLesson = progress === 100 || !lessons.length ? null : Math.min(lessons.length, Math.floor(progress / 100 * lessons.length) + 1);
-      return { ...identity(course), kind: "learning", mode: index % 2 ? "text" : "video", progress, currentLesson,
+      return { ...identity(course), kind: "learning", mode: index % 2 ? "text" : "video", progress, currentLesson: currentLesson ? effectiveLessonNumber(lessons[currentLesson - 1], currentLesson) : null,
         currentLessonId: currentLesson ? lessons[currentLesson - 1].id : lessons[0]?.id || null };
     }),
     previewed: catalogue.map(course => ({ ...identity(course), kind: "preview" })),
@@ -35,7 +36,7 @@ export async function getLearningOverviewDisplay(userId: string): Promise<Learni
       const index = lessons.findIndex(lesson => lesson.id === record?.currentLessonId);
       return { courseId:course.id,slug:course.slug,title:course.title,titlesByLanguage:course.titlesByLanguage,category:course.categoryId || course.category || "",cover:course.cover || course.thumbnailPath || null,
         kind:"learning",mode:record?.mode || availableCourseLearningModes(course)[0] || "text",progress:record?.progress || 0,
-        currentLesson:index >= 0 ? index + 1 : null,currentLessonId:record?.currentLessonId || lessons[0]?.id || null,currentContentId:record?.currentContentId || null };
+        currentLesson:index >= 0 ? effectiveLessonNumber(lessons[index], index + 1) : null,currentLessonId:record?.currentLessonId || lessons[0]?.id || null,currentContentId:record?.currentContentId || null };
     }),
     previewed: courses.map(course => ({courseId:course.id,slug:course.slug,title:course.title,titlesByLanguage:course.titlesByLanguage,category:course.categoryId || course.category || "",cover:course.cover || course.thumbnailPath || null,kind:"preview"})),
   };

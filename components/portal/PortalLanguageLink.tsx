@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Globe } from "lucide-react";
 import type { Locale } from "@/lib/i18n/config";
-import { lessonLanguageHref, saveBeforeLessonLanguageChange } from "@/lib/lessonLanguageNavigation";
+import { lessonLanguageHref } from "@/lib/lessonLanguageNavigation";
 
 export function PortalLanguageLink({ locale, label }: { locale: Locale; label: string }) {
   const pathname = usePathname();
@@ -17,14 +17,5 @@ export function PortalLanguageLink({ locale, label }: { locale: Locale; label: s
   const remember = () => {
     void fetch("/api/me/locale", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ locale: otherLocale }) }).catch(() => undefined);
   };
-  return <Link prefetch={false} className="portal-language" href={destination.href} onClick={event => {
-    remember();
-    if (!destination.lesson || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    void saveBeforeLessonLanguageChange().then(mode => {
-      const target = new URL(destination.href, window.location.origin);
-      if (mode) target.searchParams.set("viewMode", mode);
-      window.location.assign(target.pathname + target.search + target.hash);
-    });
-  }} aria-label={locale === "en-GB" ? "切换到简体中文" : "Switch to English"}><Globe className="portal-language-globe" size={14} strokeWidth={1.8} aria-hidden="true" /><span>{label}</span><span className="portal-language-caret" aria-hidden="true" /></Link>;
+  return <Link prefetch={false} className="portal-language" href={destination} onClick={remember} aria-label={locale === "en-GB" ? "切换到简体中文" : "Switch to English"}><Globe className="portal-language-globe" size={14} strokeWidth={1.8} aria-hidden="true" /><span>{label}</span><span className="portal-language-caret" aria-hidden="true" /></Link>;
 }
