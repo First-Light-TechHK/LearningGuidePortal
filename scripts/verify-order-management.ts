@@ -22,17 +22,22 @@ async function main() {
   let server: ReturnType<typeof spawn> | undefined, browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   try {
     const store = await import("../services/productStore");
-    const buyers: Array<{ locale: "en-GB" | "zh-CN"; owner: { id: string }; pending: { order: { id: string } }; missing: { order: { id: string } }; session: { token: string } }> = [];
+    const buyers: Array<{ locale: "en-GB" | "zh-CN"; owner: { id: string }; paidOrderId: string; pending: { order: { id: string } }; missing: { order: { id: string } }; session: { token: string } }> = [];
     for (const locale of ["en-GB", "zh-CN"] as const) {
       const owner = await store.registerUser({ email: `orders-${locale}@example.test`, password: "Local-orders-only1", nickname: "Order Learner", locale });
       await store.verifyEmailToken(await store.issueEmailVerificationToken(owner.id));
-      const source = await store.createQuote(owner.id, "epicureanism-pc-6"); await store.completeDemoCheckout(owner.id, source.quote.id);
+      const source = await store.createQuote(owner.id, "epicureanism-pc-6");
+      const { order: paid } = await store.completeDemoCheckout(owner.id, source.quote.id);
       const quote = await store.createQuote(owner.id, "science-pc-6"), pending = await store.createPendingDemoOrder(owner.id, quote.quote.id);
       const otherQuote = await store.createQuote(owner.id, "chinese-humanities-pc-6"), missing = await store.createPendingDemoOrder(owner.id, otherQuote.quote.id);
-      buyers.push({ locale, owner, pending, missing, session: await store.createSession(owner.id) });
+      buyers.push({ locale, owner, paidOrderId: paid.id, pending, missing, session: await store.createSession(owner.id) });
     }
     const file = path.join(temporary, "data/knowledge_system/learning_guide/product.json"), data = JSON.parse(await readFile(file, "utf8"));
-    for (const buyer of buyers) data.orders.find((order: { id: string }) => order.id === buyer.missing.order.id).paymentMode = "stripe";
+    for (const buyer of buyers) {
+      for (const id of [buyer.paidOrderId, buyer.missing.order.id]) {
+        data.orders.find((order: { id: string }) => order.id === id).paymentMode = "stripe";
+      }
+    }
     await writeFile(file, JSON.stringify(data));
     server = spawn(process.execPath, [path.join(repo, "node_modules/next/dist/bin/next"), "start", repo, "-p", String(port), "--hostname", "127.0.0.1"], { cwd: temporary, env: process.env, windowsHide: true, stdio: "ignore" });
     let ready = false;
@@ -43,7 +48,7 @@ async function main() {
     }
     assert.ok(ready); browser = await chromium.launch();
     for (const buyer of buyers) {
-      const { locale, pending, missing } = buyer, text = getMessages(locale).orderManagement;
+      const { locale, paidOrderId, pending, missing } = buyer, messages = getMessages(locale), text = messages.orderManagement;
       const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
       const subscriptionPath = `/${locale}/account/my-learning/subscription`;
       const paymentOrdersPath = `/${locale}/portal/payment/orders`;
@@ -61,6 +66,14 @@ async function main() {
       await expect(page.locator("[data-subscription-id]")).toHaveCount(1);
       await expect(page.locator("[data-order-id]")).toHaveCount(0);
       await expect(page.getByText(text.stillChecking, { exact: true })).toHaveCount(0);
+
+      await page.goto(`${origin}${paymentOrdersPath}?orderId=${paidOrderId}&confirm=1`);
+      await expect(page).toHaveURL(`${origin}${subscriptionPath}?orderId=${paidOrderId}`);
+      await expect(page.locator(".portal-success")).toHaveCount(0);
+      await page.reload();
+      await expect(page.locator(".portal-success")).toHaveCount(0);
+      await page.getByRole("button", { name: messages.subscriptionDesign.paymentHistory }).click();
+      await expect(page.locator('td[data-status="paid"]')).toHaveText(messages.learning.paid);
 
       await page.goto(`${origin}${subscriptionPath}?orderId=${missing.order.id}`);
       await expect(page).toHaveURL(`${origin}${paymentOrdersPath}?orderId=${missing.order.id}&confirm=1`);
@@ -100,7 +113,7 @@ async function main() {
       assert.equal(records.find((order: { id: string }) => order.id === missing.order.id).status, "pending");
       assert.deepEqual(errors, []); await context.close();
     }
-    console.log("PASS: production bilingual pending-order pages, real Session/API ownership, same-origin actions, demo resume/cancel, retained subscription and missing-reference recovery.");
+    console.log("PASS: bilingual paid returns without banners, pending-order recovery, real Session/API ownership, same-origin actions and demo resume/cancel.");
   } finally {
     await browser?.close();
     if (server && server.exitCode === null) { const stopped = new Promise<void>(resolve => server!.once("exit", () => resolve())); server.kill(); await stopped; }

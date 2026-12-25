@@ -58,8 +58,7 @@ test("My Subscription keeps pending orders and payment confirmation in the stand
         const html = renderToStaticMarkup(await invoke(subscription, selection));
         assert.match(html, /data-payment-history="paid,closed"/);
         assert.match(html, /data-account-nav/);
-        assert.equal(html.includes("portal-success"), selection === "paid");
-        assert.doesNotMatch(html, /data-orders|pending order|foreign/);
+        assert.doesNotMatch(html, /role="(status|alert)"|portal-success|data-orders|pending order|foreign/);
         for (const copy of [text.title, text.confirming, text.stillChecking]) assert.equal(html.includes(copy), false);
       }
       assert.equal(state.listRequests.length, 0);

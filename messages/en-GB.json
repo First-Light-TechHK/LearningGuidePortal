@@ -17,7 +17,6 @@
     "saveError": "Your reading position could not be saved. Retry or reload to resume from the latest saved position."
   },
   "orderManagement": {
-    "success": "Payment successful.",
     "confirming": "Confirming your payment",
     "confirmingHint": "We’ll update your subscription automatically. You don’t need to pay again.",
     "stillChecking": "We’re still waiting for confirmation. Check the payment status again before trying another payment.",

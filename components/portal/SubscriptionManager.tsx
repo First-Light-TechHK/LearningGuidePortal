@@ -25,7 +25,8 @@ export function SubscriptionManager({ initialSubscriptions, initialOrders, local
   useEffect(() => { setSubscriptions(initialSubscriptions); }, [initialSubscriptions]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [pastOpen, setPastOpen] = useState(false);
-  const [error, setError] = useState("");
+  const [actionError, setActionError] = useState<{ subscriptionId: string; message: string } | null>(null);
+  const [cancelError, setCancelError] = useState("");
   const [busyId, setBusyId] = useState("");
   const actionInFlight = useRef(false);
   const [cancelTarget, setCancelTarget] = useState<Subscription | null>(null);
@@ -59,7 +60,7 @@ export function SubscriptionManager({ initialSubscriptions, initialOrders, local
 
   async function confirmCancel() {
     if (!cancelTarget || actionInFlight.current) return;
-    actionInFlight.current = true; setBusyId(cancelTarget.id); setError("");
+    actionInFlight.current = true; setBusyId(cancelTarget.id); setCancelError("");
     try {
       const response = await fetch("/api/subscription", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subscriptionId: cancelTarget.id, action: "cancel", reasonCode: reason, reasonText: reason === "other" ? reasonText : undefined }) });
       if (requireSignIn(response)) return;
@@ -68,33 +69,33 @@ export function SubscriptionManager({ initialSubscriptions, initialOrders, local
       if (data.subscription.id !== cancelTarget.id) { window.location.reload(); return; }
       setSubscriptions(items => items.map(item => item.id === data.subscription!.id ? { ...item, ...data.subscription } : item));
       setCancelTarget(null); setReason(undefined); setReasonText("");
-    } catch (failure) { setError(failure instanceof Error ? failure.message : view.updateFailed); }
+    } catch (failure) { setCancelError(failure instanceof Error ? failure.message : view.updateFailed); }
     finally { actionInFlight.current = false; setBusyId(""); }
   }
 
   async function pay(subscriptionId: string) {
     if (actionInFlight.current) return;
-    actionInFlight.current = true; setBusyId(subscriptionId); setError("");
+    actionInFlight.current = true; setBusyId(subscriptionId); setActionError(null);
     try {
       const response = await fetch("/api/subscription/portal", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ locale, subscriptionId, action: "pay" }) });
       if (requireSignIn(response)) return;
       const data = await response.json() as { url?: string; error?: string };
       if (!response.ok || !data.url) throw new Error(data.error || view.billingFailed);
       window.location.assign(data.url);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : view.billingFailed); }
+    } catch (failure) { setActionError({ subscriptionId, message: failure instanceof Error ? failure.message : view.billingFailed }); }
     finally { actionInFlight.current = false; setBusyId(""); }
   }
 
   async function resume(subscription: Subscription) {
     if (actionInFlight.current) return;
-    actionInFlight.current = true; setBusyId(subscription.id); setError("");
+    actionInFlight.current = true; setBusyId(subscription.id); setActionError(null);
     try {
       const response = await fetch("/api/subscription", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subscriptionId: subscription.id, action: "resume" }) });
       if (requireSignIn(response)) return;
       const data = await response.json() as { subscription?: Subscription; error?: string; code?: keyof typeof messages.subscriptionErrors };
       if (!response.ok || !data.subscription) throw new Error(data.code && messages.subscriptionErrors[data.code] || data.error || view.updateFailed);
       setSubscriptions(items => items.map(item => item.id === data.subscription!.id ? { ...item, ...data.subscription } : item));
-    } catch (failure) { setError(failure instanceof Error ? failure.message : view.updateFailed); }
+    } catch (failure) { setActionError({ subscriptionId: subscription.id, message: failure instanceof Error ? failure.message : view.updateFailed }); }
     finally { actionInFlight.current = false; setBusyId(""); }
   }
 
@@ -118,10 +119,11 @@ export function SubscriptionManager({ initialSubscriptions, initialOrders, local
       <div className={styles.summary}>
         <div className={styles.product}><h2>{name}</h2>{image ? <Image className={styles.cover} src={image} alt={name} width={120} height={120} unoptimized/> : <div className={styles.coverArtwork} data-colour={colour} aria-hidden="true"><span>{coverLabel}</span><small>Learning Guide</small></div>}</div>
         <div className={styles.state} data-state={state}><strong aria-live="polite">{status}</strong>{!simulation && <div className={styles.actions}>
-          {subscription && state === "active" ? <button type="button" disabled={Boolean(busyId)} onClick={() => { setReason(undefined); setReasonText(""); setError(""); setCancelTarget(subscription); }}>{subscription.source === "trial" ? copy.cancel : view.cancelRenewal}</button> : null}
+          {subscription && state === "active" ? <button type="button" disabled={Boolean(busyId)} onClick={() => { setReason(undefined); setReasonText(""); setActionError(null); setCancelError(""); setCancelTarget(subscription); }}>{subscription.source === "trial" ? copy.cancel : view.cancelRenewal}</button> : null}
           {subscription && state === "grace" ? <button type="button" disabled={Boolean(busyId)} onClick={() => void pay(subscription.id)}>{copy.payNow}</button> : null}
           {subscription && state === "cancel_at_period_end" ? <button type="button" disabled={Boolean(busyId)} onClick={() => void resume(subscription)}>{view.turnOnRenewal}</button> : null}
           {subscription && allowCategoryUpgrade && state === "active" && subscription.scope === "category" && subscription.device !== "mobile" && subscription.stripeSubscriptionId ? <Link href={`/${locale}/subscription?upgradeFrom=${encodeURIComponent(subscription.id)}`}>{copy.upgrade}</Link> : null}
+          {actionError?.subscriptionId === record.id ? <p className={styles.actionError} role="alert">{actionError.message}</p> : null}
         </div>}</div>
         <div className={styles.time} data-state={state}><strong>{state === "grace" ? view.gracePeriod : record.past ? state === "unavailable" ? copy.validPeriod : view.expiredOn : copy.validUntil}</strong><span>{until ? date(until) : view.periodUnavailable}</span></div>
         <button className={styles.historyToggle} type="button" aria-expanded={Boolean(expanded[record.id])} aria-controls={`payments-${record.id}`} onClick={() => setExpanded(items => ({ ...items, [record.id]: !items[record.id] }))}>{view.paymentHistory}<Image src="/portal/subscriptions/design/chevron-down.svg" width={16} height={16} alt=""/></button>
@@ -140,12 +142,11 @@ export function SubscriptionManager({ initialSubscriptions, initialOrders, local
   return <section className={styles.records}>
     {records.length ? <div className={styles.sections}><section className={styles.section}><h2 className={styles.sectionTitle}>{view.currentSubscriptions}</h2><div className={styles.list}>{current.length ? current.map(card) : <p className={styles.noCurrent}>{view.noCurrent}</p>}</div></section>
       {past.length > 0 && <section className={styles.section}><button className={styles.pastToggle} type="button" aria-expanded={pastOpen} aria-controls="past-subscriptions" onClick={() => setPastOpen(value => !value)}>{view.pastSubscriptions} ({past.length})<Image src={`/portal/subscriptions/design/section-chevron-${pastOpen ? "up" : "down"}.svg`} width={16} height={16} alt=""/></button><div className={styles.list} id="past-subscriptions" hidden={!pastOpen}>{past.map(card)}</div></section>}</div> : <div className={styles.empty}><p>{view.noSubscriptions}</p><Link className="portal-button portal-button-primary" href={`/${locale}/subscription`}>{view.viewPlans}</Link></div>}
-    {error && !cancelTarget ? <p className="portal-form-error" role="alert">{error}</p> : null}
     {cancelTarget ? <dialog ref={cancelDialog} className={styles.cancelDialog} aria-labelledby="cancel-title" aria-describedby="cancel-access-note" onKeyDown={keepFocusInDialog} onCancel={event => { event.preventDefault(); if (!actionInFlight.current) setCancelTarget(null); }}>
       <header className={styles.cancelHeader}><h2 id="cancel-title">{cancelTarget.source === "trial" ? copy.cancelTitle : design.title}</h2><button type="button" onClick={() => { if (!actionInFlight.current) setCancelTarget(null); }} disabled={Boolean(busyId)} aria-label={copy.close}><Image src="/portal/subscriptions/design/close.svg" width={24} height={24} alt=""/></button></header>
       <div className={styles.cancelPlan}><strong>{(cancelTarget.scope || cancelTarget.plan?.scope) === "category" ? `${design.category} • ${subscriptionCategoryLabel(cancelTarget.scopeId || cancelTarget.plan?.scopeId || cancelTarget.plan?.category || cancelTarget.plan?.name || copy.plan, locale)}` : nameOf(cancelTarget)}</strong><p id="cancel-access-note">{cancelTarget.source === "trial" ? copy.cancelDescription : design.paidAccessUntil.replace("{date}", date(cancelTarget.validTo))}</p></div>
       <fieldset className={styles.questionnaire}><legend>{design.question}</legend><p>{design.feedback}</p><div className={styles.reasons}>{reasons.map(([value, label]) => <label key={value}><span className={styles.radio}><input type="radio" name="cancel-reason" checked={reason === value} onChange={() => setReason(value)} disabled={Boolean(busyId)}/><Image src="/portal/subscriptions/design/radio.svg" width={20} height={20} alt=""/></span><span>{label}</span></label>)}</div><textarea className={styles.otherReason} rows={1} maxLength={500} value={reasonText} onChange={event => { setReasonText(event.target.value); if (event.target.value) setReason("other"); }} placeholder={design.more} aria-label={design.more} disabled={Boolean(busyId)}/></fieldset>
-      {error ? <p className="portal-form-error" role="alert">{error}</p> : null}
+      {cancelError ? <p className="portal-form-error" role="alert">{cancelError}</p> : null}
       <div className={styles.cancelActions}><button type="button" className={styles.cancelConfirm} disabled={Boolean(busyId)} onClick={() => void confirmCancel()}>{busyId ? messages.learning.processing : cancelTarget.source === "trial" ? copy.confirmCancel : design.confirm}</button><button type="button" className={styles.cancelKeep} disabled={Boolean(busyId)} onClick={() => { if (!actionInFlight.current) setCancelTarget(null); }}>{cancelTarget.source === "trial" ? copy.close : design.keep}</button></div>
     </dialog> : null}
   </section>;

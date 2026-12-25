@@ -126,7 +126,9 @@ test("Subscription products start collapsed, expand independently, preserve bill
     await page.setViewportSize({ width: 1440, height: 1563 });
 
     await card("chinese").getByRole("button", { name: copy.learning.payNow , exact: true }).click();
-    await page.getByRole("alert").waitFor(); assert.equal(await page.getByRole("alert").textContent(), "Fixture billing failure");
+    const billingError = card("chinese").getByRole("alert");
+    await billingError.waitFor(); assert.equal(await billingError.textContent(), "Fixture billing failure");
+    assert.equal(await page.getByRole("alert").count(), 1);
     const cancel = card("science").getByRole("button", { name: copy.subscriptionDesign.cancelRenewal, exact: true });
     await cancel.click(); const dialog = page.getByRole("dialog"); await dialog.waitFor();
     assert.equal(await dialog.locator("strong").textContent(), locale === "zh-CN" ? "分类 • 科学" : "Category • Science");
@@ -153,12 +155,26 @@ test("Subscription products start collapsed, expand independently, preserve bill
     await dialog.getByRole("alert").waitFor();
     assert.equal(requests.length, 1); assert.equal(await dialog.getByRole("textbox").inputValue(), "Optional feedback");
     assert.equal(await dialog.getByRole("alert").textContent(), copy.subscriptionErrors.provider_unavailable);
+    await dialog.getByRole("button", { name: copy.cancelDesign.keep, exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await page.getByRole("alert").count(), 0);
+    await cancel.click();
+    await dialog.getByRole("textbox").fill("Optional feedback");
     reject = false; await confirm.click(); await dialog.waitFor({ state: "detached" });
     assert.deepEqual(requests[0], requests[1]); assert.deepEqual(requests[1], { subscriptionId: science.id, action: "cancel", reasonCode: "other", reasonText: "Optional feedback" });
     assert.equal(await card("science").getByText(copy.subscriptionDesign.renewalCanceled, { exact: true }).count(), 1);
     assert.equal(await card("science").getByRole("button", { name: copy.subscriptionDesign.cancelRenewal }).count(), 0);
-    await card("science").getByRole("button", { name: copy.subscriptionDesign.turnOnRenewal , exact: true }).click();
+    const resume = card("science").getByRole("button", { name: copy.subscriptionDesign.turnOnRenewal, exact: true });
+    reject = true;
+    await resume.click();
+    const renewalError = card("science").getByRole("alert");
+    await renewalError.waitFor();
+    assert.equal(await renewalError.textContent(), copy.subscriptionErrors.provider_unavailable);
+    assert.equal(await page.getByRole("alert").count(), 1);
+    reject = false;
+    await resume.click();
     await card("science").getByRole("button", { name: copy.subscriptionDesign.cancelRenewal, exact: true }).waitFor();
+    assert.equal(await page.getByRole("alert").count(), 0);
     assert.equal(requests.at(-1).action, "resume");
     for (const width of [390, 320]) { await page.setViewportSize({ width, height: 844 }); await checkIntroSpacing(); assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false); await page.screenshot({ path: `${output}/${locale}-current-v4-${width}.png`, fullPage: true }); }
     await page.emulateMedia({reducedMotion:"reduce"});

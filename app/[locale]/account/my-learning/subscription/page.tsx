@@ -37,7 +37,6 @@ export default async function SubscriptionPage({ params, searchParams }: { param
     <AccountNav locale={locale} copy={messages.account} />
     <section className="portal-section portal-section-first">
       <h1>{messages.account.subscription}</h1>
-      {paymentReturn && selectedOrder.status === "paid" && <p role="status" className="portal-success">{messages.orderManagement.success}</p>}
       <p className="subscription-page-intro">{messages.subscriptionDesign.intro}</p>
       <SubscriptionManager initialSubscriptions={overview.subscriptions} initialOrders={orders} locale={locale} copy={{ ...messages.learning, title: messages.learning.subscription }} />
     </section>

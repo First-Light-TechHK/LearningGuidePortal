@@ -4,7 +4,6 @@
   "readingNavigation": {"myLearning": "我的学习", "label": "阅读导航", "backToCourse": "返回课程", "courses": "课程列表", "outline": "目录", "more": "更多导航", "close": "关闭"},
   "lessonBookmark": {"reload": "重新加载", "video": "视频 · 上次浏览 {lp}", "text": "文本 · 上次浏览 {lp}", "saveError": "无法保存阅读位置。请重试，或重新加载以恢复到最近保存的位置。"},
   "orderManagement": {
-    "success": "付款成功。",
     "confirming": "正在确认付款",
     "confirmingHint": "确认后将自动更新您的订阅，无需重复付款。",
     "stillChecking": "暂时未能确认付款结果。请先重新查询支付状态，避免重复付款。",
