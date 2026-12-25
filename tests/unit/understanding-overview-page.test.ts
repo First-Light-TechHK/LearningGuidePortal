@@ -11,7 +11,7 @@ import { verifiedUser, readProductData, writeProductData, COURSE_ID, PREVIEW_LP,
 
 test('Understanding reads real API records, saves/resumes both tests, retries failures and isolates users in both locales', {timeout:120000}, async t=>{
   const originalCwd=process.cwd();
-  const bundle=await build({stdin:{contents:`import React from 'react';import {createRoot} from 'react-dom/client';import {UnderstandingOverview} from './components/portal/UnderstandingOverview';import {getMessages} from './lib/i18n/messages';const root=createRoot(document.getElementById('root'));window.mount=(locale,data)=>root.render(<main className="portal-page portal-public-lesson-page"><UnderstandingOverview locale={locale} courseId="${COURSE_ID}" courseTitle="Actual Course" category="Science" categoryLabel={getMessages(locale).portal.courseCategories[3]} backHref={'/'+locale+'/account/learn/${COURSE_ID}'} data={data}/></main>);`,resolveDir:originalCwd,loader:'tsx'},bundle:true,write:false,outfile:'overview.js',platform:'browser',external:['/portal/*'],jsx:'automatic',loader:{'.css':'local-css', ".woff2": "dataurl"},plugins:[{name:'next',setup(b){b.onResolve({filter:/^next\/(image|link)$/},args=>({path:args.path,namespace:'mock'}));b.onLoad({filter:/.*/,namespace:'mock'},args=>({contents:args.path.endsWith('image')?"import React from 'react';export default function Image(props){return <img {...props}/>}":"import React from 'react';export default function Link({prefetch,...props}){return <a {...props}/>}",loader:'tsx',resolveDir:originalCwd}));}}]});
+  const bundle=await build({stdin:{contents:`import React from 'react';import {createRoot} from 'react-dom/client';import {UnderstandingOverview} from './components/portal/UnderstandingOverview';import {LearningHeader} from './components/portal/LearningHeader';const root=createRoot(document.getElementById('root'));window.mount=(locale,data)=>root.render(<main className="portal-page portal-public-lesson-page"><LearningHeader locale={locale} courseHref={'/'+locale+'/portal/courses/${COURSE_ID}'}/><UnderstandingOverview locale={locale} courseId="${COURSE_ID}" backHref={'/'+locale+'/account/learn/${COURSE_ID}'} data={data}/></main>);`,resolveDir:originalCwd,loader:'tsx'},bundle:true,write:false,outfile:'overview.js',platform:'browser',external:['/portal/*'],jsx:'automatic',loader:{'.css':'local-css', ".woff2": "dataurl"},plugins:[{name:'next',setup(b){b.onResolve({filter:/^next\/(image|link)$/},args=>({path:args.path,namespace:'mock'}));b.onLoad({filter:/.*/,namespace:'mock'},args=>({contents:args.path.endsWith('image')?"import React from 'react';export default function Image(props){return <img {...props}/>}":"import React from 'react';export default function Link({prefetch,...props}){return <a {...props}/>}",loader:'tsx',resolveDir:originalCwd}));}}]});
   await mkdir(path.join(originalCwd,'test-results/understanding-real'),{recursive:true});
   const {restore}=await isolate('lg-understanding-browser-');
   const store=await import('../../services/productStore');
@@ -73,7 +73,7 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
       if(url.pathname==='/bundle.css'){res.setHeader('content-type','text/css');res.end(bundle.outputFiles.find(f=>f.path.endsWith('css'))!.text);return;}
       if(url.pathname.startsWith('/portal/')){res.setHeader('content-type',url.pathname.endsWith('.png')?'image/png':'image/svg+xml');res.end(await readFile(path.join(originalCwd,'public',url.pathname)));return;}
       const locale=url.pathname.includes('zh-CN')?'zh-CN':'en-GB';
-      res.setHeader('content-type','text/html');res.end(`<!doctype html><html><head><meta charset="utf-8"><style>${[400,500,600,700].map(weight=>`@font-face{font-family:Inter;src:url('/font-${weight}.woff2');font-weight:${weight}}`).join('')}body{margin:0}*{box-sizing:border-box}</style><link rel="stylesheet" href="/shared.css"><link rel="stylesheet" href="/bundle.css"></head><body><div style="height:68px;background:white"></div><div id="root"></div><script src="/bundle.js"></script><script>fetch('/api/courses/${COURSE_ID}/understanding').then(r=>r.json()).then(r=>window.mount('${locale}',r.data));</script></body></html>`);
+      res.setHeader('content-type','text/html');res.end(`<!doctype html><html><head><meta charset="utf-8"><style>${[400,500,600,700].map(weight=>`@font-face{font-family:Inter;src:url('/font-${weight}.woff2');font-weight:${weight}}`).join('')}body{margin:0}*{box-sizing:border-box}</style><link rel="stylesheet" href="/shared.css"><link rel="stylesheet" href="/bundle.css"></head><body><div id="root"></div><script src="/bundle.js"></script><script>fetch('/api/courses/${COURSE_ID}/understanding').then(r=>r.json()).then(r=>window.mount('${locale}',r.data));</script></body></html>`);
     }catch{res.statusCode=500;res.end('Test server failure');}
   });
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -108,13 +108,18 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
     assert.equal(await page.getByRole('progressbar',{name:labels.progress,exact:true}).count(),0,'the current summary layout lists tests without a Study progress panel');
     const locked=page.locator('section[data-lesson-id="lesson-3"]');assert.equal(await locked.locator('[data-assessment-kind] button').count(),2);assert.equal(await locked.getByRole('button',{name:labels.start,exact:true}).count(),2);
     assert.equal((await context.request.get(base+`/api/courses/${COURSE_ID}/lessons/lesson-3/assessments/knowledge`)).status(),200);
-    for(const width of [1440,1920,2560]){
+    const header = page.locator('[data-learning-header]');
+    assert.equal(await page.locator('nav, .portal-header, .portal-language').count(), 0);
+    assert.deepEqual(await header.getByRole('link').allTextContents(), [getMessages(locale).readingNavigation.backToCourse, getMessages(locale).readingNavigation.myLearning]);
+    assert.equal(await header.getByRole('link').last().getAttribute('href'), `/${locale}/account/my-learning`);
+    const brand = header.locator('img[src="/portal/logo.png"]').locator('..');
+    assert.equal(await brand.textContent(), getMessages(locale).brand);
+    for(const width of [390,1440,1920,2560]){
       await page.setViewportSize({width,height:1200});
-      assert.equal((await page.locator('nav a').first().boundingBox())?.x,Math.max(40,(width-1360)/2));
+      assert.equal((await header.boundingBox())!.y, 0);
+      const box = (await brand.boundingBox())!;
+      assert.ok(Math.abs(box.x + box.width / 2 - width / 2) < 1);
     }
-    const categoryLink=page.locator('nav a').nth(1);
-    assert.equal(await categoryLink.textContent(),getMessages(locale).portal.courseCategories[3],'the breadcrumb displays the localized category label');
-    assert.equal(await categoryLink.getAttribute('href'),`/${locale}/portal/courses?category=Science`,'the category link keeps the catalogue id');
     await page.screenshot({path:path.join(originalCwd,`test-results/understanding-real/${locale}-wide.png`),fullPage:true});
     await page.setViewportSize({width:1440,height:1200});
     const arrow=lesson.locator('button[aria-expanded] [aria-hidden="true"]');await arrow.locator('img').evaluate(e=>(e as HTMLImageElement).decode());

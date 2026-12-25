@@ -459,7 +459,6 @@
     },
     "continueLabel": "Continue:",
     "continueLesson": "Lesson {number} · {title}",
-    "continueLine": "Continue: Lesson {number} · {title}",
     "notStarted": "Not started",
     "expiredHint": "Your plan has expired. Renew to continue learning.",
     "empty": {

@@ -6,7 +6,7 @@ import type { ProductPlan } from "../../services/productStore";
 import en from "../../messages/en-GB.json";
 import zh from "../../messages/zh-CN.json";
 
-test("curriculum highlights only the server-recommended entitled Lesson and shows no primary when complete", () => {
+test("curriculum highlights the recommendation or the first review when complete", () => {
   const syllabus: CourseSyllabusItem[] = Array.from({ length: 5 }, (_, index) => ({
     lessonId: String(index + 1), number: index + 1, title: `Lesson ${index + 1}`, access: "entitled", openable: true,
   }));
@@ -24,7 +24,7 @@ test("curriculum highlights only the server-recommended entitled Lesson and show
   assert.equal(coursePrimaryLessonId(page), "2");
   for (const lesson of syllabus) lesson.completed = true;
   page.recommendedLessonId = null;
-  assert.equal(coursePrimaryLessonId(page), null, "an all-complete course has no primary action");
+  assert.equal(coursePrimaryLessonId(page), "1", "an all-complete course highlights the first review");
   page.recommendedLessonId = "missing";
   assert.equal(coursePrimaryLessonId(page), null);
   assert.equal(coursePrimaryLessonId({ syllabus: [], recommendedLessonId: null }), null);

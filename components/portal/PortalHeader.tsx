@@ -72,11 +72,11 @@ export function PortalHeader({ locale, active, signedIn: initialSignedIn = false
           <span>{messages.brand}</span>
         </Link>
         <nav className="portal-nav" aria-label={copy.navigation.primaryLabel}>
-          <a href={`/${locale}/portal#why-us`}>{copy.navigation.about}</a>
           <Link prefetch={false} className={active === "courses" ? "active" : ""} href={`/${locale}/portal/courses`}>{copy.navigation.courses}</Link>
           <Link prefetch={false} className={active === "study-groups" ? "active" : ""} href={`/${locale}/portal/study-groups`}>{copy.navigation.studyGroups}</Link>
           {/* Resolve the current Session and subscription coverage on every entry, including same-page reentry. */}
           <a className={active === "subscription" ? "active" : ""} href={`/${locale}/subscription`}>{copy.navigation.pricing}</a>
+          <a href={`/${locale}/portal#why-us`}>{copy.navigation.about}</a>
         </nav>
         <div className="portal-header-actions">
           <Suspense fallback={<span className="portal-language"><Globe className="portal-language-globe" size={14} strokeWidth={1.8} aria-hidden="true" /><span>{copy.navigation.language}</span><span className="portal-language-caret" aria-hidden="true" /></span>}><PortalLanguageLink locale={locale} label={copy.navigation.language} /></Suspense>

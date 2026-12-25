@@ -44,8 +44,7 @@ test("subscribed learning renders the shared preview player after session and En
     assert.deepEqual(state.lessonArgs,["course","user",locale,"private"],"the Learn route resolves the requested Lesson's entry mode");
     const props=previewProps(element);
     assert.equal(props.lesson.id,"private");assert.equal(props.courseTitle,"Actual Course");assert.equal(props.entitled,true);
-    assert.equal(props.category,"Science","the category link keeps the catalogue id");
-    assert.equal(props.categoryLabel,locale==="zh-CN"?"科学":"Science","the breadcrumb displays the localized category label");
+    assert.equal(props.languageSwitch, undefined);
     assert.equal(props.description,"Current lesson summary");
     assert.deepEqual(await props.courseware,[]);assert.ok(state.calls.includes("courseware:course:private"));
     assert.doesNotMatch(JSON.stringify(props),/ASSESSMENT-REFERENCE-SECRET/);assert.equal(props.assessmentAvailability.knowledge,1,"pages carry availability only, never test reference answers");
@@ -84,16 +83,6 @@ test("subscribed learning renders the shared preview player after session and En
     state.preferredMode = null;
     state.bookmarks={bookmarks:{},versions:{}};
   }
-  const originalCourse = state.course;
-  state.course = { ...(originalCourse as object), category: "Society", origin: "admin" };
-  assert.equal((await invokeProps("en-GB")).categoryLabel, "Society");
-  assert.equal((await invokeProps("zh-CN")).category, "Society", "admin Society courses keep the catalogue id in links");
-  assert.equal((await invokeProps("zh-CN")).categoryLabel, "社会", "admin Society courses use the catalogue fallback label");
-  state.course = { ...(originalCourse as object), category: undefined };
-  const uncategorised = await invokeProps("zh-CN");
-  assert.equal(uncategorised.category, "European Humanities", "a missing category falls back like the course detail page");
-  assert.equal(uncategorised.categoryLabel, "欧洲人文");
-  state.course = originalCourse;
   state.courseMode=null;
   for(const locale of ['en-GB','zh-CN']) await assert.rejects(()=>invoke(locale),new RegExp('redirect:/'+locale+'/portal/courses/course\\?lessonEntry=private'));
   state.courseMode='text';

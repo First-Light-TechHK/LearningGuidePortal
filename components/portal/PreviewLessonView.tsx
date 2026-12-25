@@ -14,7 +14,7 @@ import { CoursewarePlayer } from "./CoursewarePlayer";
 import type { CoursewareQuestion, CoursewareReference, CoursewareState } from "@/contracts/courseware";
 import { TutorDrawer } from "./TutorDrawer";
 import { ExplorationDialog } from "./ExplorationDialog";
-import { useEffect, useLayoutEffect, useId, useRef, useState, useTransition, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useId, useRef, useState, useTransition } from "react";
 import type { LessonContent } from "@/contracts/lesson-content";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
@@ -38,9 +38,8 @@ import type { AssessmentAvailability, LessonPreviewConfiguration } from "@/contr
 import type { ExplorationDisplay } from "@/contracts/exploration";
 
 type PreviewLessonProps = {
-  languageSwitch?: React.ReactNode;
   autoPlayVideo?: boolean; bookmarkRestore?: LessonBookmarkRestore; bookmarkSnapshot?: LessonBookmarkSnapshot; bookmarkOwnerId?: string;
-  locale: Locale; learningLanguage?: Locale; courseId: string; courseTitle: string; category: string; categoryLabel?: string; description: string;
+  locale: Locale; learningLanguage?: Locale; courseId: string; courseTitle: string; description: string;
   lesson: { id: string; title: string; body: string; durationMinutes: number; contents?: LessonContent[]; preview?: LessonPreviewConfiguration };
   explorationData?: ExplorationDisplay | Promise<ExplorationDisplay | undefined>; assessmentAvailability?: AssessmentAvailability;
   mediaContents?: Promise<LessonContent[]>;
@@ -55,7 +54,7 @@ type PreviewLessonProps = {
   preferredCourseMode?: CourseLearningMode | null;
   initialContentId?: string | null;
   studyEndpoint?: "/api/study/preview" | "/api/study/events";
-  /** Immersive learning header; visitors on the trial route keep the site header instead. */
+  /** Immersive learning header; visitors use compact reading navigation. */
   learningHeader?: boolean;
 };
 
@@ -72,7 +71,7 @@ export function PreviewLessonView(props: PreviewLessonProps) {
   return <LessonSession key={key} {...props} />;
 }
 
-function LessonSession({ languageSwitch, autoPlayVideo = false, bookmarkRestore, bookmarkSnapshot, bookmarkOwnerId, locale, learningLanguage: learningLanguageProp, courseId, courseTitle, category, categoryLabel, description, lesson, outline, poster: fallbackPoster, posterResource, mediaContents, trialGate, textPreview, initialCompleted, completedContentIds, nextHref, entitled, tutorOnline: tutorStatus = true, preferredMode = null, preferredCourseMode = null, initialContentId = null, studyEndpoint = "/api/study/preview", explorationData: explorationResource, assessmentAvailability, courseware: references, learningHeader = true }: PreviewLessonProps) {
+function LessonSession({ autoPlayVideo = false, bookmarkRestore, bookmarkSnapshot, bookmarkOwnerId, locale, learningLanguage: learningLanguageProp, courseId, courseTitle, description, lesson, outline, poster: fallbackPoster, posterResource, mediaContents, trialGate, textPreview, initialCompleted, completedContentIds, nextHref, entitled, tutorOnline: tutorStatus = true, preferredMode = null, preferredCourseMode = null, initialContentId = null, studyEndpoint = "/api/study/preview", explorationData: explorationResource, assessmentAvailability, courseware: references, learningHeader = true }: PreviewLessonProps) {
   const learningLanguage = learningLanguageProp ?? locale;
   const tutorOnline = useLessonResource(tutorStatus) === true;
   const courseware = useLessonResource(references) ?? [];
@@ -235,18 +234,6 @@ function LessonSession({ languageSwitch, autoPlayVideo = false, bookmarkRestore,
   const nextLesson = outline.find(item => item.id === nextLessonId);
   const continuationHref = (nextLesson && lessonOutlineDestination(nextLesson, navigationMode)?.href) || nextHref;
   const courseHref = `/${locale}/portal/courses/${courseId}`;
-  const courseReturnPending = useRef(false);
-  async function returnToCourse(event: MouseEvent<HTMLAnchorElement>) {
-    if (!entitled || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    if (courseReturnPending.current) return;
-    courseReturnPending.current = true;
-    try {
-      await beforeLeave?.();
-      // Fetch a fresh server page after the checkpoint, rather than a prefetched Course snapshot.
-      if (modeMounted.current) window.location.assign(courseHref);
-    } finally { courseReturnPending.current = false; }
-  }
   const pricingHref = trialGate?.pricingHref || `/${locale}/subscription?courseId=${encodeURIComponent(courseId)}`;
   async function chooseAccessPlan() {
     if (entitled) return;
@@ -281,15 +268,9 @@ function LessonSession({ languageSwitch, autoPlayVideo = false, bookmarkRestore,
     } : undefined}
   />);
   return <div ref={pageRef} className={`${styles.page} ${mode === "text" ? styles.textPage : ""}`} data-course-id={courseId} data-lesson-id={lesson.id}>
-    {learningHeader ? <>
-      <LearningHeader locale={locale} courseHref={courseHref} beforeNavigate={beforeLeave} />
-      <nav className={styles.breadcrumb} aria-label={messages.courseDetailDesign.breadcrumb} data-lesson-breadcrumb>
-        <Link href={`/${locale}/portal/courses`}>{messages.portal.navigation.courses}</Link><span aria-hidden="true">/</span>
-        {category && <><Link href={`/${locale}/portal/courses?category=${encodeURIComponent(category)}`}>{categoryLabel || category}</Link><span aria-hidden="true">/</span></>}
-        <Link href={courseHref} prefetch={false} onClick={returnToCourse}>{courseTitle}</Link>
-        <span aria-hidden="true">/</span><span aria-current="page">{messages.courseDetailDesign.lesson}</span>
-      </nav>
-    </> : <ReadingNavigation languageSwitch={languageSwitch} root={pageRef} locale={locale} courseHref={courseHref} beforeNavigate={entitled ? beforeLeave : undefined}/>}
+    {learningHeader
+      ? <LearningHeader locale={locale} courseHref={courseHref} beforeNavigate={beforeLeave} />
+      : <ReadingNavigation root={pageRef} locale={locale} courseHref={courseHref} beforeNavigate={beforeLeave}/>}
     <div className={`${styles.layout} ${mode === "text" ? styles.textLayout : ""} ${textPolicy ? styles.textPreviewLayout : ""}`}>
       <aside className={styles.sidebar} data-reading-outline>
         <h2>{courseTitle}</h2>

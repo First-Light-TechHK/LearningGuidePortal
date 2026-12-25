@@ -40,8 +40,7 @@ test("public Lesson server props exclude hidden text and media before signing, a
     assert.equal(props.learningHeader, false, "visitor preview keeps the compact ReadingNavigation instead of the immersive header");
     assert.deepEqual(await props.mediaContents, props.lesson.contents);
     assert.equal(props.entitled, false); assert.equal(props.textPreview.rule, "first-point"); assert.equal(props.nextHref, null);
-    assert.equal(props.category, "Science", "the category link keeps the catalogue id");
-    assert.equal(props.categoryLabel, locale === "zh-CN" ? "科学" : "Science", "the visitor breadcrumb displays the localized category label");
+    assert.equal(props.languageSwitch, undefined);
     assert.equal(state.recommendationRequests.at(-1), course);
     assert.deepEqual(await props.trialGate.recommendations, [
       { title: "Same category", href: `/${locale}/portal/courses/same`, image: "/same.jpg" },
@@ -65,8 +64,7 @@ test("public Lesson server props exclude hidden text and media before signing, a
     const entitledResult = await invoke(locale);
     const entitled = entitledResult.props.children.props;
     assert.equal(entitled.learningHeader, true, "entitled public-lesson renders the immersive LearningHeader");
-    assert.equal(entitled.category, "Science");
-    assert.equal(entitled.categoryLabel, locale === "zh-CN" ? "科学" : "Science", "the entitled breadcrumb displays the localized category label");
+    assert.equal(entitled.languageSwitch, undefined);
     assert.equal(entitled.textPreview, undefined); assert.equal(entitled.trialGate, undefined); assert.match(JSON.stringify(entitled.lesson), /POINT-3-SECRET/);
     assert.equal(state.recommendationRequests.length, requestCount);
     assert.deepEqual(state.coursewareRequests.slice(coursewareRequestCount), [["course", "public"]]);
@@ -75,15 +73,6 @@ test("public Lesson server props exclude hidden text and media before signing, a
     assert.equal(entitled.nextHref, `/${locale}/account/learn/course?lessonId=private`);
     state.allowed = false; state.signed = []; state.preferredMode = null;
   }
-  state.course = { ...course, category: "Society", origin: "admin" };
-  const adminSociety = (await invoke("zh-CN")).props.children.props;
-  assert.equal(adminSociety.category, "Society");
-  assert.equal(adminSociety.categoryLabel, "社会", "admin Society courses use the catalogue fallback label");
-  state.course = { ...course, category: undefined };
-  const uncategorised = (await invoke("zh-CN")).props.children.props;
-  assert.equal(uncategorised.category, "European Humanities", "a missing category falls back like the course detail page");
-  assert.equal(uncategorised.categoryLabel, "欧洲人文");
-  state.course = course;
   state.badCover = true;
   const covers = await (await invoke()).props.children.props.trialGate.recommendations;
   assert.equal(covers[0].image, null);

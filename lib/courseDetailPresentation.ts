@@ -1,11 +1,13 @@
 import type { ProductLesson, ProductPlan } from "@/services/productStore";
 import type { CoursePage } from "@/lib/coursePage";
 
-/** The curriculum has at most one solid action: the server-recommended Lesson.
- * All-complete returns null; an inaccessible recommendation cannot be primary. */
+/** Retain a review button when every accessible Lesson is complete. */
 export function coursePrimaryLessonId(page: Pick<CoursePage, "syllabus" | "recommendedLessonId">): string | null {
   const recommended = page.recommendedLessonId;
-  if (!recommended) return null;
+  if (!recommended) {
+    const accessible = page.syllabus.filter(item => item.access === "entitled" && item.openable);
+    return accessible.every(item => item.completed) ? accessible[0]?.lessonId ?? null : null;
+  }
   const lesson = page.syllabus.find(item => item.lessonId === recommended && item.access === "entitled" && item.openable);
   return lesson?.lessonId ?? null;
 }

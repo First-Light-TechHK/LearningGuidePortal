@@ -443,7 +443,6 @@
     "bookmark": {"video": "视频 · 上次浏览 {lp}", "text": "文本 · 上次浏览 {lp}"},
     "continueLabel": "继续：",
     "continueLesson": "第 {number} 课时 · {title}",
-    "continueLine": "继续：第 {number} 课时 · {title}",
     "notStarted": "未开始",
     "expiredHint": "您的订阅已到期，续订后可继续学习。",
     "empty": {

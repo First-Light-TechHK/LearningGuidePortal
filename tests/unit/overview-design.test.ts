@@ -63,7 +63,7 @@ test("Overview matches horizontal Figma cards in both locales and adapts to mobi
     assert.equal(await cards.nth(1).locator('[data-course-not-started]').count(),0);
     assert.equal(await cards.first().locator('[data-course-bookmark]').textContent(),copy.bookmark.video.replace("{lp}","1.2"));
     assert.equal(await cards.first().locator('[data-course-not-started]').count(),0);
-    assert.ok((await cards.first().locator('[data-course-continue]').textContent())?.includes(copy.continueLine.replace('{number}','1').replace('{title}','Actual Lesson 1')));
+    assert.equal(await cards.first().locator('[data-course-continue] p').first().textContent(),copy.continueLesson.replace('{number}','1').replace('{title}','Actual Lesson 1'));
     assert.equal(await cards.last().locator('[data-course-expired]').textContent(),copy.expiredHint);
     assert.equal(await cards.last().locator('[data-course-continue]').count(),0,"an expired card hides the Continue lines");
     assert.equal(await cards.last().locator('[data-course-bookmark],[data-course-not-started]').count(),0);
@@ -73,12 +73,11 @@ test("Overview matches horizontal Figma cards in both locales and adapts to mobi
     }
     const states=displayFixture(name,locale);states.courses[2]={...states.courses[2],title:'Unstarted course',learningState:'not_started',bookmark:null,lessonTitle:'Scratch',currentLesson:2,action:'start',expired:undefined,href:`/${locale}/account/learn/actual-2?lessonId=first`};
     await page.evaluate(props=>(window as unknown as {mount:(p:unknown)=>void}).mount(props),{locale,data:states});
-    await cards.last().getByRole('link',{name:copy.actions.resume+': Unstarted course',exact:true}).waitFor();
+    await cards.last().getByRole('link',{name:copy.actions.start+': Unstarted course',exact:true}).waitFor();
     assert.equal(await cards.last().locator('[data-course-bookmark],[data-course-completed]').count(),0);
     assert.equal(await cards.last().locator('[data-course-expired]').count(),0);
-    assert.equal(await cards.last().getByRole('link').textContent(),copy.actions.resume,"Start and Resume share the Continue learning label");
-    assert.ok((await cards.last().locator('[data-course-continue]').textContent())?.includes(copy.continueLine.replace('{number}','2').replace('{title}','Scratch')));
-    assert.equal(await cards.last().locator('[data-course-not-started]').textContent(),copy.notStarted);
+    assert.equal(await cards.last().getByRole('link').textContent(),copy.actions.start);
+    assert.equal(await cards.last().locator('[data-course-continue]').count(),0);
     await page.screenshot({path:`test-results/overview-v1/${locale}-desktop.png`,fullPage:true});
     for(const width of [2560,1920,1440,1200,768,390,320]){await page.setViewportSize({width,height:844});await checkCovers();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);if(width>1300){assert.equal((await page.locator(".account-nav").boundingBox())!.x,Math.max(40,(width-1440)/2),"sidebar and content share the centred Personal Settings frame");const cardBox=(await cards.first().boundingBox())!;assert.equal(cardBox.width,946);assert.ok(Math.abs((cardBox.x-280)-(width-cardBox.x-cardBox.width))<1,"wide-screen content is centred beside the sidebar");}if(width===390)await page.screenshot({path:`test-results/overview-v1/${locale}-mobile.png`,fullPage:true});}
     await page.setViewportSize({width:1440,height:800});

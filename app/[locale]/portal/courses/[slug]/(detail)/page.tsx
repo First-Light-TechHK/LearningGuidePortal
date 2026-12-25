@@ -70,9 +70,6 @@ export default async function CourseDetailPage({ params, searchParams }: {
   const messages = getMessages(locale);
   const copy = messages.portal;
   const detail = messages.courseDetailDesign;
-  const entitlementTag = hasCourseAccess
-    ? page.entitlementScope === "category" ? detail.includedInPlan : detail.includedInSubscription
-    : null;
   const identity = page.identity;
   const trackLabel = catalogueCategories(portal.categories, course ? [course] : [], course?.origin === "admin")
     .find(category => category.id === identity?.track)?.labels[locale] ?? identity?.track;
@@ -137,7 +134,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
         {page.pageState === "withdrawn" ? (
           <section className={styles.body}><p data-course-withdrawn="true">{messages.learning.courseWithdrawn}</p></section>
         ) : (
-          <section className={`${styles.body} ${hasCourseAccess ? styles.bodySingle : ""}`}>
+          <section className={styles.body}>
             <div className={styles.mainColumn}>
               <section className={`${styles.card} ${styles.overview}`}>
                 <h2>{detail.overview}</h2>
@@ -148,10 +145,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
                 </div>}
               </section>
               <section className={`${styles.card} ${styles.curriculum}`} data-syllabus="true">
-                <div className={styles.curriculumHeading}>
-                  <h2>{detail.curriculum}</h2>
-                  {entitlementTag && <span className={styles.planTag} data-course-entitlement-tag={page.entitlementScope || "subscription"}>{entitlementTag}</span>}
-                </div>
+                <h2>{detail.curriculum}</h2>
                 <CourseCurriculumDisclosure summary={<>
                     <span className={styles.meta}>
                       <span><Image src={asset("lessons")} alt="" width={20} height={20} />{fillCount(locale, detail.lessons, identity.lessonCount)}</span>
@@ -182,14 +176,14 @@ export default async function CourseDetailPage({ params, searchParams }: {
                 </CourseCurriculumDisclosure>
               </section>
             </div>
-            {!hasCourseAccess && <aside className={styles.aside}>
+            <aside className={styles.aside}>
               <CourseProvides course={course} locale={locale} copy={detail} />
-              <section className={styles.subscription} data-course-plan-status="purchase">
+              {!hasCourseAccess && <section className={styles.subscription} data-course-plan-status="purchase">
                 <h2>{detail.included}</h2>
                 <p className={styles.price}>{price && plan ? <><strong>{price} /</strong><span>{plan.termMonths} {detail.months}</span></> : <span>{messages.pricingDesign.unavailable}</span>}</p>
                 <Link className={styles.benefits} href={pricingHref} data-course-cta-link={page.cta === "view_plans" ? "view_plans" : undefined} data-course-secondary-cta={page.secondaryCta || undefined}>{detail.benefits}</Link>
-              </section>
-            </aside>}
+              </section>}
+            </aside>
           </section>
         )}
       </>}
