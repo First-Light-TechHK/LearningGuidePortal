@@ -4,12 +4,14 @@ import type { NotificationLanguage } from "./types";
 
 /**
  * HKT presentation rules (PRD §4.4 and §9.2).
- * English dates: "16 Nov 2026". Chinese dates: "2026年11月16日".
+ * English dates: "16 Nov 2026" in-app and "16 November 2026" in email.
+ * Chinese dates: "2026年11月16日".
  * Times always carry the zone: "7:00 PM (HKT)".
  */
 
 const HKT = "Asia/Hong_Kong";
 const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS_EN_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 type HktParts = { year: number; month: number; day: number; hour: number; minute: number };
 
@@ -39,11 +41,12 @@ function dateKey(parts: HktParts) {
   return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
-export function formatHktDate(value: string | number | Date, language: NotificationLanguage): string {
+export function formatHktDate(value: string | number | Date, language: NotificationLanguage, monthStyle: "short" | "long" = "short"): string {
   const parts = hktParts(value);
   if (!parts) return String(value);
   if (language === "zh") return `${parts.year}年${parts.month}月${parts.day}日`;
-  return `${parts.day} ${MONTHS_EN[parts.month - 1]} ${parts.year}`;
+  const months = monthStyle === "long" ? MONTHS_EN_LONG : MONTHS_EN;
+  return `${parts.day} ${months[parts.month - 1]} ${parts.year}`;
 }
 
 /** "7:00 PM (HKT)" / "19:00 (HKT)". */

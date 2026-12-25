@@ -78,7 +78,7 @@ for (const id of ["SUB_RENEWAL_SUCCESS", "SUB_UPGRADE_SUCCESS"]) {
     const received = messages.slice(start);
     assert.deepEqual(received.map(m => m.subject).sort(), ["Subject B", "主题A"]);
     assert.match(received.find(m => m.subject === "主题A")!.text, /截至2027年11月16日A[\s\S]*查看A/);
-    assert.match(received.find(m => m.subject === "Subject B")!.html, /Until 16 Nov 2027 B[\s\S]*View B/);
+    assert.match(received.find(m => m.subject === "Subject B")!.html, /Until 16 November 2027 B[\s\S]*View B/);
     assert.equal((await job()).attempted, 0);
     for (const row of (await store.readProductData()).notifications.filter(item => item.templateId === id)) {
       assert.equal(notificationEmailRow(row).params, undefined);

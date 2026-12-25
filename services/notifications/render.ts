@@ -52,8 +52,8 @@ function isBlank(value: unknown) {
   return value === undefined || value === null || (typeof value === "string" && value.trim() === "");
 }
 
-function resolveVariable(name: string, value: unknown, language: NotificationLanguage): string {
-  if (DATE_VARIABLES.has(name)) return formatHktDate(value as string | number | Date, language);
+function resolveVariable(name: string, value: unknown, language: NotificationLanguage, channel: NotificationChannel): string {
+  if (DATE_VARIABLES.has(name)) return formatHktDate(value as string | number | Date, language, channel === "email" ? "long" : "short");
   if (TIME_VARIABLES.has(name)) return formatHktDateTimeHkt(value as string | number | Date, language);
   if (AMOUNT_VARIABLES.has(name)) return formatAmount(value as number | string, language);
   if (name === "ai_points") return formatPoints(value as number | string);
@@ -67,6 +67,7 @@ function renderText(
   missing: Set<string>,
   unknown: Set<string>,
   allowed: Set<string>,
+  channel: NotificationChannel,
 ): string | null {
   if (value === undefined) return null;
   return value.replace(PLACEHOLDER, (_match, name: string) => {
@@ -81,7 +82,7 @@ function renderText(
       missing.add(name);
       return "";
     }
-    return resolveVariable(name, raw, language);
+    return resolveVariable(name, raw, language, channel);
   });
 }
 
@@ -172,7 +173,7 @@ function renderCopy(template: NotificationTemplate, input: RenderInput, copy: Te
   const missing = new Set<string>();
   const unknown = new Set<string>();
 
-  const render = (value: string | undefined) => renderText(value, usedLanguage, params, missing, unknown, allowed);
+  const render = (value: string | undefined) => renderText(value, usedLanguage, params, missing, unknown, allowed, input.channel);
 
   const isEmail = input.channel === "email";
   const title = render(isEmail ? copy.subject : copy.title);
