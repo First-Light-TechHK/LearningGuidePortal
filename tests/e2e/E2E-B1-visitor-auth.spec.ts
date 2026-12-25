@@ -17,7 +17,7 @@ for (const [locale, heading, createAccount] of [["en-GB", "Sign in", "Create an 
     for (const [route, width] of [["/sign-in", 1440], ["/faq", 320], ["", 390]] as const) {
       await page.setViewportSize({width, height: 844});
       await page.goto(home + route);
-      const about = page.locator("header .portal-nav a").first();
+      const about = page.locator('header .portal-nav a[href$="#why-us"]');
       await expect(about).toHaveText(locale === "en-GB" ? "About" : "关于我们");
       await expect(about).toHaveAttribute("href", home + "#why-us");
       await about.click();
