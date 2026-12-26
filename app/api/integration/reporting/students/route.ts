@@ -13,7 +13,7 @@ export async function GET(request: Request) {
     const raw = new URL(request.url).searchParams.get("period") ?? "7";
     if (!["1", "7", "30"].includes(raw)) throw new StudentProblem("validation_failed", "period must be 1, 7 or 30", "period");
     const period = Number(raw) as ReportingPeriod;
-    const report = await studentSummary(reportSelection(period, request));
+    const report = await studentSummary(reportSelection(period, request), new Date(), request.signal);
     return report ? studentJson(report)
       : studentJson({ code: "reporting_sources_failed", message: "Registration and visitor data are unavailable." }, 503);
   } catch (error) { return studentProblem(error, "reporting.students"); }

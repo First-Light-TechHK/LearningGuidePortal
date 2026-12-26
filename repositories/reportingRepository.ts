@@ -1,5 +1,5 @@
 import { persistenceEnabled } from "@/services/persistence/config";
-import { ensureSchema, getPool, query } from "@/services/persistence/db";
+import { reportRead } from "./reportingRead";
 import { s3Get } from "@/services/persistence/s3";
 import { fields, legacyFacts, mergeReportFacts, type Fact, type Table } from "@/modules/reporting/projection";
 
@@ -46,39 +46,22 @@ type LegacyRead = (key: string, signal?: AbortSignal) => Promise<Buffer>;
 
 // Older VFS writes can point to a single S3 object. Preserve that reader only
 // for those rows. Normal product transactions keep the snapshot in PostgreSQL.
-async function legacyRows<K extends Table>(table: K, source: Projected<K>, read: LegacyRead): Promise<Fact<K>[]> {
+async function legacyRows<K extends Table>(table: K, source: Projected<K>, read: LegacyRead, signal: AbortSignal): Promise<Fact<K>[]> {
   if (!source.s3_key) throw new Error("Missing legacy object key");
-  const bytes = await read(source.s3_key);
+  const bytes = await read(source.s3_key, signal);
+  signal.throwIfAborted();
   return legacyFacts(table, JSON.parse(bytes.toString("utf8")), source.overlay === true);
 }
 
-async function projectedRows<K extends Table>(table: K, signal?: AbortSignal) {
-  const params = ["learning_guide/product.json", table, fields[table]];
-  if (!signal) return query<Projected<K>>(projection, params);
-  await ensureSchema();
-  signal.throwIfAborted();
-  const client = await getPool().connect();
-  // Never return a still-running query to another request or continue a
-  // queued projection after its caller has already fallen back to IDs.
-  let discarded = false;
-  const discard = () => { discarded = true; client.release(true); };
-  try {
-    signal.throwIfAborted();
-    signal.addEventListener("abort", discard, { once: true });
-    return await client.query<Projected<K>>(projection, params);
-  } finally {
-    signal.removeEventListener("abort", discard);
-    if (!discarded) client.release();
-  }
-}
-
-export async function readReportFacts<K extends Table>(table: K, readLegacy: LegacyRead = s3Get, signal?: AbortSignal): Promise<Fact<K>[]> {
+export async function readReportFacts<K extends Table>(table: K, readLegacy: LegacyRead = s3Get, parent?: AbortSignal, budgetMs?: number): Promise<Fact<K>[]> {
   if (!persistenceEnabled()) throw new Error("Product persistence unavailable");
-  const { rows } = await projectedRows(table, signal);
-  signal?.throwIfAborted();
-  const source = rows[0];
-  if (!source) throw new Error("Report source unavailable");
-  const facts: Fact<K>[] = source.storage === "s3" ? await legacyRows(table, source, key => readLegacy(key, signal)) : [];
-  signal?.throwIfAborted();
-  return mergeReportFacts<Fact<K>>(facts, rows);
+  return reportRead(async (query, signal) => {
+    const { rows } = await query<Projected<K>>(projection, ["learning_guide/product.json", table, fields[table]]);
+    signal.throwIfAborted();
+    const source = rows[0];
+    if (!source) throw new Error("Report source unavailable");
+    const facts: Fact<K>[] = source.storage === "s3" ? await legacyRows(table, source, readLegacy, signal) : [];
+    signal.throwIfAborted();
+    return mergeReportFacts<Fact<K>>(facts, rows);
+  }, budgetMs, parent);
 }

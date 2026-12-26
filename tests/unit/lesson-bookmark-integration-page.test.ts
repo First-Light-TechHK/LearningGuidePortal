@@ -69,12 +69,18 @@ test("entitled Lesson restores video and paragraph positions without video or te
     await select.click();await page.getByTitle(getMessages(locale).previewVideoDesign.textMode,{exact:true}).last().click();
     const paragraph=page.locator('[data-text-point-id="t1"]');
     await paragraph.waitFor();
-    await page.waitForFunction(()=>{const p=document.querySelector('[data-text-point-id="t1"]');return p&&Math.abs(p.getBoundingClientRect().top-(document.querySelector("[data-reading-toolbar]")?.getBoundingClientRect().height || 0)-12)<3;});
+    // Switching modes resumes that mode's saved paragraph, even when the
+    // initial video entry used an LP-level restore.
+    await page.waitForFunction(() => {
+      const saved = document.querySelectorAll('[data-text-point-id="t1"] .la-prose p')[15];
+      const top = Math.max(0, ...Array.from(document.querySelectorAll("[data-learning-header], [data-reading-toolbar]"), element => element.getBoundingClientRect().bottom));
+      return saved && Math.abs(saved.getBoundingClientRect().top - top - 12) < 3;
+    });
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
     await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
-    assert.equal(writes.filter(write => write.mode === "text").length, 0, "restoring the heading alone does not overwrite the saved paragraph");
+    assert.equal(writes.filter(write => write.mode === "text").length, 0, "restoring the saved paragraph does not issue another write");
     const textCheckpoint = page.waitForResponse(response => response.url().endsWith('/api/study/bookmarks') && response.request().postDataJSON()?.mode === 'text');
-    await paragraph.locator(".la-prose p").nth(23).evaluate(element => window.scrollTo(0, element.getBoundingClientRect().top + scrollY - (document.querySelector("[data-reading-toolbar]")?.getBoundingClientRect().height || 0) + 2));
+    await paragraph.locator(".la-prose p").nth(23).evaluate(element => window.scrollTo(0, element.getBoundingClientRect().top + scrollY - Math.max(0, ...Array.from(document.querySelectorAll("[data-learning-header], [data-reading-toolbar]"), bar => bar.getBoundingClientRect().bottom)) + 2));
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     const savedText = (await (await textCheckpoint).json()).data;
     assert.equal(savedText.lpNumber, '1.1', 'text position still saves without a sidebar label');
@@ -125,7 +131,7 @@ test("entitled Lesson restores video and paragraph positions without video or te
     assert.notEqual(writes.at(-1).clientEventId, rejectedWrite.clientEventId);
     assert.equal(writes.filter(write => write.clientEventId === rejectedWrite.clientEventId).length, 1, "a rejected older position is never replayed");
     const backToReading = nextSave();
-    await paragraph.locator(".la-prose p").nth(27).evaluate(element => window.scrollTo(0, element.getBoundingClientRect().top + scrollY - (document.querySelector("[data-reading-toolbar]")?.getBoundingClientRect().height || 0) + 2));
+    await paragraph.locator(".la-prose p").nth(27).evaluate(element => window.scrollTo(0, element.getBoundingClientRect().top + scrollY - Math.max(0, ...Array.from(document.querySelectorAll("[data-learning-header], [data-reading-toolbar]"), bar => bar.getBoundingClientRect().bottom)) + 2));
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     await backToReading;
     assert.equal(writes.at(-1).paragraphId, "t1:paragraph:27");

@@ -9,7 +9,7 @@ import { sameVideoSource, sourceKey, videoLessonPoint } from "@/lib/videoLessonP
 import { LessonBookmarkError } from "@/contracts/lesson-bookmark";
 import { lessonEditionLanguage as bookmarkLanguage, lessonForLanguage } from "@/lib/adminCourseAdapter";
 import { eventEffectiveLanguage, lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
-import { textAnchorBlockCount, textLearningPointLp } from "@/lib/textReadingAnchor";
+import { textAnchorBlockCount, textAnchorBlocksFromHtml, textLearningPointLp } from "@/lib/textReadingAnchor";
 import { localeFrom } from "@/lib/i18n/config";
 import { sanitiseLessonContentHtml } from "./lessonContent";
 
@@ -94,6 +94,49 @@ export function lessonEffectiveBookmarks(course: ProductCourse, slots: LessonBoo
   return { effective, edition, bookmarks: primary || legacy ? { ...legacy, ...primary } : undefined };
 }
 
+/**
+ * Before H1 projection one reading checkpoint addressed the whole article.
+ * Restore only when the previous version is reproduced byte for byte and
+ * splitting the sanitised article preserves its reading block boundaries.
+ * Never persist the translated view or advance a learner's revision here.
+ */
+function splitArticleBookmark(course: ProductCourse, context: ReturnType<typeof lessonBookmarkContext>, bookmark: LessonBookmark) {
+  const id = bookmark.contentId;
+  if (typeof id !== "string" || !id.endsWith("-text") || !context.points.length
+    || (bookmark.anchorVersion !== undefined && bookmark.anchorVersion !== 2)
+    || context.points.some(point => point.type !== "text" || !point.id.startsWith(`${id}-`))) return;
+  const index = paragraphIndex(bookmark);
+  if (!Number.isSafeInteger(index)) return;
+  const authored = (context.lesson.contents || []).filter(point => point.active !== false && point.type === "text");
+  const html = authored.map(point => point.html).join("");
+  if (bookmarkVersion("text", context.lesson.body, [{ ...authored[0], id, html }]) !== bookmark.contentVersion) return;
+  const nodes = authored.flatMap(point => point.nodes);
+  if (sanitiseLessonContentHtml(html, { nodes }, course.id, course) !== context.points.map(point => point.html).join("")) return;
+
+  let offset = 0;
+  for (const [position, point] of context.points.entries()) {
+    const blocks = textAnchorBlocksFromHtml(point.html);
+    if (blocks.filter(block => block.tag === "h1").length !== 1) return;
+    // Old readers counted leaf paragraphs only. Decline ambiguous rich
+    // layouts where images, tables or nested blocks change that ordinal.
+    if (!bookmark.anchorVersion && (blocks.some(block => !/^(p|h[1-6])$/.test(block.tag))
+      || blocks.length !== point.html?.match(/<(?:p|h[1-6]|li|blockquote)\b/gi)?.length)) return;
+    if (index < offset + blocks.length) {
+      return {
+        ...bookmark, contentId: point.id, contentVersion: context.contentVersion,
+        paragraphId: `${point.id}:paragraph:${index - offset}`, lpNumber: `${context.number}.${position + 1}`,
+      };
+    }
+    offset += blocks.length;
+  }
+}
+
+function paragraphIndex({ contentId, paragraphId }: Pick<LessonBookmark, "contentId" | "paragraphId">) {
+  const prefix = `${contentId || "body"}:paragraph:`;
+  const suffix = typeof paragraphId === "string" && paragraphId.startsWith(prefix) ? paragraphId.slice(prefix.length) : "";
+  return /^(0|[1-9][0-9]*)$/.test(suffix) ? Number(suffix) : NaN;
+}
+
 export function lessonBookmarkSnapshot(course: ProductCourse, record: ProductStudyRecord | undefined, language?: string, bookmarkedOnly = false): LessonBookmarkSnapshot {
   const slots = studyBookmarkSlots(course, record);
   const snapshot: LessonBookmarkSnapshot = { bookmarks: {}, versions: {} };
@@ -108,7 +151,21 @@ export function lessonBookmarkSnapshot(course: ProductCourse, record: ProductStu
         const context = lessonBookmarkContext(course, lesson.id, mode, language);
         snapshot.versions[lesson.id][mode] = context.contentVersion;
         const bookmark = stored?.[mode];
-        if (mode === "video" && bookmark && bookmark.contentVersion !== context.contentVersion) {
+        if (mode === "text" && bookmark) {
+          if (bookmark.contentVersion !== context.contentVersion) {
+            // The article digest omits language. A fallback slot still counts
+            // for optimistic locking, but cannot establish this edition's position.
+            // Old single-slot rows may also be reindexed after a translation disappears.
+            const primary = slots[context.effectiveLanguage]?.[lesson.id]?.text;
+            if (!primary || (primary.language !== undefined && primary.language !== context.effectiveLanguage)) continue;
+            const restored = splitArticleBookmark(course, context, primary);
+            if (restored) snapshot.bookmarks[lesson.id].text = restored;
+          } else if (typeof bookmark.lpNumber === "string") {
+            // Renumbering changes the lesson label only, never the LP ordinal.
+            const lpNumber = bookmark.lpNumber.replace(/^\d+\./, `${context.number}.`);
+            if (lpNumber && lpNumber !== bookmark.lpNumber) snapshot.bookmarks[lesson.id].text = { ...bookmark, lpNumber };
+          }
+        } else if (mode === "video" && bookmark && bookmark.contentVersion !== context.contentVersion) {
           const point = earlierVideoBookmarkPoint(context, bookmark);
           if (point) snapshot.bookmarks[lesson.id].video = {
             ...bookmark,
@@ -178,9 +235,7 @@ export function resolveBookmarkLp(course: ProductCourse, input: LessonBookmarkIn
   const point = context.points.find(point => point.id === input.contentId);
   if (context.points.length ? !point : input.contentId !== null) throw new LessonBookmarkError("invalid_content", 400);
   if (input.mode === "text") {
-    const prefix = `${input.contentId || "body"}:paragraph:`;
-    const suffix = input.paragraphId?.startsWith(prefix) ? input.paragraphId.slice(prefix.length) : "";
-    const index = /^(0|[1-9][0-9]*)$/.test(suffix) ? Number(suffix) : NaN;
+    const index = paragraphIndex(input);
     if (input.anchorVersion === 2) {
       const bodyCount = Math.max(1, context.lesson.body.split(/\n\s*\n/).filter(Boolean).length);
       const count = !point ? bodyCount : point.type === "pdf" ? 1 : Math.max(1, textAnchorBlockCount(point.html));

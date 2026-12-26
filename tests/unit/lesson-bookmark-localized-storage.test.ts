@@ -643,3 +643,121 @@ test("an older edition slot shown in the effective snapshot shares the save revi
     assert.equal(settled.bookmarks[lessonId]?.text?.revision, 3);
   } finally { await restore(); }
 });
+
+test("a pure renumber refreshes a text checkpoint's LP without changing the saved paragraph or revision", async () => {
+  const { restore } = await isolate("renumber-text-lp-");
+  try {
+    const points = [text("L001-text-T1", "<h1>Start</h1><p>A</p>"), text("L001-text-T2", "<h1>End</h1><p>B</p>")];
+    const { read, save } = await prepareCourse(points);
+    const saved = await save({
+      mode: "text", contentId: points[1].id, paragraphId: "L001-text-T2:paragraph:1", anchorVersion: 2,
+      contentVersion: (await read()).versions[lessonId].text!, expectedRevision: 0, expectedLessonRevision: 0, clientEventId: "original",
+    });
+    const data = await readProductData();
+    const course: ProductCourse = data.courses.find((item: ProductCourse) => item.id === COURSE_ID);
+    const lesson = course.sections.flatMap(section => section.lessons).find(item => item.id === lessonId)!;
+    lesson.lessonNumber = 7;
+    await writeProductData(data);
+    const snapshot = await read();
+    assert.deepEqual(snapshot.bookmarks[lessonId].text, { ...saved, lpNumber: "7.2" });
+    assert.equal(snapshot.versions[lessonId].text, saved.contentVersion);
+
+    lesson.lessonNumber = 1;
+    await writeProductData(data);
+    assert.deepEqual((await read()).bookmarks[lessonId].text, saved, "round-trip renumber leaves the original checkpoint intact");
+    lesson.id = "a-new-lesson-with-identical-content";
+    await writeProductData(data);
+    const replacement = await read();
+    assert.equal(replacement.versions[lesson.id].text, saved.contentVersion, "even an identical article can belong to a new lesson");
+    assert.equal(resolveLessonEntry({ lessonId: lesson.id, snapshot: replacement, completed: false, courseMode: "text" }).bookmarkRestore, "start");
+  } finally { await restore(); }
+});
+
+for (const anchorVersion of [undefined, 2] as const) {
+  test(`pre-split text checkpoint v${anchorVersion || 1} follows the same article to its H1, never an edited article`, async () => {
+    const { restore } = await isolate("article-to-h1-");
+    try {
+      const first = "<p>Intro</p><h1>First</h1><p>A</p>";
+      const second = "<h1>Next</h1><p>Original line</p>";
+      const old = text("L001-text", first + second);
+      const parts = [text("L001-text-T1", first), text("L001-text-T2", second)];
+      const { read, save, updateCourse } = await prepareCourse([old]);
+      const saved = await save({
+        mode: "text", contentId: old.id, paragraphId: "L001-text:paragraph:4", ...(anchorVersion ? { anchorVersion } : {}),
+        textOffset: 3, lineOffsetPx: -7, contentVersion: (await read()).versions[lessonId].text!,
+        expectedRevision: 0, expectedLessonRevision: 0, clientEventId: "legacy-text",
+      });
+      await updateCourse(parts);
+      const snapshot = await read();
+      const entry = () => resolveLessonEntry({ lessonId, snapshot, completed: false, courseMode: "text" });
+      assert.deepEqual(entry(), { preferredMode: "text", initialContentId: parts[1].id, bookmarkRestore: "position" });
+      assert.deepEqual(snapshot.bookmarks[lessonId].text, {
+        ...saved, contentVersion: snapshot.versions[lessonId].text, contentId: parts[1].id,
+        lpNumber: "1.2", paragraphId: "L001-text-T2:paragraph:1",
+      });
+      await updateCourse([text(parts[0].id, first.replace("Intro", "Edited")), parts[1]]);
+      const changed = await read();
+      assert.equal(resolveLessonEntry({ lessonId, snapshot: changed, completed: false, courseMode: "text" }).bookmarkRestore, "start");
+      assert.deepEqual(changed.bookmarks[lessonId].text, saved, "migration never rewrites the original checkpoint");
+      await updateCourse(parts);
+      const next = await save({
+        mode: "text", contentId: parts[0].id, paragraphId: "L001-text-T1:paragraph:1", anchorVersion: 2,
+        contentVersion: snapshot.versions[lessonId].text!, expectedRevision: 1, expectedLessonRevision: 1, clientEventId: "next",
+      });
+      assert.equal(next.revision, 2);
+    } finally { await restore(); }
+  });
+}
+
+for (const source of ["localized", "untagged slot", "single legacy"] as const) {
+  test(`pre-split text checkpoint from a removed language stays revision-only on fallback (${source})`, async () => {
+    const { restore } = await isolate("article-language-fallback-");
+    try {
+      const first = "<h1>First</h1><p>A</p>";
+      const second = "<h1>Next</h1><p>B</p>";
+      const article = text("L001-text", first + second);
+      const parts = [text("L001-text-T1", first), text("L001-text-T2", second)];
+      const original = { contents: [article], durationSeconds: 0 };
+      const split = { contents: parts, durationSeconds: 0 };
+      const { read, save, updateCourse, userId } = await prepareCourse([article], { "en-GB": original, "zh-CN": original });
+      const saved = await save({
+        mode: "text", language: "zh-CN", contentId: article.id, paragraphId: "L001-text:paragraph:3", anchorVersion: 2,
+        contentVersion: (await read("zh-CN")).versions[lessonId].text!, expectedRevision: 0, expectedLessonRevision: 0,
+        clientEventId: "original-zh",
+      });
+      if (source !== "localized") {
+        const data = await readProductData();
+        const record = data.studyRecords.find((row: { userId: string; courseId: string }) => row.userId === userId && row.courseId === COURSE_ID);
+        if (source === "single legacy") {
+          record.lessonBookmarks = record.lessonBookmarksByLanguage["zh-CN"];
+          delete record.lessonBookmarksByLanguage;
+        } else {
+          delete record.lessonBookmarksByLanguage["zh-CN"][lessonId].text.language;
+        }
+        await writeProductData(data);
+      }
+
+      await updateCourse(parts, { "en-GB": split, "zh-CN": split });
+      const translated = (await read("zh-CN")).bookmarks[lessonId].text!;
+      assert.equal(translated.contentId, parts[1].id, "the original edition can restore its own paragraph");
+      assert.equal(translated.revision, saved.revision);
+
+      // An old single-slot checkpoint is indexed by the current default when
+      // its tagged edition disappears. A localized slot can survive an empty variant.
+      await updateCourse(parts, source === "single legacy" ? { "en-GB": split }
+        : { "en-GB": split, "zh-CN": { contents: [], durationSeconds: 0 } });
+      const snapshot = await read("zh-CN");
+      assert.equal(resolveLessonEntry({ lessonId, snapshot, completed: false, courseMode: "text" }).bookmarkRestore, "start");
+      assert.equal(snapshot.bookmarks[lessonId].text?.contentVersion, saved.contentVersion);
+      assert.equal(snapshot.bookmarks[lessonId].text?.revision, saved.revision);
+      const next = await save({
+        mode: "text", language: "zh-CN", contentId: parts[0].id, paragraphId: "L001-text-T1:paragraph:1", anchorVersion: 2,
+        contentVersion: snapshot.versions[lessonId].text!, expectedRevision: saved.revision, expectedLessonRevision: saved.revision,
+        clientEventId: "next-en",
+      });
+      assert.equal(next.language, "en-GB");
+      assert.equal(next.revision, saved.revision + 1);
+      assert.deepEqual((await read("en-GB")).bookmarks[lessonId].text, next);
+    } finally { await restore(); }
+  });
+}

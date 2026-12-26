@@ -82,7 +82,7 @@ Timed Video Exhibit prompts (2026-12-02, Study): `LessonContentPlayer.tsx` dismi
 
 Silent text Lesson progress saves (2026-12-01): `PreviewProgress.tsx` records Study opens in the background. `ReadingNavigation.tsx` awaits the reading bookmark attempt before following a link and continues to the destination after either outcome. Neither automatic write displays save feedback. Coverage includes `preview-progress-page`, `reading-navigation-page` and the real bookmark Route Handler in `lesson-course-return-page`.
 
-Visitor / Trial text preview (2026-11-30): the published public first Lesson exposes only the numbered text point 1.1. Existing zero-point settings still withhold all text, and unnumbered legacy bodies retain their half-text preview. The preview page ends at the blurred access-plan notice, and locked outline buttons are grey and disabled. The delivery projection, Study event validation and both Course media services apply the same point limit. Coverage: text-lesson-preview, text-preview-route/page, course-media, admin-course-media-proxy and course-mode-position.
+Visitor and trial views honour the published text cutoff for the first public lesson. Each H1 creates a separate learning point. A point outside the cutoff retains its disabled outline entry. Older projections without excerpts keep the first-point rule and unnumbered legacy bodies keep their half-body preview.
 
 「我的订阅」显示订阅及其付款记录。购买冲突时的「查看订单」与未确认的 Checkout 回跳均使用 `portal/payment/orders`，旧账户订单链接也转至该页面。已确认付款的回跳直接展示「我的订阅」，页面不显示待处理订单、付款结果横幅或整页操作错误提示。主动付款、恢复续费或取消订阅失败时，错误在对应订阅卡片或取消弹窗内显示。覆盖见 `subscription-order-routes`、`subscription-records-page` 和 `pending-orders-page`。
 

@@ -217,3 +217,36 @@ test("order records require integration auth, a valid period, USD and an explici
   }
   assert.equal((await orders(request("period=7"))).status, 503);
 });
+
+test("queued counters stop inside the reporting budget even if a connection never arrives", async t => {
+  const previous = { ...process.env };
+  t.after(() => { process.env = previous; });
+  process.env.REPORTING_ANALYTICS_APPROVED = "true";
+  process.env.REPORTING_ANALYTICS_START_DATE = "2026-12-01";
+  const selection = { period: 7, coverage: "observed" } as const;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // The pool's 10 s connection timeout exceeds BackOffice's 8 s HTTP timeout.
+  const stalled = () => new Promise<never>((_, reject) => setTimeout(() => reject(new Error("late connection")), 10_000));
+  const reports = [courseSummary(selection, stalled, now), visitorSummary(selection, stalled, now)];
+  const outcomes = reports.map(report => report.then(() => "unexpected success", error => error.code));
+  t.mock.timers.tick(6_500);
+  await new Promise(resolve => setImmediate(resolve));
+  for (const outcome of outcomes) {
+    assert.equal(await Promise.race([outcome, "still waiting"]), "ANALYTICS_QUERY_TIMEOUT");
+  }
+  t.mock.timers.tick(3_500);
+});
+
+test("cancelled reporting requests never start counter reads", async t => {
+  const previous = { ...process.env };
+  t.after(() => { process.env = previous; });
+  process.env.REPORTING_ANALYTICS_APPROVED = "true";
+  process.env.REPORTING_ANALYTICS_START_DATE = "2026-12-01";
+  const selection = { period: 7, coverage: "observed" } as const;
+  const signal = AbortSignal.abort();
+  let queries = 0;
+  const read = async () => { queries++; throw new Error("query started"); };
+  await assert.rejects(courseSummary(selection, read, now, undefined, signal));
+  await assert.rejects(visitorSummary(selection, read, now, signal));
+  assert.equal(queries, 0);
+});

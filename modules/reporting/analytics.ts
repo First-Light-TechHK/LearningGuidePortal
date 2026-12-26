@@ -1,10 +1,11 @@
+import { reportRead, ReportReadTimeout } from "@/repositories/reportingRead";
 import { analyticsConfigured } from "./events";
 import { reportingWindow, type ReportingPeriod } from "./window";
 import { courseCounts, visitorCounts, type Query } from "@/repositories/reportingEventsRepository";
 import { courseNames, type CourseTitle } from "./courseNames";
 import { StudentProblem } from "@/contracts/student-management";
 
-type AnalyticsFailureCode = "ANALYTICS_COVERAGE_INCOMPLETE" | "ANALYTICS_QUERY_FAILED" | "ANALYTICS_INVALID_RESULT";
+type AnalyticsFailureCode = "ANALYTICS_COVERAGE_INCOMPLETE" | "ANALYTICS_QUERY_TIMEOUT" | "ANALYTICS_QUERY_FAILED" | "ANALYTICS_INVALID_RESULT";
 export class AnalyticsFailure extends Error {
   constructor(readonly code: AnalyticsFailureCode, message: string) {
     super(message);
@@ -12,10 +13,11 @@ export class AnalyticsFailure extends Error {
 }
 
 // Only the query boundary can identify a failed read. Never expose database errors to the caller.
-async function aggregate(query: ReturnType<Query>) {
+async function aggregate(read: (query: Query) => ReturnType<Query>, signal?: AbortSignal) {
   try {
-    return await query;
-  } catch {
+    return await reportRead(read, undefined, signal);
+  } catch (error) {
+    if (error instanceof ReportReadTimeout) throw new AnalyticsFailure("ANALYTICS_QUERY_TIMEOUT", "analytics read timed out");
     throw new AnalyticsFailure("ANALYTICS_QUERY_FAILED", "analytics query failed");
   }
 }
@@ -93,12 +95,12 @@ const numeric = (value: unknown) => {
 };
 
 /** Server-side SQL aggregation: no identifiers or raw events are returned. */
-export async function visitorSummary(selection: Selection, q?: Query, now = new Date()) {
+export async function visitorSummary(selection: Selection, q?: Query, now = new Date(), signal?: AbortSignal) {
   const r = range(selection, now);
   if (!r.from) {
     return { ...r.coverage(false), uniqueVisitors: null, daily: r.dates.map(date => ({ date, visitors: null })) };
   }
-  const result = await aggregate(visitorCounts(r.from, r.endDate, q, r.live?.asOf));
+  const result = await aggregate(query => visitorCounts(r.from!, r.endDate, q ?? query, r.live?.asOf), signal);
   const totals = result.rows.filter(row => Number(row.grouping) === 1);
   if (totals.length !== 1) throw new AnalyticsFailure("ANALYTICS_INVALID_RESULT", "invalid analytics result");
   const byDay = new Map(result.rows.filter(row => Number(row.grouping) === 0).map(row => [String(row.date), numeric(row.n)]));
@@ -110,7 +112,7 @@ export async function visitorSummary(selection: Selection, q?: Query, now = new 
   };
 }
 
-export async function courseSummary(selection: Selection, q?: Query, now = new Date(), catalogue?: CourseTitle[]) {
+export async function courseSummary(selection: Selection, q?: Query, now = new Date(), catalogue?: CourseTitle[], signal?: AbortSignal) {
   const r = range(selection, now);
   const startDate = r.live && r.from ? r.from : r.startDate;
   const window = { ...r.live, period: r.period, startDate, endDate: r.endDate, timeZone: r.timeZone };
@@ -121,7 +123,7 @@ export async function courseSummary(selection: Selection, q?: Query, now = new D
     };
   }
   const started = performance.now();
-  const { rows } = await aggregate(courseCounts(r.from, r.endDate, q, r.live?.asOf));
+  const { rows } = await aggregate(query => courseCounts(r.from!, r.endDate, q ?? query, r.live?.asOf), signal);
   const totals = rows.filter(row => Number(row.grouping) === 3);
   if (totals.length !== 1) throw new AnalyticsFailure("ANALYTICS_INVALID_RESULT", "invalid analytics result");
   const byDay = new Map(rows.filter(row => Number(row.grouping) === 1).map(row => [String(row.date), numeric(row.views)]));
@@ -136,7 +138,7 @@ export async function courseSummary(selection: Selection, q?: Query, now = new D
     ranking.reduce((n, item) => n + item.totalViews, 0) !== totalViews || ranking.length !== coursesViewed) {
     throw new AnalyticsFailure("ANALYTICS_INVALID_RESULT", "analytics reconciliation failed");
   }
-  const names = await courseNames(ranking.length, performance.now() - started, catalogue);
+  const names = await courseNames(ranking.length, performance.now() - started, catalogue, signal);
   return {
     ...window, ...r.coverage(totalViews > 0), totalViews: r.count(totalViews),
     uniqueViewers: r.count(numeric(totals[0].viewers)), coursesViewed: r.count(coursesViewed),

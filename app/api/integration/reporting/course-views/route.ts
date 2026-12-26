@@ -12,7 +12,7 @@ export async function GET(request: Request) {
     if (!["1", "7", "30"].includes(raw)) throw new StudentProblem("validation_failed", "period must be 1, 7 or 30", "period");
     const selection = reportSelection(Number(raw) as ReportingPeriod, request);
     try {
-      const report = await courseSummary(selection);
+      const report = await courseSummary(selection, undefined, new Date(), undefined, request.signal);
       return studentJson({ ...report, ordersAvailable: orderRecordsAvailable() });
     }
     catch (error) {

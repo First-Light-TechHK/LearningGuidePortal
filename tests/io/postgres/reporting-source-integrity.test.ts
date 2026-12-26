@@ -6,6 +6,7 @@ import { GET as getCourseViews } from "@/app/api/integration/reporting/course-vi
 import { GET as getOrders } from "@/app/api/integration/reporting/orders/route";
 import { GET as getStudents } from "@/app/api/integration/reporting/students/route";
 import { POST as collectEvent } from "@/app/api/reporting/events/route";
+import { reportRead } from "@/repositories/reportingRead";
 import { readReportFacts } from "@/repositories/reportingRepository";
 import { ensureSchema, getPool, postgresSsl, query } from "@/services/persistence/db";
 
@@ -177,10 +178,14 @@ test("Reporting preserves source integrity and historical course identity", {
         assert.deepEqual(rows, [current]);
         await assert.rejects(readReportFacts("users", async () => Buffer.from("{}")), /Incomplete/);
         const controller = new AbortController();
+        let decoded = false;
+        const cancelled = Buffer.from("{}");
+        cancelled.toString = () => { decoded = true; return "{}"; };
         await assert.rejects(readReportFacts("users", async () => {
           controller.abort();
-          return source;
+          return cancelled;
         }, controller.signal), /abort/i);
+        assert.equal(decoded, false, "must not parse an obsolete legacy object");
       } finally {
         await query("DELETE FROM orm_rows WHERE table_name='users'");
       }
@@ -348,6 +353,54 @@ test("Reporting preserves source integrity and historical course identity", {
       } finally {
         await query("DELETE FROM reporting_page_events WHERE event_id=ANY($1::uuid[])", [ids]);
       }
+    });
+
+    await t.test("a connection error while checked out rejects the read, discards once and allows the next query", async () => {
+      const failure = new Error("simulated connection loss");
+      const acquired = new Promise<Client>(resolve => pool.once("acquire", resolve));
+      const read = reportRead(query => query("SELECT pg_sleep(0.25)", []));
+      const transaction = await acquired;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      // pg emits this in addition to rejecting an active statement on transport failure.
+      const outcome = read.then(() => null, error => error);
+      assert.doesNotThrow(() => transaction.emit("error", failure));
+      assert.equal(await outcome, failure);
+      assert.equal((await getCourseViews(live("course-views"))).status, 200);
+    });
+
+    await t.test("locked analytics return a bounded failure and keep the independent registration report usable", async () => {
+      await writeProductFixture(JSON.stringify({ version: 1, users: [
+        { id: "registered", status: "active", createdAt: "2026-12-04T01:00:00Z" },
+      ], sessions: [], courses: [] }));
+      await client.query("BEGIN");
+      try {
+        await client.query(`LOCK TABLE ${schema}.reporting_page_events IN ACCESS EXCLUSIVE MODE`);
+        const started = performance.now();
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const [courses, students] = await Promise.race([
+            Promise.all([getCourseViews(live("course-views")), getStudents(live("students"))]),
+            new Promise<never>((_, reject) => {
+              timeout = setTimeout(() => reject(new Error("Admin 8s deadline expired")), 8_000);
+            }),
+          ]);
+          assert.ok(performance.now() - started < 8_000);
+          assert.equal(courses.status, 503);
+          assert.equal((await courses.json()).code, "analytics_query_timeout");
+          assert.equal(students.status, 200);
+          const partial = await students.json();
+          assert.equal(partial.coverageReason, "ANALYTICS_QUERY_TIMEOUT");
+          assert.equal(partial.uniqueVisitors, null);
+          assert.equal(partial.totalRegisteredStudents, 1);
+          assert.equal(partial.todayRegistrations, 1);
+          assert.equal(partial.daily.at(-1).registrations, 1);
+        } finally {
+          clearTimeout(timeout);
+        }
+      } finally {
+        await client.query("ROLLBACK");
+      }
+      assert.equal((await getCourseViews(live("course-views"))).status, 200);
     });
 
     await t.test("locked titles time out independently, fall back to IDs and recover on the next request", async () => {

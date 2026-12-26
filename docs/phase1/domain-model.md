@@ -10,7 +10,7 @@
 
 Course learning mode and recovery (2026-12-17). `User.courseLearningModeRevisions` holds a separate numeric revision per Course and access context. A missing entry means zero, including records created before this change. Every explicit choice increments the matching revision even when the selected mode is unchanged. The server compares the revision read with the authenticated User against the one inside the write transaction. Preference, revision and any matching Study record update together. Different courses and preview or entitled contexts do not invalidate each other.
 
-Text Lesson preview limit (2026-11-30): a published public first Lesson has at most one readable numbered point in preview. A text 1.1 may be delivered in full, PDF 1.1 stays locked, and later points carry only outline metadata. A stored textPointCount of zero continues to disable the text preview. Unnumbered legacy bodies keep a half-body preview. The live Course Entitlement still determines full access. No persisted fields change.
+Numbered text points carry the published preview boundary per point through previewHtml. Without excerpts the legacy first-point rule applies. The live entitlement still determines full access. On republish, content IDs follow the persistent lesson identity through renumbering. Restoring a historical whole-article bookmark across an H1 split requires a matching previous version, content and an unambiguous anchor in the same lesson and language.
 
 ## 待支付订阅订单规则（2026-11-24）
 
