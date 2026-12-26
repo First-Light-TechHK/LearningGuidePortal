@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { reportRead } from "@/repositories/reportingRead";
 import { courseSummary, reportSelection, visitorSummary } from "@/modules/reporting/analytics";
 import { courseNames } from "@/modules/reporting/courseNames";
 import { StudentProblem } from "@/contracts/student-management";
@@ -249,4 +250,19 @@ test("cancelled reporting requests never start counter reads", async t => {
   await assert.rejects(courseSummary(selection, read, now, undefined, signal));
   await assert.rejects(visitorSummary(selection, read, now, signal));
   assert.equal(queries, 0);
+});
+
+test("cancelling an in-flight report stops waiting and propagates the caller's reason", async () => {
+  const parent = new AbortController();
+  const reason = new Error("request disconnected");
+  let active: AbortSignal | undefined;
+  const pending = reportRead((_query, signal) => {
+    active = signal;
+    // The underlying read ignores cancellation. The request still must end.
+    return new Promise<never>(() => {});
+  }, undefined, parent.signal);
+  assert.equal(active?.aborted, false);
+  parent.abort(reason);
+  await assert.rejects(pending, error => error === reason);
+  assert.equal(active?.reason, reason);
 });
