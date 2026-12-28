@@ -5,7 +5,8 @@ import { ArrowRight, BookOpen, CreditCard, Megaphone, MessageSquare, Users, type
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import type { LearnerNotificationItem, NotificationCategory } from "@/services/notifications/types";
-import { fetchNotifications, setNotificationRead, trackNotificationInteraction, UNREAD_EVENT, type NotificationPage } from "./notificationsClient";
+import { updatedRows, useInbox } from "./notificationSync";
+import { trackNotificationInteraction, type NotificationPage } from "./notificationsClient";
 import s from "./notifications.module.css";
 
 const PAGE_SIZE = 20;
@@ -39,7 +40,7 @@ type Problem = { kind: "load"; retry: () => void } | { kind: "update" } | null;
 
 export function NotificationList({ locale, initial, copy }: { locale: Locale; initial: NotificationPage; copy: Copy }) {
   const [filter, setFilter] = useState<Filter>("all");
-  const [page, setPage] = useState({ items: initial.items, total: initial.total, nextCursor: initial.nextCursor });
+  const [page, setPage] = useState({ filter: "all" as Filter, items: initial.items, total: initial.total, nextCursor: initial.nextCursor });
   const [unreadCount, setUnreadCount] = useState(initial.unreadCount);
   const [busy, setBusy] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -48,11 +49,17 @@ export function NotificationList({ locale, initial, copy }: { locale: Locale; in
   const [focusId, setFocusId] = useState<string | null>(null);
   const controller = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    const onUnread = (event: Event) => setUnreadCount(Number((event as CustomEvent<number>).detail) || 0);
-    window.addEventListener(UNREAD_EVENT, onUnread);
-    return () => { window.removeEventListener(UNREAD_EVENT, onUnread); controller.current?.abort(); };
-  }, []);
+  const inbox = useInbox(locale, useCallback((count, notice) => {
+    setUnreadCount(count);
+    if (!notice) return;
+    setPage(current => {
+      if (current.filter === "unread" && notice.read) {
+        return { ...current, total: count, items: current.items.filter(item => item.id !== notice.id) };
+      }
+      return { ...current, items: updatedRows(current.items, notice) };
+    });
+  }, []));
+  useEffect(() => () => controller.current?.abort(), []);
 
   useEffect(() => { trackNotificationInteraction("notification_center_opened"); }, []);
 
@@ -68,19 +75,16 @@ export function NotificationList({ locale, initial, copy }: { locale: Locale; in
     setFocusId(null);
   }, [focusId, page.items]);
 
-  const patchRow = useCallback((id: string, read: boolean, readAt: string | null) => {
-    setPage((current) => ({ ...current, items: current.items.map((item) => item.id === id ? { ...item, read, unread: !read, readAt } : item) }));
-  }, []);
-
   async function changeFilter(next: Filter) {
     if (next === filter || busy) return;
     const previous = filter;
-    setFilter(next); setProblem(null); setBusy(true);
+    setFilter(next); setProblem(null); setBusy(true); setLoadingMore(false);
     controller.current?.abort();
     const current = controller.current = new AbortController();
     try {
-      const result = await fetchNotifications({ filter: next, limit: PAGE_SIZE, locale, signal: current.signal });
-      setPage({ items: result.items, total: result.total, nextCursor: result.nextCursor });
+      const result = await inbox.load({ filter: next, limit: PAGE_SIZE, locale, signal: current.signal });
+      if (current.signal.aborted) return;
+      setPage({ filter: next, items: result.items, total: result.total, nextCursor: result.nextCursor });
       trackNotificationInteraction("notification_filter_changed",undefined,next);
     } catch {
       if (current.signal.aborted) return;
@@ -92,26 +96,27 @@ export function NotificationList({ locale, initial, copy }: { locale: Locale; in
   }
 
   async function loadMore() {
-    if (!page.nextCursor || loadingMore) return;
+    if (!page.nextCursor || loadingMore || busy) return;
+    const current = controller.current = new AbortController();
     setLoadingMore(true); setProblem(null);
     try {
-      const result = await fetchNotifications({ filter, limit: PAGE_SIZE, cursor: page.nextCursor, locale });
+      const result = await inbox.load({ filter, limit: PAGE_SIZE, cursor: page.nextCursor, locale, signal: current.signal });
+      if (current.signal.aborted) return;
       const known = new Set(page.items.map((item) => item.id));
       const added = result.items.filter((item) => !known.has(item.id));
-      setPage({ items: [...page.items, ...added], total: result.total, nextCursor: result.nextCursor });
+      setPage(previous => ({ filter, items: [...previous.items, ...added], total: result.total, nextCursor: result.nextCursor }));
       if (added[0]) setFocusId(added[0].id);
     } catch {
-      setProblem({ kind: "load", retry: () => void loadMore() });
+      if (!current.signal.aborted) setProblem({ kind: "load", retry: () => void loadMore() });
     } finally {
-      setLoadingMore(false);
+      if (!current.signal.aborted) setLoadingMore(false);
     }
   }
 
   async function toggle(item: LearnerNotificationItem) {
     setPending(item.id); setProblem(null);
     try {
-      const result = await setNotificationRead(item.id, !item.read);
-      patchRow(item.id, result.notification.read, result.notification.readAt);
+      await inbox.mark(item.id, !item.read);
     } catch {
       setProblem({ kind: "update" });
     } finally {
@@ -123,7 +128,7 @@ export function NotificationList({ locale, initial, copy }: { locale: Locale; in
     trackNotificationInteraction("notification_cta_clicked",item.id);
     if (!item.unread) return;
     // Not awaited: the browser is already following the link.
-    setNotificationRead(item.id, true, { keepalive: true }).then((result) => patchRow(item.id, result.notification.read, result.notification.readAt)).catch(() => undefined);
+    inbox.mark(item.id, true, true).catch(() => undefined);
   }
 
   const { items, total, nextCursor } = page;
