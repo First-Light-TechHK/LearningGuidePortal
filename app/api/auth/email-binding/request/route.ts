@@ -1,3 +1,4 @@
+import { matchesExpectedUser } from "@/lib/expectedUser";
 import { NextResponse } from "next/server";
 import { currentProductUserFromRequest } from "@/services/productAuth";
 import { requestEmailBinding } from "@/services/emailBindingService";
@@ -6,6 +7,7 @@ import type { EmailBindingRequest } from "@/contracts/emailBinding";
 export async function POST(request: Request) {
   const user = await currentProductUserFromRequest(request, true);
   if (!user) return NextResponse.json({ ok: false, code: "unauthorised" }, { status: 401 });
+  if (!matchesExpectedUser(request, user.id)) return NextResponse.json({ ok: false, code: "account_changed" }, { status: 403 });
   try {
     const body = await request.json() as EmailBindingRequest;
     if (typeof body.email !== "string" || (body.returnTo !== undefined && typeof body.returnTo !== "string")) throw new Error("invalid_email");

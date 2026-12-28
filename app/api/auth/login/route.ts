@@ -12,6 +12,7 @@ export async function POST(request: Request) {
     const body = await request.json() as { email?: string; password?: string; rememberMe?: boolean; browserDevice?: unknown };
     const user = await authenticateUser(body.email || "", body.password || "");
     const session = await createSession(user.id, {
+      passwordIdentity: user,
       replaceExisting: "preserve-other-device-type",
       maxAgeSeconds: AUTH_SESSION_MAX_AGE,
       device: loginDeviceFromRequest(request),

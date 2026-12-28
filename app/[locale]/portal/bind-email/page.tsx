@@ -13,5 +13,5 @@ export default async function BindEmailPage({ params, searchParams }: { params: 
   if (!user) redirect(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(returnTo)}`);
   if (user.email && user.emailVerifiedAt) redirect(returnTo);
   const pendingBinding = await getPendingEmailBinding(user.id);
-  return <main className="portal-page portal-auth-page"><PortalHeader locale={locale} /><div className="portal-auth-stage"><div className="portal-auth-card"><EmailBindingForm locale={locale} returnTo={returnTo} pendingBinding={pendingBinding} /></div></div></main>;
+  return <main className="portal-page portal-auth-page"><PortalHeader locale={locale} /><div className="portal-auth-stage"><div className="portal-auth-card"><EmailBindingForm ownerId={user.id} locale={locale} returnTo={returnTo} pendingBinding={pendingBinding} /></div></div></main>;
 }
