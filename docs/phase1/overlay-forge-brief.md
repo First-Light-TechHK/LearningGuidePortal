@@ -4,6 +4,17 @@
 
 Overlay I/O failures require a diagnosis against the current contract. Confirm that fixtures reach the behaviour under test, fix product defects, and keep concurrency and security assertions. A fixture correction must be explained and must not relax the invariant merely to make a check pass.
 
+## Portal 日常检查入口
+
+| 工作流 | 职责 |
+|---|---|
+| Verify | 类型检查、lint、构建与产品回归 |
+| overlay-check | 运行选中套件，核实当前提交和执行回执。并行执行报表生产构建与独立 PostgreSQL HTTP 回归 |
+| forge-check | 核对合并规则、说明和工作流清单 |
+| Study Group PG I/O | 执行 PostgreSQL、权限、媒体、学习概览和并发检查 |
+
+报表作业保留独立结果。Overlay 回执只涵盖选中的套件，报表作业失败会使整个工作流失败。发布脚本使用的四个工作流路径和检查名保持不变。Admin 的 CI 另行验证跨仓操作，并在当次运行中固定两端提交号。
+
 ## Portal I/O 套件分工
 
 九个套件保持启用。以下五个套件在原有命令中补齐七个顶层 I/O 文件。表中的文件均相对于 `tests/io/`。
