@@ -1,3 +1,4 @@
+import { matchesExpectedUser } from "@/lib/expectedUser";
 import { NextResponse } from "next/server";
 import { studyEventHttpStatus } from "@/lib/studyEventHttpStatus";
 import { currentProductUser } from "@/services/productAuth";
@@ -7,6 +8,7 @@ import { studyTarget, type StudyProgressInput } from "@/contracts/knowledge-prog
 export async function POST(request: Request) {
   const user = await currentProductUser();
   if (!user) return NextResponse.json({ error: "Sign in is required." }, { status: 401 });
+  if (!matchesExpectedUser(request, user.id)) return NextResponse.json({ error: "account_changed" }, { status: 403 });
   try {
     const body = await request.json() as StudyProgressInput;
     if (typeof body.courseId !== "string" || typeof body.lessonId !== "string" || (body.event !== "open" && body.event !== "complete")) {

@@ -26,10 +26,14 @@ test("entitled Lesson restores video and paragraph positions without video or te
   try { for (const locale of ["en-GB", "zh-CN"] as const) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     const writes: any[] = [];
+    const owners: { path: string; owner: string }[] = [];
     let bookmarkFailure: number | undefined;
     let resync: LessonBookmarkSnapshot | undefined;
     await page.route("http://progress.test/**", async route => {
       const pathname = new URL(route.request().url()).pathname;
+      if (pathname.startsWith("/api/study/") || pathname.endsWith("/learning-mode")) {
+        owners.push({ path: pathname, owner: route.request().headers()["x-lg-expected-user"] });
+      }
       if (pathname === "/api/study/bookmarks") {
         if (route.request().method() === "GET") return route.fulfill({ json: { ok: true, data: resync } });
         const input = route.request().postDataJSON(); writes.push(input);
@@ -175,6 +179,10 @@ test("entitled Lesson restores video and paragraph positions without video or te
       courseMode: "text", requestedMode: entryUrl.searchParams.get("viewMode") as "video", switchingMode: entryUrl.searchParams.get("modeSwitch") === "1" });
     assert.equal(selectedEntry.preferredMode, "video");
     assert.equal(selectedEntry.initialContentId, "v2", "the same-mode bookmark beats the newer text bookmark");
+    assert.ok(owners.some(({ path }) => path.endsWith("/learning-mode")));
+    assert.ok(owners.some(({ path }) => path.endsWith("/bookmarks")));
+    assert.ok(owners.some(({ path }) => path.endsWith("/preview")));
+    for (const { path, owner } of owners) assert.equal(owner, "owner", path);
     await page.close();
   }} finally { await browser.close(); }
 });

@@ -26,7 +26,7 @@ test("subscribed learning renders the shared preview player after session and En
       : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.learningRouteState.user}"
       : args.path.endsWith("lessonContent") ? "export function sanitiseLessonContents(contents){return contents}"
       : args.path.endsWith("courseMediaSigning") ? "export async function signExplorationMedia(display){return display} export async function prepareCourseMediaReferences(contents){globalThis.learningRouteState.calls.push('sign');return {initial:contents,enriched:Promise.resolve(contents)}}"
-      : args.path.endsWith("courseware") ? "export async function publishedCourseware(course,lesson){globalThis.learningRouteState.calls.push('courseware:'+course+':'+lesson);return [null, {id: 'broken'}]}"
+      : args.path.endsWith("courseware") ? "export async function publishedCourseware(course,lesson){globalThis.learningRouteState.calls.push('courseware:'+course+':'+lesson);throw new Error('Courseware unavailable')}"
       : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(url){return url}"
       : args.path.endsWith("CourseThumbnail") ? "export function courseImageFor(){return '/fallback.jpg'}"
       : "export const PreviewLessonView=()=>null;export const PortalLanguageLink=()=>null;"}));
@@ -43,6 +43,7 @@ test("subscribed learning renders the shared preview player after session and En
     assert.equal(element.type,"main","the learn page renders one immersive lesson main element");
     assert.deepEqual(state.lessonArgs,["course","user",locale,"private"],"the Learn route resolves the requested Lesson's entry mode");
     const props=previewProps(element);
+    assert.equal(props.bookmarkOwnerId, "user");
     assert.equal(props.lesson.id,"private");assert.equal(props.courseTitle,"Actual Course");assert.equal(props.entitled,true);
     assert.equal(props.languageSwitch, undefined);
     assert.equal(props.description,"Current lesson summary");

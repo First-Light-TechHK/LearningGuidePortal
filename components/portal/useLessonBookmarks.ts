@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import { sameLessonBookmarkPosition, type LessonBookmark, type LessonBookmarkInput, type LessonBookmarkPosition, type LessonBookmarkSnapshot, type LessonBookmarkRestore } from "@/contracts/lesson-bookmark";
 import type { LessonContent } from "@/contracts/lesson-content";
 import { bookmarkLessonRevision } from "@/lib/lessonBookmarkDisplay";
+import { expectedUserHeaders } from "@/lib/expectedUser";
 import { createClientEventId } from "@/lib/clientEventId";
 import { readingViewportTop } from "@/lib/readingViewport";
 import { readingLineRect, sampleReadingLine } from "@/lib/readingTextPosition";
@@ -45,6 +46,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
 }) {
   const [bookmarks, setBookmarks] = useState(initial?.bookmarks || {});
   const [error, setError] = useState(false), [reloadRequired, setReloadRequired] = useState(false);
+  const [accountChanged, setAccountChanged] = useState(false);
   const snapshot = useRef(initial), mounted = useRef(true);
   const edition = initial?.versions[lessonId];
   const nextScope = JSON.stringify([ownerId, courseId, lessonId, language, edition?.video, edition?.text]);
@@ -82,6 +84,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       requestedRestoreTarget.current = null;
       restoreWasCancelled.current = false;
       setBookmarks(initial?.bookmarks || {});
+      setAccountChanged(false);
       setError(false);
       setReloadRequired(false);
     }
@@ -89,6 +92,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
     const surface = root.current;
     saveBeforeUnmount.current = () => {};
     if (!enabled || !ownerId || !version || !surface) { flushRef.current = async () => {}; return; }
+    const ownerHeaders = expectedUserHeaders(ownerId);
     const key = `learning-guide:bookmark:${ownerId}:${courseId}:${lessonId}:${mode}:${language}`;
     const persistence = createLessonBookmarkSyncStorage(key, undefined, version);
     let active = true, blocked = false, dirty = false, awaitingInteraction = false, needsRefresh = false;
@@ -144,21 +148,45 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       if (delay === 0) remember();
       else cacheTimer = setTimeout(remember, delay);
     };
-    const capture = (position: Position) => { if (!blocked && !awaitingInteraction && !sameLessonBookmarkPosition(latest, position)) { latest = position; dirty = true; persistSampleSoon(); } };
+    // Only a fresh interaction after the conflict can produce this sample.
+    // Keep it local to this effect until we know the edition and revisions.
+    let afterConflict: Position | undefined, refreshing: Promise<boolean> | undefined;
+    const capture = (position: Position) => {
+      if (awaitingInteraction) return;
+      if (blocked) {
+        if (needsRefresh) afterConflict = position;
+        return;
+      }
+      if (!sameLessonBookmarkPosition(latest, position)) { latest = position; dirty = true; persistSampleSoon(); }
+    };
     const refreshRevision = async () => {
-      const response = await fetch(`/api/study/bookmarks?courseId=${encodeURIComponent(courseId)}&language=${encodeURIComponent(language)}`, { cache: "no-store", signal: bookmarkSignal() });
-      if (!active || !response.ok) return false;
+      const response = await fetch(`/api/study/bookmarks?courseId=${encodeURIComponent(courseId)}&language=${encodeURIComponent(language)}`, { headers: ownerHeaders, cache: "no-store", signal: bookmarkSignal() });
+      if (!active) return false;
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) {
+          needsRefresh = false;
+          afterConflict = undefined;
+          const failure = await response.json().catch(() => null);
+          if (active && mounted.current && response.status === 403 && failure?.error === "account_changed") setAccountChanged(true);
+        }
+        return false;
+      }
       const result = await response.json() as { ok?: boolean; data?: LessonBookmarkSnapshot };
       if (!active || !result.ok || result.data?.versions[lessonId]?.[mode] !== version) return false;
       const current = snapshot.current!;
       if (bookmarkLessonRevision(result.data.bookmarks, lessonId) < bookmarkLessonRevision(current.bookmarks, lessonId)) return false;
       const next = { ...current.bookmarks, [lessonId]: result.data.bookmarks[lessonId] || {} };
       snapshot.current = { ...current, bookmarks: next };
-      if (mounted.current) setBookmarks(next);
+      needsRefresh = false;
+      blocked = false;
+      if (afterConflict) { capture(afterConflict); afterConflict = undefined; }
+      if (mounted.current) { setBookmarks(next); setError(false); setReloadRequired(false); }
       return true;
     };
+    const revalidate = () => refreshing ??= refreshRevision().catch(() => false).finally(() => { refreshing = undefined; });
     const flush = (): Promise<void> => {
-      if (inFlight) { remember(); return inFlight.then(() => { if (lastRequestSucceeded && !blocked && !pending && dirty) return flush(); }); }
+      if (afterConflict && refreshing) return refreshing.then(ok => { if (active && ok) return flush(); });
+      if (inFlight) { remember(); return inFlight.then(() => { if (active && lastRequestSucceeded && !blocked && !pending && dirty) return flush(); }); }
       if (blocked || awaitingInteraction || !pending && (!dirty || !latest)) return Promise.resolve();
       // A rejected origin will not change with each media event. Keep sampling
       // locally and resume on a new page or network, using the same event id.
@@ -175,12 +203,14 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       lastRequestSucceeded = false;
       inFlight = (async () => {
         try {
-          const response = await fetch("/api/study/bookmarks", { method: "POST", keepalive: true, signal: bookmarkSignal(), headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) });
+          const response = await fetch("/api/study/bookmarks", { method: "POST", keepalive: true, signal: bookmarkSignal(), headers: { ...ownerHeaders, "Content-Type": "application/json" }, body: JSON.stringify(request) });
           if (!active) return;
           if (!response.ok) {
             if ([400, 401, 403, 409].includes(response.status)) {
               const failure = response.status === 403 || response.status === 409
                 ? await response.json().catch(() => null) as { error?: string } | null : null;
+              if (!active) return;
+              if (response.status === 403 && failure?.error === "account_changed" && mounted.current) setAccountChanged(true);
               if (response.status === 403 && failure?.error === "forbidden_origin") {
                 originRejected = true;
                 if (active && mounted.current) setError(true);
@@ -198,19 +228,14 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
               }
               pending = undefined;
               dirty = false;
-              if (response.status === 401 || response.status === 403) persistence.discardDeniedRequest(request);
+              if (response.status === 401 || response.status === 403 || response.status === 409) persistence.discardRejectedRequest(request);
               else clearRemembered(request);
               if (response.status === 409 && active) {
                 // Discard the rejected position. Only new interaction may write after revalidation.
                 awaitingInteraction = true;
                 needsRefresh = failure?.error === "stale_bookmark";
                 latest = undefined;
-                if (failure?.error === "stale_bookmark" && await refreshRevision().catch(() => false)) {
-                  needsRefresh = false;
-                  blocked = false;
-                  if (mounted.current) { setError(false); setReloadRequired(false); }
-                  return;
-                }
+                if (needsRefresh && await revalidate()) return;
               }
               if (active && mounted.current) setReloadRequired(true);
             }
@@ -228,7 +253,7 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
         } catch { if (active && mounted.current) setError(true); }
         finally { inFlight = undefined; }
       })();
-      return inFlight.then(() => { if (retryingExisting && lastRequestSucceeded && !blocked && !pending && dirty) return flush(); });
+      return inFlight.then(() => { if (active && retryingExisting && lastRequestSucceeded && !blocked && !pending && dirty) return flush(); });
     };
 
     let media: HTMLVideoElement | null = null, detachMedia: (() => void) | undefined, applyVideoRestore: () => void = () => {};
@@ -424,26 +449,19 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
       sampleText(false);
     };
     const deliberateInput = (event: Event) => {
-      if (!event.isTrusted || !awaitingInteraction) return;
+      // A temporary refresh failure must not consume the next user action.
+      if (!event.isTrusted || (!awaitingInteraction && !(needsRefresh && !refreshing))) return;
       if (mode === "text" && !isReadingInput(event)) return;
       if (mode === "video" && event instanceof KeyboardEvent && ![" ", "Enter", "ArrowLeft", "ArrowRight", "Home", "End", "k"].includes(event.key)) return;
       awaitingInteraction = false;
-      if (needsRefresh) {
-        blocked = true;
-        void refreshRevision().then(ok => {
-          if (ok && active) { needsRefresh = false; blocked = false; void flush(); }
-        }).catch(() => {});
-      }
+      if (needsRefresh) void revalidate();
     };
     const visibility = () => { if (document.visibilityState === "hidden") void sampleAndFlush(); };
     const leave = () => { void sampleAndFlush(); };
     const online = () => {
       originRejected = false;
-      if (needsRefresh) {
-        void refreshRevision().then(ok => {
-          if (ok && active) { needsRefresh = false; blocked = false; void flush(); }
-        }).catch(() => {});
-      } else void flush();
+      if (needsRefresh) void revalidate().then(ok => { if (active && ok) void flush(); });
+      else void flush();
     };
     const observer = new MutationObserver(scan);
     observer.observe(surface, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bookmark-ready", "data-bookmark-content-id"] });
@@ -480,5 +498,5 @@ export function useLessonBookmarks({ root, courseId, lessonId, mode, enabled, ow
   // An explicit click can target the same id before metadata arrives.
   // Its newer seek must win even when selection identity does not change.
   const cancelRestore = useCallback(() => { restoreWasCancelled.current = true; }, []);
-  return { bookmarks, error, reloadRequired, flush, cancelRestore };
+  return { bookmarks, error, reloadRequired, accountChanged, flush, cancelRestore };
 }

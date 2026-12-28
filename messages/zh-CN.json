@@ -2,7 +2,7 @@
   "lessonAccessUnavailable": "暂时无法确认课程访问权限，请重新加载。",
   "courseNotFound": "找不到此课程或课时。",
   "readingNavigation": {"myLearning": "我的学习", "label": "阅读导航", "backToCourse": "返回课程", "courses": "课程列表", "outline": "目录", "more": "更多导航", "close": "关闭"},
-  "lessonBookmark": {"reload": "重新加载", "video": "视频 · 上次浏览 {lp}", "text": "文本 · 上次浏览 {lp}", "saveError": "无法保存阅读位置。请重试，或重新加载以恢复到最近保存的位置。"},
+  "lessonBookmark": {"accountChanged": "登录账号已切换，请重新加载后使用当前账号继续学习。", "reload": "重新加载", "video": "视频 · 上次浏览 {lp}", "text": "文本 · 上次浏览 {lp}", "saveError": "无法保存阅读位置。请重试，或重新加载以恢复到最近保存的位置。"},
   "orderManagement": {
     "confirming": "正在确认付款",
     "confirmingHint": "确认后将自动更新您的订阅，无需重复付款。",

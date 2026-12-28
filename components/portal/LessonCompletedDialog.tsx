@@ -13,13 +13,13 @@ import { ApplicationTestDialog } from "./ApplicationTestDialog";
 import { PersistedAssessmentDialog } from "./PersistedAssessmentDialog";
 import styles from "./lesson-completed-dialog.module.css";
 
-export function LessonCompletedDialog({ locale, learningLanguage, lessonNumber, lessonTitle, onClose, onContinue = onClose, courseId, lessonId, assessmentAvailability, nextLesson, isLastLesson = false }: { assessmentAvailability?: AssessmentAvailability; nextLesson?: { number: string; title: string }; locale: Locale; learningLanguage?: Locale; lessonNumber: string; lessonTitle?: string; onClose: () => void; onContinue?: () => void; courseId?: string; lessonId?: string; isLastLesson?: boolean }) {
+export function LessonCompletedDialog({ ownerId, locale, learningLanguage, lessonNumber, lessonTitle, onClose, onContinue = onClose, courseId, lessonId, assessmentAvailability, nextLesson, isLastLesson = false }: { assessmentAvailability?: AssessmentAvailability; nextLesson?: { number: string; title: string }; locale: Locale; learningLanguage?: Locale; lessonNumber: string; lessonTitle?: string; onClose: () => void; onContinue?: () => void; ownerId?: string; courseId?: string; lessonId?: string; isLastLesson?: boolean }) {
   const copy = getMessages(locale).lessonCompleted;
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const [applicationOpen, setApplicationOpen] = useState(false);
   const [knowledgeCompleted, setKnowledgeCompleted] = useState(false);
   const [applicationAttempt, setApplicationAttempt] = useState<ApplicationTestAttempt>();
-  if ((knowledgeOpen || applicationOpen) && courseId && lessonId) return <PersistedAssessmentDialog key={knowledgeOpen ? "knowledge" : "application"} kind={knowledgeOpen ? "knowledge" : "application"} locale={locale} learningLanguage={learningLanguage} courseId={courseId} lessonId={lessonId} lessonNumber={lessonNumber} lessonTitle={lessonTitle} knowledgeCompleted={knowledgeCompleted}
+  if ((knowledgeOpen || applicationOpen) && courseId && lessonId) return <PersistedAssessmentDialog ownerId={ownerId} key={knowledgeOpen ? "knowledge" : "application"} kind={knowledgeOpen ? "knowledge" : "application"} locale={locale} learningLanguage={learningLanguage} courseId={courseId} lessonId={lessonId} lessonNumber={lessonNumber} lessonTitle={lessonTitle} knowledgeCompleted={knowledgeCompleted}
     entrySource="lesson" onExit={() => { setKnowledgeOpen(false); setApplicationOpen(false); }} onNextLesson={onContinue}
     onApplicationTest={() => { setKnowledgeCompleted(true); setKnowledgeOpen(false); setApplicationOpen(true); }}
     onKnowledgeTest={() => { setApplicationOpen(false); setKnowledgeOpen(true); }}/>;

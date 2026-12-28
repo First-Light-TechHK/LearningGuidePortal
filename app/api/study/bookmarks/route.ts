@@ -1,3 +1,4 @@
+import { matchesExpectedUser } from "@/lib/expectedUser";
 import { NextResponse } from "next/server";
 import { currentProductUser } from "@/services/productAuth";
 import { getLessonBookmarks, saveLessonBookmark } from "@/services/productStore";
@@ -11,8 +12,9 @@ function failure(error: unknown) {
 }
 export async function GET(request: Request) {
   try {
-    const user = await currentProductUser();
+    const user = await currentProductUser(request);
     if (!user) throw new LessonBookmarkError("unauthenticated", 401);
+    if (!matchesExpectedUser(request, user.id)) throw new LessonBookmarkError("account_changed", 403);
     const courseId = new URL(request.url).searchParams.get("courseId");
     const language = new URL(request.url).searchParams.get("language");
     if (!courseId || courseId.length > 255) throw new LessonBookmarkError("invalid_request", 400);
@@ -23,9 +25,10 @@ export async function GET(request: Request) {
 }
 export async function POST(request: Request) {
   try {
-    const user = await currentProductUser();
+    const user = await currentProductUser(request);
     if (!user) throw new LessonBookmarkError("unauthenticated", 401);
     try { checkoutRequestOrigin(request); } catch { throw new LessonBookmarkError("forbidden_origin", 403); }
+    if (!matchesExpectedUser(request, user.id)) throw new LessonBookmarkError("account_changed", 403);
     let input: unknown;
     try { input = await request.json(); } catch { throw new LessonBookmarkError("invalid_request", 400); }
     return NextResponse.json({ ok: true, data: await saveLessonBookmark(user.id, input) }, { headers });

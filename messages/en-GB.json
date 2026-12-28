@@ -11,6 +11,7 @@
     "close": "Close"
   },
   "lessonBookmark": {
+    "accountChanged": "The signed-in account has changed. Reload to continue with the current account.",
     "reload": "Reload",
     "video": "Video · Last viewed {lp}",
     "text": "Text · Last viewed {lp}",

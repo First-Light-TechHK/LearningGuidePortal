@@ -17,14 +17,15 @@ test("video pages always offer entitled manual completion, isolate content, save
       builder.onLoad({filter:/.*/,namespace:"next"},args=>({resolveDir:process.cwd(),loader:"tsx",contents:args.path === "next/navigation" ? "export function useRouter(){return {refresh(){window.refreshed=true},push(href){window.navigated=href}}}" : args.path === "next/dynamic" ? "export default function dynamic(){return ()=>null}" : args.path === "next/link" ? "import React from 'react';export default function Link({prefetch,...props}){return <a {...props}/>;}" : "import React from 'react';export default function Image({unoptimized,...props}){return <img {...props}/>;}"}));
     }}],
   });
-  const browser = await chromium.launch();
   await mkdir("test-results/video-completion",{recursive:true});
+  const browser = await chromium.launch();
   const lesson = {id:"lesson",title:"Looking closely",body:"Public lesson.",durationMinutes:2,contents:[{id:"video",title:"Observe composition",type:"video",mode:"lecture",url:"/video-fixture.mp4",nodes:[]},{id:"video-2",title:"Second video",type:"video",mode:"lecture",url:"/video-other.mp4",nodes:[]},{id:"text",title:"Read visual cues",type:"text",mode:"lecture",html:`${Array.from({length:15},(_,index)=>`<p>Text lesson paragraph ${index + 1}. ${"Reading visual cues carefully. ".repeat(8)}</p>`).join("")}`,nodes:[]}]};
   try {
     for (const locale of ["en-GB","zh-CN"] as const) {
       const page = await browser.newPage({viewport:{width:1440,height:1024}});
       let fail = false; const completions: unknown[] = [], outlineCompletions: unknown[] = [];
       const bookmarkWrites: any[] = [], order: string[] = [];
+      const completionOwners: string[] = [];
       let bookmarkGate: Promise<void> | undefined, releaseBookmark: (() => void) | undefined;
       const assessments = new Map<string, unknown>();
       await page.route("http://completion.test/**",async route=>{
@@ -42,7 +43,7 @@ test("video pages always offer entitled manual completion, isolate content, save
           return route.fulfill({json:{ok:true,data:{...body,revision:body.expectedRevision+1,updatedAt:new Date().toISOString(),lpNumber:"1.2"}}});
         }
         if(url.pathname.startsWith("/api/study/")) {
-          const body=route.request().postDataJSON();if(body.event === "complete"){order.push("complete");(body.completeLesson ? outlineCompletions : completions).push(body);}
+          const body=route.request().postDataJSON();if(body.event === "complete"){completionOwners.push(route.request().headers()["x-lg-expected-user"]);order.push("complete");(body.completeLesson ? outlineCompletions : completions).push(body);}
           return route.fulfill({status:body.event === "complete" && fail ? 403 : 200,contentType:"application/json",body:'{"record":{}}'});
         }
         if(url.pathname.startsWith("/portal/"))return route.fulfill({body:await readFile(path.join("public",url.pathname)),contentType:url.pathname.endsWith(".svg") ? "image/svg+xml" : "image/jpeg"});
@@ -209,6 +210,7 @@ test("video pages always offer entitled manual completion, isolate content, save
       assert.equal(await page.getByRole("dialog").count(),0);
       completions.length=0; outlineCompletions.length=0; bookmarkWrites.length=0; order.length=0;
       bookmarkGate = new Promise<void>(resolve => { releaseBookmark = resolve; });
+      completionOwners.length = 0;
       await mount("manual-flush",true,false,false,null,undefined,{learningLanguage:effectiveLanguage,bookmarkOwnerId:"owner",bookmarkSnapshot:{bookmarks:{},versions:{lesson:{video:"video-version",text:"text-version"}}}});
       await page.locator("video").waitFor();
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
@@ -248,6 +250,7 @@ test("video pages always offer entitled manual completion, isolate content, save
       assert.equal(bookmarkWrites[0].anchorVersion,2);
       assert.equal(order.join(","),"bookmark,complete");
       await page.keyboard.press("Escape");
+      assert.deepEqual(completionOwners, ["owner", "owner"]);
       await page.close();
     }
   } finally {await browser.close();}
