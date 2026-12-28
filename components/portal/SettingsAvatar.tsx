@@ -2,6 +2,8 @@
 
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
 import { pictureUrl } from "@/lib/avatarUrl";
+import { localeFrom } from "@/lib/i18n/config";
+import { getMessages } from "@/lib/i18n/messages";
 
 function usePicture(hasAvatar: boolean, version?: string) {
   const [picture, render] = useState({ version, retryCleanup: false, src: hasAvatar ? pictureUrl(version) : undefined });
@@ -24,7 +26,7 @@ export function SettingsAvatarScope({ hasAvatar, version, locale, children }: {
   const value = usePicture(hasAvatar, version);
   const [changed, changedOwner] = useState(false);
   if (changed) return <p role="status"><a href="">
-    {locale === "zh-CN" ? "账号已切换，点击重新加载设置。" : "Account changed. Reload settings."}
+    {getMessages(localeFrom(locale)).settingsDesign.accountChanged}
   </a></p>;
   return <SettingsAvatar.Provider value={{ ...value, changedOwner }}>{children}</SettingsAvatar.Provider>;
 }

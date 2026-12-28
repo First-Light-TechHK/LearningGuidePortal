@@ -1960,6 +1960,9 @@
       "hongKong": "Hong Kong SAR"
     },
     "avatarRules": "JPG / PNG · 5 MB · 1:1",
+    "accountChanged": "Account changed. Reload settings.",
+    "avatarCleanupPending": "Avatar removed. Retry to finish file cleanup.",
+    "retryAvatarCleanup": "Retry cleanup",
     "educationalBackgroundCategories": {
       "science": "Science",
       "humanities": "Humanities"

@@ -71,9 +71,7 @@ export function SettingsForm({ uiLocale, initialNickname, initialEmail, initialL
   const [busy, setBusy] = useState(false);
   const { avatar, headers, retryCleanup, saved: pictureSaved } = useProfilePicture(hasAvatar);
   const [avatarError, setAvatarError] = useState("");
-  const avatarMessage = avatarError || (retryCleanup
-    ? uiLocale === "zh-CN" ? "头像已移除，请重试以完成文件清理。" : "Avatar removed. Retry to finish file cleanup."
-    : "");
+  const avatarMessage = avatarError || (retryCleanup ? design.avatarCleanupPending : "");
   const [cropFile, setCropFile] = useState<File | null>(null);
   const switchingLanguage = busy && locale !== saved.locale;
 
@@ -163,7 +161,7 @@ export function SettingsForm({ uiLocale, initialNickname, initialEmail, initialL
       <div className="settings-profile-grid">
         <div className="avatar-settings">
           <div className="avatar-preview">{avatar ? <img src={avatar} alt={copy.avatar} /> : <span aria-hidden="true">{initial}</span>}</div>
-          <div><div className="backoffice-row-actions"><label hidden className="portal-button portal-button-secondary avatar-upload">{copy.uploadAvatar}<input type="file" aria-label={copy.uploadAvatar} accept="image/jpeg,image/png" onChange={(event) => { selectAvatar(event.target.files?.[0]); event.target.value = ''; }} /></label>{avatar || retryCleanup ? <PortalButton className="portal-button portal-button-secondary" onClick={() => void removeAvatar()}>{avatar ? copy.removeAvatar : uiLocale === "zh-CN" ? "重试清理" : "Retry cleanup"}</PortalButton> : null}</div><p hidden className="settings-hint">{design.avatarRules}</p></div>
+          <div><div className="backoffice-row-actions"><label hidden className="portal-button portal-button-secondary avatar-upload">{copy.uploadAvatar}<input type="file" aria-label={copy.uploadAvatar} accept="image/jpeg,image/png" onChange={(event) => { selectAvatar(event.target.files?.[0]); event.target.value = ''; }} /></label>{avatar || retryCleanup ? <PortalButton className="portal-button portal-button-secondary" onClick={() => void removeAvatar()}>{avatar ? copy.removeAvatar : design.retryAvatarCleanup}</PortalButton> : null}</div><p hidden className="settings-hint">{design.avatarRules}</p></div>
         </div>
         <div className="settings-profile-fields">
           <label>{copy.nickname}<Input disabled={switchingLanguage} value={nickname} autoComplete="name" onChange={event => { event.currentTarget.setCustomValidity(""); edit({ nickname: event.target.value }); }} onInvalid={event => event.currentTarget.setCustomValidity(nameCopy.nameInvalid)} onPaste={event => {

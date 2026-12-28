@@ -1943,6 +1943,9 @@
       "hongKong": "中国香港特别行政区"
     },
     "avatarRules": "JPG / PNG · 最大 5 MB · 比例 1:1",
+    "accountChanged": "账号已切换，点击重新加载设置。",
+    "avatarCleanupPending": "头像已移除，请重试以完成文件清理。",
+    "retryAvatarCleanup": "重试清理",
     "educationalBackgroundCategories": {
       "science": "科学",
       "humanities": "人文"
