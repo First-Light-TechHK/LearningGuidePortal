@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { compareTutorFairOrder, emptyStore, mergeScopedRows, plannedEndMs, scopeStore, tutorRequestState, type OutboxRow, type StudyGroupScope, type StudyGroupStore, type TutorOutboxPayload, type TutorRequestRow, type TutorRequestStatus } from "./domain";
+import { compareTutorFairOrder, emptyStore, mergeScopedRows, plannedEndMs, scopeStore, tutorRequestState, type LiveSessionRow, type MembershipRow, type OutboxRow, type StudyGroupRow, type StudyGroupScope, type StudyGroupStore, type TutorOutboxPayload, type TutorRequestRow, type TutorRequestStatus } from "./domain";
 
 export type {
   OutboxKind,
@@ -39,19 +39,78 @@ export type StudyGroupOperationalMetrics = Readonly<{
   webhookFailed: number;
 }>;
 
+// Only the caller’s role, aggregate member count and live flag accompany the group.
+export type GroupCard = {
+  group: StudyGroupRow;
+  role: MembershipRow["role"] | null;
+  memberCount: number;
+  live: boolean;
+};
+
+export type MineGroup = GroupCard & { role: MembershipRow["role"]; joinedAt: string };
+
+// Writable projections are selected under the write barrier. Leaving needs
+// the actor's past membership as well as open and recently expired seats.
+export type SessionActionProjection = { session: string } & (
+  | { action: "state" }
+  | { action: "enter" | "heartbeat" | "plan" | "attendance" | "edit" | "cancel" | "token"; userId: string }
+  | { action: "finishMove"; userIds: readonly string[] }
+);
+
+export type ScheduleProjection = {
+  schedule: string;
+  userId: string;
+  attemptId?: string;
+  duplicate?: { startsAt: string; createdAfter: string };
+};
+
+type SharedProjection = ScheduleProjection | { activity: Date } | { reminderTick: Date } | SessionActionProjection;
+// The leave projection locks queued questions and cannot run under READ ONLY.
+export type StudyGroupChange = SharedProjection | { leave: string; userId: string } | { cancelGroup: string };
+export type StudyGroupView =
+  | SharedProjection
+  | { detail: string; viewer: string | null }
+  | { sessionCard: string }
+  | { remindersFor: string; now: Date };
+
+export type LearnerSchedule = {
+  memberships: Pick<MembershipRow, "userId" | "groupId" | "role" | "leftAt">[];
+  groups: Pick<StudyGroupRow, "id" | "status">[];
+  sessions: Pick<LiveSessionRow, "groupId" | "startsAt" | "status">[];
+};
+
+export type MemberWithdrawal = { sessionIds: string[]; planGenerations?: Record<string, number> };
+export type MemberChange = { leave: string; userId: string } | { session: string; userId: string };
+
 // The port is extended additively (design §3.1): the durable tutor-queue and
 // outbox operations are implemented by the PostgreSQL adapter
 // (repositories/studyGroupRepository.ts) and, to keep one service code path,
 // trivially by the single-process file adapter below. The webhook-receipt
 // operations are used only by the slice-2 route, which never runs on the file
 // store, so the file adapter refuses them with a typed error.
+export type SeatTokenLog = { sessionId: string; userId: string; enteredAt: string; heldSince: string; line: string };
 export type StudyGroupRepository = {
   // With a scope (domain.ts StudyGroupScope, review 2026-11-03 H2) only the
   // rows the scope holds are loaded; without one, the whole store. A scoped
   // update() sees and writes those rows only (the file adapter filters the
   // same way, so the unit suite proves a scope is wide enough).
   read(scope?: StudyGroupScope): Promise<StudyGroupStore>;
+  // Optional for stores without indexed membership reads.
+  readMine?(actorUserId: string): Promise<MineGroup[]>;
+  readDiscover?(actorUserId: string | null, courseId?: string): Promise<GroupCard[]>;
+  readGroupCard?(groupId: string, userId: string): Promise<GroupCard | null>;
+  readLearnerSchedule?(actorUserId: string): Promise<LearnerSchedule>;
+  readView?(view: StudyGroupView): Promise<StudyGroupStore>;
+  updateView?<T>(view: StudyGroupChange, mutate: (store: StudyGroupStore) => T): Promise<T>;
+  // Stores sharing the product database commit both sides on one connection.
+  updateWithWithdrawal?<T extends MemberWithdrawal | null>(change: MemberChange, mutate: (store: StudyGroupStore) => T): Promise<T>;
+  // Creation is atomic with host membership. A duplicate active group returns false.
+  createHostGroup?(group: StudyGroupRow): Promise<boolean>;
+  editHostGroup?(groupId: string, userId: string, edit: (card: GroupCard | null) => GroupCard): Promise<GroupCard>;
+  // Match the same active group and course after the caller verifies access.
+  joinMember?(groupId: string, userId: string, courseId: string, joinedAt: string): Promise<GroupCard | null>;
   appendTokenLog(line: string): Promise<void>;
+  appendSeatTokenLog?(input: SeatTokenLog): Promise<boolean>;
   update<T>(mutate: (store: StudyGroupStore) => T | Promise<T>, scope?: StudyGroupScope): Promise<T>;
   listPendingReschedules(input: { now: string; limit: number }): Promise<string[]>;
   // Bounded removal of settled operational history older than the cutoff:
@@ -239,7 +298,7 @@ export function createStudyGroupRepository(directory: string): StudyGroupReposit
       const since = Date.parse(input.heldSince);
       const seat = store.presences.find((item) => item.sessionId === input.sessionId && item.userId === input.userId && item.enteredAt && !item.leftAt && Date.parse(item.lastSeenAt ?? item.enteredAt) > since);
       if (!seat) return false;
-      seat.lastSeenAt = input.at;
+      if (Date.parse(input.at) > Date.parse(seat.lastSeenAt ?? seat.enteredAt!)) seat.lastSeenAt = input.at;
       return true;
     });
   }

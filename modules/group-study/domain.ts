@@ -19,6 +19,7 @@ export type MembershipRow = {
   groupId: string;
   userId: string;
   role: GroupRole;
+  roomGeneration?: number;
   joinedAt: string;
   leftAt: string | null;
 };
@@ -30,7 +31,10 @@ export type PendingReschedule = {
   movedAt: string;
   startsAt: string;
   planned: string[];
+  planGenerations?: Record<string, number>;
   remind: string[];
+  /** Captured booking timestamps for members targeted by a new move. */
+  plannedAtByUser?: Record<string, string>;
   attempts: number;
   availableAt: string;
   leaseOwner?: string;
@@ -61,6 +65,7 @@ export type AttendanceIntentRow = {
   id: string;
   sessionId: string;
   userId: string;
+  planGeneration?: number;
   plannedAt: string;
   cancelledAt: string | null;
 };
