@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { build } from "esbuild";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import type { ReactElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderToReadableStream } from "react-dom/server";
 import path from "node:path";
 import { selectHomeBanners } from "../../lib/homeBanners";
 import { getMessages } from "../../lib/i18n/messages";
+import { defaultBanners } from "../../lib/portalContent";
 import type { AdminHomeBanners } from "../../services/adminCatalogue";
 
 const localized = {
@@ -91,6 +93,10 @@ type HomeBannerFixture = {
   courses: PageCourse[];
   homeBanners: AdminHomeBanners | "http-error" | "network-error";
   homeBannerCalls: number;
+  contentReads: number;
+  pathname: string;
+  user: { id: string; nickname: string; avatarPath: string } | null;
+  banners: typeof defaultBanners;
   categories: Array<{ id: string; labels: { "en-GB": string; "zh-CN": string } }>;
 };
 
@@ -100,6 +106,10 @@ function makeFixture(overrides: Partial<HomeBannerFixture> = {}): HomeBannerFixt
     courses: pageCourses,
     homeBanners: validBanners,
     homeBannerCalls: 0,
+    contentReads: 0,
+    pathname: "/en-GB/portal",
+    user: null,
+    banners: defaultBanners,
     categories: [
       { id: "European Humanities", labels: { "en-GB": "European Humanities", "zh-CN": "欧洲人文" } },
       { id: "Science", labels: { "en-GB": "Science", "zh-CN": "科学" } },
@@ -112,7 +122,10 @@ type LoadedPage = (props: { params: Promise<{ locale: string }> }) => Promise<Re
 
 async function renderHome(page: LoadedPage, state: HomeBannerFixture, locale: "en-GB" | "zh-CN" = "en-GB") {
   (globalThis as typeof globalThis & { portalHomeBannerFixture?: HomeBannerFixture }).portalHomeBannerFixture = state;
-  const html = renderToStaticMarkup(await page({ params: Promise.resolve({ locale }) }));
+  state.pathname = `/${locale}/portal`;
+  const stream = await renderToReadableStream(await page({ params: Promise.resolve({ locale }) }));
+  await stream.allReady;
+  const html = await new Response(stream).text();
   const cardIds = [...html.matchAll(/<article class="home-course-card" data-course-id="([^"]+)"/g)].map(match => match[1]);
   return { html, cardIds };
 }
@@ -151,25 +164,27 @@ test("home page renders published Admin Homepage Banners and hides them without 
     loader: { ".css": "local-css" },
     tsconfig: path.join(projectRoot, "tsconfig.json"),
     plugins: [{ name: "home-banner-page-fixtures", setup(b) {
-      b.onResolve({ filter: /^(next\/(?:link|image)|@\/services\/(?:productStore|productAuth|adminCatalogue|courseCoverSigning)$|@\/components\/portal\/(?:PortalFooter|PortalHeader|BannerCarousel|CatalogueCourseCard)$)/ }, args => ({ path: args.path, namespace: "fixture" }));
+      b.onResolve({ filter: /^(next\/(?:link|image|navigation)|@\/services\/(?:productStore|productAuth|adminCatalogue|courseCoverSigning)$|@\/components\/portal\/(?:AccountMenu|NotificationBell|CatalogueCourseCard)$)/ }, args => ({ path: args.path, namespace: "fixture" }));
       b.onLoad({ filter: /.*/, namespace: "fixture" }, args => {
         const contents = args.path === "next/link"
           ? "import React from 'react';export default function Link({prefetch,...props}){return React.createElement('a',props)}"
           : args.path === "next/image"
             ? "import React from 'react';export default function Image({unoptimized,...props}){return React.createElement('img',props)}"
+            : args.path === "next/navigation"
+              ? "export const usePathname=()=>globalThis.portalHomeBannerFixture.pathname, useSearchParams=()=>new URLSearchParams('from=featured&category=Science'), useRouter=()=>({})"
             : args.path.endsWith("productStore")
-              ? "export async function listPublishedCourses(){return globalThis.portalHomeBannerFixture.courses} export async function getPortalContent(){return {categories:globalThis.portalHomeBannerFixture.categories}}"
+              ? "export async function listPublishedCourses(){return globalThis.portalHomeBannerFixture.courses} export async function getPortalContent(){const state=globalThis.portalHomeBannerFixture;state.contentReads++;return {categories:state.categories,banners:state.banners}}"
               : args.path.endsWith("productAuth")
-                ? "export const currentProductUser=async()=>null"
+                ? "export const currentProductUser=async()=>globalThis.portalHomeBannerFixture.user"
                 : args.path.endsWith("adminCatalogue")
                   ? `export const adminCatalogueEnabled=()=>globalThis.portalHomeBannerFixture.adminEnabled;export async function getHomeBanners(){const state=globalThis.portalHomeBannerFixture;state.homeBannerCalls++;if(state.homeBanners==='http-error')throw Object.assign(new Error('Admin home banners unavailable'),{name:'AdminCatalogueError',kind:'http',status:404});if(state.homeBanners==='network-error')throw Object.assign(new Error('Admin home banners unreachable'),{name:'AdminCatalogueError',kind:'network'});return state.homeBanners}export async function getPopularCourseIds(){return {published:false,courseIds:[]}}export async function getDiscoveryBanner(){return {published:false,banner:null}}`
                   : args.path.endsWith("courseCoverSigning")
                     ? "export async function signCourseCover(src){return src?'signed:'+src:src}"
-                    : args.path.endsWith("BannerCarousel")
-                      ? "import React from 'react';export function BannerCarousel({locale,home}){return React.createElement('section',{className:'legacy-banner-carousel','data-locale':locale,'data-home':String(home)},'Local PortalContent carousel')}"
+                    : args.path.endsWith("AccountMenu")
+                      ? "import React from 'react';export function AccountMenu({displayName,avatarUrl}){return React.createElement('span',{'data-avatar-url':avatarUrl},displayName)}"
                       : args.path.endsWith("CatalogueCourseCard")
                         ? "import React from 'react';export function CatalogueCourseCard({course,locale}){return React.createElement('article',{className:'home-course-card','data-course-id':course.id},React.createElement('a',{href:'/'+locale+'/portal/courses/'+course.id},course.title))}"
-                        : "export const PortalFooter=()=>null, PortalHeader=()=>null;";
+                        : "export const NotificationBell=()=>null;";
         return { contents };
       });
     } }],
@@ -191,13 +206,15 @@ test("home page renders published Admin Homepage Banners and hides them without 
     assert.equal(enBanner.dotCount, 3);
     assert.equal(enBanner.content.includes("portal-eyebrow"), false, "Admin banners have no eyebrow");
     assert.equal(enState.homeBannerCalls, 1);
-    assert.equal(en.html.includes("legacy-banner-carousel"), false, "Admin mode never renders the local PortalContent carousel");
+    assert.equal(enState.contentReads, 1);
+    assert.match(en.html, /portal-header--visitor/);
+    assert.match(en.html, /href="\/zh-CN\/portal\?from=featured&amp;category=Science"/);
     assert.equal(en.html.includes(getMessages("en-GB").homeDesign.heroTitle), false, "Admin mode never falls back to local default banners");
     assert.deepEqual(en.cardIds, ["course-two", "course-one"], "course blocks still render");
     assert.match(en.html, /id="why-us"/);
     assert.match(en.html, /href="\/en-GB\/portal\/courses"/);
 
-    const zhState = makeFixture();
+    const zhState = makeFixture({ user: { id: "fixture-reader", nickname: "Fixture learner", avatarPath: "local/avatar.png" } });
     const zh = await renderHome(page, zhState, "zh-CN");
     const zhBanner = bannerFacts(zh.html);
     assert.equal(zhBanner.title, "中文标题 1");
@@ -207,6 +224,11 @@ test("home page renders published Admin Homepage Banners and hides them without 
     assert.equal(zhBanner.image, "/portal/banner1.png");
     assert.equal(zhBanner.dotCount, 3);
     assert.equal(zhState.homeBannerCalls, 1);
+    assert.equal(zhState.contentReads, 1);
+    assert.match(zh.html, /portal-header--signed-in/);
+    const version = createHash("sha256").update(JSON.stringify(["fixture-reader", "local/avatar.png"])).digest("hex");
+    assert.ok(zh.html.includes('data-avatar-url="/api/my-learning/avatar?v=' + version + '">Fixture learner'));
+    assert.match(zh.html, /href="\/en-GB\/portal\?from=featured&amp;category=Science"/);
     assert.equal(zh.html.includes(getMessages("zh-CN").homeDesign.heroTitle), false);
     assert.deepEqual(zh.cardIds, ["course-two", "course-one"]);
 
@@ -221,7 +243,6 @@ test("home page renders published Admin Homepage Banners and hides them without 
       const state = makeFixture({ homeBanners });
       const rendered = await renderHome(page, state, "en-GB");
       assert.equal(rendered.html.includes("portal-banner"), false, `${name} renders no carousel`);
-      assert.equal(rendered.html.includes("legacy-banner-carousel"), false, `${name} never falls back to local banners`);
       assert.equal(rendered.html.includes(getMessages("en-GB").homeDesign.heroTitle), false, `${name} never shows local default banner copy`);
       assert.equal(state.homeBannerCalls, 1, `${name} reads the Admin projection once`);
       assert.deepEqual(rendered.cardIds, ["course-two", "course-one"], `${name} keeps the course blocks working`);
@@ -231,14 +252,17 @@ test("home page renders published Admin Homepage Banners and hides them without 
     const storeState = makeFixture({ adminEnabled: false });
     const store = await renderHome(page, storeState, "en-GB");
     assert.equal(storeState.homeBannerCalls, 0, "store mode never calls the Admin home-banners endpoint");
-    assert.match(store.html, /class="legacy-banner-carousel" data-locale="en-GB" data-home="true"/);
-    assert.equal(store.html.includes("portal-banner"), false);
+    assert.equal(bannerFacts(store.html).title, defaultBanners["en-GB"][0].title);
+    assert.equal(bannerFacts(store.html).href, "/en-GB/portal/courses");
+    assert.equal(storeState.contentReads, 1, "store carousel and category labels share one content read");
     assert.deepEqual(store.cardIds, ["course-two", "course-one"]);
 
     const storeErrorState = makeFixture({ adminEnabled: false, homeBanners: "http-error" });
     const storeError = await renderHome(page, storeErrorState, "zh-CN");
     assert.equal(storeErrorState.homeBannerCalls, 0, "store mode ignores Admin even when the endpoint would fail");
-    assert.match(storeError.html, /class="legacy-banner-carousel" data-locale="zh-CN" data-home="true"/);
+    assert.equal(bannerFacts(storeError.html).title, defaultBanners["zh-CN"][0].title);
+    assert.equal(bannerFacts(storeError.html).href, "/zh-CN/portal/courses");
+    assert.equal(storeErrorState.contentReads, 1);
     assert.deepEqual(storeError.cardIds, ["course-two", "course-one"]);
   } finally {
     await rm(directory, { recursive: true, force: true });

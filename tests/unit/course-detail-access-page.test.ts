@@ -49,9 +49,11 @@ test("course detail hides the plan card for entitled learners and retains purcha
   const root = process.cwd(), output = path.join(root, "test-results/course-detail-access");
   await mkdir(output, { recursive: true });
   const bundle = await build({ stdin: { contents: 'export { default } from "./app/[locale]/portal/courses/[slug]/(detail)/page"; export { CatalogueCourseCard } from "./components/portal/CatalogueCourseCard";', resolveDir: root, loader: "tsx" }, bundle: true, write: false, outfile: path.join(output, "page.cjs"), platform: "node", format: "cjs", jsx: "automatic", external: ["react", "react/jsx-runtime"], loader: { ".css": "local-css" }, plugins: [{ name: "page-context", setup(b) {
-    b.onResolve({ filter: /^(next\/|@\/services\/|@\/components\/portal\/(PortalHeader|PortalFooter|StreamedContent|CourseLearningModeDialog|CourseDetailSync)$)/ }, args => args.path === "@/services/courseCoverSigning" ? undefined : ({ path: args.path, namespace: "context" }));
+    b.onResolve({ filter: /^(next\/|@\/services\/|@\/repositories\/catalogueRows$|@\/components\/portal\/(PortalHeader|PortalFooter|StreamedContent|CourseLearningModeDialog|CourseDetailSync)$)/ }, args => args.path === "@/services/courseCoverSigning" ? undefined : ({ path: args.path, namespace: "context" }));
     b.onLoad({ filter: /.*/, namespace: "context" }, args => ({ loader: "tsx", resolveDir: root, contents:
-      args.path.endsWith("productStore") ? "export const getPortalContent=()=>globalThis.courseCardTest.store.getPortalContent();export const getLessonBookmarks=(...a)=>globalThis.courseCardTest.store.getLessonBookmarks(...a);export const getCoursePage=(...a)=>globalThis.courseCardTest.store.getCoursePage(...a);export const isHiddenAdminCourse=async()=>false;export const getProductCourse=(...a)=>globalThis.courseCardTest.store.getProductCourse(...a);export const getCourseLearningMode=(...a)=>globalThis.courseCardTest.store.getCourseLearningMode(...a);export const listPlans=(...a)=>globalThis.courseCardTest.store.listPlans(...a);"
+      args.path.endsWith("productStore") ? "export const getPortalContent=()=>globalThis.courseCardTest.store.getPortalContent();export const getLessonBookmarks=(...a)=>globalThis.courseCardTest.store.getLessonBookmarks(...a);export const getCourseDetailView=(...a)=>globalThis.courseCardTest.store.getCourseDetailView(...a);export const isHiddenAdminCourse=async()=>false;export const getCourseLearningMode=(...a)=>globalThis.courseCardTest.store.getCourseLearningMode(...a);export const listPlans=(...a)=>globalThis.courseCardTest.store.listPlans(...a);"
+      : args.path.endsWith("catalogueRows") ? "export const readCatalogueCategoryLabels=(...a)=>globalThis.courseCardTest.catalogue.readCatalogueCategoryLabels(...a);"
+      : args.path.endsWith("courseDetailSupport") ? "export const getCourseDetailLearning=(...a)=>globalThis.courseCardTest.support.getCourseDetailLearning(...a);export const getCourseDetailPlan=(...a)=>globalThis.courseCardTest.support.getCourseDetailPlan(...a);"
       : args.path.endsWith("productAuth") ? "export const currentProductUser=async()=>globalThis.courseCardTest.user;"
       : args.path.endsWith("/s3") ? "export const signCourseMediaUrl=async value=>value?.startsWith('/courses/')?value:'/portal/course-study.jpg';"
       : args.path === "next/navigation" ? "export function notFound(){throw new Error('not-found')};export function redirect(href){throw new Error('redirect:'+href)}"
@@ -73,7 +75,7 @@ test("course detail hides the plan card for entitled learners and retains purcha
   const browser = await chromium.launch({ args: ["--mute-audio"] });
   try {
     const store = await import("../../services/productStore");
-    const context = { store, user: null as Awaited<ReturnType<typeof verifiedUser>> | null };
+    const context = { store, support: await import("../../services/courseDetailSupport"), catalogue: await import("../../repositories/catalogueRows"), user: null as Awaited<ReturnType<typeof verifiedUser>> | null };
     (globalThis as any).courseCardTest = context;
     const buy = async (userId: string, planId: string) => { const { quote } = await store.createQuote(userId, planId); await store.completeDemoCheckout(userId, quote.id); };
     const owner = await verifiedUser(store, "card-course@example.test");await purchaseCourse(store, owner.id);

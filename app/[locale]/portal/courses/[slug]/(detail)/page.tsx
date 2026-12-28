@@ -1,8 +1,9 @@
-import { LessonAccessProblem, lessonAccessProblem } from "@/components/portal/LessonAccessProblem";
+import { headerAvatar } from "@/lib/avatarVersion.server";
+import { LessonAccessProblem } from "@/components/portal/LessonAccessProblem";
 import { CourseProvides } from "@/components/portal/CourseProvides";
 import { localizedCourseCopy } from "@/lib/courseTitles";
 import { lessonForLanguage } from "@/lib/adminCourseAdapter";
-import { getLessonBookmarks } from "@/services/productStore";
+import { LessonBookmarkError } from "@/contracts/lesson-bookmark";
 import { latestValidBookmarkForLesson } from "@/lib/lessonBookmarkDisplay";
 import Image from "next/image";
 import Link from "next/link";
@@ -11,9 +12,11 @@ import { getMessages } from "@/lib/i18n/messages";
 import { localeFrom } from "@/lib/i18n/config";
 import { fillCount } from "@/lib/i18n/count";
 import { catalogueCategories } from "@/lib/catalogueCategories";
-import { courseCategoryPlan, courseDurationParts, coursePrimaryLessonId } from "@/lib/courseDetailPresentation";
+import { courseDurationParts, coursePrimaryLessonId } from "@/lib/courseDetailPresentation";
 import { formatPlanPrice } from "@/lib/planPricing";
-import { getCoursePage, getProductCourse, getCourseLearningMode, getPortalContent, isHiddenAdminCourse, listPlans } from "@/services/productStore";
+import { readCatalogueCategoryLabels } from "@/repositories/catalogueRows";
+import { getCourseDetailLearning, getCourseDetailPlan } from "@/services/courseDetailSupport";
+import { getCourseDetailView, getPortalContent } from "@/services/productStore";
 import { CourseLearningModeDialog } from "@/components/portal/CourseLearningModeDialog";
 import { availableCourseLearningModes } from "@/lib/courseLearningMode";
 import { courseTrackLanguage, lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
@@ -45,8 +48,8 @@ export default async function CourseDetailPage({ params, searchParams }: {
     }
   }
   const user = await currentProductUser();
-  const [page, course, portal] = await Promise.all([getCoursePage(slug, user?.id, locale), getProductCourse(slug), getPortalContent()]);
-  if (!course && await isHiddenAdminCourse(slug)) notFound();
+  const { page, course, hidden } = await getCourseDetailView(slug, user?.id, locale);
+  if (hidden) notFound();
   // A visitor signs in to return to the course detail, not to replay the
   // unauthenticated lesson-entry redirect. Preview remains an explicit action.
   const courseDetailHref = `/${locale}/portal/courses/${encodeURIComponent(slug)}`;
@@ -59,27 +62,38 @@ export default async function CourseDetailPage({ params, searchParams }: {
     : null;
   const courseLessons = new Map(course?.sections.flatMap(section => section.lessons.map(lesson => [lesson.id, lesson] as const)) || []);
   const entryLessonRaw = entryLesson ? courseLessons.get(entryLesson.lessonId) : undefined;
-  const savedMode = user && course ? await getCourseLearningMode(user.id, course.id, { language: locale, lessonId: entryLesson?.lessonId }) : null;
   const modeLanguage = course ? (entryLesson ? lessonEffectiveLanguage(course, entryLessonRaw, locale) : courseTrackLanguage(course, locale)) : locale;
-  const needsMode = !savedMode && Boolean(course && availableCourseLearningModes(course, modeLanguage).length > 1);
+  const canChooseMode = page.pageState === "available" && Boolean(course && availableCourseLearningModes(course, modeLanguage).length > 1);
   const entryDestination = course && entryLesson ? entryLesson.access === "entitled"
     ? `/${locale}/account/learn/${course.id}?lessonId=${encodeURIComponent(entryLesson.lessonId)}`
     : `/${locale}/portal/courses/${course.id}/public-lesson?lessonId=${encodeURIComponent(entryLesson.lessonId)}` : null;
   if (entryDestination && !user) redirect(signInHref);
+  const learning = course && user && (canChooseMode || hasCourseAccess && !entryDestination)
+    ? await getCourseDetailLearning(course, user.id, locale, entryLesson?.lessonId) : undefined;
+  const needsMode = canChooseMode && !learning?.mode;
+  if (hasCourseAccess && learning && (
+    !("entitled" in learning) || !learning.entitled
+  )) {
+    const error = learning.status === "unavailable"
+      ? new LessonBookmarkError("bookmark_unavailable", 503) : new LessonBookmarkError("forbidden", 403);
+    return <LessonAccessProblem locale={locale} error={error} />;
+  }
   if (entryDestination && user && !needsMode) redirect(entryDestination);
   const messages = getMessages(locale);
   const copy = messages.portal;
   const detail = messages.courseDetailDesign;
   const identity = page.identity;
-  const trackLabel = catalogueCategories(portal.categories, course ? [course] : [], course?.origin === "admin")
-    .find(category => category.id === identity?.track)?.labels[locale] ?? identity?.track;
+  const trackLabel = identity
+    ? catalogueCategories(await readCatalogueCategoryLabels() ?? (await getPortalContent()).categories,
+      course ? [course] : [], course?.origin === "admin")
+      .find(category => category.id === identity.track)?.labels[locale] ?? identity.track
+    : undefined;
   const { summary, outcomes } = localizedCourseCopy(course ?? undefined, locale, "detail");
   const localizedDetail = course?.detailByLanguage?.[locale];
   const catalogHref = `/${locale}/portal/courses`;
-  const bookmarkSnapshot = user && course && hasCourseAccess ? await getLessonBookmarks(user.id, course.id, locale).catch(lessonAccessProblem) : undefined;
-  if (bookmarkSnapshot instanceof Error) return <LessonAccessProblem locale={locale} error={bookmarkSnapshot} />;
-  const plans = page.pageState === "available" && !hasCourseAccess ? await listPlans() : [];
-  const plan = courseCategoryPlan(plans, identity?.track || "");
+  const bookmarkSnapshot = hasCourseAccess && learning?.status === "available" ? learning.bookmarks : undefined;
+  const plan = page.pageState === "available" && !hasCourseAccess && identity
+    ? await getCourseDetailPlan(identity.track) : undefined;
   const pricingHref = `/${locale}/subscription?courseId=${encodeURIComponent(course?.id || slug)}${plan ? `&planId=${encodeURIComponent(plan.id)}` : ""}`;
   const price = plan ? formatPlanPrice(locale, plan) : null;
   const signedCover = await signCourseCover(course?.cover || course?.thumbnailPath || "");
@@ -98,9 +112,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
         locale={locale} slug={slug} courseId={page.pageState === "available" ? course.id : undefined}
         syncMode={user ? "study" : "publication"}
         snapshot={{
-          // Match the edition rendered by CourseProvides, even if a publication
-          // landed between the parallel page and detail reads.
-          publishedVersionId: course.adminPublishedVersionId,
+          publishedVersionId: page.publishedVersionId,
           bookmarkRevision: page.bookmarkRevision, preferredMode: page.preferredMode,
           pageState: page.pageState, cta: page.cta, actionLessonId: page.actionLessonId,
           lastViewedLessonId: page.lastViewedLessonId,
@@ -109,7 +121,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
           completedLessonIds: page.syllabus.filter(lesson => lesson.completed).map(lesson => lesson.lessonId),
         }}
       />}
-      <PortalHeader locale={locale} active="courses" signedIn={Boolean(user)} displayName={user?.nickname} avatarUrl={user?.avatarPath ? "/api/my-learning/avatar" : undefined} serverUserId={user?.id ?? null} />
+      <PortalHeader locale={locale} active="courses" signedIn={Boolean(user)} displayName={user?.nickname} avatarUrl={headerAvatar(user)} serverUserId={user?.id ?? null} />
       {page.pageState === "failed" || !identity ? (
         <section className="portal-section portal-section-first" data-course-failed="true">
           <h1>{copy.courseUnavailable}</h1>
@@ -158,6 +170,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
                       const lessonHref = !course || !lesson.openable ? null : lesson.access === "entitled"
                         ? `/${locale}/account/learn/${course.id}?lessonId=${encodeURIComponent(lesson.lessonId)}`
                         : `/${locale}/portal/courses/${course.id}/public-lesson?lessonId=${encodeURIComponent(lesson.lessonId)}`;
+                      const chooseMode = Boolean(lessonHref && user && needsMode);
                       const metadata = lessonMetadata.get(lesson.lessonId);
                       const versions = bookmarkSnapshot?.versions[lesson.lessonId];
                       const bookmark = bookmarkSnapshot ? latestValidBookmarkForLesson(bookmarkSnapshot.bookmarks, versions, lesson.lessonId) : undefined;
@@ -169,7 +182,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
                         </div>
                         {lastStudied && <span className={styles.lastStudiedTag}>{detail.lastStudied}</span>}
                         {lesson.completed ? <p className={styles.lessonBookmark} data-lesson-completed={lesson.lessonId}><Image src="/portal/course-detail/completed.svg" alt="" width={16} height={16}/>{detail.completed}</p> : bookmark && <p className={styles.lessonBookmark} data-lesson-bookmark={lesson.lessonId}><Image src={`/portal/course-detail/bookmark-${bookmark.mode}.svg`} alt="" width={16} height={16}/>{(bookmark.mode === "video" ? messages.lessonBookmark.video : messages.lessonBookmark.text).replace("{lp}", bookmark.lpNumber)}</p>}
-                        <CourseCurriculumAction lesson={lesson} href={lessonHref && !user ? signInHref : lessonHref && needsMode ? `/${locale}/portal/courses/${slug}?lessonEntry=${encodeURIComponent(lesson.lessonId)}` : lessonHref} className={styles.preview} copy={detail} cta={page.cta} actionLessonId={page.actionLessonId} primaryLessonId={primaryLessonId} />
+                        <CourseCurriculumAction lesson={lesson} chooseMode={chooseMode} href={lessonHref && !user ? signInHref : chooseMode ? `/${locale}/portal/courses/${slug}?lessonEntry=${encodeURIComponent(lesson.lessonId)}` : lessonHref} className={styles.preview} copy={detail} cta={page.cta} actionLessonId={page.actionLessonId} primaryLessonId={primaryLessonId} />
                       </article>;
                     })}
                   </div>
@@ -188,7 +201,7 @@ export default async function CourseDetailPage({ params, searchParams }: {
         )}
       </>}
       <PortalFooter locale={locale} />
-      {course && user && needsMode && entryDestination ? <CourseLearningModeDialog key={`${user.id}:${course.id}:${entryLessonId}:${entryLesson?.access}`} courseId={course.id} locale={locale} signedIn destinationHref={entryDestination} accessContext={entryLesson?.access === "entitled" ? "entitled" : "preview"}/> : null}
+      {course && user && needsMode && entryDestination ? <CourseLearningModeDialog key={`${user.id}:${course.id}:${entryLessonId}:${entryLesson?.access}`} courseId={course.id} locale={locale} ownerId={user.id} signedIn destinationHref={entryDestination} accessContext={entryLesson?.access === "entitled" ? "entitled" : "preview"}/> : null}
       </StreamedContent>
     </main>
   );

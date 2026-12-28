@@ -35,17 +35,18 @@ function request(token: string, method: string, body?: unknown, suppliedOrigin =
 }
 
 test("ownership and lifecycle routes retain one login, prevent escalation and isolate every teacher mutation", async () => {
-  const register = async (name: string, verified = true) => {
+  const register = async (name: string) => {
     const user = await store.registerUser({ email: name + "@ownership.test", password: "password1", role: name === "operator" ? "operator" : "student" });
-    if (verified) await store.verifyEmailToken(await store.issueEmailVerificationToken(user.id));
+    await store.verifyEmailToken(await store.issueEmailVerificationToken(user.id));
     return { user, token: (await store.createSession(user.id)).token };
   };
-  const operator = await register("operator"), teacher = await register("teacher"), other = await register("other"), pending = await register("pending", false);
+  const operator = await register("operator"), teacher = await register("teacher"), other = await register("other");
+  const pending = await store.registerUser({ email: "pending@ownership.test", password: "password1", role: "student" });
   let course = await store.createCourseForOperator({ title: "Assigned course" }, operator.user.id);
   const context = { params: Promise.resolve({ courseId: course.id }) };
   const assign = (token: string, email: string, suppliedOrigin = origin) => ownership.PUT(request(token, "PUT", { email, expectedUpdatedAt: course.updatedAt }, suppliedOrigin), context);
   assert.equal((await assign(teacher.token, teacher.user.email!)).status, 403);
-  assert.equal((await assign(operator.token, pending.user.email!)).status, 404);
+  assert.equal((await assign(operator.token, pending.email!)).status, 404);
   assert.equal((await assign(operator.token, teacher.user.email!, "https://other.test")).status, 403);
   const response = await assign(operator.token, teacher.user.email!);
   assert.equal(response.status, 200);

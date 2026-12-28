@@ -18,13 +18,13 @@ export function CourseLearningModeDialog(props: Parameters<typeof CourseLearning
   return <PortalProvider locale={props.locale}><CourseLearningModeDialogContent {...props}/></PortalProvider>;
 }
 
-function CourseLearningModeDialogContent({ courseId, locale, signedIn, pendingMode = null, destinationHref, accessContext = "preview" }: {
-  courseId: string; locale: Locale; signedIn: boolean; pendingMode?: CourseLearningMode | null; destinationHref?: string; accessContext?: CourseLearningModeContext;
+function CourseLearningModeDialogContent({ courseId, locale, ownerId, signedIn, pendingMode = null, destinationHref, accessContext = "preview" }: {
+  courseId: string; locale: Locale; ownerId?: string; signedIn: boolean; pendingMode?: CourseLearningMode | null; destinationHref?: string; accessContext?: CourseLearningModeContext;
 }) {
   const copy = getMessages(locale).courseLearningMode;
   const router = useRouter(), pathname = usePathname(), titleId = useId(), descriptionId = useId(), groupName = useId();
   const [open, setOpen] = useState(true), [mode, setMode] = useState<CourseLearningMode | null>(pendingMode);
-  const saveMode = useLearningModeRequest(courseId, locale, destinationHref);
+  const saveMode = useLearningModeRequest(courseId, locale, destinationHref, ownerId);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   function removePendingMode() {
     const url = new URL(window.location.href);

@@ -1,3 +1,4 @@
+import { headerAvatar } from "@/lib/avatarVersion.server";
 import Link from "next/link";
 import Image from "next/image";
 import { getMessages } from "@/lib/i18n/messages";
@@ -29,8 +30,8 @@ export default async function PortalHome({ params }: { params: Promise<{ locale:
 
   return (
     <main className={`portal-page portal-home-page ${styles.page}`}>
-      <PortalHeader locale={locale} signedIn={Boolean(user)} displayName={user?.nickname} avatarUrl={user?.avatarPath ? "/api/my-learning/avatar" : undefined} />
-      {adminMode ? banners ? <BannerSlides locale={locale} items={banners} home /> : null : <BannerCarousel locale={locale} home />}
+      <PortalHeader locale={locale} signedIn={Boolean(user)} displayName={user?.nickname} avatarUrl={headerAvatar(user)} />
+      {adminMode ? banners ? <BannerSlides locale={locale} items={banners} home /> : null : <BannerCarousel locale={locale} banners={content.banners[locale]} home />}
 
       <section className={styles.courses} aria-labelledby="course-heading">
         <h2 id="course-heading">{home.popular}</h2>
@@ -41,7 +42,7 @@ export default async function PortalHome({ params }: { params: Promise<{ locale:
       <section id="why-us" className={styles.why} aria-labelledby="why-heading"><h2 id="why-heading">{home.whyTitle}</h2><Image className={styles.underline} src="/portal/home/underline.svg" alt="" width={161.5} height={14.1308} /></section>
       <section className={styles.values} aria-label={home.why}>{home.values.map((value, index) => <article key={value.title}><span>{index + 1}.</span><h3>{value.title}</h3><p>{value.text}</p></article>)}</section>
       <section className={styles.guide}><div className={styles.guideInner}><div><h2>{home.guide}</h2><div className={styles.guideSteps}>{home.steps.map(step => <article key={step.title}><h3>{step.title}</h3><p>{step.text}</p></article>)}</div></div><Image className={styles.guideImage} src="/portal/home/quick-guide.png" width={563} height={522} alt={home.guideImage} /></div></section>
-      <PortalFooter locale={locale} />
+      <PortalFooter locale={locale} categories={content.categories} />
     </main>
   );
 }
