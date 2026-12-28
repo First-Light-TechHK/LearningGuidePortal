@@ -44,7 +44,21 @@ const HEADERS_TIMEOUT_MS = 122000;
 function holdConnection(server) {
   server.headersTimeout = HEADERS_TIMEOUT_MS;
   server.keepAliveTimeout = KEEP_ALIVE_MS;
-  server.on("request", (req, res) => bindAccess(req, res, Date.now()));
+  // server.close() reaps connections that are idle when shutdown begins.
+  // A response finishing later may leave another one idle for 121 seconds.
+  let reapScheduled = false;
+  function afterResponse() {
+    if (server.listening || reapScheduled) return;
+    reapScheduled = true;
+    setImmediate(() => {
+      reapScheduled = false;
+      if (!server.listening) server.closeIdleConnections();
+    });
+  }
+  server.on("request", (req, res) => {
+    bindAccess(req, res, Date.now());
+    res.once("finish", afterResponse);
+  });
 }
 
 function patchCreateServer(mod) {
