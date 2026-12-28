@@ -6,6 +6,8 @@ export type EmailBindingIdentity = {
   accountId?: string;
   targetUserId?: string | null;
   completedUserId?: string;
+  /** Missing on older links. Set until the mail transport acknowledges submission. */
+  deliveryPending?: boolean;
 };
 
 export type EmailBindingResult = {
