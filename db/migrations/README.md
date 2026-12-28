@@ -31,3 +31,43 @@ Migration 按数字顺序执行。每次变更都要有唯一约束、回滚说�
 `028_app_files.sql` adds `app_files` (the file store: path, `db`/`s3` storage, inline content or S3 key, size, content type) and its prefix index. The table had only ever been created by the `services/persistence/db.ts` bootstrap, so a database built by this chain alone never satisfied the boot freshness probe and every first start took the DDL path once (persistence review 2026-11-03). This file mirrors the bootstrap block verbatim; additive and repeatable; pinned by `tests/io/postgres/schema-fresh-vs-migrations.test.ts`. 017–027 are not edited. Rollback: none needed (an older Portal creates the same table at boot).
 
 `029_notification_interaction_events.sql` adds the narrow learner notification interaction event table and per-user/time and retention indexes. High-frequency analytics writes use their own bounded per-user transaction instead of the product aggregate lock. The same definitions are mirrored in the runtime bootstrap and freshness probe. Rollback: retain the table; older code does not use it. Operational notification delivery events remain in existing notification logs.
+
+`036_registration_rows.sql` adds a coverage flag, registration ordering sequence, token indexes and invalidation triggers. It does not certify historical data. Only publication of a complete product snapshot sets the flag. Keep these objects on rollback and follow the registration section of the release runbook.
+
+`037_study_group_guards.sql` preserves the newest timestamp within an open seat lease and refuses a new or reactivated membership in a cancelled group. Existing memberships remain available for history. The runtime bootstrap checks both triggers. On application rollback retain the guards and use a version with a transactional membership recheck. See the release runbook for legacy response semantics.
+
+`038_notice_log_position.sql` indexes ordered notification log entries. It adds no uniqueness requirement and preserves existing positions, payloads and row coverage. Existing installations can apply it before rolling out the application. A regular index build blocks writes to `orm_rows` while building, so schedule the migration accordingly. Bootstrap skips the trigger repair batch when only this index is missing. Application rollback can retain the index.
+
+### 040 group generations
+
+Apply the two additive columns before starting upgraded group writers. Existing rows use generation zero. Keep the columns on rollback. Drain old writers, room credentials and pending callbacks before switching versions. Legacy code addresses members by bare user ID and deletes all reminders for one learner/session, so mixed old and new writers cannot guarantee generation isolation.
+
+### 041 conversation rows
+
+Apply before enabling scoped conversation updates. The partial hash index serves a learner's conversations. The primary key still serves a known ID. Schedule the index build while writes to `orm_rows` can wait. Bootstrap, migration replay and trigger repair leave this coverage off until a complete product write validates unique conversation IDs and their user, course and nullable lesson fields. The original array still defines order for ambiguous matches. Insertions, removals and identity changes invalidate the shared proof. State-only edits retain it. On rollback keep these objects. A raw `product.json` copy can omit row edits. Preserve the database or export the hydrated snapshot and recertify on full restore.
+
+### 042 identity and account recovery
+
+Apply after 041. The runtime and packaged server load the same SQL. Drain legacy writers before cutover. The first import needs a complete ordered publication with registration coverage and no overriding identity documents. Missing coverage keeps the historical reader. Inspect `auth_ready` on the singleton in `product_row_state` before relying on `auth_users`, `auth_verification` or `auth_sessions`. A reset also requires `reset_rows` and `auth_reset_ready`. Ambiguous reset history does not take unrelated sign-ins offline. Review orphaned rows, duplicate identities and records that cannot be represented exactly. Never set these flags by hand. An earlier development copy of 042 with existing accounts requires a complete checkpoint before reset coverage is enabled.
+
+With coverage, mail reservations, sessions and reset links belong to the account key. Acknowledging delivery removes the pending flag. Account and reset transactions share the user lock. External mail and password hashing stay outside these transactions. Time values retain existing spellings and the application checks expiry. The append order of sessions and newest-first link order must survive export. A welcome message can still require notification rows. Provider binding and other aggregate writers still need the exclusive product barrier.
+
+Keep a database backup or export the hydrated logical snapshot. A raw copy of the base document or the old ORM rows can miss newer committed writes. The `auth_changes` table contains touched keys for the snapshot reader, including revoked session IDs. Do not truncate it or replace legacy documents while new writes are pending. Link consumption sets `used_at`. Physical removal of links by aggregate writers requires a complete publication.
+
+For an explicit return to a legacy reader, stop new writers, finish outstanding operations and export a backup. In the same schema run `SELECT auth_export_legacy()` before switching the application. Verify the committed users, link state, revocations and retained devices independently. On error stay on the current version and inspect the failure. The export takes the exclusive barrier and disables relational reads. Keep the tables. A complete publication by the upgraded application rechecks the data before normal typed access resumes. This procedure does not establish mixed-writer compatibility.
+
+### Runtime migration order
+
+After 041, the server installs the following projections under the product writer barrier. Migration 061 (ticket admission) is mirrored in the helpdesk bootstrap. Fresh databases and upgrades require 043 and 066 before 067. Migration 064 retains the historical fields until activation. After activation only the relational access state is writable. Preserve the database, avatar objects and upload intents together on rollback. Logical exports refuse unsupported file or ambiguous verification history.
+
+- db/migrations/042_auth_relations.sql
+- db/migrations/resume/043_lesson_bookmark_slots.sql
+- db/migrations/044_provider_identities.sql
+- db/migrations/045_avatar_upload_intents.sql
+- db/migrations/063_notification_audience_indexes.sql
+- db/migrations/064_student_access.sql
+- db/migrations/study/066_study_business_keys.sql
+- db/migrations/resume/067_bookmark_record_owner.sql
+- db/migrations/068_portal_legacy_snapshot.sql
+
+068 installs a read-only invoker function after 028, 044 and 064. It binds the file reader and both file guards to the application schema so schema-qualified writes use that schema's state. The portal and dashboard can fall back within the same statement snapshot without locking app_files on a certified row hit. Earlier versions ignore the function. No data conversion is required.
