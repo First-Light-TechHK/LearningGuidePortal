@@ -238,7 +238,9 @@ test("an old media URL cannot bypass withdrawal, and a range never requests a fu
   const { signCourseMediaUrl } = await import("../../services/persistence/s3");
   const { proxyAdminCourseMedia, AdminMediaError } = await import("../../services/adminCourseMedia");
   const reader = await verifiedUser(store, "viewer424@example.test");
-  upstream.detail = async () => success({ ...row, sections: [{ id: "s", lessons: [{
+  const published = { ...row, publishedVersionId: "v1" };
+  upstream.list = async () => success([published]);
+  upstream.detail = async () => success({ ...published, sections: [{ id: "s", lessons: [{
     id: "private", title: "Private", isPublic: false, contents: [{ id: "c", type: "video", url: "/api/portal/v1/media/admin-424/assets/clip" }],
   }] }] });
   await getProductCourse(row.slug);
@@ -254,7 +256,7 @@ test("an old media URL cannot bypass withdrawal, and a range never requests a fu
   let live = true;
   globalThis.fetch = async input => {
     paths.push(new URL(String(input)).pathname);
-    return live ? new Response(new Uint8Array([1]), { status: 206 }) : new Response(null, { status: 404 });
+    return live ? new Response(new Uint8Array([1]), { status: 206, headers: { "X-LG-Published-Version": "v1" } }) : new Response(null, { status: 404 });
   };
   const read = () => proxyAdminCourseMedia(request, reader, "asset", row.id, "clip");
   const denied = (error: unknown) => error instanceof AdminMediaError && error.status === 404;

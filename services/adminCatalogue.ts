@@ -216,11 +216,43 @@ export function readCatalogueSnapshot(includeHidden = false) {
   return cataloguePages(includeHidden, true);
 }
 
+function hasPublishedLessonMapping(sections: unknown, lessonCount: unknown): boolean {
+  if (!Array.isArray(sections)) return false;
+  const lessonIds = new Set<string>();
+  for (const section of sections) {
+    if (!isObject(section) || !Array.isArray(section.lessons)) return false;
+    for (const lesson of section.lessons) {
+      if (!isObject(lesson) || typeof lesson.id !== "string") return false;
+      // Match the adapter's trimming so two rows cannot map to one Portal lesson.
+      const id = lesson.id.trim();
+      if (!id || lessonIds.has(id)) return false;
+      lessonIds.add(id);
+    }
+  }
+  // Older projections can omit the count. Admin calculates a supplied count
+  // from the same published lessons it returns in the detail.
+  if (typeof lessonCount === "number" && Number.isInteger(lessonCount) && lessonCount >= 0) {
+    return lessonIds.size === lessonCount;
+  }
+  return true;
+}
+
 export async function getCourse(id: string, enrolled = false, signal?: AbortSignal): Promise<AdminCourseDetail> {
   if (!id) throw new AdminCatalogueError("A course id is required.", "invalid");
   const data = await request(`/api/portal/v1/courses/${encodeURIComponent(id)}${enrolled ? "?audience=enrolled" : ""}`, signal);
   if (!isObject(data) || data.id !== id || data.liveStatus !== undefined && data.liveStatus !== "ONLINE" && data.liveStatus !== "HIDDEN") {
     throw new AdminCatalogueError("Admin catalogue course is malformed.", "invalid");
+  }
+  const { publishedVersionId, sections } = data;
+  const versioned = publishedVersionId !== undefined;
+  // Legacy detail may lack both fields. A versioned projection must include
+  // the syllabus of that publication, even when it has no sections.
+  if ((versioned && (typeof publishedVersionId !== "string" || !publishedVersionId.trim()))
+    || ((versioned || sections !== undefined) && !Array.isArray(sections))) {
+    throw new AdminCatalogueError("Admin catalogue course publication is malformed.", "invalid");
+  }
+  if (versioned && !hasPublishedLessonMapping(sections, data.lessonCount)) {
+    throw new AdminCatalogueError("Admin catalogue course lessons are malformed.", "invalid");
   }
   return data as AdminCourseDetail;
 }

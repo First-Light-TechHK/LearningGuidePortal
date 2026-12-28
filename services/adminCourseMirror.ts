@@ -1,3 +1,5 @@
+import { changeCatalogue, changeSyllabus, readCatalogueRevision, readCatalogueRows } from "@/repositories/catalogueRows";
+import { readCourseView } from "@/repositories/courseLearnerRows";
 import { createHash, randomUUID } from "node:crypto";
 import { cache } from "react";
 import { AdminCatalogueError, adminCatalogueEnabled, getCourse, readCatalogueSnapshot } from "./adminCatalogue";
@@ -52,8 +54,7 @@ export function resetAdminCourseMirrorForTests() {
  * Previously shared keys cannot safely identify the owner of historical grants or
  * progress. Reserve them and give each affected mirror a fresh, deterministic key.
  */
-function mirrorKeys(data: ProductData, incomingSlugs: string[]) {
-  const courses = data.courses;
+function mirrorKeys(courses: ProductCourse[], incomingSlugs: string[], reserved: Iterable<string>) {
   const occupied = new Set<string>();
   const duplicate = new Set<string>();
   const sharedAliases = new Set<string>();
@@ -76,12 +77,7 @@ function mirrorKeys(data: ProductData, incomingSlugs: string[]) {
 
   // A previous slug-based rename may already have orphaned persisted records.
   // A later course must not accidentally inherit those keys on its first sync.
-  for (const items of [data.studyRecords, data.studyEvents, data.entitlements, data.subscriptions, data.plans]) {
-    for (const item of items) {
-      occupied.add(item.courseId);
-      if ("scope" in item && item.scope === "course" && item.scopeId) occupied.add(item.scopeId);
-    }
-  }
+  for (const key of reserved) occupied.add(key);
 
   function allocate(adminId: string, preferred?: string) {
     let key = preferred;
@@ -133,13 +129,30 @@ function refreshSummaries(previous: ProductCourse["detailByLanguage"], summaries
  * An unchanged list costs no product write. If another worker committed while we
  * were fetching, re-read Admin instead of overwriting it with an older response.
  */
+function* referencedKeys(data: ProductData) {
+  for (const items of [data.studyRecords, data.studyEvents, data.entitlements, data.subscriptions, data.plans]) {
+    for (const item of items) {
+      yield item.courseId;
+      if ("scopeId" in item && item.scopeId
+        && (item.scope === "course" || (!item.scope && item.courseId !== "*"))) yield item.scopeId;
+    }
+  }
+}
+
+async function catalogueState() {
+  const state = await readCatalogueRevision();
+  if (state) return { ...state, unique: true };
+  const { adminCatalogueSnapshot, courses } = await readProductData();
+  return { adminCatalogueSnapshot, unique: new Set(courses.map(course => course.id)).size === courses.length };
+}
+
 async function reconcileCatalogue(force: boolean): Promise<boolean> {
   const read = ++nextRead;
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
       // Readers can join until the upstream request actually begins. A later
       // reader must not inherit a snapshot that predates its own request.
-      const before = await readProductData().finally(() => {
+      const before = await catalogueState().finally(() => {
         if (!force && attempt === 0) preparingRead = null;
       });
       const revision = before.adminCatalogueSnapshot?.revision;
@@ -152,20 +165,20 @@ async function reconcileCatalogue(force: boolean): Promise<boolean> {
       const { interruptedAfterId } = snapshot;
       const digest = createHash("sha256").update(JSON.stringify({ summaries, complete, interruptedAfterId, mirrorSchemaVersion: 3 })).digest("hex");
       if (!force && before.adminCatalogueSnapshot?.digest === digest) {
-        const current = await readProductData();
+        const current = await catalogueState();
         if (current.adminCatalogueSnapshot?.revision !== revision) continue;
         // Imported legacy data may have ambiguous IDs even when Admin did not change.
-        if (new Set(current.courses.map(course => course.id)).size === current.courses.length) {
+        if (current.unique) {
           lastSuccessfulRead = Math.max(lastSuccessfulRead, read);
           return true;
         }
       }
-      const committed = await editProductData(data => {
+      const apply = (data: Pick<ProductData, "courses" | "adminCatalogueSnapshot">, reserved: Iterable<string>) => {
         if (read < lastSuccessfulRead) return true;
         if (data.adminCatalogueSnapshot?.revision !== revision) return false;
         const nowIso = new Date().toISOString();
         const seen = new Set<string>();
-        const allocate = mirrorKeys(data, summaries.map(row => typeof row.slug === "string" && row.slug.trim() || row.id));
+        const allocate = mirrorKeys(data.courses, summaries.map(row => typeof row.slug === "string" && row.slug.trim() || row.id), reserved);
         for (const summary of summaries) {
           const adminCourseId = summary.id;
           if (!adminCourseId) continue;
@@ -206,7 +219,9 @@ async function reconcileCatalogue(force: boolean): Promise<boolean> {
         }
         data.adminCatalogueSnapshot = { revision: randomUUID(), digest, completeness: complete ? "complete" : "partial", interruptedAfterId };
         return true;
-      });
+      };
+      const committed = await changeCatalogue(summaries.map(row => row.id), apply)
+        ?? await editProductData(data => apply(data, referencedKeys(data)));
       if (committed) {
         lastSuccessfulRead = Math.max(lastSuccessfulRead, read);
         return true;
@@ -236,7 +251,7 @@ export async function courseNoticeTarget(adminId: string | string[]) {
   if (!adminCatalogueEnabled()) return undefined;
   if (typeof adminId !== "string" || !adminId.trim() || adminId.length > 128) return null;
   if (!await syncCatalogueIfStale()) return null;
-  const { courses } = await readProductData();
+  const { courses } = await readCatalogueRows(true) ?? await readProductData();
   const matches = courses.filter(course => course.origin === "admin" && course.adminCourseId === adminId);
   const [course] = matches;
   return matches.length === 1 && course.status === "published"
@@ -251,7 +266,7 @@ export async function courseNoticeTarget(adminId: string | string[]) {
  */
 export async function readPublicLessonCourse(slugOrId: string): Promise<ProductCourse | null> {
   const verified = await syncCatalogueIfStale();
-  const before = await readProductData();
+  const before = await readCourseView(slugOrId);
   const course = findVisibleCourse(before.courses, slugOrId, true);
   if (!course || course.status !== "published") return null;
   if (course.origin !== "admin") return course;
@@ -261,7 +276,7 @@ export async function readPublicLessonCourse(slugOrId: string): Promise<ProductC
     if (!Array.isArray(detail.sections)) return null;
     const projected = toProductCourseDetail(detail, new Date().toISOString(), course);
     if (!hasCurrentSyllabus(projected) || !sameAdminCourseAccess(projected, course) || !syllabusMatchesSummary(course, projected.sections)) return null;
-    const after = await readProductData();
+    const after = await readCourseView(slugOrId);
     const current = findVisibleCourse(after.courses, slugOrId, true);
     if (current?.status !== "published" || current.adminAccessRevision !== course.adminAccessRevision
       || !sameAdminCourseAccess(current, course) || !syllabusMatchesSummary(current, projected.sections)) return null;
@@ -280,7 +295,7 @@ export async function refreshCourseIfStale(slugOrId: string, force = false, user
   if (!adminCatalogueEnabled()) return true;
   if (!await syncCatalogueIfStale()) return false;
 
-  const data = await readProductData();
+  const data = await readCourseView(slugOrId, userId);
   const course = findVisibleCourse(data.courses, slugOrId, true, Boolean(userId));
   if (!course) return !data.courses.some(row => row.origin === "admin" && row.adminCatalogueUnavailable
     && (row.id === slugOrId || row.slug === slugOrId));
@@ -306,14 +321,16 @@ export async function refreshVerifiedCourseDetail(course: ProductCourse, force =
       if (!Array.isArray(detail.sections)) return false;
       const projected = toProductCourseDetail(detail, new Date().toISOString(), course);
       if (!hasCurrentSyllabus(projected) || !sameAdminCourseAccess(projected, course)) return false;
-      return await editProductData(aggregate => {
-        const row = aggregate.courses.find(item => item.origin === "admin" && item.adminCourseId === adminCourseId);
+      const apply = (row?: ProductCourse) => {
         if (row?.status !== "published" || row.adminAccessRevision !== revision
           || !sameAdminCourseAccess(row, course) || !syllabusMatchesSummary(row, projected.sections)) return false;
         // Availability, category and card fields come from the catalogue list.
         Object.assign(row, syllabusFields(projected));
         return true;
-      });
+      };
+      return await changeSyllabus(adminCourseId, apply)
+        ?? await editProductData(data => apply(data.courses.find(item =>
+          item.origin === "admin" && item.adminCourseId === adminCourseId)));
     } catch (error) {
       log("detail-degraded", { kind: errorKind(error) });
       return false;
