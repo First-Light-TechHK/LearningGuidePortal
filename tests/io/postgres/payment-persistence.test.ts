@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { ensureSchema, getPool } from "../../../services/persistence/db";
 import { withPlanAiPoints } from "../../../services/planAiPoints";
 import type { VerifiedStripeEvent } from "../../../contracts/payment";
-import { closePool, countScalar, requireDatabaseUrl, rows, runWorkers, workerResult } from "./harness";
+import { closePool, countScalar, requireDatabaseUrl, resetProductFixture, rows, runWorkers, workerResult } from "./harness";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PRODUCT_ROOT = path.resolve(HERE, "../../..");
@@ -129,9 +129,7 @@ after(async () => {
   await closePool();
 });
 
-beforeEach(async () => {
-  await getPool().query("TRUNCATE app_files, orm_rows, product_payment_keys, data_migrations RESTART IDENTITY CASCADE");
-});
+beforeEach(resetProductFixture);
 
 test("two processes delivering the same Stripe webhook event apply it once", async () => {
   const store = await loadProductStore();

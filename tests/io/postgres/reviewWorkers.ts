@@ -2,7 +2,7 @@
 //  - "bootstrap": ensureSchema() on whatever DATABASE_URL names (the parent
 //    points it at an EMPTY schema), then report the freshness probe and the
 //    catalog.
-//  - "migrate": apply db/migrations/*.sql in numeric order (up to
+//  - "migrate": apply the independent SQL chain in numeric order (up to
 //    LG_IO_MIGRATE_UPTO, LG_IO_MIGRATE_TIMES times each), optionally run
 //    ensureSchema() afterwards (LG_IO_THEN_BOOTSTRAP=1), and report the probe
 //    before/after plus the catalogs.
@@ -78,10 +78,12 @@ async function snapshotCatalog(): Promise<Catalog> {
 }
 
 export function migrationFiles(upTo = Number.POSITIVE_INFINITY): string[] {
-  return readdirSync(MIGRATIONS_DIR)
-    .filter((name) => /^\d{3}_.*\.sql$/.test(name))
-    .sort((a, b) => Number(a.slice(0, 3)) - Number(b.slice(0, 3)))
-    .filter((name) => Number(name.slice(0, 3)) <= upTo);
+  const files = readdirSync(MIGRATIONS_DIR).filter((name) => /^\d{3}_.*\.sql$/.test(name));
+  // Migration 067 joins the bookmark and study chains after both 043 and 066.
+  files.push("resume/043_lesson_bookmark_slots.sql", "study/066_study_business_keys.sql",
+    "resume/067_bookmark_record_owner.sql");
+  const number = (name: string) => Number(path.basename(name).slice(0, 3));
+  return files.sort((a, b) => number(a) - number(b)).filter((name) => number(name) <= upTo);
 }
 
 async function applyMigrations(upTo: number, times: number): Promise<string[]> {
