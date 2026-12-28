@@ -22,7 +22,7 @@ function broadcastErrorResponse(error: BroadcastError) {
 
 /**
  * PATCH /api/integration/notifications/broadcasts[/:id]
- * { id, operator, action: "update" | "send" | "withdraw", ...fields }
+ * { id, operator, action: "update" | "send" | "send_confirmed" | "withdraw", ...fields }
  * Status flow Draft → Sent → Withdrawn; withdrawal is irreversible.
  */
 export async function patchBroadcastResponse(request: Request, id: string, body: Record<string, unknown>) {
@@ -37,10 +37,9 @@ export async function patchBroadcastResponse(request: Request, id: string, body:
       const broadcast = await updateBroadcast(id, patchFrom(body), operator);
       return notificationJson({ ok: true, broadcast });
     }
-    if (action === "send") {
-      const sent = await sendBroadcast(id, operator);
-      const detail = await broadcastDetail(id);
-      return notificationJson({ ok: true, broadcast: detail?.broadcast ?? null, recipients: sent.recipients });
+    if (action === "send" || action === "send_confirmed") {
+      const sent = await sendBroadcast(id, operator, action === "send_confirmed" ? patchFrom(body) : undefined);
+      return notificationJson({ ok: true, ...sent });
     }
     if (action === "withdraw") {
       const withdrawn = await withdrawBroadcast(id, operator);
@@ -51,7 +50,7 @@ export async function patchBroadcastResponse(request: Request, id: string, body:
       const deleted = await deleteBroadcast(id, operator);
       return notificationJson({ ok: true, ...deleted });
     }
-    return notificationJson({ ok: false, code: "invalid_request", error: "action must be update, send, withdraw or delete." }, 400);
+    return notificationJson({ ok: false, code: "invalid_request", error: "action must be update, send, send_confirmed, withdraw or delete." }, 400);
   } catch (error) {
     if (error instanceof BroadcastError) return broadcastErrorResponse(error);
     throw error;

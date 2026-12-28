@@ -1,11 +1,18 @@
+import { claimMailRows, completeMailClaim, mayHavePendingEmail, postgresStudyGroupReminders, readLegacyReminderMove, readMailDelivery, readReminderFacts, type MailDelivery, type MailQueue, type MailRecipient } from "@/repositories/notificationEmailRows";
 import { MissingNotificationDataError, renderTemplate, UnknownTemplateVariableError } from "./render";
 import { canSendEmail, EMAIL_FIELDS, hasOptionalEmail, NOTIFICATION_TEMPLATES, notificationTemplate } from "./templates";
 import { buildNotificationEmail } from "./emailLayout";
 import { clearPendingEmail, notificationEmailRow, type NotificationEmailState } from "./core";
 import { EmailDeliveryError, emailDeliveryConfigured, sendRenderedEmail } from "../emailService";
 import { editProductData, readProductData } from "../productStore";
-import { publicAppOrigin } from "../runtimeConfig";
-import type { ProductData, ProductUser } from "../productStore";
+import path from "node:path";
+import { STARTING_SOON_MS } from "@/modules/group-study/domain";
+import { createStudyGroupRepository } from "@/modules/group-study/repository";
+import type { ProductNotification } from "@/contracts/product";
+import { systemRoot } from "../fileStore";
+import { query } from "../persistence/db";
+import { isManagedEnvironment, publicAppOrigin } from "../runtimeConfig";
+import type { ProductData } from "../productStore";
 import type { NotificationLanguage, NotificationTemplate } from "./types";
 
 /**
@@ -116,11 +123,11 @@ export type SendNotificationEmailResult =
   | { ok: true; messageId: string | null; language: NotificationLanguage; subject: string }
   | { ok: false; reason: "unknown_user" | "account_unavailable" | "email_missing" | "email_not_verified" | "disabled" | "duplicate" | "missing_data" | "invalid_template" | "email_not_configured" | "provider_error" };
 
-function storedTemplate(data: ProductData, templateId: string): NotificationTemplate | null {
+function storedTemplate(data: MailQueue, templateId: string): NotificationTemplate | null {
   return (data.notificationTemplates || []).find((item) => item.id === templateId) || null;
 }
 
-function nameFor(user: ProductUser, language: NotificationLanguage) {
+function nameFor(user: MailRecipient, language: NotificationLanguage) {
   const nickname = (user.nickname || "").trim();
   if (nickname) return nickname;
   return language === "zh" ? "你" : "there";
@@ -128,7 +135,7 @@ function nameFor(user: ProductUser, language: NotificationLanguage) {
 
 // Rows processed by older releases still carry frozen params. A historical
 // email log, including a failure, already consumed that work.
-function hasLegacyEmailResult(data: ProductData, id: string) {
+function hasLegacyEmailResult(data: MailQueue, id: string) {
   return data.notificationLog?.some((entry) => entry.channel === "email" && entry.notificationId === id);
 }
 
@@ -151,10 +158,60 @@ export type SendNotificationEmailInput = {
   locale?: string;
 };
 
+function reminderMoveId(notification: ProductNotification, startsAt: string) {
+  if (notification.moveId) return notification.moveId;
+  // Deferred reminders written before the move ID was stored as a field.
+  const prefix = `live-session-reminder:${notification.sessionId}:${notification.userId}:${startsAt}:move:`;
+  return notification.eventKey?.startsWith(prefix) ? notification.eventKey.slice(prefix.length) : undefined;
+}
+
+async function reminderDeliveryStatus(notification: ProductNotification, startsAt: unknown,
+  rowClaim: SendNotificationEmailInput["claim"]): Promise<"send" | "stale" | "superseded"> {
+  const { sessionId, userId, planGeneration } = notification;
+  if (!sessionId || typeof startsAt !== "string") return "stale";
+  const moveId = reminderMoveId(notification, startsAt);
+  const generation = planGeneration ?? 0;
+  let move;
+
+  if (postgresStudyGroupReminders()) {
+    const view = await readReminderFacts(query, sessionId, userId, Boolean(moveId), rowClaim);
+    if (!view) return "stale";
+    if (!view.claimCurrent) return "superseded";
+    const start = view.startsAt.getTime();
+    const now = Date.now();
+    if (view.startsAt.toISOString() !== startsAt || view.generation !== generation
+      || now >= start || now < start - STARTING_SOON_MS
+      || (moveId && view.pendingMoveId && view.pendingMoveId !== moveId)) return "stale";
+    if (moveId) {
+      const ledger = view.ledger ?? await readLegacyReminderMove(sessionId);
+      move = ledger ? ledger.move : (await readProductData()).studyGroupMoves?.[sessionId];
+    }
+  } else {
+    if (isManagedEnvironment()) throw new Error("The file Study Group store is not available in managed environments.");
+    const { studyGroupReminderStillValid } = await import("@/modules/group-study/runtime");
+    const store = await createStudyGroupRepository(path.join(systemRoot(), "learning_guide", "study-group")).read({ session: sessionId });
+    const session = store.sessions.find(item => item.id === sessionId);
+    const intent = store.intents.find(item => item.sessionId === sessionId && item.userId === userId);
+    const actual = intent && "planGeneration" in intent ? (intent.planGeneration ?? 0) : 0;
+    if (!session || session.startsAt !== startsAt || generation !== actual
+      || !studyGroupReminderStillValid(store, userId, sessionId)
+      || (moveId && session.pendingReschedule && session.pendingReschedule.id !== moveId)) return "stale";
+    if (moveId) move = (await readProductData()).studyGroupMoves?.[sessionId];
+  }
+
+  // The pending task can be gone because dispatch completed. Validate the
+  // stored move even after that, without treating equal start times as equal moves.
+  if (moveId && (!move || move.id !== moveId || move.startsAt !== startsAt
+    || (!generation && move.withdrawnFor?.includes(userId)))) return "stale";
+  // A read from a compatibility store may have crossed the start boundary.
+  return Date.now() < Date.parse(startsAt) ? "send" : "stale";
+}
+
 /** Only pending jobs have a lease. Immediate sends are deduplicated by the originating event. */
 export async function sendNotificationEmailForUser(input: SendNotificationEmailInput): Promise<SendNotificationEmailResult> {
-  const data = await readProductData();
   const { claim } = input;
+  const scoped = await readMailDelivery(input.userId, input.templateId, claim?.notificationId);
+  const data = scoped ?? await readProductData();
   let staleReminder = false;
   let emailCopy: NotificationEmailState["emailCopy"];
   if (claim) {
@@ -168,16 +225,19 @@ export async function sendNotificationEmailForUser(input: SendNotificationEmailI
     }
     if (notification.templateId === "LIVE_SESSION_REMINDER") {
       try {
-        const { currentStudyGroupReminder } = await import("@/modules/group-study/runtime");
-        staleReminder = !notification.sessionId || !await currentStudyGroupReminder(input.userId, notification.sessionId, input.params.session_time);
+        const status = await reminderDeliveryStatus(notification, input.params.session_time, scoped ? claim : undefined);
+        if (status === "superseded") return { ok: false, reason: "duplicate" };
+        staleReminder = status === "stale";
       } catch {
         // Leave the frozen row for lease recovery. A failed Study Group read
         // must not stop unrelated notification jobs in this batch.
         return { ok: false, reason: "provider_error" };
       }
-      // A slow earlier send may have used most of this batch's lease. Leave
-      // enough time for SMTP before another instance can take over.
-      if (Date.now() - Date.parse(claim.claimedAt) > REMINDER_EMAIL_LEASE_MS - 45_000) return { ok: false, reason: "duplicate" };
+      // Only SMTP needs time remaining on the lease. Retiring a stale payload
+      // uses a compare-and-set, so it cannot consume a replacement claim.
+      if (!staleReminder && Date.now() - Date.parse(claim.claimedAt) > REMINDER_EMAIL_LEASE_MS - 45_000) {
+        return { ok: false, reason: "duplicate" };
+      }
     }
   }
 
@@ -194,6 +254,7 @@ export async function sendNotificationEmailForUser(input: SendNotificationEmailI
   // ID or timestamps are needed for deduplication. An interrupted job can
   // still be reclaimed after the lease expires, as can a missing address.
   if (claim && (result.ok || (result.reason !== "unknown_user" && result.reason !== "email_missing"))) {
+    if (await completeMailClaim(claim.notificationId, claim.claimedAt)) return result;
     await editProductData((current) => {
       const notification = current.notifications.find((item) => item.id === claim.notificationId);
       if (!notification) return;
@@ -205,7 +266,7 @@ export async function sendNotificationEmailForUser(input: SendNotificationEmailI
   return result;
 }
 
-async function deliverEmail(data: ProductData, input: SendNotificationEmailInput, emailCopy?: NotificationEmailState["emailCopy"]): Promise<SendNotificationEmailResult> {
+async function deliverEmail(data: MailDelivery, input: SendNotificationEmailInput, emailCopy?: NotificationEmailState["emailCopy"]): Promise<SendNotificationEmailResult> {
   const now = input.now ? new Date(input.now).toISOString() : new Date().toISOString();
   const user = data.users.find((item) => item.id === input.userId);
   if (!user) return { ok: false, reason: "unknown_user" };
@@ -243,7 +304,7 @@ async function deliverEmail(data: ProductData, input: SendNotificationEmailInput
     const info = await send({ to: user.email, subject: rendered.subject, text: rendered.text, html: rendered.html });
     return { ok: true, messageId: info?.messageId || null, language: rendered.language, subject: rendered.subject };
   } catch (error) {
-    if (input.claim && input.templateId === "LIVE_SESSION_REMINDER" && error instanceof EmailDeliveryError && error.failedBeforeData) throw error;
+    if (input.claim && error instanceof EmailDeliveryError && error.failedBeforeData) throw error;
     const notConfigured = error instanceof EmailDeliveryError && error.code === "not_configured";
     return { ok: false, reason: notConfigured ? "email_not_configured" : "provider_error" };
   }
@@ -276,14 +337,14 @@ export async function dispatchPendingNotificationEmails(options: {
   const nowIso = now.toISOString();
   const cutoff = now.getTime() - DISPATCH_WINDOW_DAYS * 86400000;
   const limit = Math.max(1, Math.min(100, options.limit || 25));
-  const isCandidate = (data: ProductData, notification: ProductData["notifications"][number]) => {
+  const isCandidate = (data: MailQueue, notification: ProductData["notifications"][number]) => {
     const row = notificationEmailRow(notification);
     if (options.scope && (notification.templateId === "LIVE_SESSION_REMINDER") !== (options.scope === "live-reminders")) return false;
     if (!notification.templateId || !isEmailTemplateId(notification.templateId)) return false;
     if (notification.isTest || notification.withdrawnAt) return false;
     if (!row.params || typeof row.params !== "object") return false;
     if (hasOptionalEmail(notification.templateId) && !validEmailCopy(row.emailCopy)) return false;
-    if (Date.parse(notification.createdAt) < cutoff) return false;
+    if (!(Date.parse(notification.createdAt) >= cutoff)) return false;
     const template = (data.notificationTemplates || []).find((item) => item.id === notification.templateId);
     if (!template || !canSendEmail(template)) return false;
     if (hasLegacyEmailResult(data, notification.id)) return false;
@@ -293,11 +354,9 @@ export async function dispatchPendingNotificationEmails(options: {
     return true;
   };
   // Read-only pre-check: the common empty tick must not open a write transaction.
-  const snapshot = await readProductData();
-  if (!snapshot.notifications.some((notification) => isCandidate(snapshot, notification))) {
-    return { attempted: 0, sent: 0, failed: 0, skipped: 0 };
-  }
-  const claimed = await editProductData((data) => {
+  const empty = { attempted: 0, sent: 0, failed: 0, skipped: 0 };
+  if (!await mayHavePendingEmail(options.scope)) return empty;
+  const select = (data: MailQueue) => {
     const candidates = data.notifications
       .filter((notification) => isCandidate(data, notification))
       .slice(0, limit)
@@ -312,7 +371,13 @@ export async function dispatchPendingNotificationEmails(options: {
         };
       });
     return candidates;
-  });
+  };
+  let claimed = await claimMailRows(options.scope, nowIso, select);
+  if (!claimed) {
+    const snapshot = await readProductData();
+    if (!snapshot.notifications.some(notification => isCandidate(snapshot, notification))) return empty;
+    claimed = await editProductData(select);
+  }
 
   let sent = 0;
   let failed = 0;

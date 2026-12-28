@@ -102,10 +102,11 @@ function minutesFromNow(minutes: number) {
 
 const profiles = new Map<string, { id: string; displayName: string; email: string | null; locale: "en-GB" | "zh-CN" }>();
 
-function serviceFor(directory = path.join(isolatedCwd, "sg-" + randomUUID()), notify = runtime.studyGroupNotify): StudyGroupService {
+function serviceFor(directory = path.join(isolatedCwd, "sg-" + randomUUID()), notify = runtime.studyGroupNotify,
+  withdraw = store.withdrawStudyGroupReminders, now = () => new Date()): StudyGroupService {
   return createStudyGroupService({
     repository: createStudyGroupRepository(directory),
-    now: () => new Date(),
+    now,
     hasCourseAccess: async () => true,
     courseSummary: async (courseId) => ({ id: courseId, title: "Course", slug: "course" }),
     accessibleCourses: async () => [],
@@ -113,7 +114,7 @@ function serviceFor(directory = path.join(isolatedCwd, "sg-" + randomUUID()), no
     notify,
     accountActive: async () => true,
     listReminders: async () => [],
-    withdrawReminders: async (input) => { await store.withdrawStudyGroupReminders(input); },
+    withdrawReminders: async (input) => { await withdraw(input); },
     sendMail: async () => undefined,
     sessionLink: (sessionId, locale) => `${APP_URL}/${locale}/portal/study-groups/sessions/${sessionId}`,
     liveKit: { apiKey: "", apiSecret: "", url: "" },
@@ -510,3 +511,55 @@ test("the reminders strip recognises template-routed rows, not only legacy title
   const listed = await store.listStudyGroupReminders(user.id, () => true, user.locale);
   assert.ok(listed.some((item) => item.sessionId === session.id), "the strip lists the template-routed reminder");
 });
+
+for (const action of ["leave", "unplan", "publish"] as const) {
+  test(`${action}: a delayed callback cannot erase or publish over a new booking on the same clock`, async () => {
+    const owner = await makeUser(), member = await makeUser();
+    const directory = path.join(isolatedCwd, "sg-" + randomUUID());
+    const time = new Date();
+    const clock = () => time;
+    let before!: () => void, resume!: () => void;
+    const pending = new Promise<void>(resolve => { before = resolve; });
+    const blocked = new Promise<void>(resolve => { resume = resolve; });
+    const normal = serviceFor(directory, runtime.studyGroupNotify, store.withdrawStudyGroupReminders, clock);
+    const slow = serviceFor(directory, async input => {
+      if (action === "publish" && input.userId === member.id && input.catalogue?.templateId === "LIVE_SESSION_REMINDER") {
+        before(); await blocked;
+      }
+      await runtime.studyGroupNotify(input);
+    }, async event => {
+      before(); await blocked;
+      return store.withdrawStudyGroupReminders(event);
+    }, clock);
+    const { group } = await groupWithMember(owner, member, "Race", normal);
+    await setTemplate("LIVE_SESSION_BOOKED", { enabled: true });
+    await setTemplate("LIVE_SESSION_REMINDER", { enabled: true });
+    const session = await normal.scheduleSession({
+      actorUserId: owner.id, groupId: group.id, title: "Race session",
+      startsAt: minutesFromNow(5), durationSeconds: 1800, maxParticipants: 4,
+    });
+    const person = { actorUserId: member.id, sessionId: session.id };
+    const actor = { actorUserId: member.id, groupId: group.id };
+    await normal.planToAttend(person);
+    const reminders = () => rowsFor(member.id, "LIVE_SESSION_REMINDER");
+    if (action !== "publish") await normal.dispatchDueReminders();
+    const old = (await reminders())[0]?.id;
+    const task = action === "publish" ? slow.dispatchDueReminders() :
+      action === "leave" ? slow.leaveGroup(actor) : slow.cancelAttendance(person);
+    let latest: string | undefined;
+    try {
+      await Promise.race([pending, task.then(() => assert.fail("missing delayed operation"))]);
+      if (action === "publish") await normal.cancelAttendance(person);
+      if (action === "leave") await normal.joinGroup(actor);
+      await normal.planToAttend(person);
+      latest = (await reminders()).find(row => row.id !== old)?.id;
+      assert.ok(latest);
+    } finally { resume(); await task; }
+    assert.deepEqual((await reminders()).map(row => row.id), [latest]);
+    assert.equal((await rowsFor(owner.id, "LIVE_SESSION_REMINDER")).length, 1);
+    assert.equal((await rowsFor(member.id, "LIVE_SESSION_BOOKED")).length, 2);
+    assert.equal(mails.filter(mail => mail.to === member.email).length, action === "publish" ? 0 : 1);
+    await normal.cancelAttendance(person);
+    assert.deepEqual(await reminders(), []);
+  });
+}
