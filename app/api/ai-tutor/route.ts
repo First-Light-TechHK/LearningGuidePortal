@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
+import { matchesExpectedUser } from "@/lib/expectedUser";
 import { createHash, randomUUID } from "node:crypto";
 import { currentProductUserFromRequest } from "@/services/productAuth";
 import {
-  checkEntitlement,
   deleteConversation,
   getConversation,
-  getEnrolledCourse,
+  readEnrolledCourseAccess,
   resetTutorConversation,
   saveTutorReplyIfUnchanged,
   trimLastTutorTurn,
@@ -26,18 +26,40 @@ function jsonError(message: string, status: number, code?: string, retryAfterMs?
   return NextResponse.json({ ok: false, code, error: message, retryAfterMs }, { status, headers });
 }
 
-export async function GET(request: Request) {
+async function tutorUser(request: Request) {
   const user = await currentProductUserFromRequest(request);
   if (!user) return jsonError("Sign in is required.", 401);
-  const url = new URL(request.url);
-  const courseId = url.searchParams.get("courseId") || "";
-  const lessonId = url.searchParams.get("lessonId") || undefined;
-  const mode = url.searchParams.get("mode") === "socratic" ? "socratic" : "lecture";
-  const course = await getEnrolledCourse(courseId, user.id);
-  if (!course || course.status !== "published") return jsonError("Course not found.", 404);
-  const access = await checkEntitlement(user.id, course.id);
-  if (!access.allowed) return jsonError("Course access is required.", 403);
+  if (!matchesExpectedUser(request, user.id)) return jsonError("The signed-in account has changed.", 403, "account_changed");
+  return user;
+}
 
+async function tutorCourse(key: string, userId: string, lessonId?: string) {
+  const access = await readEnrolledCourseAccess(key, userId);
+  if (access.status === "unavailable") return jsonError("AI Tutor is currently unavailable.", 503, "AI_TUTOR_UNAVAILABLE");
+  if (access.status !== "available" || access.course.status !== "published") return jsonError("Course not found.", 404);
+  if (!access.entitled) return jsonError("Course access is required.", 403);
+  const { course } = access;
+  if (lessonId != null && lessonId !== "" && !course.sections.some(section =>
+    section.lessons.some(lesson => lesson.id === lessonId),
+  )) return jsonError("Lesson not found.", 404);
+  return course;
+}
+
+async function tutorQuery(request: Request) {
+  const user = await tutorUser(request);
+  if (user instanceof Response) return user;
+  const url = new URL(request.url);
+  const lessonId = url.searchParams.get("lessonId") || undefined;
+  const course = await tutorCourse(url.searchParams.get("courseId") || "", user.id, lessonId);
+  if (course instanceof Response) return course;
+  const mode = url.searchParams.get("mode") === "socratic" ? "socratic" : "lecture";
+  return { user, course, lessonId, mode, url } as const;
+}
+
+export async function GET(request: Request) {
+  const query = await tutorQuery(request);
+  if (query instanceof Response) return query;
+  const { user, course, lessonId, mode, url } = query;
   const ref = tutorCourseRef(course);
   const availability = await getTutorAvailability(ref, request.signal);
   if (availability.status === 409) {
@@ -65,16 +87,9 @@ export async function GET(request: Request) {
 /** New chat：删除当前用户在该课程/课时下的对话记录（2026-10-27：不再按模式隔离，幂等）。 */
 export async function DELETE(request: Request) {
   if (!requestOriginMatches(request)) return jsonError("Invalid origin.", 403);
-  const user = await currentProductUserFromRequest(request);
-  if (!user) return jsonError("Sign in is required.", 401);
-  const url = new URL(request.url);
-  const courseId = url.searchParams.get("courseId") || "";
-  const lessonId = url.searchParams.get("lessonId") || undefined;
-  const mode = url.searchParams.get("mode") === "socratic" ? "socratic" : "lecture";
-  const course = await getEnrolledCourse(courseId, user.id);
-  if (!course || course.status !== "published") return jsonError("Course not found.", 404);
-  const access = await checkEntitlement(user.id, course.id);
-  if (!access.allowed) return jsonError("Course access is required.", 403);
+  const query = await tutorQuery(request);
+  if (query instanceof Response) return query;
+  const { user, course, lessonId, mode, url } = query;
   if (url.searchParams.get("reset") === "1") {
     const conversationId = await resetTutorConversation(user.id, course.id, lessonId, mode);
     return NextResponse.json({ ok: true, conversationId });
@@ -85,12 +100,11 @@ export async function DELETE(request: Request) {
 
 export async function PATCH(request: Request) {
   if (!requestOriginMatches(request)) return jsonError("Invalid origin.", 403);
-  const user = await currentProductUserFromRequest(request);
-  if (!user) return jsonError("Sign in is required.", 401);
+  const user = await tutorUser(request);
+  if (user instanceof Response) return user;
   const body = await request.json() as { courseId?: string; lessonId?: string; conversationId?: string; lastUserAt?: string };
-  const course = await getEnrolledCourse(body.courseId || "", user.id);
-  if (!course || course.status !== "published") return jsonError("Course not found.", 404);
-  if (!(await checkEntitlement(user.id, course.id)).allowed) return jsonError("Course access is required.", 403);
+  const course = await tutorCourse(body.courseId || "", user.id, body.lessonId);
+  if (course instanceof Response) return course;
   const result = await trimLastTutorTurn(user.id, body.conversationId || "", course.id, body.lessonId || "", body.lastUserAt || "");
   if (!result) return jsonError("Conversation changed.", 409);
   return NextResponse.json({ ok: true, question: result.question });
@@ -118,8 +132,8 @@ async function sendTutorRequest(
 ) {
   try {
     if (!requestOriginMatches(request)) return jsonError("Invalid origin.", 403);
-    const user = await currentProductUserFromRequest(request);
-    if (!user) return jsonError("Sign in is required.", 401);
+    const user = await tutorUser(request);
+    if (user instanceof Response) return user;
     const body = await request.json() as {
       courseId?: string;
       lessonId?: string;
@@ -132,15 +146,13 @@ async function sendTutorRequest(
       lastUserAt?: string;
       courseware?: unknown;
     };
-    const course = await getEnrolledCourse(body.courseId || "", user.id);
-    if (!course || course.status !== "published") return jsonError("Course not found.", 404);
-    const access = await checkEntitlement(user.id, course.id);
-    if (!access.allowed) return jsonError("Course access is required.", 403);
+    const course = await tutorCourse(body.courseId || "", user.id, body.lessonId);
+    if (course instanceof Response) return course;
 
-    const lesson = course.sections.flatMap((section) => section.lessons).find((item) => item.id === body.lessonId) || course.sections[0]?.lessons[0];
-    if (!lesson) return jsonError("Lesson not found.", 404);
+    const lessonId = body.lessonId || course.sections[0]?.lessons[0]?.id;
+    if (!lessonId) return jsonError("Lesson not found.", 404);
     const requestedMode = body.mode === "socratic" || body.mode === "lecture" ? body.mode : undefined;
-    const conversation = await getConversation(user.id, body.conversationId, course.id, lesson.id, requestedMode ?? "lecture");
+    const conversation = await getConversation(user.id, body.conversationId, course.id, lessonId, requestedMode ?? "lecture");
     const lastUser = conversation.messages.findLastIndex((item) => item.role === "user");
     if (body.action === "retry" && (conversation.id !== body.conversationId || lastUser < 0 || conversation.messages[lastUser].createdAt !== body.lastUserAt)) {
       return jsonError("Conversation changed.", 409, "AI_TUTOR_CONVERSATION_CHANGED");
@@ -173,12 +185,12 @@ async function sendTutorRequest(
     // Keep the old turn until the replacement has streamed successfully.
     const history = previousTurn ? conversation.messages.slice(0, lastUser) : conversation.messages;
     const structured = request.headers.get("Accept") === "application/x-ndjson";
-    const refs = structured && body.lessonId === lesson.id
-      ? await publishedCourseware(course.slug, lesson.id, request.signal).catch(() => [])
+    const refs = structured && body.lessonId === lessonId
+      ? await publishedCourseware(course.slug, lessonId, request.signal).catch(() => [])
       : [];
     const candidates = refs.filter((item) => item.recommend).slice(0, 8);
     const question = body.action === "retry" ? previousTurn?.coursewareQuestion
-      : structured && body.lessonId === lesson.id ? validatedCoursewareQuestion(body.courseware, refs, conversation) : null;
+      : structured && body.lessonId === lessonId ? validatedCoursewareQuestion(body.courseware, refs, conversation) : null;
     const coursewareContext = structured ? tutorCoursewareContext(candidates, question ?? null) : undefined;
 
     if (body.eventId !== undefined && (typeof body.eventId !== "string" || !/^[a-f0-9-]{36}$/i.test(body.eventId))) {
@@ -266,7 +278,7 @@ async function sendTutorRequest(
             userMessage,
             { id: answerId, ...(operation && { operation }), mode, runtime, role: "assistant", content: answer, createdAt: new Date().toISOString(), ...(courseware ? { courseware } : {}), ...(coursewareSuggestion ? { coursewareSuggestion } : {}) },
           ];
-          const saved = await saveTutorReplyIfUnchanged({ ...conversation, mode, messages }, conversation.messages, conversation.messages.length > 0);
+          const saved = await saveTutorReplyIfUnchanged({ ...conversation, mode, messages }, conversation.messages, conversation.messages.length > 0, signal);
           if (!saved) throw new Error("AI Tutor conversation changed.");
           if (structured) {
             if (courseware) send({ courseware });

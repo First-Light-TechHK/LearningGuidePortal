@@ -1,5 +1,7 @@
 "use client";
 
+import { expectedUserHeaders, expectedUserJsonHeaders } from "@/lib/expectedUser";
+
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { PortalDialog } from "./PortalDialog";
 import { createClientEventId } from "@/lib/clientEventId";
@@ -10,7 +12,7 @@ import { MessageSquarePlus } from "lucide-react";
 import { TutorRequestError, tutorErrorMessage } from "./tutorChatError";
 import { TutorFeedbackDialog, feedbackCopy } from "./TutorFeedbackDialog";
 import { feedbackCommand } from "@/modules/tutor-feedback/feedback";
-import { CoursewarePlayer } from "./CoursewarePlayer";
+import { CoursewarePlayer, type CoursewareWrites } from "./CoursewarePlayer";
 import type { CoursewareCard, CoursewareQuestion, CoursewareState, CoursewareSuggestion, TutorCoursewareEvent } from "@/contracts/courseware";
 
 type TutorMode = "lecture" | "socratic";
@@ -38,7 +40,14 @@ function CloseIcon() {
 }
 
 
-export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, onClose, getLessonCourseware }: { locale: "en-GB" | "zh-CN"; learningLanguage?: "en-GB" | "zh-CN"; courseId: string; lessonId: string; copy: Copy; onClose?: () => void; getLessonCourseware?: () => CoursewareQuestion | null }) {
+type TutorProps = { cardWrites?: CoursewareWrites; ownerId?: string; locale: "en-GB" | "zh-CN"; learningLanguage?: "en-GB" | "zh-CN"; courseId: string; lessonId: string; copy: Copy; onClose?: () => void; getLessonCourseware?: () => CoursewareQuestion | null };
+
+export function TutorChat(props: TutorProps) {
+  // A new learner must not inherit an unfinished message, history or an in-flight reply.
+  return <TutorSession key={props.ownerId} {...props} />;
+}
+
+function TutorSession({ cardWrites, ownerId, locale, learningLanguage, courseId, lessonId, copy, onClose, getLessonCourseware }: TutorProps) {
   const requestLanguage = learningLanguage ?? locale;
   const actions = getMessages(locale).learning;
   const coursewareCopy = getMessages(locale).courseware;
@@ -69,6 +78,9 @@ export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, 
   const feedbackSaveQueue = useRef(Promise.resolve());
   const listRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // A pending PUT can finish after the history GET has taken its snapshot.
+  // Keep the references that were dirty at open until the card can attach.
+  const [writes] = useState(() => ({ dirty: cardWrites, opening: new Map(cardWrites) }));
   const snapshots = useRef<Record<string, CoursewareState>>({});
   const [selectedExperiment, setSelectedExperiment] = useState("");
   const [appliedSuggestion, setAppliedSuggestion] = useState<CoursewareSuggestion>();
@@ -91,7 +103,7 @@ export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, 
     setAppliedSuggestion(undefined);
     setConversationId("");
     setWelcome("");
-    void fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&locale=${requestLanguage}`, { signal: history.signal })
+    void fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&locale=${requestLanguage}`, { headers: expectedUserHeaders(ownerId), signal: history.signal })
       .then(async (response) => {
         if (!response.ok) return null;
         return await response.json() as { conversation?: History; welcome?: string };
@@ -126,7 +138,7 @@ export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, 
     };
     // 2026-10-27：mode 不再作为依赖 —— 切换 Lecture / Socratic 只影响后续请求的提示词注入，
     // 不重置当前聊天会话（对话已按 course+lesson 共享，不再按 mode 隔离）。
-  }, [courseId, lessonId, locale, requestLanguage]);
+  }, [ownerId, courseId, lessonId, locale, requestLanguage]);
 
   useEffect(() => {
     const node = listRef.current;
@@ -136,14 +148,14 @@ export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, 
   useEffect(() => {
     let active = true;
     const sequence = feedbackCommandRef.current;
-    void fetch("/api/ai-tutor/feedback", { cache: "no-store" })
+    void fetch("/api/ai-tutor/feedback", { headers: expectedUserHeaders(ownerId), cache: "no-store" })
       .then(response => response.ok ? response.json() : null)
       .then(result => {
         if (active && sequence === feedbackCommandRef.current) setFeedbackEnabled(result?.enabled === true);
       })
       .catch(() => undefined);
     return () => { active = false; };
-  }, []);
+  }, [ownerId]);
 
   async function sendMessage(message: string, retry?: Message) {
     if (!message.trim() || busy || initialHistoryRef.current || requestRef.current || resetRef.current) return;
@@ -163,7 +175,7 @@ export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, 
     const next = [...prior, question, { role: "assistant" as const, content: "", createdAt }];
     beforeSendRef.current = messages;
     setMessages(next);
-    const fetchHistory = () => fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&locale=${requestLanguage}`, { signal: controller.signal });
+    const fetchHistory = () => fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&locale=${requestLanguage}`, { headers: expectedUserHeaders(ownerId), signal: controller.signal });
     let answerId = pendingRetry?.answerId;
     let courseware = pendingRetry?.courseware;
     let readingReply = false;
@@ -191,7 +203,7 @@ export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, 
           ? { referenceId: active.reference.id, instanceId: active.instanceId, state }
           : active || selectedExperiment === "none" ? undefined : lessonExperiment;
       }
-      const response = await fetch("/api/ai-tutor", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/x-ndjson" }, body: JSON.stringify({ eventId, courseId, lessonId, mode: requestMode, message, conversationId, locale: requestLanguage, ...(retryAt ? { action: "retry", lastUserAt: retryAt } : { courseware }) }), signal: controller.signal });
+      const response = await fetch("/api/ai-tutor", { method: "POST", headers: { ...expectedUserJsonHeaders(ownerId), "Accept": "application/x-ndjson" }, body: JSON.stringify({ eventId, courseId, lessonId, mode: requestMode, message, conversationId, locale: requestLanguage, ...(retryAt ? { action: "retry", lastUserAt: retryAt } : { courseware }) }), signal: controller.signal });
       if (generationRef.current !== generation) return;
       if (!response.ok) throw new TutorRequestError(response.status, await response.text().catch(() => ""));
       readingReply = true;
@@ -279,7 +291,7 @@ export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, 
     setInput("");
     feedbackSaveQueue.current = feedbackSaveQueue.current.then(async () => {
       const result = await fetch("/api/ai-tutor/feedback", {
-        method: "PATCH", headers: { "Content-Type": "application/json" },
+        method: "PATCH", headers: expectedUserJsonHeaders(ownerId),
         body: JSON.stringify({ enabled: command === "on" }), keepalive: true,
       }).then(response => response.ok ? response.json() : null).catch(() => null);
       if (result?.ok === true) setFeedbackEnabled(result.enabled === true);
@@ -304,7 +316,7 @@ export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, 
     requestRef.current = controller;
     setBusy(true);
     try {
-      const response = await fetch("/api/ai-tutor", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ courseId, lessonId, conversationId, lastUserAt: message.createdAt }), signal: controller.signal });
+      const response = await fetch("/api/ai-tutor", { method: "PATCH", headers: expectedUserJsonHeaders(ownerId), body: JSON.stringify({ courseId, lessonId, conversationId, lastUserAt: message.createdAt }), signal: controller.signal });
       if (!response.ok) throw new Error();
       const result = await response.json() as { question: string };
       if (generationRef.current !== generation) return;
@@ -344,7 +356,7 @@ export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, 
     setBusy(false);
     setError("");
     try {
-      const response = await fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&reset=1`, { method: "DELETE", signal: controller.signal });
+      const response = await fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&reset=1`, { method: "DELETE", headers: expectedUserHeaders(ownerId), signal: controller.signal });
       if (!response.ok) throw new Error();
       const { conversationId: nextId } = await response.json() as { conversationId?: string };
       if (generationRef.current !== generation) return;
@@ -402,7 +414,7 @@ export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, 
               </button>}
           </>}
         </>}>
-        {message.courseware && <CoursewarePlayer
+        {message.courseware && <CoursewarePlayer writes={writes} ownerId={ownerId}
           locale={locale} courseId={courseId} lessonId={lessonId}
           reference={message.courseware.reference} card={message.courseware}
           conversationId={conversationId} restored={snapshots.current[message.courseware.instanceId]}
@@ -421,7 +433,7 @@ export function TutorChat({ locale, learningLanguage, courseId, lessonId, copy, 
       busy={loadingHistory || busy} onSubmit={send} placeholder={copy.askTutorPlaceholder} send={copy.send}>
       {selectedCard && <p className="tutor-courseware-focus">{coursewareCopy.asking} {selectedCard.reference.manifest.title} <button type="button" onClick={() => setSelectedExperiment("none")}>{coursewareCopy.clear}</button></p>}
     </TutorComposer>
-    {feedbackTarget && <TutorFeedbackDialog locale={locale} courseId={courseId} lessonId={lessonId} conversationId={conversationId}
+    {feedbackTarget && <TutorFeedbackDialog ownerId={ownerId} locale={locale} courseId={courseId} lessonId={lessonId} conversationId={conversationId}
       messages={feedbackTarget.messages} endId={feedbackTarget.id} onClose={() => setFeedbackTarget(null)} />}
     {notice ? <PortalDialog labelledBy="tutor-notice-title" describedBy="tutor-notice-message" onClose={closeNotice}>
       <h2 id="tutor-notice-title">{error ? actions.tutorErrorTitle : feedbackText.noticeTitle}</h2>

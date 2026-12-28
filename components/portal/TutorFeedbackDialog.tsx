@@ -1,5 +1,7 @@
 "use client";
 
+import { expectedUserJsonHeaders } from "@/lib/expectedUser";
+
 import { useState, type FormEvent } from "react";
 import { feedbackReasons, maxFeedbackTurns, selectFeedbackTurns } from "@/modules/tutor-feedback/feedback";
 import { PortalDialog } from "./PortalDialog";
@@ -27,7 +29,8 @@ export const feedbackCopy = {
   },
 } as const;
 
-export function TutorFeedbackDialog({ locale, courseId, lessonId, conversationId, endId, messages, onClose }: {
+export function TutorFeedbackDialog({ ownerId, locale, courseId, lessonId, conversationId, endId, messages, onClose }: {
+  ownerId?: string;
   locale: keyof typeof feedbackCopy; courseId: string; lessonId: string; conversationId: string;
   endId: string; messages: Message[]; onClose: () => void;
 }) {
@@ -59,7 +62,7 @@ export function TutorFeedbackDialog({ locale, courseId, lessonId, conversationId
     setError("");
     try {
       const response = await fetch("/api/ai-tutor/feedback", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: expectedUserJsonHeaders(ownerId),
         body: JSON.stringify({ courseId, lessonId, conversationId, startId, endId, scope, reason, note }),
       });
       const result = await response.json() as { ok?: boolean; id?: string };

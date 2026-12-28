@@ -335,3 +335,46 @@ test("welcome comes from KS, timestamps sit in the bubble corner, and New chat c
     await harness.close();
   }
 });
+
+test("the lesson owner stays attached to tutor requests and a new learner starts with no old draft", async () => {
+  const harness = await startTutorServer();
+  const bundle = await tutorBundle();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const requests: string[] = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith("/api/ai-tutor")) requests.push([request.method(), path, request.headers()["x-lg-expected-user"]].join(" "));
+    });
+    await page.goto(harness.origin);
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    const render = (ownerId: string) => page.evaluate(props => {
+      (window as unknown as { mount: (value: MountProps) => void }).mount(props);
+    }, { locale: "en-GB" as const, courseId: "course", lessonId: "lesson-empty", copy, ownerId });
+    const a = "A + 学员", b = "B + 学员";
+    const input = page.locator(".tutor-composer textarea");
+    await render(a);
+    await page.getByText("Welcome from KS.").first().waitFor();
+    await input.fill("A draft");
+    await render(b);
+    assert.equal(await input.inputValue(), "");
+    await until(() => harness.getQueries.length === 2, "new owner did not reload history");
+    await page.getByRole("button", { name: "New chat" }).click();
+    await until(() => harness.deletes.length === 1, "missing reset");
+    await input.fill("B question");
+    await page.getByRole("button", { name: "Send" }).click();
+    await until(() => harness.postBodies.length === 1, "missing message");
+    assert.equal(harness.postBodies[0].message, "B question");
+    const key = encodeURIComponent(b);
+    assert.deepEqual(requests.sort(), [
+      ...[a,b].flatMap(id => ["/api/ai-tutor", "/api/ai-tutor/feedback"].map(path => "GET " + path + " " + encodeURIComponent(id))),
+      "DELETE /api/ai-tutor " + key, "POST /api/ai-tutor " + key,
+    ].sort());
+  } finally {
+    harness.releaseHeaders();
+    harness.releaseTail();
+    await browser.close();
+    await harness.close();
+  }
+});

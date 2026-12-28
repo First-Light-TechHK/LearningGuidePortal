@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { matchesExpectedUser } from "@/lib/expectedUser";
 import { requestOriginMatches } from "@/services/adminHost";
 import { currentProductUserFromRequest } from "@/services/productAuth";
 import { saveTutorFeedbackPreference } from "@/services/productStore";
@@ -6,14 +7,24 @@ import { FeedbackProblem, submitTutorFeedback, tutorFeedbackAvailable } from "@/
 
 export const dynamic = "force-dynamic";
 
-export async function GET(request: Request) {
+async function feedbackUser(request: Request) {
   const user = await currentProductUserFromRequest(request);
+  if (user && !matchesExpectedUser(request, user.id)) {
+    return NextResponse.json({ ok: false, code: "account_changed" }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
+  return user;
+}
+
+export async function GET(request: Request) {
+  const user = await feedbackUser(request);
+  if (user instanceof Response) return user;
   return NextResponse.json({ enabled: user?.tutorFeedbackEnabled === true && tutorFeedbackAvailable() }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 export async function PATCH(request: Request) {
   if (!requestOriginMatches(request)) return NextResponse.json({ ok: false, code: "FEEDBACK_FORBIDDEN" }, { status: 403 });
-  const user = await currentProductUserFromRequest(request);
+  const user = await feedbackUser(request);
+  if (user instanceof Response) return user;
   if (!user) return NextResponse.json({ ok: false, code: "SIGN_IN_REQUIRED" }, { status: 401 });
   const body = await request.json().catch(() => null);
   const enabled = body?.enabled;
@@ -30,7 +41,8 @@ export async function PATCH(request: Request) {
 
 export async function POST(request: Request) {
   if (!requestOriginMatches(request)) return NextResponse.json({ ok: false, code: "FEEDBACK_FORBIDDEN" }, { status: 403 });
-  const user = await currentProductUserFromRequest(request);
+  const user = await feedbackUser(request);
+  if (user instanceof Response) return user;
   if (!user) return NextResponse.json({ ok: false, code: "SIGN_IN_REQUIRED" }, { status: 401 });
   try {
     const raw: unknown = await request.json().catch(() => null);
