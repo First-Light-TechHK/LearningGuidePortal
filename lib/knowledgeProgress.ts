@@ -28,7 +28,10 @@ export function knowledgePositionAtProgress(course: Pick<ProductCourse, "section
 
 /** Current ordered point / all active points of the same course presentation. */
 export function knowledgeProgress(course: Pick<ProductCourse, "sections"> & Partial<Pick<ProductCourse, "defaultContentLanguage">>, mode: CourseLearningMode, position?: KnowledgePosition, language?: string): KnowledgeProgress {
-  const points = courseKnowledgePoints(course, mode, language);
+  return knowledgeProgressForPoints(courseKnowledgePoints(course, mode, language), mode, position);
+}
+
+export function knowledgeProgressForPoints(points: readonly KnowledgePosition[], mode: CourseLearningMode, position?: KnowledgePosition): KnowledgeProgress {
   const index = position ? points.findIndex(point => point.lessonId === position.lessonId && point.contentId === position.contentId) : -1;
   const current = index + 1;
   return { mode, current, total: points.length, progress: pointPercentage(current, points.length),

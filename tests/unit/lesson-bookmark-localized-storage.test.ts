@@ -59,7 +59,16 @@ test("localized media keeps each language's checkpoint and revisions across inte
     assert.equal(latestEnglish.revision, 2);
     assert.deepEqual(await save(chinese), savedChinese);
     await assert.rejects(save({ ...english, clientEventId: "stale-en" }), /stale_bookmark/);
-    assert.equal((await store.getCoursePage(COURSE_ID, userId)).bookmarkRevision, 3);
+    for (const [locale, point] of [["en-GB", en], ["zh-CN", zh]] as const) {
+      const card = (await store.getLearningDashboard(userId, locale)).overview.courses.find(item => item.courseId === COURSE_ID)!;
+      const page = await store.getCoursePage(COURSE_ID, userId, locale);
+      assert.equal(page.bookmarkRevision, 3);
+      assert.equal(card.bookmarkRevision, 3, "revisions count all tracks while resume stays local");
+      assert.equal(card.currentContentId, point.id);
+      assert.equal(card.currentLessonId, page.lastViewedLessonId);
+      assert.equal(page.syllabus.find(item => item.lessonId === lessonId)?.continuable, true);
+      assert.ok((await read(locale)).versions[PRIVATE_LP].text, "the Lesson API must still issue versions for unsaved checkpoints");
+    }
     await store.recordStudyEvent({ userId, courseId: COURSE_ID, lessonId, event: "open", seconds: 0, clientEventId: "open-after-save" });
     assert.deepEqual((await read("en-GB")).bookmarks[lessonId].video, latestEnglish);
     assert.deepEqual((await read("zh-CN")).bookmarks[lessonId].video, savedChinese);
