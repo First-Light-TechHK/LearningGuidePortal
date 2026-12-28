@@ -45,6 +45,13 @@ test("PostgreSQL keeps historical and multilingual application questions indepen
       ]);
       const records = await repository.listLessonAssessments(user, course);
       assert.equal(records.length, 4);
+      const select = (contentLanguage: string, questionId: string) =>
+        repository.listLessonAssessments(user, course, { lessonId: lesson, kind: "application", contentLanguage, questionId, includeLegacy: true });
+      assert.deepEqual(await select("en-GB", "legacy"), [legacy]);
+      assert.deepEqual(await select("en-GB", "second"), [make("English Q2", 1, "en-GB", "second")]);
+      assert.deepEqual(await select("en-GB", "unknown"), []);
+      assert.deepEqual(await select("zh-CN", "second"), [make("中文第二题", 1, "zh-CN", "second")]);
+      assert.deepEqual(new Set(await select("zh-CN", "legacy")), new Set([legacy, chineseFirst]));
       assert.deepEqual((await repository.readTutorSession(user, course, lesson))?.attempt, legacy.attempt);
       assert.deepEqual((await repository.readTutorSession(user, course, lesson, "zh-CN"))?.attempt, chineseFirst.attempt);
       assert.deepEqual((await repository.readTutorSession(user, course, lesson, "en-GB", "second"))?.teaching, { marker: "en" });

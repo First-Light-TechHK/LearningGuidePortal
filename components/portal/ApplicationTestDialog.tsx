@@ -16,7 +16,7 @@ import styles from "./application-test-dialog.module.css";
 import { ApplicationReport } from "./ApplicationReport";
 import { ApplicationTutor } from "./ApplicationTutor";
 
-export function ApplicationTestDialog({ progressReport, tutorEndpoint, locale, learningLanguage, lessonNumber, lessonTitle, onBack, onDone, onNextLesson, onKnowledgeTest, knowledgeCompleted = false, entrySource = "lesson", initialAnswer = "", initialView = "answer", initialAttempt, onAttemptChange, onSubmitAnswer, onEvaluationComplete, saveMessage, saveFailed, onRetrySave, question, onEvaluateAnswer, initialResult, submissionState, onRevise, onCheckStatus, requestReference, draftConflict, evaluationFailureReason }: { question?: ApplicationQuestion; tutorEndpoint?: string;
+export function ApplicationTestDialog({ ownerId, progressReport, tutorEndpoint, locale, learningLanguage, lessonNumber, lessonTitle, onBack, onDone, onNextLesson, onKnowledgeTest, knowledgeCompleted = false, entrySource = "lesson", initialAnswer = "", initialView = "answer", initialAttempt, onAttemptChange, onSubmitAnswer, onEvaluationComplete, saveMessage, saveFailed, onRetrySave, question, onEvaluateAnswer, initialResult, submissionState, onRevise, onCheckStatus, requestReference, draftConflict, evaluationFailureReason }: { question?: ApplicationQuestion; ownerId?: string; tutorEndpoint?: string;
   progressReport?: AssessmentProgress & {evaluationId:string};
   evaluationFailureReason?: AssessmentFailureReason;
   submissionState?: "pending" | "failed" | "unknown"; onRevise?: (answer: string) => void;
@@ -164,7 +164,7 @@ export function ApplicationTestDialog({ progressReport, tutorEndpoint, locale, l
                 <div className={styles.improvement}><h4>{copy.improvement}</h4>{currentResult.feedback.areasToImprove.length ? currentResult.feedback.areasToImprove.map((text,index)=><AssessmentText key={index} text={text} locale={locale}/>) : <p>{assessmentCopy.noImprovements}</p>}</div>
               </section> : <p role="status">{assessmentCopy.legacy}</p> : question && <p role="status">{getMessages(locale).assessmentRecords.submitted}</p>}
               {!progressReport && !currentResult?.feedback.dimensions?.length && <section className={styles.response}><h3>{copy.yourAnswer}</h3><AssessmentText text={answer} locale={locale}/></section>}
-              {tutorEndpoint && chatId && <ApplicationTutor key={chatId} evaluationId={chatId} endpoint={tutorEndpoint} locale={locale}/>}
+              {tutorEndpoint && chatId && <ApplicationTutor ownerId={ownerId} key={chatId} evaluationId={chatId} endpoint={tutorEndpoint} locale={locale}/>}
               <section className={styles.reference}><details key={progressReport?.evaluationId??currentResult?.evaluationId} open={!onEvaluateAnswer || undefined}><summary>{common.reference}</summary>{onEvaluateAnswer ? reference?.status === "available" ? <AssessmentText text={reference.contentMarkdown} locale={locale}/> : <p>{progressReport && !reference && progressReport.stage!=="unavailable"?assessmentCopy.report.waiting:assessmentCopy.referenceUnavailable}</p> : sample.reference.map((paragraph,index)=><AssessmentText key={index} text={paragraph} locale={locale}/>)}</details></section>
             </div>
             <footer className={styles.resultFooter}>{!fromOverview && <button type="button" className={styles.secondary} onClick={() => beginRevision(answer)}>{flow.revise}</button>}

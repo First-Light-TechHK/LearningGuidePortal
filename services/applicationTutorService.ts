@@ -1,10 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AssessmentError, type SavedAssessment } from "@/contracts/lesson-assessment";
 import { readTutorSession, saveLessonAssessment } from "@/repositories/lessonAssessmentRepository";
-import { assessmentContext, readAssessment } from "./lessonAssessmentService";
+import { readApplicationAttempt, readAssessment } from "./lessonAssessmentService";
 import { askApplicationTutor, tutorCourseRef, type ApplicationTutorReply } from "./ksTutorClient";
-import { lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
-import { lessonSlots } from "@/lib/courseSyllabus";
 
 type Exchange = ApplicationTutorReply & { message: string; sentAt?: string; receivedAt?: string };
 type SessionRecord = SavedAssessment & {
@@ -44,13 +42,8 @@ async function runApplicationTutor(userId: string, courseId: string, lessonId: s
     || (locale !== "en-GB" && locale !== "zh-CN") || typeof eventId !== "string" || !/^[a-f\d-]{36}$/i.test(eventId)
     || !Number.isSafeInteger(version) || (action === "send" && (typeof message !== "string" || !message.trim() || message.length > 4000)))
     throw new AssessmentError("ASSESSMENT_INVALID");
-  const { course } = await assessmentContext(userId, courseId);
-  const questionId = (value as { questionId?: unknown }).questionId;
-  if (questionId !== undefined && (typeof questionId !== "string" || !questionId)) throw new AssessmentError("ASSESSMENT_INVALID");
-  const sourceLesson = lessonSlots(course).find(item => item?.id === lessonId);
-  if (!sourceLesson) throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
-  const effectiveLanguage = lessonEffectiveLanguage(course, sourceLesson, locale);
-  const assessment = await readAssessment(userId, course.id, lessonId, "application", locale, questionId);
+  const { course, questionId, effectiveLanguage, data: assessment } =
+    await readApplicationAttempt(userId, courseId, lessonId, locale, (value as { questionId?: unknown }).questionId, "tutor");
   const evaluation = assessment?.evaluation;
   if (!evaluation?.result || evaluation.status !== "done" || evaluation.id !== evaluationId ||
     !evaluation.questionParagraphs?.length || evaluation.releaseId === undefined ||

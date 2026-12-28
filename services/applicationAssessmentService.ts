@@ -1,9 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { APPLICATION_TEST_LEGACY_EVALUATION_LIMIT } from "@/contracts/application-test";
 import { APPLICATION_EVALUATION_LEASE_MS, AssessmentError, parseAssessmentWrite, type AssessmentFailureReason, type SavedAssessment } from "@/contracts/lesson-assessment";
-import { assessmentContext, assessmentVariant, readAssessment, writeAssessment, validateApplicationQuestion } from "./lessonAssessmentService";
-import { lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
-import { lessonSlots } from "@/lib/courseSyllabus";
+import { readApplicationAttempt, writeAssessment } from "./lessonAssessmentService";
 import { listLessonAssessments, publicAssessment, saveLessonAssessment, type InternalRecord, type JobRecord } from "@/repositories/lessonAssessmentRepository";
 import { evaluateApplication, evaluateStep, KsTutorError, resolveApplicationRelease, tutorCourseRef } from "./ksTutorClient";
 import { getApplicationTestSample } from "./applicationTestSample";
@@ -40,16 +38,9 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   const locale = (value as { locale?: unknown }).locale;
   if (locale !== "en-GB" && locale !== "zh-CN") throw new AssessmentError("ASSESSMENT_INVALID");
   const startedAt = Date.now();
-  const { course } = await assessmentContext(userId, courseId);
-  const questionId = (value as { questionId?: unknown }).questionId;
-  if (questionId !== undefined && (typeof questionId !== "string" || !questionId)) throw new AssessmentError("ASSESSMENT_INVALID");
-  const sourceLesson = lessonSlots(course).find(item => item?.id === lessonId);
-  if (!sourceLesson) throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
-  const effectiveLanguage = lessonEffectiveLanguage(course, sourceLesson, locale);
+  const { course, lesson, questionId, selectedQuestion, effectiveLanguage, contentLanguage, data: existing } =
+    await readApplicationAttempt(userId, courseId, lessonId, locale, (value as { questionId?: unknown }).questionId, "submit");
   const requestHash = createHash("sha256").update(JSON.stringify([input.attempt.answer, effectiveLanguage])).digest("hex");
-  const selectedLesson = assessmentVariant(course, sourceLesson, effectiveLanguage).lesson;
-  const selectedQuestion = validateApplicationQuestion(selectedLesson, questionId);
-  const existing = await readAssessment(userId, course.id, lessonId, "application", effectiveLanguage, questionId);
   const deferred = (value as {background?:unknown}).background === true;
   const previous = existing?.evaluation?.eventId === input.clientEventId ? existing.evaluation : undefined;
   const evaluationId = previous?.id ?? randomUUID();
@@ -60,7 +51,10 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   };
   if (previous && existing) {
     if (previous.requestHash !== requestHash || existing?.attempt.kind !== "application" || existing.attempt.answer !== input.attempt.answer) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
-    if (previous.progress) return existing;
+    // Redelivery of a failed submission returns its saved state. Its current
+    // version lets a caller explicitly request a retry of the same evaluation.
+    if (previous.progress && (previous.status !== "failed" || !deferred || input.expectedVersion !== existing.version))
+      return existing;
     if (previous.status === "done") {
       trace("assessment_replayed", { status: "done" });
       return existing;
@@ -69,9 +63,7 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   if (existing?.evaluation?.status === "pending" && (existing.evaluation.progress || Date.now() - Date.parse(existing.evaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS)) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
   const signal = AbortSignal.timeout(EVALUATION_REQUEST_MS);
   const courseRef = tutorCourseRef(course);
-  const { lesson, contentLanguage: selected } = assessmentVariant(course, sourceLesson, effectiveLanguage);
   const language = effectiveLanguage;
-  const contentLanguage = existing ? existing.contentLanguage : course.origin === "admin" ? language : selected;
   const application = lesson.assessments?.application;
   const discipline = course.category === "Society" ? undefined : course.category;
   // Events created before course snapshots were supported must retain their original KS source.
@@ -124,18 +116,20 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   const hash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
   const save = (version: number, record: SavedAssessment, eventId = randomUUID()) =>
     saveLessonAssessment(userId, course.id, lessonId, "application", version, eventId, hash, record);
-  const readCurrent = async () => {
-    const records = await listLessonAssessments(userId, course.id);
-    return records.find(item => item.lessonId === lessonId && item.kind === "application" && item.contentLanguage === contentLanguage && item.applicationQuestionId === (questionId === "legacy" ? undefined : questionId));
-  };
+  const readCurrent = async () => (await listLessonAssessments(userId, course.id, {
+    lessonId, kind: "application", contentLanguage, questionId,
+  }))[0];
 
   if (deferred) {
+    const publishedReference = (selectedQuestion ?? application)?.reference.join("\n\n");
+    const referenceAnswer = previous?.progress?.referenceAnswer ??
+      (courseSource && !previous && publishedReference?.trim()
+        ? { status: "available" as const, sourceTitle: "Application Test", contentMarkdown: publishedReference }
+        : undefined);
     const job: JobRecord = {
       ...pending,
-      evaluation:{...claim,progress:{stage:"queued",dimensions:[],rows:[],
-        ...(courseSource && !previous && (selectedQuestion ?? application)?.reference.join("").trim() ? {
-          referenceAnswer: { status: "available", sourceTitle: "Application Test", contentMarkdown: (selectedQuestion ?? application)!.reference.join("\n\n") }
-        } : {})}},
+      evaluation: { ...claim, progress: { stage: "queued", dimensions: [], rows: [],
+        ...(referenceAnswer && { referenceAnswer }) } },
       assessmentJob:{userId,courseId:course.id,requestId,dueAt:timestamp,
         contentLanguage:courseSource?.contentLanguage ?? language,
         discipline:courseSource ? courseSource.discipline : discipline,
@@ -147,7 +141,8 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
       return publicAssessment(saved);
     } catch(error) {
       const current=await readCurrent();
-      if(current?.evaluation?.eventId===input.clientEventId && current.evaluation.requestHash===requestHash)return current;
+      if (current && current.version > input.expectedVersion &&
+          current.evaluation?.eventId === input.clientEventId && current.evaluation.requestHash === requestHash) return current;
       throw error;
     }
   }

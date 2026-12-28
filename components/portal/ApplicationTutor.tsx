@@ -6,6 +6,7 @@ import { readTutorResponse, tutorStreamType } from "@/lib/applicationTutorStream
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import { TutorComposer, TutorMessage } from "./TutorConversation";
+import { expectedUserJsonHeaders } from "@/lib/expectedUser";
 import { tutorAnswerPreview } from "@/lib/tutorAnswer";
 import { tutorErrorMessage } from "./tutorChatError";
 import styles from "./application-test-dialog.module.css";
@@ -15,8 +16,8 @@ type Chat = { paused?: boolean; retryable?: boolean; version: number; finished: 
 type Action = "start" | "send" | "undo" | "regenerate" | "retry";
 type Operation = { action: Action; eventId: string; message: string; version: number };
 
-export function ApplicationTutor({ endpoint, evaluationId, locale }: {
-  endpoint: string; evaluationId: string; locale: Locale;
+export function ApplicationTutor({ ownerId, endpoint, evaluationId, locale }: {
+  ownerId?: string; endpoint: string; evaluationId: string; locale: Locale;
 }) {
   const { applicationAssessment: { report: labels }, learning } = getMessages(locale);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -42,7 +43,7 @@ export function ApplicationTutor({ endpoint, evaluationId, locale }: {
     setLimitMessage(undefined);
     try {
       const request = async (operation: Operation) => fetch(endpoint, {
-        method: "POST", headers: { "Content-Type": "application/json", Accept: tutorStreamType }, signal: controller.signal,
+        method: "POST", headers: { ...expectedUserJsonHeaders(ownerId), Accept: tutorStreamType }, signal: controller.signal,
         body: JSON.stringify({ ...operation, locale, evaluationId }),
       });
       let response = await request(op);
@@ -70,7 +71,7 @@ export function ApplicationTutor({ endpoint, evaluationId, locale }: {
         setPreview("");
       }
     }
-  }, [endpoint, evaluationId, locale]);
+  }, [ownerId, endpoint, evaluationId, locale]);
   useEffect(() => {
     void run({ action: "start", message: "", version: 0, eventId: createClientEventId() });
     return () => { active.current?.abort(); active.current = null; };

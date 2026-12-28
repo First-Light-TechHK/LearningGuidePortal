@@ -23,6 +23,6 @@ export default async function UnderstandingPage({ params, searchParams }: {
   const backHref = query.from === "preview" ? `/${locale}/portal/courses/${encodeURIComponent(course.id)}/public-lesson?lessonId=${encodeURIComponent(lesson.id)}` : `/${locale}/account/learn/${encodeURIComponent(course.id)}?lessonId=${encodeURIComponent(lesson.id)}`;
   return <main className="portal-page portal-public-lesson-page">
     <LearningHeader locale={locale} courseHref={`/${locale}/portal/courses/${encodeURIComponent(course.id)}`} />
-    <UnderstandingOverview locale={locale} courseId={course.id} backHref={backHref} data={await getUnderstandingOverview(user.id, course.id, locale)}/>
+    <UnderstandingOverview key={JSON.stringify([user.id, course.id, locale])} ownerId={user.id} locale={locale} courseId={course.id} backHref={backHref} data={await getUnderstandingOverview(user.id, course.id, locale)}/>
   </main>;
 }

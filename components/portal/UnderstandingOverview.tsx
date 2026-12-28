@@ -7,14 +7,15 @@ import { useEffect, useState } from "react";
 import type { UnderstandingOverviewDisplay } from "@/contracts/understanding-overview";
 import type { AssessmentKind } from "@/contracts/lesson-assessment";
 import type { Locale } from "@/lib/i18n/config";
+import { expectedUserHeaders } from "@/lib/expectedUser";
 import { getMessages } from "@/lib/i18n/messages";
 import { PersistedAssessmentDialog } from "./PersistedAssessmentDialog";
 import styles from "./understanding-overview.module.css";
 
 type OpenAssessment = { kind: AssessmentKind; lessonId: string };
 
-export function UnderstandingOverview({ locale, courseId, backHref, data }: {
-  locale:Locale; courseId:string; backHref:string; data:UnderstandingOverviewDisplay;
+export function UnderstandingOverview({ locale, ownerId, courseId, backHref, data }: {
+  locale:Locale; ownerId:string; courseId:string; backHref:string; data:UnderstandingOverviewDisplay;
 }) {
   const messages=getMessages(locale), copy=messages.understandingOverview, tests=messages.lessonCompleted, records=messages.assessmentRecords;
   const [view,setView]=useState(data), [error,setError]=useState("");
@@ -46,7 +47,7 @@ export function UnderstandingOverview({ locale, courseId, backHref, data }: {
   };
   const refresh=async()=>{
     try {
-      const response=await fetch(`/api/courses/${encodeURIComponent(courseId)}/understanding?locale=${encodeURIComponent(locale)}`,{cache:"no-store"});
+      const response=await fetch(`/api/courses/${encodeURIComponent(courseId)}/understanding?locale=${encodeURIComponent(locale)}`,{cache:"no-store",headers:expectedUserHeaders(ownerId)});
       const body=await response.json();if(!response.ok||!body.ok)throw new Error();
       const newlyUnlocked=(body.data as UnderstandingOverviewDisplay).lessons.filter(lesson=>lesson.state!=="locked"&&view.lessons.find(previous=>previous.id===lesson.id)?.state==="locked").map(lesson=>lesson.id);
       setExpanded(current=>[...new Set([...current,...newlyUnlocked])]);setView(body.data);setError("");
@@ -82,7 +83,7 @@ export function UnderstandingOverview({ locale, courseId, backHref, data }: {
         </section>
       </article>
     </div>
-    {modal&&selected&&<PersistedAssessmentDialog key={`${modal.kind}:${selected.id}`} kind={modal.kind} locale={locale} courseId={courseId} lessonId={selected.id} lessonNumber={selected.number} lessonTitle={selected.title} knowledgeCompleted={selected.knowledge.status==="completed"} onExit={close}
+    {modal&&selected&&<PersistedAssessmentDialog ownerId={ownerId} key={`${modal.kind}:${selected.id}`} kind={modal.kind} locale={locale} courseId={courseId} lessonId={selected.id} lessonNumber={selected.number} lessonTitle={selected.title} knowledgeCompleted={selected.knowledge.status==="completed"} onExit={close}
       onNextLesson={nextLesson ? ()=>{const destination=new URL(backHref,window.location.origin);destination.searchParams.set("lessonId",nextLesson.id);window.location.assign(destination.pathname+destination.search);} : undefined}
       onApplicationTest={()=>{void refresh();showAssessment({kind:"application",lessonId:selected.id});}} onKnowledgeTest={()=>{void refresh();showAssessment({kind:"knowledge",lessonId:selected.id});}}/>}
   </div>;

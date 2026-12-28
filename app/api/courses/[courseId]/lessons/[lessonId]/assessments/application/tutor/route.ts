@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { KsTutorError } from "@/services/ksTutorClient";
 import { randomUUID } from "node:crypto";
-import { currentProductUserFromRequest } from "@/services/productAuth";
+import { requireAssessmentUser } from "@/app/api/courses/[courseId]/assessmentUser";
 import { requestOriginMatches } from "@/services/adminHost";
 import { AssessmentError } from "@/contracts/lesson-assessment";
 import { applicationTutor } from "@/services/applicationTutorService";
@@ -41,8 +41,7 @@ export async function POST(request: Request, context: { params: Promise<{ course
   const requestId = randomUUID(), headers = { "Cache-Control": "private, no-store", Vary: "Cookie, Accept" };
   try {
     if (!requestOriginMatches(request)) throw new AssessmentError("ASSESSMENT_FORBIDDEN", 403);
-    const user = await currentProductUserFromRequest(request);
-    if (!user) throw new AssessmentError("ASSESSMENT_UNAUTHORISED", 401);
+    const user = await requireAssessmentUser(request);
     let value: unknown;
     try { value = await request.json(); } catch { throw new AssessmentError("ASSESSMENT_INVALID"); }
     const { courseId, lessonId } = await context.params;

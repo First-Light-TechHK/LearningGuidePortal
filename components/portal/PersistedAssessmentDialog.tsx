@@ -1,20 +1,30 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApplicationAssessmentResult } from "@/contracts/application-assessment";
 import type { Locale } from "@/lib/i18n/config";
+import { expectedUserHeaders, expectedUserJsonHeaders } from "@/lib/expectedUser";
 import { getMessages } from "@/lib/i18n/messages";
 import { pollAssessment } from "@/lib/assessmentPolling";
 import { tutorErrorMessage } from "./tutorChatError";
 import { createClientEventId } from "@/lib/clientEventId";
-import { APPLICATION_EVALUATION_LEASE_MS, type AssessmentAttempt, type AssessmentFailureReason, type AssessmentKind, type SavedAssessment } from "@/contracts/lesson-assessment";
+import { APPLICATION_EVALUATION_LEASE_MS, type AssessmentAttempt, type KnowledgeAttempt, type AssessmentFailureReason, type AssessmentKind, type SavedAssessment } from "@/contracts/lesson-assessment";
 import { APPLICATION_TEST_ANSWER_LIMIT, APPLICATION_TEST_LEGACY_EVALUATION_LIMIT, type ApplicationTestAttempt, type ApplicationTestEntrySource } from "@/contracts/application-test";
 import { KnowledgeTestDialog } from "./KnowledgeTestDialog";
 import { ApplicationTestDialog } from "./ApplicationTestDialog";
 import { PortalDialog } from "./PortalDialog";
 import questionStyles from "./application-question-list.module.css";
 import type { LessonAssessments } from "@/contracts/lesson-resources";
+import { getKnowledgeTestSamples } from "@/lib/knowledgeTestSamples";
 import { getApplicationTestSample } from "@/services/applicationTestSample";
+
+function assessmentHeaders(locale: Locale, ownerId?: string, questionId?: string): Record<string, string> {
+  return {
+    "x-learning-content-language": locale,
+    ...(ownerId === undefined ? {} : expectedUserHeaders(ownerId)),
+    ...(questionId ? { "x-application-question-id": questionId } : {}),
+  };
+}
 
 type SessionProps = React.ComponentProps<typeof AssessmentSessionBase>;
 function reportedLocale(value: unknown): Locale | undefined {
@@ -22,12 +32,12 @@ function reportedLocale(value: unknown): Locale | undefined {
 }
 
 export function PersistedAssessmentDialog(props: SessionProps) {
-  const identity = JSON.stringify([props.courseId, props.lessonId, props.kind, props.locale]);
+  const identity = JSON.stringify([props.ownerId, props.courseId, props.lessonId, props.kind, props.locale]);
   return <AssessmentSession key={identity} {...props} />;
 }
 
 function AssessmentSession(props: SessionProps) {
-  const { courseId, lessonId, kind, locale, learningLanguage: learningLanguageProp, onExit } = props;
+  const { ownerId, courseId, lessonId, kind, locale, learningLanguage: learningLanguageProp, onExit } = props;
   const [definition, setDefinition] = useState<LessonAssessments>();
   const [initialRecord, setInitialRecord] = useState<SavedAssessment | null>(null);
   const [responseLearningLanguage, setResponseLearningLanguage] = useState<Locale>();
@@ -46,7 +56,7 @@ function AssessmentSession(props: SessionProps) {
       try {
         const response = await fetch(endpoint, {
           cache: "no-store", signal: controller.signal,
-          headers: { "x-learning-content-language": locale }
+          headers: assessmentHeaders(locale, ownerId)
         });
         const body = await response.json() as { ok?: boolean; definition?: LessonAssessments; data?: SavedAssessment | null; learningLanguage?: string };
         // Older sample lessons have no authored definition. The API still
@@ -64,7 +74,7 @@ function AssessmentSession(props: SessionProps) {
       }
     })();
     return () => { active = false; controller.abort(); window.clearTimeout(timeout); };
-  }, [endpoint, kind, locale, retry]);
+  }, [endpoint, kind, locale, ownerId, retry]);
 
   if (kind !== "application") return <AssessmentSessionBase {...props} />;
   const copy = getMessages(locale);
@@ -105,10 +115,11 @@ function AssessmentSession(props: SessionProps) {
   );
 }
 
-function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, learningLanguage: learningLanguageProp, initialLearningLanguage, locale, courseId, lessonId, lessonNumber, lessonTitle, kind, onExit, onApplicationTest, onKnowledgeTest, knowledgeCompleted = false, onNextLesson, entrySource = "overview" }: { questionId?: string; initialDefinition?: LessonAssessments; initialRecord?: SavedAssessment | null; learningLanguage?: Locale; initialLearningLanguage?: Locale;
-  locale: Locale; courseId: string; lessonId: string; lessonNumber: string; lessonTitle?: string; kind: AssessmentKind;
+function AssessmentSessionBase({ ownerId, questionId, initialDefinition, initialRecord, learningLanguage: learningLanguageProp, initialLearningLanguage, locale, courseId, lessonId, lessonNumber, lessonTitle, kind, onExit, onApplicationTest, onKnowledgeTest, knowledgeCompleted = false, onNextLesson, entrySource = "overview" }: { questionId?: string; initialDefinition?: LessonAssessments; initialRecord?: SavedAssessment | null; learningLanguage?: Locale; initialLearningLanguage?: Locale;
+  locale: Locale; ownerId?: string; courseId: string; lessonId: string; lessonNumber: string; lessonTitle?: string; kind: AssessmentKind;
   onExit: () => void; onApplicationTest?: () => void; onKnowledgeTest?: () => void; knowledgeCompleted?: boolean; onNextLesson?: () => void; entrySource?: ApplicationTestEntrySource;
 }) {
+  const headers = useMemo(() => assessmentHeaders(locale, ownerId, questionId), [locale, ownerId, questionId]);
   const flow = getMessages(locale).assessmentFlow;
   const copy = {...getMessages(locale).assessmentRecords,saveError:flow.draftError};
   const submitting = useRef(false);
@@ -118,12 +129,14 @@ function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, l
   const [loaded, setLoaded] = useState(false), [record, setRecord] = useState<SavedAssessment | null>(null);
   const recordRef=useRef(record);recordRef.current=record;
   const [definition, setDefinition] = useState<LessonAssessments | undefined>(initialDefinition);
+  const [knowledgeRevision, setKnowledgeRevision] = useState<string>();
+  const [knowledgeAttempt, setKnowledgeAttempt] = useState<KnowledgeAttempt>();
   const [message, setMessage] = useState(copy.loading), [failed, setFailed] = useState(false);
   const [hasKnowledgeCompleted, setKnowledgeCompleted] = useState(knowledgeCompleted);
   const version = useRef(0), pending = useRef<AssessmentAttempt | null>(null), last = useRef("");
   const revising = useRef<string | undefined>(undefined);
   const running = useRef<Promise<boolean> | null>(null), timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const retryBody = useRef<{ clientEventId: string; expectedVersion: number; attempt: AssessmentAttempt } | null>(null);
+  const retryBody = useRef<{ clientEventId: string; expectedVersion: number; attempt: AssessmentAttempt; replacing?: string; knowledgeRevision?: string } | null>(null);
   const [uncertain, setUncertain] = useState(false);
   const [requestReference, setRequestReference] = useState<string>();
   const [draftConflict, setDraftConflict] = useState<{ server: SavedAssessment | null }>();
@@ -133,11 +146,12 @@ function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, l
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const readRecord = useCallback(async () => {
-    const response = await fetch(endpoint, { cache: "no-store", headers: { "x-learning-content-language": locale, ...(questionId ? { "x-application-question-id": questionId } : {}), ...(initialDefinition ? { "x-assessment-record-only": "1" } : {}) }, signal: AbortSignal.timeout(12000) });
-    const body = await response.json() as { ok?: boolean; data?: SavedAssessment | null; definition?: LessonAssessments; learningLanguage?: string };
+    const response = await fetch(endpoint, { cache: "no-store", headers: { ...headers, ...(initialDefinition ? { "x-assessment-record-only": "1" } : {}) }, signal: AbortSignal.timeout(12000) });
+    const body = await response.json() as { ok?: boolean; data?: SavedAssessment | null; definition?: LessonAssessments; learningLanguage?: string; knowledgeRevision?: string };
     if (!response.ok || !body.ok) throw new Error();
-    return { data: body.data ?? null, definition: body.definition, learningLanguage: reportedLocale(body.learningLanguage) };
-  }, [endpoint, locale, questionId, initialDefinition]);
+    return { data: body.data ?? null, definition: body.definition,
+      learningLanguage: reportedLocale(body.learningLanguage), knowledgeRevision: body.knowledgeRevision };
+  }, [endpoint, headers, initialDefinition]);
   const acceptRecord = useCallback((data: SavedAssessment | null) => {
     if (revising.current && data?.evaluation?.id === revising.current) return false;
     const incomingVersion = data?.version ?? 0;
@@ -158,21 +172,37 @@ function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, l
         setLoaded(true);
         return;
       }
-      const { data, definition, learningLanguage: reported } = await readRecord();
+      const { data, definition, learningLanguage: reported, knowledgeRevision: revision } = await readRecord();
       if (!mounted.current) return;
       if (reported) setResponseLearningLanguage(reported);
       acceptRecord(data);
+      if (kind === "knowledge") {
+        const questions = definition?.knowledge ?? getKnowledgeTestSamples(learningLanguageProp ?? reported ?? locale);
+        const attempt = data?.attempt;
+        const canResume = attempt?.kind === "knowledge" && attempt.responses.length === questions.length &&
+          (!data?.knowledgeRevision || !revision || data.knowledgeRevision === revision);
+        const initial: KnowledgeAttempt = {
+          kind: "knowledge",
+          responses: canResume ? attempt.responses.map(({ answer, rating }) => ({ answer, rating }))
+            : questions.map(() => ({ answer: "", rating: null })),
+          index: canResume ? attempt.index : 0,
+          phase: canResume ? (data?.completedAt ? "result" : attempt.phase) : "question",
+        };
+        last.current = JSON.stringify(initial);
+        setKnowledgeAttempt(initial);
+        setKnowledgeRevision(revision);
+      }
       if (definition) setDefinition(definition);
       setLoaded(true);
     } catch {
       if (mounted.current) { setFailed(true); setMessage(copy.loadError); }
     }
-  }, [acceptRecord, copy.loading, copy.loadError, readRecord, initialRecord]);
+  }, [acceptRecord, copy.loading, copy.loadError, readRecord, initialRecord, kind, learningLanguageProp, locale]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
     if (kind !== "application" || knowledgeCompleted) return;
     const controller = new AbortController();
-    void fetch(endpoint.replace(/application$/, "knowledge"), { cache: "no-store", signal: controller.signal, headers: { "x-learning-content-language": locale, ...(questionId ? { "x-application-question-id": questionId } : {}) } })
+    void fetch(endpoint.replace(/application$/, "knowledge"), { cache: "no-store", signal: controller.signal, headers })
       .then(async response => {
         if (!response.ok) return;
         const { data } = await response.json();
@@ -180,7 +210,7 @@ function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, l
       })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [endpoint, kind, knowledgeCompleted, locale]);
+  }, [endpoint, kind, knowledgeCompleted, headers]);
 
   const readStatus = useCallback(async () => {
     try {
@@ -200,7 +230,7 @@ function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, l
     const active = pollAssessment({
       current: () => recordRef.current,
       read: (params, signal) => fetch(params ? endpoint + "?" + params.toString() : endpoint,
-        { signal, cache: "no-store", headers: { "x-learning-content-language": locale, ...(questionId ? { "x-application-question-id": questionId } : {}) } }),
+        { signal, cache: "no-store", headers }),
       accept: data => {
         if (!mounted.current || !acceptRecord(data)) return false;
         setUncertain(false);
@@ -210,7 +240,7 @@ function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, l
     });
     poller.current = active;
     return () => { active.stop(); poller.current = null; };
-  }, [polling, evaluationId, acceptRecord, endpoint, locale, questionId]);
+  }, [polling, evaluationId, acceptRecord, endpoint, headers]);
 
   const readDraftConflict = useCallback(async () => {
     conflictDetected.current = true;
@@ -233,11 +263,12 @@ function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, l
           pending.current = null;
           if (JSON.stringify(attempt) === last.current) continue;
         }
-        const body = retryBody.current || { clientEventId: createClientEventId(), expectedVersion: version.current, attempt, replacing:revising.current };
+        const body = retryBody.current || { clientEventId: createClientEventId(),
+          expectedVersion: version.current, attempt, replacing: revising.current, knowledgeRevision };
         retryBody.current = body;
         if (mounted.current) { setFailed(false); setMessage(copy.saving); }
         try {
-          const response = await fetch(endpoint, { method: "PUT", headers: { "Content-Type": "application/json", "x-learning-content-language": locale, ...(questionId ? { "x-application-question-id": questionId } : {}) }, body: JSON.stringify(body), keepalive: true });
+          const response = await fetch(endpoint, { method: "PUT", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive: true });
           const result = await response.json();
           if (response.status === 409 && kind === "application") {
             if(revising.current){
@@ -265,7 +296,7 @@ function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, l
       return true;
     })().finally(() => { running.current = null; });
     return running.current;
-  }, [endpoint, copy.saving, copy.saved, copy.conflict, copy.saveError, flow.dirty, draftConflict, kind, locale, readDraftConflict, readRecord]);
+  }, [endpoint, copy.saving, copy.saved, copy.conflict, copy.saveError, flow.dirty, draftConflict, kind, headers, knowledgeRevision, readDraftConflict, readRecord]);
   const update = useCallback((attempt: AssessmentAttempt, force = false) => {
     if (attempt.kind === "application" && attempt.answer.length > APPLICATION_TEST_ANSWER_LIMIT) return;
     if (!force && JSON.stringify(attempt) === last.current && !pending.current) return;
@@ -334,7 +365,7 @@ function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, l
       let body: { ok?: boolean; code?: string; reason?: AssessmentFailureReason; data?: SavedAssessment; requestId?: string; showRequestReference?: boolean } | undefined;
       try {
         response = await fetch(`${endpoint}/evaluate`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
+          method: "POST", headers: expectedUserJsonHeaders(ownerId),
           body: JSON.stringify({ background:true, clientEventId: eventId, expectedVersion: version.current, attempt: { kind: "application", answer, phase: "answer" }, locale: evaluationLocale,
             questionId, displayedRevision: definition?.application?.revision, displayedQuestion: record?.evaluation?.questionParagraphs ?? definition?.application?.questions?.find(q => q.id === questionId)?.paragraphs ?? definition?.application?.paragraphs ?? (definition?.application ? undefined : getApplicationTestSample(learningLanguage).paragraphs) }),
         });
@@ -342,6 +373,7 @@ function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, l
       } catch {
         // A dropped response can still correspond to a saved evaluation.
       }
+      if (response?.status === 403 && body?.code === "account_changed") throw new Error(getMessages(locale).lessonBookmark.accountChanged);
       if (response?.status === 429) throw new Error(tutorErrorMessage(locale, 429, JSON.stringify(body) ?? ""));
       if (response?.status === 409 && body?.code === "ASSESSMENT_SOURCE_CHANGED") {
         evaluationEvent.current = null;
@@ -392,7 +424,7 @@ function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, l
     } finally {
       submitting.current = false;
     }
-  }, [acceptRecord, copy.conflict, copy.saveError, definition, endpoint, flow, learningLanguage, locale, readStatus, record, flush]);
+  }, [acceptRecord, copy.conflict, copy.saveError, definition, endpoint, flow, learningLanguage, locale, ownerId, readStatus, record, flush]);
   const recovery=useRef<string | undefined>(undefined);
   useEffect(()=>{
     const old=record?.evaluation;
@@ -407,7 +439,7 @@ function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, l
   const persistence = { saveMessage: message, saveFailed: failed, onRetrySave: () => { void flush(); } };
   if (!loaded) return <PortalDialog labelledBy="assessment-loading" onClose={onExit}><h2 id="assessment-loading">{copy.loading}</h2>{failed ? <p role="alert">{message}</p> : <div role="status" aria-label={copy.loading}><span aria-hidden="true" className="portal-dialog-spinner"/></div>}<footer>{failed && <button onClick={() => void load()}>{copy.retry}</button>}<button onClick={onExit}>{getMessages(locale).learning.close}</button></footer></PortalDialog>;
   if (kind === "knowledge") return <KnowledgeTestDialog questions={definition?.knowledge} locale={locale} learningLanguage={learningLanguage} lessonNumber={lessonNumber} lessonTitle={lessonTitle} entrySource={entrySource}
-    initialAttempt={record?.attempt.kind === "knowledge" ? { ...record.attempt, phase: record.completedAt ? "result" : record.attempt.phase } : undefined} onAttemptChange={update} {...persistence}
+    initialAttempt={knowledgeAttempt} onAttemptChange={update} {...persistence}
     onExit={() => void leave()} onApplicationTest={onApplicationTest ? () => void leave(onApplicationTest) : undefined} onNextLesson={onNextLesson ? () => void leave(onNextLesson) : undefined}/>;
   const application = record?.attempt.kind === "application" ? record.attempt : null;
   const conflictingEvaluation = draftConflict?.server?.evaluation;
@@ -418,7 +450,7 @@ function AssessmentSessionBase({ questionId, initialDefinition, initialRecord, l
   const evaluation = record?.evaluation;
   const evaluationStatus = evaluation?.status;
   const evaluationExpired = evaluation?.status === "pending" && !evaluation.progress && !(Date.now() - Date.parse(evaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS);
-  return <ApplicationTestDialog progressReport={evaluation?.progress ? {...evaluation.progress,evaluationId:evaluation.id}:undefined} tutorEndpoint={endpoint + "/tutor" + (questionId ? "?questionId=" + encodeURIComponent(questionId) : "")} key={draftReload} question={question} locale={locale} learningLanguage={learningLanguage} lessonNumber={lessonNumber} lessonTitle={lessonTitle} entrySource={entrySource} knowledgeCompleted={hasKnowledgeCompleted}
+  return <ApplicationTestDialog ownerId={ownerId} progressReport={evaluation?.progress ? {...evaluation.progress,evaluationId:evaluation.id}:undefined} tutorEndpoint={endpoint + "/tutor" + (questionId ? "?questionId=" + encodeURIComponent(questionId) : "")} key={draftReload} question={question} locale={locale} learningLanguage={learningLanguage} lessonNumber={lessonNumber} lessonTitle={lessonTitle} entrySource={entrySource} knowledgeCompleted={hasKnowledgeCompleted}
     initialAttempt={application ? { answer: application.answer, phase: application.phase === "submitted" ? "result" : "answer", startedAt: record?.evaluationStartedAt ? Date.parse(record.evaluationStartedAt) : null } : undefined}
     onAttemptChange={updateApplication}
     onEvaluateAnswer={evaluate} requestReference={requestReference} onCheckStatus={() => { if (poller.current) void poller.current.check(); else void readStatus(); }}

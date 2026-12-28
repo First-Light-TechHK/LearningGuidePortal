@@ -1,20 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { AssessmentError } from "@/contracts/lesson-assessment";
-import { currentProductUserFromRequest } from "@/services/productAuth";
+import { requireAssessmentUser } from "@/app/api/courses/[courseId]/assessmentUser";
 import { readApplicationStatus, readAssessmentBundle, writeAssessment } from "@/services/lessonAssessmentService";
 type Context = { params: Promise<{ courseId: string; lessonId: string; kind: string }> };
 async function respond(request: Request, context: Context, write: boolean) {
   const requestId = randomUUID(), headers = { "Cache-Control": "private, no-store", Vary: "Cookie" };
   try {
-    const user = await currentProductUserFromRequest(request);
-    if (!user) throw new AssessmentError("ASSESSMENT_UNAUTHORISED", 401);
+    const user = await requireAssessmentUser(request);
     const { courseId, lessonId, kind } = await context.params;
     if (kind !== "knowledge" && kind !== "application") throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
     let input: unknown;
     if (write) { try { input = await request.json(); } catch { throw new AssessmentError("ASSESSMENT_INVALID"); } }
     const locale = request.headers.get("x-learning-content-language") ?? undefined;
-    const questionId = request.headers.get("x-application-question-id") ?? undefined;
+    const questionId = kind === "application" ? request.headers.get("x-application-question-id") ?? undefined : undefined;
     if (!write && kind === "application") {
       const params = new URL(request.url).searchParams;
       if (params.get("view") === "status") {

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { AssessmentKind, SavedAssessment } from "@/contracts/lesson-assessment";
-import { AssessmentError } from "@/contracts/lesson-assessment";
+import { APPLICATION_EVALUATION_LEASE_MS, AssessmentError } from "@/contracts/lesson-assessment";
 import { readPrivateText } from "@/repositories/readPrivateText";
 import { systemRoot } from "@/services/fileStore";
 import { persistenceEnabled } from "@/services/persistence/config";
@@ -52,9 +52,27 @@ async function localRead(file: string): Promise<Stored[]> {
   }
   return JSON.parse(raw);
 }
-export async function listLessonAssessments(userId: string, courseId: string): Promise<SavedAssessment[]> {
-  if (persistenceEnabled()) return (await query<{ record: SavedAssessment }>("SELECT record FROM lesson_assessments WHERE user_id=$1 AND course_id=$2 AND NOT (record ? 'tutorSession')", [userId, courseId])).rows.map(row => publicAssessment(row.record));
-  return (await localRead(localPath(userId, courseId))).filter(row => !("tutorSession" in row.record)).map(row => publicAssessment(row.record));
+type AssessmentScope = {
+  lessonId: string; kind: AssessmentKind; contentLanguage?: string; questionId?: string; includeLegacy?: boolean;
+};
+
+/** Full course for the overview, or one attempt plus its possible unqualified
+ * predecessor in the same statement. The historical key belongs to question one only. */
+export async function listLessonAssessments(userId: string, courseId: string, scope?: AssessmentScope): Promise<SavedAssessment[]> {
+  const question = scope?.questionId === "legacy" ? undefined : scope?.questionId;
+  const legacy = scope?.includeLegacy && scope.contentLanguage && question === undefined;
+  const keys = scope && [assessmentStorageId(scope.lessonId, scope.contentLanguage, question)];
+  if (legacy && keys) keys.push(scope.lessonId);
+  const rows = persistenceEnabled()
+    ? (await query<{ record: InternalRecord }>(
+        `SELECT record FROM lesson_assessments WHERE user_id=$1 AND course_id=$2 AND NOT (record ? 'tutorSession')
+         ${scope ? "AND kind=$3 AND lesson_id=ANY($4::text[])" : ""}`,
+        scope ? [userId, courseId, scope.kind, keys] : [userId, courseId])).rows
+    : await localRead(localPath(userId, courseId));
+  return rows.filter(({ record }) => !("tutorSession" in record) && (!scope ||
+    (record.lessonId === scope.lessonId && record.kind === scope.kind && record.applicationQuestionId === question &&
+      (record.contentLanguage === scope.contentLanguage || (legacy && record.contentLanguage === undefined)))))
+    .map(({ record }) => publicAssessment(record));
 }
 
 export async function dueAssessments(now: string, limit = 6): Promise<JobRecord[]> {
@@ -107,13 +125,24 @@ export function checkSubmissionWindow(times: number[], now: number) {
   }
 }
 
-export async function saveLessonAssessment(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, expectedVersion: number, clientEventId: string, payloadHash: string, record: SavedAssessment): Promise<SavedAssessment> {
+export async function saveLessonAssessment(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, expectedVersion: number, clientEventId: string, payloadHash: string, record: SavedAssessment, draft?: { replacing?: string }): Promise<SavedAssessment> {
   function validate(existing?: Stored) {
     if (existing?.lastEventId === clientEventId) {
       if (existing.payloadHash !== payloadHash) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
       return existing.record;
     }
     if ((existing?.record.version || 0) !== expectedVersion) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
+    if (draft) {
+      const evaluation = existing?.record.evaluation;
+      if (draft.replacing !== undefined && evaluation?.id !== draft.replacing)
+        throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
+      if (evaluation?.status === "pending") {
+        const active = evaluation.progress
+          ? draft.replacing === undefined
+          : Date.now() - Date.parse(evaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS;
+        if (active) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
+      }
+    }
     return null;
   }
   // Authored alternate languages share a lesson UUID, but their attempts and
