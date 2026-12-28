@@ -81,6 +81,7 @@ async function seedLeaseState(input: { busy: string; abandoned: string }) {
   const repository = studyGroupRepository();
   await seedGroupAndSession(repository, { sessionId: input.busy, maxParticipants: 4, status: "live" });
   await seedGroupAndSession(repository, { sessionId: input.abandoned, maxParticipants: 4, status: "live" });
+  const renewedAt = nowMs + 60_000;
   const lapsedSeenMs = nowMs - 5 * 60_000;
   const abandonedSeenMs = nowMs - 10 * 60_000;
   await repository.update((store) => {
@@ -99,13 +100,13 @@ async function seedLeaseState(input: { busy: string; abandoned: string }) {
       lastSeenAt: lastSeenMs === null ? null : iso(lastSeenMs)
     });
     store.presences.push(
-      seat(input.busy, "u-renewed", nowMs + 60_000),
+      seat(input.busy, "u-renewed", renewedAt),
       seat(input.busy, "u-lapsed", lapsedSeenMs),
       seat(input.busy, "u-waiting", null, null),
       seat(input.abandoned, "u-gone", abandonedSeenMs)
     );
   });
-  return { repository, lapsedAt: lapsedSeenMs + 30_000, abandonedAt: abandonedSeenMs + 30_000 };
+  return { repository, renewedAt, lapsedAt: lapsedSeenMs + 30_000, abandonedAt: abandonedSeenMs + 30_000 };
 }
 
 test("sweep A abandons only the stale received receipt and leaves the young and settled rows untouched", async () => {
@@ -172,8 +173,10 @@ test("the lease sweep closes lapsed seats at their lease end, keeps renewed seat
 });
 
 test("the heartbeat fast path renews only a still-held seat of a scheduled or live session", async () => {
-  const { repository } = await seedLeaseState({ busy: "s-busy-r4", abandoned: "s-gone-r4" });
-  const nowMs = Date.now();
+  const { repository, renewedAt } = await seedLeaseState({ busy: "s-busy-r4", abandoned: "s-gone-r4" });
+  // Move the request clock forward. Rewinding a live lease in the fixture
+  // would exercise the protection against delayed heartbeats instead.
+  const nowMs = renewedAt + 10_000;
   const at = new Date(nowMs).toISOString();
   const heldSince = new Date(nowMs - 30_000).toISOString();
   const startsBy = new Date(nowMs + 10 * 60_000).toISOString();
@@ -184,6 +187,7 @@ test("the heartbeat fast path renews only a still-held seat of a scheduled or li
     if (held) held.lastSeenAt = new Date(nowMs).toISOString();
   });
   const before = await presenceStates();
+  assert.equal(presenceByUser(before, "s-busy-r4", "u-renewed").last_seen_at?.getTime(), nowMs - 10_000);
 
   assert.equal(await repository.renewSeat({ sessionId: "s-busy-r4", userId: "u-renewed", at, heldSince, startsBy }), true, "a held seat renews");
   assert.equal(await repository.renewSeat({ sessionId: "s-busy-r4", userId: "u-lapsed", at, heldSince, startsBy }), false, "a lapsed seat must enter again");

@@ -1,3 +1,5 @@
+import { displayUserId } from "./roomIdentity";
+
 // Pure helpers for the Live Session room's data channel, kept out of the
 // component so the message contract is unit-testable (bug hunt 2026-10-14).
 
@@ -110,6 +112,6 @@ export function roomDataPacket(packet: { participantIdentity?: string; value?: {
 // page's localised word for an unnamed participant (QA3 room review F9, F10).
 export function roomDataSenderName(input: { participantName?: string; identity: string; members: Array<{ userId: string; displayName: string }>; fallback: string }) {
   if (input.participantName) return input.participantName;
-  const member = input.identity ? input.members.find((item) => item.userId === input.identity) : undefined;
+  const member = input.identity ? input.members.find((item) => item.userId === displayUserId(input.identity)) : undefined;
   return member?.displayName || input.fallback;
 }

@@ -86,6 +86,28 @@ test("My Study Groups lists the newest group first", async () => {
   assert.deepEqual(mine.map((item) => item.id), [second.id, first.id]);
 });
 
+test("Mine preserves legacy duplicate rows, the first active group and missing join times", async () => {
+  const card = await service.createGroup({ actorUserId: "host", title: "First", courseId: "course-1", about: "Legacy group." });
+  const session = await service.scheduleSession({
+    actorUserId: "host", groupId: card.id, title: "Session", startsAt: "2026-09-19T02:05:00.000Z", durationSeconds: 1800, maxParticipants: 2
+  });
+  const snapshot = await repository.read();
+  const [group] = snapshot.groups;
+  const [membership] = snapshot.memberships;
+  snapshot.sessions.find(row => row.id === session.id)!.status = "live";
+  snapshot.groups.push({ ...group, title: "Duplicate ID" }, { ...group, id: "undated", title: "No join time" });
+  snapshot.memberships.push({ ...membership, id: "second", role: "member" }, { ...membership, id: "no-time", groupId: "undated" });
+  // Historic document without joinedAt. The SQL adapter disallows this shape.
+  Reflect.deleteProperty(snapshot.memberships.at(-1)!, "joinedAt");
+  const legacy = serviceWith({ repository: { ...repository, read: async () => snapshot } });
+  const groups = await legacy.listMine("host");
+  assert.deepEqual(groups.map(row => [row.title, row.role, row.memberCount, row.live]), [
+    ["First", "host", 2, true],
+    ["First", "member", 2, true],
+    ["No join time", "host", 1, false],
+  ]);
+});
+
 test("Helpdesk v7: a learner's schedule is their active memberships, those groups and those groups' sessions, nothing else (read only)", async () => {
   access.add("member:course-1");
   const group = await service.createGroup({ actorUserId: "host", title: "Schedule group", courseId: "course-1", about: "About the schedule." });
@@ -1311,6 +1333,31 @@ test("leaving the group cancels the member's future reminder end-to-end", async 
   await service.dispatchDueReminders();
   assert.deepEqual(notes.filter((item) => item.body.includes("Leave session")).map((item) => item.userId).sort(), ["host"]);
   assert.deepEqual(notes.filter((item) => item.catalogue?.templateId === "LIVE_SESSION_REMINDER" && item.catalogue.params.session_title === "Leave session").map((item) => item.userId), ["host"]);
+});
+
+test("request-triggered reminders include sessions entering T-10 while the seat check runs", async () => {
+  const group = await service.createGroup({ actorUserId: "host", title: "Clock", courseId: "course-1" });
+  await service.scheduleSession({ actorUserId: "host", groupId: group.id, title: "Just due",
+    startsAt: "2026-09-19T02:10:01.000Z", durationSeconds: 1800, maxParticipants: 4 });
+  let clock = Date.parse(NOW);
+  const recipients: string[] = [];
+  const local = serviceWith({
+    now: () => new Date(clock),
+    repository: { ...repository, readView: async view => {
+      const store = await repository.read();
+      if ("activity" in view) {
+        const through = view.activity.getTime() + 10 * 60_000;
+        store.sessions = store.sessions.filter(session => Date.parse(session.startsAt) <= through);
+        clock = Date.parse(NOW) + 2_000;
+      }
+      return store;
+    } },
+    notify: async input => { recipients.push(input.userId); },
+  });
+  await local.dispatchDueRemindersOnRequest();
+  assert.deepEqual(recipients, ["host"], "the first poll covers the new reminder window");
+  await Promise.all([local.dispatchDueReminders(), local.dispatchDueRemindersOnRequest()]);
+  assert.deepEqual(recipients, ["host"], "the timer and a second poll cannot repeat the send");
 });
 
 test("request-triggered reminder dispatch is single-flight and throttled to one sweep per window", async () => {

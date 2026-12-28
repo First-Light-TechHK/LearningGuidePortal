@@ -1,13 +1,14 @@
+import { isMainThread } from "node:worker_threads";
 import path from "node:path";
 import { systemRoot } from "@/services/fileStore";
 import { isManagedEnvironment, publicAppOrigin } from "@/services/runtimeConfig";
 import { sendStudyGroupReminderEmail } from "@/services/emailService";
 import { readLearnerCourse, getUserById, listStudyGroupCourses, listStudyGroupReminders, recordUserNotification, withdrawStudyGroupReminders } from "@/services/productStore";
-import { createPostgresStudyGroupRepository } from "@/repositories/studyGroupRepository";
+import { acceptsPlanNotice, createPostgresStudyGroupRepository } from "@/repositories/studyGroupRepository";
 import { readUserDisplayNames } from "@/repositories/learnerReads";
 import { STARTING_SOON_MS, StudyGroupError, type StudyGroupStore } from "./domain";
 import { coalescedWake } from "./rescheduleWorker";
-import { createStudyGroupRepository } from "./repository";
+import { createStudyGroupRepository, type StudyGroupRepository } from "./repository";
 import { createStudyGroupService, tutorAvailabilityFromKs, webhookRejectionLogLine, type StudyGroupNotifyInput, type StudyGroupService, type UserProfile } from "./service";
 import { emitCatalogueNotification } from "@/services/notifications/service";
 import { createLiveKitCloudGateway } from "./liveKitCloudGateway";
@@ -25,7 +26,12 @@ import { getTutorAvailability, streamTutorText, tutorCourseRef } from "@/service
  */
 export async function studyGroupNotify(input: StudyGroupNotifyInput) {
   if (input.catalogue) {
+    const { plan, params } = input.catalogue;
     const result = await emitCatalogueNotification({
+      planGeneration: plan?.generation,
+      accept: plan ? read => read && studyGroupPersistenceBackend() === "postgres"
+        ? acceptsPlanNotice(read, input.sessionId!, input.userId, plan.generation, params.session_time)
+        : plan.current() : undefined,
       templateId: input.catalogue.templateId,
       userId: input.userId,
       eventKey: input.catalogue.eventKey,
@@ -106,9 +112,10 @@ function reminderBodyTitle(body: string): string | null {
 export function studyGroupReminderNotificationStillValid(
   store: StudyGroupStore,
   userId: string,
-  item: { body: string; sessionId?: string; createdAt?: string; kind?: "reminder" | "rescheduled" },
+  item: { body: string; sessionId?: string; createdAt?: string; kind?: "reminder" | "rescheduled"; planGeneration?: number },
   nowMs: number = Date.now()
 ) {
+  if (item.sessionId && !samePlan(store, userId, item.sessionId, item.planGeneration)) return false;
   if (item.sessionId && item.createdAt) {
     const pending = store.sessions.find((session) => session.id === item.sessionId)?.pendingReschedule;
     if (pending && Date.parse(item.createdAt) < Date.parse(pending.movedAt)) return false;
@@ -130,8 +137,8 @@ export function studyGroupReminderNotificationStillValid(
 }
 
 // The reminders view's reader (audit F-6): the strip is polled every 3 s by
-// every signed-in client, and the validity predicate needs the full Study
-// Group store only when the viewer actually has a candidate reminder row —
+// every signed-in client. Load the viewer’s scheduled sessions only when
+// the viewer actually has a candidate reminder row —
 // then exactly one snapshot per call, shared by every row, with no cache
 // across calls (each call judges against that request's own state, so a
 // rescheduled or started Session is filtered on the very next poll). A
@@ -139,11 +146,12 @@ export function studyGroupReminderNotificationStillValid(
 // actions keep withdrawing their rows from storage, so a cancelled reminder
 // disappears immediately, without any read. Exported for the unit test that
 // pins the read behaviour.
-export function createReminderListReader(repository: { read(): Promise<StudyGroupStore> }) {
+export function createReminderListReader(repository: Pick<StudyGroupRepository, "read" | "readView">) {
   return async (userId: string, locale?: "en-GB" | "zh-CN") => {
     let snapshot: Promise<StudyGroupStore> | null = null;
     return listStudyGroupReminders(userId, (item) =>
-      (snapshot ??= repository.read()).then((store) => studyGroupReminderNotificationStillValid(store, userId, item)), locale);
+      (snapshot ??= repository.readView?.({ remindersFor: userId, now: new Date() }) ?? repository.read())
+        .then((store) => studyGroupReminderNotificationStillValid(store, userId, item)), locale);
   };
 }
 
@@ -309,10 +317,15 @@ function runtimeRepository(backend = studyGroupPersistenceBackend()) {
 
 // The scheduler may reach a frozen reminder after a second move or a lost
 // withdrawal. Check the authoritative session, membership and plan again.
-export async function currentStudyGroupReminder(userId: string, sessionId: string, startsAt: unknown) {
+function samePlan(store: StudyGroupStore, userId: string, sessionId: string, generation?: number) {
+  const intent = store.intents.find(row => row.sessionId === sessionId && row.userId === userId);
+  return (intent?.planGeneration ?? 0) === (generation ?? 0);
+}
+
+export async function currentStudyGroupReminder(userId: string, sessionId: string, startsAt: unknown, generation?: number) {
   const store = await runtimeRepository().read({ session: sessionId });
   return store.sessions.some((session) => session.id === sessionId && session.startsAt === startsAt)
-    && studyGroupReminderStillValid(store, userId, sessionId);
+    && samePlan(store, userId, sessionId, generation) && studyGroupReminderStillValid(store, userId, sessionId);
 }
 
 // Unlike the on-demand room timers, this wake-up must survive a restart
@@ -327,7 +340,7 @@ function moveWorker() {
 }
 
 export function startStudyGroupRescheduleWorker() {
-  if (moveWorker()) return;
+  if (!isMainThread || moveWorker()) return;
   const moves = coalescedWake(async () => {
     const due = await runtimeRepository().listPendingReschedules({ now: new Date().toISOString(), limit: 8 });
     if (due.length) await studyGroupService().dispatchReschedules(due);
@@ -492,6 +505,9 @@ export function studyGroupService() {
     }
   });
   services.set(key, service);
+  // Each API worker has its own globalThis. The main Next thread owns
+  // room probes, reminder delivery, reconciliation and operational timers.
+  if (!isMainThread) return service;
   const timers = globalThis as typeof globalThis & { __lgStudyGroupReminderTimers?: Set<string> };
   timers.__lgStudyGroupReminderTimers ??= new Set();
   if (!timers.__lgStudyGroupReminderTimers.has(key)) {

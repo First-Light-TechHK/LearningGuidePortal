@@ -52,11 +52,12 @@ async function seedRandomHistory(seed: number) {
   const pool = getPool();
   const groups = Array.from({ length: 6 }, (_, index) => ({ id: `g${index + 1}`, host: `h${index + 1}`, status: chance(0.2) ? "cancelled" : "active" }));
   for (const group of groups) {
-    await pool.query("INSERT INTO study_groups (id, title, course_id, about, host_user_id, status, created_at, updated_at) VALUES ($1, $1, 'course-1', '', $2, $3, $4, $4)", [group.id, group.host, group.status, TEST_NOW]);
+    await pool.query("INSERT INTO study_groups (id, title, course_id, about, host_user_id, status, created_at, updated_at) VALUES ($1, $1, 'course-1', '', $2, $3, $4, $4)", [group.id, group.host, "active", TEST_NOW]);
     await pool.query("INSERT INTO study_group_memberships (id, group_id, user_id, role, joined_at, left_at) VALUES ($1, $2, $3, 'host', $4, NULL)", [`m-${group.id}-host`, group.id, group.host, TEST_NOW]);
     for (const user of sample(users, 5)) {
       await pool.query("INSERT INTO study_group_memberships (id, group_id, user_id, role, joined_at, left_at) VALUES ($1, $2, $3, 'member', $4, $5)", [`m-${group.id}-${user}`, group.id, user, TEST_NOW, chance(0.3) ? TEST_NOW : null]);
     }
+    if (group.status === "cancelled") await pool.query("UPDATE study_groups SET status='cancelled' WHERE id=$1", [group.id]);
   }
   const sessions: string[] = [];
   const statuses = ["scheduled", "live", "completed", "removed"] as const;

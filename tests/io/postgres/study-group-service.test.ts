@@ -124,17 +124,26 @@ test("a late withdrawal cannot roll back the PostgreSQL product snapshot or recr
       params: { session_title: "Seminar", group_name: "Study", session_date: startsAt, session_time: startsAt, session_link: "/portal/study-groups/sessions/" + sessionId },
     });
     await withdraw("new", second);
+    assert.equal((await notify("new")).created, false, "a move alone does not prove attendance");
+    const repository = studyGroupRepository();
+    await seedGroupAndSession(repository, { sessionId, maxParticipants: 4, status: "scheduled" });
+    await repository.update(store => {
+      store.sessions[0].startsAt = startsAt;
+      store.memberships.push({ id: "planner", groupId: "g-" + sessionId, userId, role: "member", joinedAt: first, leftAt: null });
+      store.intents.push({ id: "intent", sessionId, userId, plannedAt: first, cancelledAt: null, planGeneration: 0 });
+    }, { session: sessionId });
     assert.equal((await notify("new")).created, true);
     await withdraw("old", first);
     assert.equal((await notify("old")).created, false);
     const snapshot = await readProductData();
     assert.equal(snapshot.studyGroupMoves?.[sessionId]?.id, "new");
     assert.equal(snapshot.notifications.filter((item) => item.sessionId === sessionId).length, 1);
-    const independent = await rows<{ move: string; frozen: string }>(
-      `SELECT f.content::jsonb->'studyGroupMoves'->$1::text->>'id' AS move, n.payload->'params'->>'session_time' AS frozen
+    const independent = await rows<{ move: string; current: string; frozen: string }>(
+      `SELECT f.content::jsonb->'studyGroupMoves'->$1::text->>'id' AS move, d.payload->$1::text->>'id' AS current, n.payload->'params'->>'session_time' AS frozen
        FROM app_files f JOIN orm_rows n ON n.table_name = 'notifications' AND n.payload->>'sessionId' = $1
+       JOIN orm_rows d ON d.table_name='doc:studyGroupMoves' AND d.id='studyGroupMoves'
        WHERE f.path = 'learning_guide/product.json'`, [sessionId]);
-    assert.deepEqual(independent, [{ move: "new", frozen: startsAt }]);
+    assert.deepEqual(independent, [{ move: "new", current: "new", frozen: startsAt }]);
     await withdrawStudyGroupReminders({ sessionIds: [sessionId], userId });
     await withdraw("new", second);
     assert.equal((await readProductData()).notifications.some((row) => row.sessionId === sessionId), false);

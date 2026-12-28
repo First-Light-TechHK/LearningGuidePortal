@@ -1,7 +1,7 @@
 "use client";
 
 import { Form, Input, Select } from "antd";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import { clampGroupAbout, GROUP_ABOUT_MAX } from "./studyGroupClient";
@@ -21,6 +21,9 @@ export function CreateStudyGroupForm({ locale, nickname, courses, creating, erro
   const [form] = Form.useForm<GroupFields>();
   const hasCustomTitle = useRef(false);
   const noCourses = courses !== null && courses.length === 0;
+  // The virtual list uses the raw option value for keyboard focus and aria-selected.
+  const courseOptions = useMemo(() => courses?.map(({ id, title, shortDescription }) =>
+    ({ value: id, label: title, shortDescription })) ?? [], [courses]);
   return <PortalProvider locale={locale}>
     <div className={`${className || ""} ${styles.panel}`} style={{ padding: "var(--create-group-padding, 30px)" }}>
     <Form<GroupFields> form={form} className={styles.form} layout="vertical" requiredMark disabled={creating}
@@ -39,14 +42,14 @@ export function CreateStudyGroupForm({ locale, nickname, courses, creating, erro
               event.preventDefault(); event.stopPropagation(); setCourseOpen(false);
             }
           }}
-          fieldNames={{ value: "id", label: "title" }} options={courses ?? []}
+          options={courseOptions} onSelect={() => setCourseOpen(false)}
           onChange={(_id, course) => {
             onCourseChange?.();
             if (!course || Array.isArray(course)) return;
             if (nickname?.trim() && !hasCustomTitle.current) {
               // Reserve space for the separator, parentheses and at least one course character.
               const name = nickname.trim().slice(0, 45).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
-              const courseName = course.title.trim().slice(0, 47 - name.length).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+              const courseName = course.label.trim().slice(0, 47 - name.length).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
               form.setFieldValue("title", `${courseName} (${name})`);
             }
             form.setFieldValue("about", clampGroupAbout(course.shortDescription ?? ""));

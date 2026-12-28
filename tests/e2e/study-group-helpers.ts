@@ -128,6 +128,8 @@ export async function antPick(dialog: Locator, field: "date" | "time", text: str
 export async function antSelect(dialog: Locator, field: string, label: string) {
   await dialog.locator(`#${field}`).click();
   await dialog.locator(`.lg-ant-select-dropdown:not(.lg-ant-select-dropdown-hidden) .lg-ant-select-item-option[title="${label}"]`).click();
+  // Re-selecting the current label leaves its text unchanged while the popup closes.
+  await expect(dialog.locator(`#${field}`)).toHaveAttribute("aria-expanded", "false");
   await expect(dialog.locator(`.lg-ant-select:has(#${field}) .lg-ant-select-content`)).toHaveAttribute("title", label);
 }
 

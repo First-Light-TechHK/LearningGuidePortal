@@ -956,7 +956,8 @@ test("the Study Group popups are real modals: showModal, Escape close, focus in,
   // PortalDialog is where the modal semantics live; pin them so a regression in the
   // shared component cannot silently turn these popups into fake modals again.
   const modal = readFileSync(new URL("../../components/portal/PortalDialog.tsx", import.meta.url), "utf8");
-  assert.match(modal, /node\?\.showModal\(\)/);
+  assert.match(modal, /if \(!node\) return;[\s\S]*node\.showModal\(\)/);
+  assert.match(modal, /node\.close\(\);[\s\S]*unlockBodyScroll\(\);/);
   assert.match(modal, /previousFocus\?\.focus\(\)/);
   assert.match(modal, /onCancel=\{event => \{ event\.preventDefault\(\); event\.stopPropagation\(\); if \(event\.target === event\.currentTarget && !busy\) onClose\(\); \}\}/);
   assert.match(modal, /onKeyDown=\{keepFocusInDialog\}/);

@@ -142,6 +142,22 @@ after(async () => {
   await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
 });
 
+test("Mine only returns the signed-in learner's memberships and the complete public card", async () => {
+  const route = "http://localhost/api/study-groups?view=mine";
+  assert.equal((await call(getGroups, route)).status, 401);
+  const created = await call(postGroup, "http://localhost/api/study-groups", {
+    title: "My group", courseId: "api-course", about: "A new Study Group."
+  }, token);
+  assert.equal(created.status, 200);
+  const card = (await created.json()).data;
+  const owner = await call(getGroups, route, undefined, token);
+  assert.equal(owner.status, 200);
+  assert.deepEqual((await owner.json()).data, [card]);
+  const stranger = await call(getGroups, route + "&userId=" + encodeURIComponent(card.hostUserId), undefined, strangerToken);
+  assert.equal(stranger.status, 200);
+  assert.deepEqual((await stranger.json()).data, []);
+});
+
 test("study group API requires a session, hides sessions until join, and does not store the LiveKit token", async () => {
   const anonymous = await call(postGroup, "http://localhost/api/study-groups", { title: "Group", courseId: "api-course", about: "About" });
   assert.equal(anonymous.status, 401);
@@ -740,4 +756,27 @@ test("M1/L2 (review B 2026-11-03): route status codes for malformed bodies: inva
   assert.equal((await conflict.json()).code, "conflict");
   const typed = await call(patchGroup, groupUrl, { title: "Shapes", about: { text: "object" } }, token, { groupId }, "PATCH");
   assert.equal(typed.status, 400);
+});
+
+test("the four list routes preserve course access, public discovery and the signed-out boundary", async () => {
+  const url = "http://localhost/api/study-groups";
+  const response = await call(postGroup, url, { title: "Public group", courseId: "api-course" }, token);
+  assert.equal(response.status, 200);
+  const { data: group } = await response.json();
+  async function list(view: string, cookie?: string) {
+    const result = await call(getGroups, `${url}?view=${view}`, undefined, cookie);
+    return { status: result.status, body: await result.json() };
+  }
+
+  const [discover, mine, courses, reminders] = await Promise.all([
+    list("discover", strangerToken), list("mine", token), list("courses", memberToken), list("reminders", strangerToken),
+  ]);
+  for (const response of [discover, mine, courses, reminders]) assert.equal(response.status, 200);
+  assert.deepEqual(discover.body.data.map((item: { id: string }) => item.id), [group.id]);
+  assert.deepEqual(mine.body.data.map((item: { id: string }) => item.id), [group.id]);
+  assert.deepEqual(courses.body.data.map((item: { id: string }) => item.id), ["api-course"]);
+  assert.deepEqual(reminders.body.data, []);
+  assert.deepEqual((await list("discover")).body.data, discover.body.data);
+  assert.deepEqual((await list("courses", strangerToken)).body.data, []);
+  for (const view of ["mine", "courses", "reminders"]) assert.equal((await list(view)).status, 401);
 });
