@@ -28,11 +28,18 @@ export function groupSubscriptionRecords(subscriptions: Subscription[], orders: 
   return [...records, ...orphanProducts.values()];
 }
 
+/** Resolve the display state using the same effective end as the subscription period rules. */
+export function subscriptionDisplayState(subscription: Pick<Subscription, "state" | "graceEndsAt" | "validTo">, at: number): Subscription["state"] {
+  if (!["active", "cancel_at_period_end", "grace"].includes(subscription.state)) return subscription.state;
+  const end = subscription.state === "grace" ? subscription.graceEndsAt || subscription.validTo : subscription.validTo;
+  return Date.parse(end) <= at ? "expired" : subscription.state;
+}
+
 /** Display-only sections; does not grant access or change the recorded subscription state. */
 export function subscriptionListRecords(subscriptions: Subscription[], orders: Order[], now = new Date()): import("@/contracts/subscription-records").SubscriptionListRecord[] {
   const at = now.getTime();
-  const stateOf = (s: Subscription | null) => !s ? "unavailable" as const : ["active", "cancel_at_period_end", "grace"].includes(s.state)
-    && Date.parse(s.state === "grace" ? s.graceEndsAt || s.validTo : s.validTo) <= at ? "expired" as const : s.state;
+  const stateOf = (subscription: Subscription | null) =>
+    subscription ? subscriptionDisplayState(subscription, at) : "unavailable" as const;
   const records = groupSubscriptionRecords(subscriptions, orders.filter(order => order.status !== "pending"));
   const merged = new Set<string>();
   // An upgrade is the continuation of the original product's billing history.
