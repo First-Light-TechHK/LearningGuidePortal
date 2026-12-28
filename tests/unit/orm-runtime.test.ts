@@ -129,3 +129,30 @@ test('hydration keeps first matching duplicate position and appends new rows in 
   ]:[]})});
   assert.deepEqual(data.users,[{id:'same',value:3},{id:'same',value:2},{id:'new',value:4}]);
 });
+
+test("notification overlays preserve prepend order, purge old copies and respect document precedence", async () => {
+  for (const table_name of ["notifications", "notificationLog"]) {
+    const initial = [{ id: "purged" }, { id: "retained" }];
+    const rows = [
+      { table_name, id: "first", study_position: "-1", payload: {id:"first"} },
+      { table_name, id: "purged", study_position: "0", payload: {id:"purged",noticePurged:true} },
+      { table_name, id: "last", study_position: "-2", payload: {id:"last"} },
+      { table_name, id: "legacy", payload: {id:"legacy"} },
+    ];
+    const data: Record<string, unknown> = { [table_name]: initial.slice() };
+    const db = { query: async (sql: string) => {
+      if (sql.includes("AS has_positions")) return { rows: [{ has_positions: true }] };
+      if (!sql.includes("FROM orm_rows")) return { rows: [] };
+      assert.match(sql, /SELECT table_name, id, payload, study_position FROM orm_rows/);
+      return { rows };
+    } };
+    await hydrateOrmFromSql(data, db);
+    assert.deepEqual(data[table_name], [{id:"last"},{id:"first"},{id:"retained"},{id:"legacy"}]);
+    const restored = { [table_name]: initial.slice() };
+    await hydrateOrmFromSql(restored, { query: async (sql: string) => ({
+      rows: sql.includes("AS has_positions") ? [{ has_positions: true }]
+        : sql.includes("FROM orm_rows") ? [{table_name:"doc:" + table_name, id:table_name, payload:initial}, ...rows] : []
+    }) });
+    assert.deepEqual(restored[table_name], initial);
+  }
+});

@@ -8,33 +8,30 @@
 // between proofs, and nothing here touches the caller's public schema.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
+import { PRODUCT_TABLES } from "../../../services/migrationOrm";
+import { persistProductSnapshot, publishProductRows } from "../../../services/ormRuntime";
 import { getPool } from "../../../services/persistence/db";
 import { STUDY_GROUP_TABLES, closePool, requireDatabaseUrl, runWorkers, workerResult } from "./harness";
-import type { Catalog } from "./reviewWorkers";
+import { migrationFiles, type Catalog } from "./reviewWorkers";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKER_FILE = path.join(HERE, "reviewWorkers.ts");
-const MIGRATIONS = readdirSync(path.resolve(HERE, "../../../db/migrations")).filter((name) => /^\d{3}_.*\.sql$/.test(name)).sort();
+const MIGRATIONS = migrationFiles();
 const OBJECTS_026_027 = {
   tables: ["helpdesk_rate_hits"],
   indexes: ["helpdesk_rate_hits_key_idx", "study_group_outbox_session_idx", "study_group_presences_open_user_idx"]
 };
-// Declared by migrations 009 and 011 but never mirrored into the bootstrap
-// (predates 026/027; reported by the review, not introduced by it). Listed
-// here so the parity assertion below stays exact: a new drift fails.
-const KNOWN_MIGRATION_ONLY_TABLES = ["product_payment_keys", "wechat_login_tickets"];
-// Declared by the bootstrap only: no db/migrations file creates app_files, so a
-// database built by the migration chain alone fails SCHEMA_PROBE
-// (to_regclass('app_files')) and every first boot takes the DDL path once.
-// Reported by the review; the probe expectation below flips to "ready" the
-// moment a migration mirrors it and this list is emptied.
-const KNOWN_BOOTSTRAP_ONLY_TABLES: string[] = []; // app_files gained 028_app_files.sql
-const KNOWN_GAP_TABLES = [...KNOWN_MIGRATION_ONLY_TABLES, ...KNOWN_BOOTSTRAP_ONLY_TABLES];
-const CHAIN_ALONE_IS_CURRENT = KNOWN_BOOTSTRAP_ONLY_TABLES.length === 0;
+// 009 is required before enabling payments. 011 is the retired WeChat relay
+// (domain-model.md, 2026-10-28). Both remain in the migration contract;
+// an empty bootstrap may omit either table, but may not redefine it.
+const OPTIONAL_IN_BOOTSTRAP = [
+  { table: "product_payment_keys", key: "kind, external_id", checked: "kind", note: "apply 009 before enabling payments" },
+  { table: "wechat_login_tickets", key: "ticket_hash", checked: "target_env", note: "011 is a retired relay" }
+];
 
 type BootstrapResult = { readyBefore: boolean; readyAfter: boolean; catalog: Catalog };
 type MigrateResult = { applied: string[]; readyAfterMigrations: boolean; readyAfterBootstrap?: boolean; migratedCatalog?: Catalog; catalog: Catalog };
@@ -92,7 +89,25 @@ function diffCatalog(left: Catalog, right: Catalog, names: [string, string]): st
   return out;
 }
 
-const belongsToKnownGap = (line: string) => KNOWN_GAP_TABLES.some((table) => line.includes(` ${table}`) || line.includes(`${table}.`) || line.includes(`${table}_`));
+// Remove only objects owned by a genuinely absent table. Matching the
+// formatted diff by substring also hid drift on unrelated objects.
+function expectedBootstrap(migrated: Catalog, bootstrap: Catalog, diagnostic: (message: string) => void): Catalog {
+  const expected = structuredClone(migrated);
+  for (const { table, key, checked, note } of OPTIONAL_IN_BOOTSTRAP) {
+    assert.ok(migrated.tables[table], `migrations must create ${table}`);
+    const constraints = Object.entries(migrated.constraints).filter(([name]) => name.startsWith(`${table}.`));
+    assert.ok(constraints.some(([, def]) => def === `PRIMARY KEY (${key})`), `${table} must have primary key (${key})`);
+    assert.ok(constraints.some(([, def]) => def.startsWith("CHECK ") && def.includes(checked)), `${table} must check ${checked}`);
+    if (table in bootstrap.tables) continue;
+    diagnostic(`Migrations only: ${table} (${note})`);
+    delete expected.tables[table];
+    for (const [name] of constraints) delete expected.constraints[name];
+    for (const [name, def] of Object.entries(migrated.indexes)) {
+      if (def.includes(` ON ${table} `)) delete expected.indexes[name];
+    }
+  }
+  return expected;
+}
 
 let bootstrapOnEmpty: BootstrapResult;
 let chainThenBootstrap: MigrateResult;
@@ -125,37 +140,28 @@ test("(a) ensureSchema on an EMPTY database succeeds in one pass and the freshne
   assert.equal(bootstrapOnEmpty.catalog.indexes.study_group_presences_open_user_idx, "CREATE INDEX study_group_presences_open_user_idx ON study_group_presences USING btree (user_id) WHERE (left_at IS NULL)");
 });
 
-test("(b) every db/migrations file applies in numeric order on an EMPTY database; the chain alone is current only once app_files has a migration (known gap); one bootstrap on top is enough; beyond the known gaps the two sources declare the same objects", () => {
+test("(b) the ordered migration chain is current, unchanged by bootstrap and consistent with fresh bootstrap", (t) => {
   assert.deepEqual(chainThenBootstrap.applied, MIGRATIONS, "every migration file applied, in order");
-  assert.equal(chainThenBootstrap.readyAfterMigrations, CHAIN_ALONE_IS_CURRENT, CHAIN_ALONE_IS_CURRENT
-    ? "after the whole chain, SCHEMA_PROBE is ready: ensureSchema runs no DDL"
-    : `the chain alone cannot satisfy SCHEMA_PROBE while ${KNOWN_BOOTSTRAP_ONLY_TABLES.join(", ")} has no migration (known gap)`);
-  assert.equal(chainThenBootstrap.readyAfterBootstrap, true, "one bootstrap on top of the chain makes the probe ready");
+  assert.equal(chainThenBootstrap.readyAfterMigrations, true, "the full chain satisfies SCHEMA_PROBE");
+  assert.equal(chainThenBootstrap.readyAfterBootstrap, true, "bootstrap preserves freshness");
   const migrated = chainThenBootstrap.migratedCatalog as Catalog;
+  assert.ok(migrated.tables.app_files, "migration 028 supplies file storage before bootstrap");
   assert.ok(migrated.tables.reporting_page_events, "the migration chain creates reporting event storage before bootstrap");
-  const addedByBootstrap = diffCatalog(migrated, chainThenBootstrap.catalog, ["migrations", "migrations+bootstrap"]);
-  assert.deepEqual(addedByBootstrap.filter((line) => !belongsToKnownGap(line)), [], "on top of the chain the bootstrap adds nothing beyond the known gap");
-  for (const table of KNOWN_BOOTSTRAP_ONLY_TABLES) {
-    assert.ok(!(table in migrated.tables), `${table} is still missing from the chain (empty KNOWN_BOOTSTRAP_ONLY_TABLES once a migration creates it)`);
-    assert.ok(table in chainThenBootstrap.catalog.tables, `${table} is created by the bootstrap`);
-  }
-  const drift = diffCatalog(migrated, bootstrapOnEmpty.catalog, ["migrations", "bootstrap"]);
-  const unexpected = drift.filter((line) => !belongsToKnownGap(line));
-  assert.deepEqual(unexpected, [], "objects declared by one source and not the other (beyond the known gaps)");
-  const known = drift.filter(belongsToKnownGap);
-  for (const table of KNOWN_MIGRATION_ONLY_TABLES) assert.ok(known.includes(`table ${table}: only in migrations`), `${table} is still the known migration-only table (update KNOWN_MIGRATION_ONLY_TABLES when the bootstrap mirrors it)`);
+  assert.deepEqual(diffCatalog(migrated, chainThenBootstrap.catalog, ["migrations", "migrations+bootstrap"]), []);
+  const expected = expectedBootstrap(migrated, bootstrapOnEmpty.catalog, (message) => t.diagnostic(message));
+  assert.deepEqual(diffCatalog(expected, bootstrapOnEmpty.catalog, ["migrations", "bootstrap"]), []);
 });
 
 test("(c) the migration chain, 026 and 027 included, applied twice on an EMPTY database is idempotent and ends with the same schema", async () => {
   const [result] = await spawn<MigrateResult>([{ mode: "migrate", env: { DATABASE_URL: await emptySchema(), LG_IO_MIGRATE_TIMES: "2" } }]);
   assert.deepEqual(result.applied, MIGRATIONS);
-  assert.equal(result.readyAfterMigrations, CHAIN_ALONE_IS_CURRENT);
+  assert.equal(result.readyAfterMigrations, true);
   assert.deepEqual(diffCatalog(result.catalog, chainThenBootstrap.migratedCatalog as Catalog, ["twice", "once"]), []);
 });
 
-test("(d) a database that stopped at migration 025 is not current; ensureSchema adds exactly the 026/027 objects and nothing else", async () => {
+test("(d) a database that stopped at migration 025 is not current; ensureSchema brings it to parity with the full chain", async () => {
   const [result] = await spawn<MigrateResult>([{ mode: "migrate", env: { DATABASE_URL: await emptySchema(), LG_IO_MIGRATE_UPTO: "25", LG_IO_THEN_BOOTSTRAP: "1" } }]);
-  assert.deepEqual(result.applied, MIGRATIONS.filter((name) => Number(name.slice(0, 3)) <= 25));
+  assert.deepEqual(result.applied, migrationFiles(25));
   assert.equal(result.readyAfterMigrations, false, "the probe must notice the missing 026/027 objects");
   const before = result.migratedCatalog as Catalog;
   for (const table of OBJECTS_026_027.tables) assert.ok(!(table in before.tables), `${table} absent before`);
@@ -163,7 +169,137 @@ test("(d) a database that stopped at migration 025 is not current; ensureSchema 
   assert.equal(result.readyAfterBootstrap, true);
   for (const table of OBJECTS_026_027.tables) assert.ok(table in result.catalog.tables, `${table} added by the bootstrap`);
   for (const index of OBJECTS_026_027.indexes) assert.ok(index in result.catalog.indexes, `${index} added by the bootstrap`);
-  // ... and the result is the schema the full chain builds (009/011 are in both here; app_files is the known bootstrap-only table).
-  const drift = diffCatalog(result.catalog, chainThenBootstrap.migratedCatalog as Catalog, ["025+bootstrap", "full chain"]);
-  assert.deepEqual(drift.filter((line) => !KNOWN_BOOTSTRAP_ONLY_TABLES.some((table) => line.includes(` ${table}`) || line.includes(`${table}.`) || line.includes(`${table}_`))), []);
+  // 025 already includes 009 and 011. No omissions are allowed on upgrade.
+  assert.deepEqual(diffCatalog(result.catalog, chainThenBootstrap.migratedCatalog as Catalog, ["025+bootstrap", "full chain"]), []);
+});
+
+test("(e) an index-only upgrade from 037 preserves certified coverage", async () => {
+  const url = await emptySchema();
+  const schema = schemas[schemas.length - 1];
+  const [old] = await spawn<MigrateResult>([{ mode: "migrate", env: { DATABASE_URL: url, LG_IO_MIGRATE_UPTO: "37" } }]);
+  assert.equal(old.readyAfterMigrations, false);
+  await getPool().query(`INSERT INTO ${schema}.product_row_state(singleton, ordered_rows, notice_rows, registration_rows)
+    VALUES (true, true, true, true)`);
+  const [upgraded] = await spawn<BootstrapResult>([{ mode: "bootstrap", env: { DATABASE_URL: url } }]);
+  assert.equal(upgraded.readyAfter, true);
+  assert.deepEqual(diffCatalog(chainThenBootstrap.catalog, upgraded.catalog, ["migrations", "upgrade"]), []);
+  const state = await getPool().query(`SELECT 1 FROM ${schema}.product_row_state
+    WHERE singleton AND ordered_rows AND notice_rows AND registration_rows`);
+  assert.equal(state.rowCount, 1);
+});
+
+test("(f) 037 to 038 SQL, then 038 to 039 bootstrap preserve independent coverage, including trigger repair", async () => {
+  const url = await emptySchema();
+  const schema = schemas[schemas.length - 1];
+  await spawn<MigrateResult>([{ mode: "migrate", env: { DATABASE_URL: url, LG_IO_MIGRATE_UPTO: "37" } }]);
+  const state = schema + ".product_row_state";
+  await getPool().query(`INSERT INTO ${state}(singleton,ordered_rows,notice_rows,registration_rows) VALUES(true,true,true,true)`);
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL search_path TO " + schema);
+    await client.query(readFileSync(path.resolve(HERE, "../../../db/migrations/038_notice_log_position.sql"), "utf8"));
+    const at38 = await client.query(`SELECT 1 FROM product_row_state WHERE singleton AND ordered_rows
+      AND notice_rows AND registration_rows AND to_regclass('orm_notification_log_position_idx') IS NOT NULL`);
+    assert.equal(at38.rowCount, 1);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally { client.release(); }
+
+  const upgrade = async () => {
+    const [result] = await spawn<BootstrapResult>([{ mode: "bootstrap", env: { DATABASE_URL: url } }]);
+    assert.equal(result.readyBefore, false);
+    assert.equal(result.readyAfter, true);
+    assert.deepEqual(diffCatalog(chainThenBootstrap.catalog, result.catalog, ["migrations", "upgraded"]), []);
+    const at39 = await getPool().query(`SELECT reset_rows FROM ${state}
+      WHERE singleton AND ordered_rows AND notice_rows AND registration_rows`);
+    assert.deepEqual(at39.rows, [{ reset_rows: false }]);
+  };
+  await upgrade();
+  await getPool().query("UPDATE " + state + " SET reset_rows=true");
+  await getPool().query("ALTER TABLE " + schema + ".orm_rows DISABLE TRIGGER reset_token_removed");
+  await upgrade();
+});
+
+test("(g) 039 to 040 adds membership and intent generations without invalidating product coverage", async () => {
+  const url = await emptySchema();
+  const schema = schemas[schemas.length - 1];
+  const [old] = await spawn<MigrateResult>([{ mode: "migrate", env: { DATABASE_URL: url, LG_IO_MIGRATE_UPTO: "39" } }]);
+  assert.equal(old.readyAfterMigrations, false);
+  await getPool().query(`INSERT INTO ${schema}.product_row_state(singleton,ordered_rows,notice_rows,registration_rows,reset_rows)
+    VALUES(true,true,true,true,true)`);
+  const [result] = await spawn<BootstrapResult>([{ mode: "bootstrap", env: { DATABASE_URL: url } }]);
+  assert.equal(result.readyBefore, false);
+  assert.equal(result.readyAfter, true);
+  assert.deepEqual(diffCatalog(chainThenBootstrap.catalog, result.catalog, ["chain", "upgrade"]), []);
+  const coverage = await getPool().query(`SELECT 1 FROM ${schema}.product_row_state
+    WHERE singleton AND ordered_rows AND notice_rows AND registration_rows AND reset_rows`);
+  assert.equal(coverage.rowCount, 1);
+});
+
+test("(h) 041 upgrades and repairs the conversation guards without certifying old rows", async () => {
+  const url = await emptySchema();
+  const schema = schemas[schemas.length - 1];
+  const [old] = await spawn<MigrateResult>([{ mode: "migrate", env: { DATABASE_URL: url, LG_IO_MIGRATE_UPTO: "40" } }]);
+  assert.equal(old.readyAfterMigrations, false);
+  const state = schema + ".product_row_state";
+  await getPool().query(`INSERT INTO ${state}(singleton,ordered_rows,notice_rows,registration_rows,reset_rows)
+    VALUES(true,true,true,true,true)`);
+  const upgrade = async () => {
+    const [result] = await spawn<BootstrapResult>([{ mode: "bootstrap", env: { DATABASE_URL: url } }]);
+    assert.equal(result.readyBefore, false);
+    assert.equal(result.readyAfter, true);
+    assert.deepEqual(diffCatalog(chainThenBootstrap.catalog, result.catalog, ["chain", "upgrade"]), []);
+    const row = await getPool().query(`SELECT conversation_rows FROM ${state}
+      WHERE singleton AND ordered_rows AND notice_rows AND registration_rows AND reset_rows`);
+    assert.deepEqual(row.rows, [{ conversation_rows: false }]);
+  };
+  await upgrade();
+  await getPool().query("UPDATE " + state + " SET conversation_rows=true");
+  await getPool().query("ALTER TABLE " + schema + ".orm_rows DISABLE TRIGGER conversation_removed");
+  await upgrade();
+});
+
+test("(i) 041 certifies only an unambiguous conversation mirror and preserves coverage on state edits", async () => {
+  const url = await emptySchema();
+  const schema = schemas[schemas.length - 1];
+  await spawn<MigrateResult>([{ mode: "migrate", env: { DATABASE_URL: url } }]);
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL search_path TO " + schema);
+    const row = { id: "a", userId: "u", courseId: "c", lessonId: null, mode: "lecture", messages: [] };
+    const coverage = async () => (await client.query("SELECT conversation_rows FROM product_row_state WHERE singleton")).rows;
+    const publish = async (conversations: unknown, valid: boolean) => {
+      const data = { ...Object.fromEntries(PRODUCT_TABLES.map(name => [name, []])), version: 1, conversations };
+      assert.equal(await persistProductSnapshot(data, client), true);
+      await publishProductRows(data, client);
+      assert.deepEqual(await coverage(), [{ conversation_rows: valid }]);
+    };
+    await publish([], true);
+    for (const invalid of [undefined, [row, row], [{ ...row, id: "" }], [{ ...row, userId: 1 }],
+      [{ ...row, courseId: " " }], [{ ...row, lessonId: undefined }], [{ ...row, lessonId: "" }]]) {
+      await publish(invalid, false);
+    }
+    await publish([row, { ...row, id: "b" }, { ...row, id: "c", lessonId: "lesson" }], true);
+    const where = "WHERE table_name='conversations' AND id='a'";
+    await client.query(`UPDATE orm_rows SET payload=payload || '{"coursewareStates":{}}' ${where}`);
+    assert.deepEqual(await coverage(), [{ conversation_rows: true }]);
+    for (const sql of [
+      ...["id", "userId", "courseId", "lessonId"].map(key => `UPDATE orm_rows SET payload=payload || '{"${key}":"other"}' ${where}`),
+      `UPDATE orm_rows SET id='other' ${where}`, `UPDATE orm_rows SET table_name='other' ${where}`,
+      `INSERT INTO orm_rows(table_name,id,payload) SELECT table_name,'d',payload || '{"id":"d"}' FROM orm_rows ${where}`,
+      `DELETE FROM orm_rows ${where}`, "TRUNCATE orm_rows",
+    ]) {
+      await client.query("SAVEPOINT edit");
+      await client.query(sql);
+      assert.notEqual((await coverage())[0]?.conversation_rows, true, sql);
+      await client.query("ROLLBACK TO edit");
+    }
+  } finally {
+    await client.query("ROLLBACK");
+    client.release();
+  }
 });

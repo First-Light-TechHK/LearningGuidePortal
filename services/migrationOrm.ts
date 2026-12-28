@@ -62,9 +62,10 @@ export const PRODUCT_TABLES = [
   "emailBindingTokens",
   "stripeEvents",
   "orderActivities",
+  "studentAdminEvents",
 ] as const;
 
-export const PRODUCT_DOCS = ["portalContent", "paymentSettings"] as const;
+export const PRODUCT_DOCS = ["portalContent", "paymentSettings", "notificationJobState"] as const;
 
 export const PROTECTED_TABLES = ["users", "sessions", "accounts", "orders", "quotes", "subscriptions", "entitlements", "studyRecords", "studyEvents", "conversations", "notifications", "notificationTemplates", "notificationBroadcasts", "notificationLog", "verificationTokens", "passwordResetTokens", "emailBindingTokens", "stripeEvents"] as const;
 
