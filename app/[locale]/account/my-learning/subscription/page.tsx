@@ -1,3 +1,4 @@
+import { headerAvatar } from "@/lib/avatarVersion.server";
 import { redirect } from "next/navigation";
 import { AccountNav } from "@/components/portal/AccountNav";
 import { PortalHeader } from "@/components/portal/PortalHeader";
@@ -33,7 +34,7 @@ export default async function SubscriptionPage({ params, searchParams }: { param
   const orders = await presentSubscriptionOrders(overview.orders.filter(order => order.status !== "pending"), paymentReturn);
   const messages = getMessages(locale);
   return <main className="portal-page portal-account-page subscription-design-page">
-    <PortalHeader locale={locale} active="my-learning" signedIn displayName={user.nickname} avatarUrl={user.avatarPath ? "/api/my-learning/avatar" : undefined} />
+    <PortalHeader locale={locale} active="my-learning" signedIn displayName={user.nickname} avatarUrl={headerAvatar(user)} />
     <AccountNav locale={locale} copy={messages.account} />
     <section className="portal-section portal-section-first">
       <h1>{messages.account.subscription}</h1>

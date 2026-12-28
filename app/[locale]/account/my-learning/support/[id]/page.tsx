@@ -1,3 +1,4 @@
+import { headerAvatar } from "@/lib/avatarVersion.server";
 import { notFound, redirect } from "next/navigation";
 import { HelpdeskProblem, isTicketId, type TicketDetail } from "@/contracts/helpdesk";
 import { EnquiryDetail } from "@/components/helpdesk/EnquiryDetail";
@@ -29,7 +30,7 @@ export default async function EnquiryPage({ params }: { params: Promise<{ locale
     unavailable = true;
   }
   return <main className="portal-page portal-account-page helpdesk-account-page">
-    <PortalHeader locale={locale} active="my-learning" signedIn displayName={user.nickname} avatarUrl={user.avatarPath ? "/api/my-learning/avatar" : undefined} />
+    <PortalHeader locale={locale} active="my-learning" signedIn displayName={user.nickname} avatarUrl={headerAvatar(user)} />
     <AccountNav locale={locale} copy={messages.account} />
     <section className="portal-section portal-section-first helpdesk-account-section">
       {ticket ? <EnquiryDetail key={ticket.id} locale={locale} copy={messages.helpdesk} config={helpdeskUiConfig()} initial={ticket} /> : unavailable ? <p role="alert" className="helpdesk-inline-error">{messages.helpdesk.errors.unavailable}</p> : null}

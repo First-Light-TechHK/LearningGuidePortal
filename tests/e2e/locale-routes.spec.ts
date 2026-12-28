@@ -272,7 +272,9 @@ async function visit(f: Fixtures, row: Row) {
       await page.locator(".settings-save-row button").click();
       const result = await saved;
       expect(result.status()).toBe(200);
-      expect(result.request().postDataJSON().country).toBe(f.region.code);
+      const suggestion = result.request().postDataJSON();
+      expect(suggestion.countryIfUnset).toBe(f.region.code);
+      expect(suggestion).not.toHaveProperty("country");
       await expect(page.getByRole("status").filter({ hasText: getMessages(opposite).settingsPage.saved })).toBeVisible();
       expect((await profile(page.context())).country).toBe(f.region.code);
       await page.reload({ waitUntil: "domcontentloaded" });

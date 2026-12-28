@@ -1,3 +1,4 @@
+import { headerAvatar } from "@/lib/avatarVersion.server";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import type { TicketSummary } from "@/contracts/helpdesk";
@@ -25,7 +26,7 @@ export default async function EnquiriesPage({ params }: { params: Promise<{ loca
   let tickets: TicketSummary[] | null = null;
   try { tickets = (await helpdeskService().listLearnerTickets(learnerIdentity(user))).tickets; } catch { tickets = null; }
   return <main className="portal-page portal-account-page helpdesk-account-page">
-    <PortalHeader locale={locale} active="my-learning" signedIn displayName={user.nickname} avatarUrl={user.avatarPath ? "/api/my-learning/avatar" : undefined} />
+    <PortalHeader locale={locale} active="my-learning" signedIn displayName={user.nickname} avatarUrl={headerAvatar(user)} />
     <AccountNav locale={locale} copy={messages.account} />
     <section className="portal-section portal-section-first helpdesk-account-section">
       <div className="helpdesk-list-heading"><div><h1>{copy.list.title}</h1><p>{copy.list.intro}</p></div><Link prefetch={false} className="helpdesk-submit-button" href={paths.form}>{copy.list.newEnquiry}</Link></div>
