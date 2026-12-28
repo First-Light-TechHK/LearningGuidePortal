@@ -42,3 +42,39 @@ test("rejects deleted, duplicate and foreign IDs, invalid durations and multiple
     (d: ReturnType<typeof input>) => { d.sections[0].lessons[0].isPublic = true; d.sections[0].lessons.push({ ...d.sections[0].lessons[0], id: "new-second" }); },
   ]) { const draft = input(); mutate(draft); assert.throws(() => applyCourseDraft(course, draft), AuthoringError); }
 });
+
+test("legacy moves preserve the stored rich lesson for every accepted spelling of its ID", () => {
+  const existing = structuredClone(course);
+  const original = existing.sections[0].lessons[0];
+  original.summary = "Keep this summary";
+  original.contents = [{ id: "point", type: "text", mode: "lecture", title: "Part one", html: "<p>Rich content</p>", nodes: [] }];
+  const draft = input();
+  const moved = draft.sections[0].lessons.splice(0)[0];
+  moved.id = " l1 ";
+  moved.body = "Legacy placeholder";
+  draft.sections.push({ id: "new-two", title: "Two", lessons: [moved] });
+  const result = applyCourseDraft(existing, draft);
+  const saved = result.sections[1].lessons[0];
+  assert.equal(saved.id, "l1");
+  assert.deepEqual(saved.contents, original.contents);
+  assert.equal(saved.summary, original.summary);
+  assert.match(saved.body, /Rich content/);
+  assert.deepEqual(result.archivedSections, []);
+  draft.sections[0].lessons.push({ ...moved, id: "l1" });
+  assert.throws(() => applyCourseDraft(existing, draft), AuthoringError);
+});
+
+test("bulk removal needs explicit consent for every missing lesson and archives in course order", () => {
+  const existing = structuredClone(course);
+  existing.sections[0].lessons = Array.from({ length: 1000 }, (_, i) => ({ ...course.sections[0].lessons[0], id: "lesson-" + i }));
+  const draft = input();
+  draft.sections[0].lessons = [existing.sections[0].lessons[499]];
+  const removed = existing.sections[0].lessons.filter((_, i) => i !== 499);
+  const removedLessonIds = removed.map(lesson => lesson.id).reverse();
+  const changed = applyCourseDraft(existing, { ...draft, removedLessonIds });
+  assert.deepEqual(changed.archivedSections?.[0].lessons, removed);
+  assert.deepEqual(changed.sections[0].lessons.map(l => l.id), ["lesson-499"]);
+  for (const ids of [removedLessonIds.slice(1), [...removedLessonIds, "lesson-499"], ["foreign"]]) {
+    assert.throws(() => applyCourseDraft(existing, { ...draft, removedLessonIds: ids }), AuthoringError);
+  }
+});

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { seedLegacyPendingSession } from "./helpers/pending-account";
 import { test } from "node:test";
 import { isolate } from "../io/harness";
 
@@ -9,8 +10,11 @@ test("Google activation removes unproven passwords, sessions and pre-activation 
     const user = await store.registerUser({ email: "victim@example.test", password: "attacker-password" });
     const verification = await store.issueEmailVerificationToken(user.id);
     const reset = await store.issuePasswordResetToken(user.id);
-    const session = await store.createSession(user.id);
+    const session = await seedLegacyPendingSession(user.id);
+    const hasLegacySession = async () => (await store.ensureProductData()).sessions.some(row => row.id === session.id);
+    assert.equal(await hasLegacySession(), true);
     await store.getOrCreateSocialUser({ provider: "google", providerSubject: "victim-google", email: user.email });
+    assert.equal(await hasLegacySession(), false);
     await assert.rejects(store.authenticateUser(user.email!, "attacker-password"), /incorrect/);
     assert.equal(await store.getUserBySessionToken(session.token), null);
     await assert.rejects(store.verifyEmailToken(verification), /invalid/);

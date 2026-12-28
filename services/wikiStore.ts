@@ -231,17 +231,43 @@ function makeEntry(title: string, content: string, order: number): WikiEntry {
   };
 }
 
+const WIKI_EDIT_READ_ERROR = "Could not read the existing wiki page. Please try again.";
+
+type WikiPageRead = { kind: "page"; page: WikiPageDocument } | { kind: "missing" | "unavailable" };
+
+async function readWikiPage(courseId: string, knowledgeId: string): Promise<WikiPageRead> {
+  try {
+    const page = JSON.parse(await readText(pageJsonPath(courseId, knowledgeId))) as WikiPageDocument | null;
+    if (!page || typeof page.title !== "string" || (page.entries != null && !Array.isArray(page.entries))) {
+      return { kind: "unavailable" };
+    }
+    const entries = [...(page.entries ?? [])].sort((a, b) => a.order - b.order);
+    return { kind: "page", page: { ...page, entries } };
+  } catch (error) {
+    return { kind: (error as NodeJS.ErrnoException | null | undefined)?.code === "ENOENT" ? "missing" : "unavailable" };
+  }
+}
+
 export async function getWikiPage(courseId: string, knowledgeId: string): Promise<WikiPageDocument | null> {
-  const page = await readJson<WikiPageDocument | null>(pageJsonPath(courseId, knowledgeId), null);
-  if (!page) return null;
-  return { ...page, entries: [...(page.entries || [])].sort((a, b) => a.order - b.order) };
+  const result = await readWikiPage(courseId, knowledgeId);
+  return result.kind === "page" ? result.page : null;
+}
+
+async function readWikiPageForEdit(courseId: string, knowledgeId: string): Promise<WikiPageDocument | null> {
+  const result = await readWikiPage(courseId, knowledgeId);
+  if (result.kind === "unavailable") throw new Error(WIKI_EDIT_READ_ERROR);
+  return result.kind === "page" ? result.page : null;
+}
+
+function wikiMarkdown(page: WikiPageDocument) {
+  return [`# ${page.title}`, ...page.entries.map((entry) => `## ${entry.title}\n\n${entry.content}`)].join("\n\n").trim();
 }
 
 export async function readExistingWikiMarkdown(courseId: string, knowledgeId: string) {
-  const page = await getWikiPage(courseId, knowledgeId);
-  if (page?.entries?.length) {
-    return [`# ${page.title}`, ...page.entries.map((entry) => `## ${entry.title}\n\n${entry.content}`)].join("\n\n").trim();
-  }
+  const result = await readWikiPage(courseId, knowledgeId);
+  if (result.kind === "page") return wikiMarkdown(result.page);
+  // Only Markdown-only legacy pages lack an authoritative JSON document.
+  if (result.kind !== "missing") return "";
   try {
     return (await readText(pageMarkdownPath(courseId, knowledgeId))).trim();
   } catch {
@@ -258,24 +284,57 @@ async function writeWikiPage(page: WikiPageDocument) {
   page.updatedAt = now();
   await ensureDir(wikiDir(page.courseId, page.knowledgeId));
   await atomicWriteJson(pageJsonPath(page.courseId, page.knowledgeId), page);
-  await syncWikiMarkdown(page.courseId, page.knowledgeId, page);
+  try {
+    await syncWikiMarkdown(page.courseId, page.knowledgeId, page);
+  } catch (error) {
+    // The JSON commit is already visible. Rejecting it here can repeat the edit on retry.
+    console.warn("Wiki Markdown mirror was not updated", (error as NodeJS.ErrnoException).code ?? "write_failed");
+  }
+}
+
+async function newWikiPage(courseId: string, knowledgeId: string, entries: WikiEntry[], title?: string): Promise<WikiPageDocument> {
+  const pageTitle = title ?? ((await getKnowledge(courseId, knowledgeId))?.title || knowledgeId);
+  return { courseId, knowledgeId, title: pageTitle, status: "Draft", entries, updatedAt: now() };
+}
+
+async function readWikiPageForIncrementalUpdate(courseId: string, knowledgeId: string): Promise<WikiPageDocument> {
+  const page = await readWikiPageForEdit(courseId, knowledgeId);
+  if (page) return page;
+
+  let markdown: string;
+  try {
+    markdown = (await readText(pageMarkdownPath(courseId, knowledgeId))).replace(/\r\n/g, "\n").trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null | undefined)?.code === "ENOENT") {
+      return newWikiPage(courseId, knowledgeId, []);
+    }
+    throw new Error(WIKI_EDIT_READ_ERROR);
+  }
+  if (!markdown) return newWikiPage(courseId, knowledgeId, []);
+
+  const title = /^# ([^\n]+)(?:\n|$)/.exec(markdown)?.[1];
+  const cannotPreserve = "Could not safely update the existing wiki page.";
+  // The draft parser treats each H2 as a separate entry, including ones inside fences or HTML blocks.
+  // An Incremental Update heading can also be part of the preceding entry.
+  if (!title || /^(?:[ \t]*(?:\x60{3,}|~{3,}|<)|## Incremental Update[ \t]*$)/m.test(markdown)) {
+    throw new Error(cannotPreserve);
+  }
+  const entries = markdown.includes("\n") ? parseDraftOutputToEntries(markdown) : [];
+  const recovered = await newWikiPage(courseId, knowledgeId, entries, title);
+  if (wikiMarkdown(recovered) !== markdown) throw new Error(cannotPreserve);
+  return recovered;
+}
+
+async function createWikiPage(courseId: string, knowledgeId: string, entries: WikiEntry[]) {
+  const page = await newWikiPage(courseId, knowledgeId, entries);
+  await writeWikiPage(page);
+  return page;
 }
 
 export async function createWikiFromDraftOutput(courseId: string, knowledgeId: string) {
   const draft = await readGeneratedOutput(courseId, knowledgeId);
   if (!draft.trim()) throw new Error("Please generate a draft first.");
-  const knowledge = await getKnowledge(courseId, knowledgeId);
-  const time = now();
-  const page: WikiPageDocument = {
-    courseId,
-    knowledgeId,
-    title: knowledge?.title || knowledgeId,
-    status: "Draft",
-    entries: parseDraftOutputToEntries(draft),
-    updatedAt: time
-  };
-  await writeWikiPage(page);
-  return page;
+  return createWikiPage(courseId, knowledgeId, parseDraftOutputToEntries(draft));
 }
 
 export async function createWikiFromImportedSources(courseId: string, knowledgeId: string, sources: ImportedSourceContent[]) {
@@ -284,33 +343,24 @@ export async function createWikiFromImportedSources(courseId: string, knowledgeI
     .filter((source) => source.content);
   if (!readableSources.length) throw new Error("No readable source text was extracted from the selected files.");
 
-  const usedTitles = new Set<string>();
-  const entries: WikiEntry[] = [];
-  for (const source of readableSources) {
-    entries.push(...parseImportedSourceToEntries(source, entries.length + 1, usedTitles));
-  }
+  const entries = importedEntries(readableSources);
   if (!entries.length) throw new Error("No wiki entries could be imported from the selected files.");
 
-  const knowledge = await getKnowledge(courseId, knowledgeId);
-  const time = now();
-  const page: WikiPageDocument = {
-    courseId,
-    knowledgeId,
-    title: knowledge?.title || knowledgeId,
-    status: "Draft",
-    entries,
-    updatedAt: time
-  };
-  await writeWikiPage(page);
+  const page = await createWikiPage(courseId, knowledgeId, entries);
   return { page, importedEntryCount: entries.length, importedSourceCount: readableSources.length };
 }
 
-export function buildImportSourceOutputMarkdown(sources: ImportedSourceContent[]) {
+function importedEntries(sources: ImportedSourceContent[]) {
   const usedTitles = new Set<string>();
   const entries: WikiEntry[] = [];
   for (const source of sources) {
     entries.push(...parseImportedSourceToEntries(source, entries.length + 1, usedTitles));
   }
+  return entries;
+}
+
+export function buildImportSourceOutputMarkdown(sources: ImportedSourceContent[]) {
+  const entries = importedEntries(sources);
   return { entries, markdown: importedSourceEntriesToMarkdown(entries) };
 }
 
@@ -318,17 +368,7 @@ export async function createWikiFromImportSourceOutput(courseId: string, knowled
   if (!markdown.trim()) throw new Error("Import Source Output is empty.");
   const entries = parseDraftOutputToEntries(markdown);
   if (!entries.length) throw new Error("No wiki entries were found in Import Source Output.");
-  const knowledge = await getKnowledge(courseId, knowledgeId);
-  const time = now();
-  const page: WikiPageDocument = {
-    courseId,
-    knowledgeId,
-    title: knowledge?.title || knowledgeId,
-    status: "Draft",
-    entries,
-    updatedAt: time
-  };
-  await writeWikiPage(page);
+  const page = await createWikiPage(courseId, knowledgeId, entries);
   return { page, importedEntryCount: entries.length, entryTitles: entries.map((entry) => entry.title) };
 }
 
@@ -346,51 +386,31 @@ export async function applyIncrementalWikiUpdate(courseId: string, knowledgeId: 
     throw new Error("No applicable incremental wiki entries were found.");
   }
 
-  const knowledge = await getKnowledge(courseId, knowledgeId);
-  const existingPage = await getWikiPage(courseId, knowledgeId);
-  const time = now();
-  const page: WikiPageDocument = existingPage || {
-    courseId,
-    knowledgeId,
-    title: knowledge?.title || knowledgeId,
-    status: "Draft",
-    entries: [],
-    updatedAt: time
-  };
-
+  const page = await readWikiPageForIncrementalUpdate(courseId, knowledgeId);
+  // Duplicate titles are legal. Keep the first match in page order, including entries added in this batch.
+  const first = new Map<string, WikiEntry>();
+  for (const entry of page.entries) if (!first.has(entry.title)) first.set(entry.title, entry);
   let updatedCount = 0;
   let addedCount = 0;
-  const findEntryIndex = (title: string) => page.entries.findIndex((entry) => entry.title === title);
 
-  for (const update of parsed.suggestedUpdates) {
-    const index = findEntryIndex(update.existingTitle);
-    if (index >= 0) {
-      page.entries[index] = {
-        ...page.entries[index],
-        content: incrementalAppend(page.entries[index].content, update.content),
-        updatedAt: now()
-      };
+  function apply(title: string, content: string, fallbackTitle = title) {
+    const entry = first.get(title);
+    if (entry) {
+      entry.content = incrementalAppend(entry.content, content);
+      entry.updatedAt = now();
       updatedCount += 1;
     } else {
-      page.entries.push(makeEntry(`${update.existingTitle} - Suggested Update`, update.content, page.entries.length + 1));
+      const added = makeEntry(fallbackTitle, content, page.entries.length + 1);
+      page.entries.push(added);
+      if (!first.has(added.title)) first.set(added.title, added);
       addedCount += 1;
     }
   }
 
-  for (const entry of parsed.newEntries) {
-    const index = findEntryIndex(entry.title);
-    if (index >= 0) {
-      page.entries[index] = {
-        ...page.entries[index],
-        content: incrementalAppend(page.entries[index].content, entry.content),
-        updatedAt: now()
-      };
-      updatedCount += 1;
-    } else {
-      page.entries.push(makeEntry(entry.title, entry.content, page.entries.length + 1));
-      addedCount += 1;
-    }
+  for (const { existingTitle, content } of parsed.suggestedUpdates) {
+    apply(existingTitle, content, existingTitle + " - Suggested Update");
   }
+  for (const { title, content } of parsed.newEntries) apply(title, content);
 
   await writeWikiPage(page);
   return { page, parsed, updatedCount, addedCount };
@@ -433,15 +453,14 @@ export async function deleteWikiEntry(courseId: string, knowledgeId: string, ent
 }
 
 export async function requireWikiPage(courseId: string, knowledgeId: string) {
-  const page = await getWikiPage(courseId, knowledgeId);
+  const page = await readWikiPageForEdit(courseId, knowledgeId);
   if (!page) throw new Error("No wiki draft has been created yet.");
   return page;
 }
 
 export async function syncWikiMarkdown(courseId: string, knowledgeId: string, suppliedPage?: WikiPageDocument) {
   const page = suppliedPage || (await requireWikiPage(courseId, knowledgeId));
-  const markdown = [`# ${page.title}`, ...page.entries.map((entry) => `## ${entry.title}\n\n${entry.content}`)].join("\n\n").trim() + "\n";
-  await writeText(pageMarkdownPath(courseId, knowledgeId), markdown);
+  await writeText(pageMarkdownPath(courseId, knowledgeId), wikiMarkdown(page) + "\n");
 }
 
 export async function getComments(courseId: string, knowledgeId: string, entryIdValue?: string) {
