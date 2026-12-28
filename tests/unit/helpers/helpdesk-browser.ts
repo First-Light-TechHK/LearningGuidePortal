@@ -51,6 +51,8 @@ const STUBS: Record<string, string> = {
   // contracts/helpdesk.ts imports lib/uuidv7 (node:crypto); the browser bundle gets the same checks over Web Crypto.
   uuidv7: "const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;export function isUuid(value){return typeof value==='string'&&UUID.test(value)}export function uuidv7(){return crypto.randomUUID()}export function uuidv7Timestamp(){return 0}",
   runtime: "export function helpdeskService(){return {async listLearnerTickets(identity){window.__list.identities.push(identity);if(window.__list.fail)throw new Error('helpdesk down');return {tickets:window.__list.tickets}}}}",
+  // Both server pages pass this to the stub header. Keep the real avatar hashing in Node.
+  "avatarVersion.server": "export function headerAvatar(){return undefined}",
   PortalHeader: "export function PortalHeader(){return null}",
   PortalFooter: "export function PortalFooter(){return null}"
 };
@@ -66,6 +68,8 @@ export function helpdeskBundle() {
     plugins: [{
       name: "helpdesk-stubs",
       setup(b) {
+        b.onResolve({ filter: /^@\/lib\/avatarVersion\.server$/ }, args =>
+          args.importer.endsWith("/page.tsx") ? { path: args.path, namespace: "stub" } : undefined);
         b.onResolve({ filter: /^next\/(link|navigation|headers)$|services\/productAuth$|modules\/helpdesk\/(runtime|adminClient)$|lib\/uuidv7$|components\/portal\/Portal(Header|Footer)$/ }, (args) => ({ path: args.path, namespace: "stub" }));
         b.onLoad({ filter: /.*/, namespace: "stub" }, (args) => ({ loader: "tsx", resolveDir: process.cwd(), contents: STUBS[args.path] ?? STUBS[args.path.split("/").pop() as string] }));
       }

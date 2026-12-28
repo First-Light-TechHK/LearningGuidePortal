@@ -34,7 +34,7 @@ const PERSON_ONLY = new Set(["我要轉人工", "人工", "客服", "Can I SPEAK
  * The chat endpoints: each question gets a new assist id; a question starting
  * with "?" (or one of PERSON_ONLY) gets the fallback (with alternatives), anything else an FAQ answer.
  */
-function api(extra: { ticket?: (call: ApiCall) => Reply; rating?: (call: ApiCall) => Reply; /** Held until it resolves (a reply still pending). */ hold?: () => Promise<void> } = {}): Handler {
+function api(extra: { ticket?: (call: ApiCall) => Reply; rating?: Handler; /** Held until it resolves (a reply still pending). */ hold?: () => Promise<void> } = {}): Handler {
   let n = 0;
   return async (call) => {
     if (isAssistant(call)) {
@@ -268,38 +268,77 @@ test("v4 Part B: End chat with nothing answered thanks the learner; Skip on the 
   await third.page.close();
 });
 
-test("v4 Part B: 10 minutes with no learner input after an AI answer end the session with the rating card (fake clock); the next message starts afresh", async () => {
-  for (const locale of LOCALES) {
-    const harness = await open(locale, api(), true);
-    const { page } = harness;
-    const c = ui(page, locale);
-    await ask(harness, locale, "?first");
-    await ask(harness, locale, "second");
-    await page.clock.runFor(CHAT_SESSION_RULES.idleMs - 60_000);
-    await c.input.fill("typing counts as input");
-    await page.clock.runFor(CHAT_SESSION_RULES.idleMs - 1_000);
-    assert.equal(await c.ended.count(), 0, "still open: the learner typed 9 minutes in");
-    await page.clock.runFor(2_000);
-    await c.ended.first().waitFor();
-    assert.equal(await c.ended.first().textContent(), c.copy.ended);
-    const rating = c.ratingCards.first();
-    await rating.waitFor();
-    assert.equal(await rating.evaluate((node) => node === document.activeElement), false, "an idle end does not move focus");
-    await page.waitForFunction((text) => document.querySelector(".helpdesk-chat-live")?.textContent?.startsWith(text) ?? false, c.copy.ended);
-    await rating.getByRole("button", { name: fillTemplate(c.all.assistant.rateStar, { n: 3 }), exact: true }).click();
-    await waitForCalls(harness, (calls) => count(calls, isAssistantRating) === 1);
-    assert.equal(harness.calls.find(isAssistantRating)!.path, `/api/helpdesk/assistant/${id(2)}/rating`, "the last answered assist (not the fallback)");
-    // A new session: the fallback before the end does not pair with one after it.
-    await ask(harness, locale, "?third");
-    assert.equal(await c.handovers.count(), 0, "the unsolved count restarted");
-    assert.equal(await c.input.isDisabled(), false);
-    // A session with only a fallback ends with the line and no rating card.
-    await page.clock.runFor(CHAT_SESSION_RULES.idleMs + 1_000);
-    await page.waitForFunction(() => document.querySelectorAll(".helpdesk-chat-ended").length === 2);
-    assert.equal(await c.ratingCards.count(), 0, "nothing answered in that session");
-    await page.clock.runFor(CHAT_SESSION_RULES.idleMs * 3);
-    assert.equal(await c.ended.count(), 2, "an ended session does not end again");
-    await page.close();
+test("v4 Part B: idle chat ends; delayed rating replies preserve the new draft and keyboard send", async t => {
+  for (const locale of LOCALES) for (const status of [200, 409]) {
+    await t.test(`${locale}, rating ${status}`, async t => {
+      const ratingReply = Promise.withResolvers<void>();
+      const nextReply = Promise.withResolvers<void>();
+      let holdNext = false;
+      const harness = await open(locale, api({
+        async rating(call) {
+          await ratingReply.promise;
+          return status === 200
+            ? { status, json: { id: call.path.split("/")[4], rating: 3 } }
+            : { status, json: { type: "about:blank", title: "Answer already rated", status, code: "answer_already_rated" } };
+        },
+        hold: () => holdNext ? nextReply.promise : Promise.resolve()
+      }), true);
+      const { page } = harness;
+      t.after(async () => {
+        ratingReply.resolve();
+        nextReply.resolve();
+        await page.close();
+      });
+      const c = ui(page, locale);
+      await ask(harness, locale, "?first");
+      await ask(harness, locale, "second");
+      await page.clock.runFor(CHAT_SESSION_RULES.idleMs - 60_000);
+      await c.input.fill("typing counts as input");
+      await page.clock.runFor(CHAT_SESSION_RULES.idleMs - 1_000);
+      assert.equal(await c.ended.count(), 0, "still open: the learner typed 9 minutes in");
+      await page.clock.runFor(2_000);
+      await c.ended.first().waitFor();
+      assert.equal(await c.ended.first().textContent(), c.copy.ended);
+      const rating = c.ratingCards.first();
+      await rating.waitFor();
+      assert.equal(await rating.evaluate((node) => node === document.activeElement), false, "an idle end does not move focus");
+      await page.waitForFunction((text) => document.querySelector(".helpdesk-chat-live")?.textContent?.startsWith(text) ?? false, c.copy.ended);
+      await rating.getByRole("button", { name: fillTemplate(c.all.assistant.rateStar, { n: 3 }), exact: true }).click();
+      await waitForCalls(harness, (calls) => count(calls, isAssistantRating) === 1);
+      assert.equal(harness.calls.find(isAssistantRating)!.path, `/api/helpdesk/assistant/${id(2)}/rating`, "the last answered assist");
+      const rated = c.panel.locator(".helpdesk-chat-rated");
+      assert.equal(await rated.count(), 0, "outbound rating can precede its applied response");
+
+      const third = locale === "zh-CN" ? "?第三问" : "?third";
+      await c.input.fill(third);
+      assert.equal(await c.input.evaluate((node) => node === document.activeElement), true);
+      ratingReply.resolve();
+      await rated.waitFor({ state: "visible" });
+      // Allow the rating commit's focus effect to run before testing actual keyboard focus.
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      assert.equal(await c.input.inputValue(), third);
+      assert.equal(await c.input.evaluate((node) => node === document.activeElement), true, "the prior rating must not take focus from the draft");
+      holdNext = true;
+      await page.keyboard.press("Enter");
+      await waitForCalls(harness, (calls) => count(calls, isAssistant) >= 3);
+      assert.deepEqual(harness.calls.filter(isAssistant).map(call => call.json?.message), ["?first", "second", third]);
+      const typing = c.panel.locator(".helpdesk-chat-typing");
+      await typing.waitFor({ state: "visible" });
+      assert.equal(await c.answers.count(), 2, "a recorded request is not its visible reply");
+      nextReply.resolve();
+      await c.answers.nth(2).waitFor({ state: "visible" });
+      await typing.waitFor({ state: "detached" });
+      assert.deepEqual(await c.questions.allTextContents(), ["?first", "second", third]);
+      assert.equal(await c.handovers.count(), 0, "the unsolved count restarted");
+      assert.equal(await c.input.isDisabled(), false);
+      // A session with only a fallback ends with the line and no rating card.
+      await page.clock.runFor(CHAT_SESSION_RULES.idleMs + 1_000);
+      await page.waitForFunction(() => document.querySelectorAll(".helpdesk-chat-ended").length === 2);
+      assert.equal(await c.ratingCards.count(), 0, "nothing answered in that session");
+      await page.clock.runFor(CHAT_SESSION_RULES.idleMs * 3);
+      assert.equal(await c.ended.count(), 2, "an ended session does not end again");
+      assert.equal(count(harness.calls, isAssistant), 3, "the third question was sent once");
+    });
   }
 });
 

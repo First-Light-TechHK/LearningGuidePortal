@@ -112,7 +112,10 @@ export function helpdeskAssistant(request?: Request): AssistantService {
     repository: helpdeskRepository(),
     admin: { suggest: admin.suggest, suggestReply: admin.suggestReply, reportOutcome: admin.reportOutcome, faqs: (locale) => admin.faqs(locale), faq: (id, locale) => admin.faq(id, locale) },
     // v5: the cached published release (60 s revalidation, the last good one kept while Admin is down).
-    release: { current: (locale, options) => sharedFaqReleaseCache.current(admin, locale, options) },
+    release: {
+      current: (locale, options) => sharedFaqReleaseCache.current(admin, locale, options),
+      scope: () => admin.faqReleaseScope || null
+    },
     // v5 Part A: read-only, the learner's own records; only enum signals come out, and they never reach Admin or the model.
     learnerRecords: async (learnerId) => {
       const data = await ensureProductData();

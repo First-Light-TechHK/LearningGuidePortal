@@ -7,9 +7,11 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { PoolClient, QueryResultRow } from "pg";
 import { HelpdeskProblem, INSIGHT_LIMITS, TICKET_STATUSES, type AgentListQuery, type HelpdeskJob, type TicketCounts } from "@/contracts/helpdesk";
+import { isUuid } from "@/lib/uuidv7";
+import { NEXT_LABEL_MAX, NEXT_STEPS_MAX } from "@/modules/helpdesk/assistantTurn";
 import type { AttachmentRecord, EventRecord, MessageRecord, TagRecord, TicketAggregate, TicketRecord } from "@/modules/helpdesk/domain";
 import { formatTicketNumber, needsReply, ticketDayKey } from "@/modules/helpdesk/domain";
-import { answeredByPortal, type AiRatingRecord, type AssistOutcome, type AssistRecord, type AssistTexts, type ChatSessionRecord, type HelpdeskRepository, type IdempotencyRecord, type InsightRow, type JobRunRecord, type LearnerContacts, type NewTicket, type RetentionRow, type TicketChange, type TicketListItem, type TicketTiming, type TurnUpdate } from "@/modules/helpdesk/repository";
+import { answeredByPortal, type AiRatingRecord, type AssistNavigation, type AssistOutcome, type AssistRecord, type AssistTexts, type ChatSessionRecord, type HelpdeskRepository, type IdempotencyRecord, type InsightRow, type JobRunRecord, type LearnerContacts, type NewTicket, type RetentionRow, type TicketChange, type TicketListItem, type TicketTiming, type TicketWriteRateInput, type TicketWriteRateResult, type TurnUpdate } from "@/modules/helpdesk/repository";
 import { ensureSchema, getPool } from "@/services/persistence/db";
 import { persistenceEnabled } from "@/services/persistence/config";
 import { isProductionEnvironment } from "@/services/runtimeConfig";
@@ -79,7 +81,7 @@ type LocalStore = {
   /** v5 Part G job runs. */
   jobRuns: JobRunRecord[];
   /** Admitted rate-limit attempts (migration 026). */
-  rateHits?: { key: string; at: string }[];
+  rateHits?: { key: string; at: string; requestFingerprint?: string }[];
 };
 
 /** v5 Part G: a local assist row also keeps when its raw text was replaced (helpdesk_assist_log.scrubbed_at). */
@@ -126,6 +128,14 @@ const TICKET_END = "ticket" as const;
 
 function tagsOf(store: LocalStore, ticketId: string) {
   return store.tags.filter((item) => item.ticketId === ticketId).sort((a, b) => (a.createdAt === b.createdAt ? (a.tag < b.tag ? -1 : 1) : a.createdAt < b.createdAt ? -1 : 1)).map((item) => item.tag);
+}
+
+function ticketWriteBudgets({ learnerId, messageLimit, ticketLimit }: TicketWriteRateInput) {
+  const budgets: { kind: "messages" | "tickets"; key: string; limit: number }[] = [
+    { kind: "messages", key: `messages:${learnerId}`, limit: messageLimit }
+  ];
+  if (ticketLimit !== undefined) budgets.push({ kind: "tickets", key: `tickets:${learnerId}`, limit: ticketLimit });
+  return budgets;
 }
 
 const localLocks = new Map<string, Promise<unknown>>();
@@ -196,9 +206,9 @@ export function createLocalHelpdeskRepository(root: string): HelpdeskRepository 
   }
 
   return {
-    async findTicket(id) {
+    async findTicket(id, ownerId) {
       const store = await load();
-      const ticket = store.tickets.find((item) => item.id === id);
+      const ticket = store.tickets.find((item) => item.id === id && (ownerId === undefined || item.userId === ownerId));
       if (!ticket) return null;
       return {
         ticket,
@@ -307,8 +317,14 @@ export function createLocalHelpdeskRepository(root: string): HelpdeskRepository 
         .filter((item) => item.status === "PENDING_CONFIRM" && item.confirmDueAt && item.confirmDueAt <= nowIso && (!userId || item.userId === userId))
         .slice(0, AUTO_CONFIRM_BATCH);
     },
-    async findAttachment(id) {
-      return (await load()).attachments.find((item) => item.id === id) ?? null;
+    async findAttachment(id, ownerId) {
+      const store = await load();
+      const attachment = store.attachments.find((item) => item.id === id);
+      if (!attachment) return null;
+      const message = store.messages.find((item) => item.id === attachment.messageId && item.ticketId === attachment.ticketId);
+      if (!message || (ownerId !== undefined && message.internal)) return null;
+      const ticket = store.tickets.find((item) => item.id === attachment.ticketId);
+      return ticket && (ownerId === undefined || ticket.userId === ownerId) ? attachment : null;
     },
     async nthRecentTicketAt(userId, sinceIso, n) {
       return nthNewest((await load()).tickets.filter((item) => item.userId === userId).map((item) => item.createdAt), sinceIso, n);
@@ -317,6 +333,29 @@ export function createLocalHelpdeskRepository(root: string): HelpdeskRepository 
       const store = await load();
       const own = new Set(store.tickets.filter((item) => item.userId === userId).map((item) => item.id));
       return nthNewest(store.messages.filter((item) => item.authorKind === "learner" && own.has(item.ticketId)).map((item) => item.createdAt), sinceIso, n);
+    },
+    tryTicketWriteRateHit(input) {
+      return exclusive<TicketWriteRateResult>(async () => {
+        const store = await load();
+        const hits = store.rateHits ?? [];
+        const since = new Date(Date.parse(input.atIso) - input.windowMs).toISOString();
+        const charges: string[] = [];
+        for (const budget of ticketWriteBudgets(input)) {
+          const current = hits.filter((hit) => hit.key === budget.key && hit.at > since);
+          if (current.some((hit) => hit.requestFingerprint === input.requestFingerprint)) continue;
+          if (current.length >= budget.limit) {
+            const oldest = current.reduce((oldestAt, hit) => hit.at < oldestAt ? hit.at : oldestAt, current[0]?.at ?? input.atIso);
+            return { allowed: false, kind: budget.kind, oldestAt: oldest };
+          }
+          charges.push(budget.key);
+        }
+        if (charges.length === 0) return { allowed: true, reused: true };
+
+        store.rateHits = hits.filter((hit) => !charges.includes(hit.key) || hit.at > since);
+        for (const key of charges) store.rateHits.push({ key, at: input.atIso, requestFingerprint: input.requestFingerprint });
+        await save(store);
+        return { allowed: true, reused: false };
+      });
     },
     tryRateHit(key, limit, windowMs, atIso) {
       return exclusive(async () => {
@@ -585,6 +624,27 @@ function ticketFromRow(row: QueryResultRow): TicketRecord {
 const ASSIST_COLUMNS = "id::text, learner_id, source, locale, question, faq_id::text, faq_question, answer, feedback, ticket_id::text, client_event_id::text, payload_hash, created_at, feedback_delivered_at, feedback_attempted_at, alternatives, "
   + "session_id::text, turn_index, node_id::text, parent_node_id::text, via, kind, intent, guard, release_version, trace_id, signals, blocks, expanded, covered, texts";
 
+function navigationFromRow(raw: unknown): AssistNavigation | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const { version, source, next } = raw as Record<string, unknown>;
+  if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) return undefined;
+  if (source !== null && (typeof source !== "string" || !/^[a-f0-9]{64}$/.test(source))) return undefined;
+  if (next === null) return { version, source, next };
+  if (!next || typeof next !== "object") return undefined;
+  const { kind, steps } = next as Record<string, unknown>;
+  if ((kind !== "option" && kind !== "follow_up") || !Array.isArray(steps) || steps.length === 0 || steps.length > NEXT_STEPS_MAX) return undefined;
+  const parsed: Array<{ nodeId: string; label: string }> = [];
+  for (const step of steps) {
+    if (!step || typeof step !== "object") return undefined;
+    const { nodeId, label } = step as Record<string, unknown>;
+    if (!isUuid(nodeId) || typeof label !== "string" || !label || [...label].length > NEXT_LABEL_MAX) return undefined;
+    const id = nodeId.toLowerCase();
+    if (parsed.some((item) => item.nodeId === id)) return undefined;
+    parsed.push({ nodeId: id, label });
+  }
+  return { version, source, next: { kind, steps: parsed } };
+}
+
 /** helpdesk_assist_log.texts (023): JSONB, null on rows written before v5. */
 function textsFromRow(value: unknown): AssistTexts | null {
   const raw = typeof value === "string" ? JSON.parse(value) as unknown : value;
@@ -592,6 +652,9 @@ function textsFromRow(value: unknown): AssistTexts | null {
   const entry = raw as Record<string, unknown>;
   const text = (key: string) => (typeof entry[key] === "string" ? entry[key] as string : null);
   const texts: AssistTexts = { opening: text("opening"), closing: text("closing"), reply: text("reply"), explanation: text("explanation"), nodeType: entry.nodeType === "answer" || entry.nodeType === "choice" ? entry.nodeType : null };
+  if ("graphStamp" in entry) texts.graphStamp = text("graphStamp");
+  const navigation = navigationFromRow(entry.navigation);
+  if (navigation) texts.navigation = navigation;
   // v8: a several-asks answer's further cards and missed asks (left out when none).
   const more = Array.isArray(entry.more) ? entry.more.flatMap((item: unknown) => {
     const card = item && typeof item === "object" ? item as Record<string, unknown> : {};
@@ -753,9 +816,11 @@ export function createPostgresHelpdeskRepository(): HelpdeskRepository {
   }
 
   return {
-    async findTicket(id) {
+    async findTicket(id, ownerId) {
       return inTransaction(async (client) => {
-        const ticket = (await client.query(`SELECT ${TICKET_COLUMNS} FROM helpdesk_tickets WHERE id = $1`, [id])).rows[0];
+        const ownerFilter = ownerId === undefined ? "" : " AND user_id = $2";
+        const params = ownerId === undefined ? [id] : [id, ownerId];
+        const ticket = (await client.query(`SELECT ${TICKET_COLUMNS} FROM helpdesk_tickets WHERE id = $1${ownerFilter}`, params)).rows[0];
         if (!ticket) return null;
         const [messages, attachments, events, tags] = [
           (await client.query(`SELECT ${MESSAGE_COLUMNS} FROM helpdesk_ticket_messages WHERE ticket_id = $1 ORDER BY created_at, id`, [id])).rows,
@@ -900,8 +965,18 @@ export function createPostgresHelpdeskRepository(): HelpdeskRepository {
       return (await select(`SELECT ${TICKET_COLUMNS} FROM helpdesk_tickets WHERE status = 'PENDING_CONFIRM' AND confirm_due_at <= $1
         ${userId ? "AND user_id = $2" : ""} ORDER BY confirm_due_at LIMIT ${AUTO_CONFIRM_BATCH}`, params)).map(ticketFromRow);
     },
-    async findAttachment(id) {
-      const row = (await select(`SELECT ${ATTACHMENT_COLUMNS} FROM helpdesk_attachments WHERE id = $1`, [id]))[0];
+    async findAttachment(id, ownerId) {
+      const messageVisible = ownerId === undefined ? "TRUE" : "NOT m.internal";
+      const ownership = ownerId === undefined ? "" : `AND (
+        SELECT t.user_id FROM helpdesk_tickets t WHERE t.id = a.ticket_id
+      ) = $2`;
+      const params = ownerId === undefined ? [id] : [id, ownerId];
+      // Resolve the two related rows from the attachment key without loading the ticket's history.
+      const row = (await select(`SELECT ${ATTACHMENT_COLUMNS} FROM helpdesk_attachments a
+        WHERE a.id = $1 AND (
+          SELECT ${messageVisible} FROM helpdesk_ticket_messages m
+          WHERE m.id = a.message_id AND m.ticket_id = a.ticket_id
+        ) IS TRUE ${ownership}`, params))[0];
       return row ? attachmentFromRow(row) : null;
     },
     // Both use the existing indexes: helpdesk_tickets (user_id, ...) and helpdesk_ticket_messages (ticket_id, created_at, id).
@@ -913,6 +988,38 @@ export function createPostgresHelpdeskRepository(): HelpdeskRepository {
       const row = (await select<{ created_at: Date }>(`SELECT m.created_at FROM helpdesk_ticket_messages m JOIN helpdesk_tickets t ON t.id = m.ticket_id
         WHERE t.user_id = $1 AND m.author_kind = 'learner' AND m.created_at > $2 ORDER BY m.created_at DESC OFFSET $3 LIMIT 1`, [userId, sinceIso, n - 1]))[0];
       return row ? iso(row.created_at) : null;
+    },
+    tryTicketWriteRateHit(input) {
+      return inTransaction<TicketWriteRateResult>(async (client) => {
+        const budgets = ticketWriteBudgets(input);
+        const keys = budgets.map(({ key }) => key);
+        // Every ticket write acquires the message lock first, then the ticket lock when needed.
+        for (const key of keys) {
+          await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`helpdesk-rate:${key}`]);
+        }
+        const since = new Date(Date.parse(input.atIso) - input.windowMs).toISOString();
+        const { rows } = await client.query<{ key: string; count: number; oldest: Date; reused: boolean }>(
+          `SELECT key, count(*)::int AS count, min(hit_at) AS oldest,
+              COALESCE(bool_or(request_fingerprint = $3), FALSE) AS reused
+            FROM helpdesk_rate_hits WHERE key = ANY($1::text[]) AND hit_at > $2 GROUP BY key`,
+          [keys, since, input.requestFingerprint]
+        );
+        const charges: string[] = [];
+        for (const budget of budgets) {
+          const current = rows.find(({ key }) => key === budget.key);
+          if (current?.reused) continue;
+          if ((current?.count ?? 0) >= budget.limit) {
+            return { allowed: false, kind: budget.kind, oldestAt: current ? iso(current.oldest) : input.atIso };
+          }
+          charges.push(budget.key);
+        }
+        if (charges.length === 0) return { allowed: true, reused: true };
+
+        await client.query("DELETE FROM helpdesk_rate_hits WHERE key = ANY($1::text[]) AND hit_at <= $2", [charges, since]);
+        await client.query(`INSERT INTO helpdesk_rate_hits (key, hit_at, request_fingerprint)
+          SELECT charge.key, $2, $3 FROM unnest($1::text[]) AS charge(key)`, [charges, input.atIso, input.requestFingerprint]);
+        return { allowed: true, reused: false };
+      });
     },
     tryRateHit(key, limit, windowMs, atIso) {
       // One transaction per attempt: the advisory lock on the key serialises

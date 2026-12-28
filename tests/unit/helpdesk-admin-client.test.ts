@@ -434,3 +434,27 @@ test("suggestReply waits by source: the submit-time suggestion gives up at its s
     assert.deepEqual(chat.suggestion, SUGGESTION, `${source}: answered after 80 ms`);
   }
 });
+
+test("M39 single FAQ: a confirmed update and withdrawal replace a previously cached article", async () => {
+  let clock = 1_000_000;
+  let version: "first" | "second" | "withdrawn" = "first";
+  const updated = { ...QUESTION, answer: "This published answer was updated." };
+  const stub = stubFetch(() => version === "withdrawn"
+    ? json({ code: "not_found" }, 404)
+    : json(version === "first" ? QUESTION : updated, 200, { etag: version === "first" ? '"v1"' : '"v2"' }));
+  const client = createAdminHelpdeskClient({ fetch: stub.fetch, now: () => clock });
+  assert.deepEqual(await client.faq(QUESTION.id, "en-GB"), QUESTION);
+
+  version = "second";
+  clock += ADMIN_FAQS_TTL_MS;
+  assert.deepEqual(await client.faq(QUESTION.id, "en-GB"), QUESTION);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(await client.faq(QUESTION.id, "en-GB"), updated);
+
+  version = "withdrawn";
+  clock += ADMIN_FAQS_TTL_MS;
+  assert.deepEqual(await client.faq(QUESTION.id, "en-GB"), updated);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(await client.faq(QUESTION.id, "en-GB"), null);
+  assert.deepEqual(stub.calls.map((call) => call.headers.get("if-none-match")), [null, '"v1"', '"v2"']);
+});

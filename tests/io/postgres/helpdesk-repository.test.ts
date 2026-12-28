@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { promisify } from "node:util";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { after, before, beforeEach, test } from "node:test";
 import { ensureSchema, getPool } from "../../../services/persistence/db";
 import { createPostgresHelpdeskRepository } from "../../../repositories/helpdeskRepository";
@@ -19,6 +19,7 @@ import { createHelpdeskService } from "../../../modules/helpdesk/service";
 import { createAssistantService } from "../../../modules/helpdesk/assistant";
 import { eventType, type EventRecord, type MessageRecord, type TicketRecord } from "../../../modules/helpdesk/domain";
 import { uuidv7 } from "../../../lib/uuidv7";
+import { parseFaqRelease, type AssistantTurnResponse, type FaqRelease } from "../../../contracts/helpdesk";
 import type { AssistRecord } from "../../../modules/helpdesk/repository";
 import { closePool, requireDatabaseUrl, rows, runWorkers, workerResult } from "./harness";
 import { DOCX, PDF as PDF_BYTES, XLSX } from "../../unit/helpdesk-fixtures";
@@ -650,7 +651,12 @@ test("023 in PostgreSQL: re-applies; the bootstrap adds the sessions and turn co
   const row = (await rows<Record<string, unknown>>("SELECT session_id::text, turn_index, node_id::text, parent_node_id::text, via, kind, intent, guard, release_version, trace_id, signals, blocks, texts FROM helpdesk_assist_log WHERE id = $1", [option.response.id]))[0];
   assert.deepEqual(row, {
     session_id: sessionId, turn_index: 12, node_id: "01a18100-0000-7000-8000-000000000021", parent_node_id: "01a18100-0000-7000-8000-000000000020", via: "option", kind: "answer", intent: null, guard: null,
-    release_version: 3, trace_id: "0af7651916cd43dd8448eb211c80319c", signals: ["email_unverified"], blocks: [], texts: { opening: "Here's how to sort this out:", closing: "If anything's unclear, just ask.", reply: null, explanation: null, nodeType: "answer" }
+    release_version: 3, trace_id: "0af7651916cd43dd8448eb211c80319c", signals: ["email_unverified"], blocks: [],
+    texts: {
+      opening: "Here's how to sort this out:", closing: "If anything's unclear, just ask.", reply: null, explanation: null, nodeType: "answer",
+      graphStamp: createHash("sha256").update(JSON.stringify(release)).digest("hex"),
+      navigation: { version: 3, source: null, next: null }
+    }
   });
   assert.equal((await repository.findChatSession(sessionId))?.currentNodeId, "01a18100-0000-7000-8000-000000000021");
   assert.equal(await repository.openEmptyChatSession(learner.id, "en-GB", "2026-10-30T08:55:00.000Z"), null, "a session with turns is not empty");
@@ -690,6 +696,63 @@ test("023 in PostgreSQL: re-applies; the bootstrap adds the sessions and turn co
   assert.equal(oldRow?.sessionId, null);
   assert.equal(oldRow?.kind, null);
   assert.equal(oldRow?.texts, null);
+});
+
+test("M39 in PostgreSQL: committed navigation survives an edition change and hides withdrawn steps", async () => {
+  const fixture = JSON.parse(readFileSync("tests/fixtures/helpdesk-contract.json", "utf8"));
+  const original = parseFaqRelease(fixture.portalToAdmin.faqReleaseResponse);
+  assert.ok(original);
+  const parent = original.nodes.find((node) => node.type === "answer" && original.edges.filter((edge) => edge.parentId === node.id).length >= 2);
+  assert.ok(parent);
+  const edges = original.edges.filter((edge) => edge.parentId === parent.id);
+  const version = original.version + 1;
+  const renamed: FaqRelease = { ...original, version, edges: original.edges.map((edge) => ({ ...edge, label: "Renamed in the next edition" })) };
+
+  let current = original;
+  const repository = createPostgresHelpdeskRepository();
+  const setup = {
+    log: () => undefined,
+    admin: { async suggest() { assert.fail("graph clicks should not ask Admin"); }, async reportOutcome() { return true; } },
+    release: { scope: () => "synthetic-pg-source", async current() { return current; } }
+  };
+  const writer = createAssistantService({
+    ...setup,
+    repository: {
+      ...repository,
+      async recordTurn(row, update) {
+        const outcome = await repository.recordTurn(row, update);
+        if (outcome.status === "inserted") current = renamed;
+        return outcome;
+      }
+    }
+  });
+  const { sessionId } = await writer.startSession(learner, { locale: "en-GB", orderId: null });
+  const input = { locale: "en-GB" as const, nodeId: parent.id, fromNodeId: null, via: "starter" as const, sessionId, label: null };
+  const key = randomUUID();
+  const first = await writer.click(learner, input, key);
+  const receipt = (first.response as AssistantTurnResponse).turn;
+  const expected = { kind: "follow_up", steps: edges.map((edge) => ({ nodeId: edge.childId, label: edge.label })) };
+  assert.deepEqual(receipt.next, expected, "the first response preserves the graph used when the row was committed");
+  const raw = (await rows<{ release_version: number; texts: { navigation: { next: unknown; source: string } } }>(
+    "SELECT release_version, texts FROM helpdesk_assist_log WHERE id = $1 AND learner_id = $2",
+    [first.response.id, learner.id]
+  ))[0];
+  assert.equal(raw.release_version, original.version);
+  assert.deepEqual(raw.texts.navigation.next, expected);
+  assert.match(raw.texts.navigation.source, /^[a-f0-9]{64}$/);
+
+  const reader = createAssistantService({ ...setup, repository: createPostgresHelpdeskRepository() });
+  const replay = await reader.click(learner, input, key);
+  assert.equal(replay.replayed, true);
+  assert.deepEqual(replay.response, first.response);
+  await assert.rejects(reader.click({ ...learner, id: "pg-other" }, input, key), { code: "idempotency_conflict" });
+  current = { ...renamed, version: version + 1, edges: renamed.edges.filter((edge) => edge.parentId !== parent.id) };
+  const unavailable = await reader.click(learner, input, key);
+  assert.equal(unavailable.replayed, true);
+  assert.equal((unavailable.response as AssistantTurnResponse).turn.next, null);
+  await assert.rejects(reader.click(learner, { ...input, nodeId: edges[0].childId, fromNodeId: parent.id, via: "follow_up" }, randomUUID()), { code: "invalid_request" });
+  assert.equal((await repository.findChatSession(sessionId))?.turns, 1);
+  assert.equal((await rows<{ count: number }>("SELECT count(*)::int AS count FROM helpdesk_assist_log WHERE learner_id = $1 AND session_id = $2", [learner.id, sessionId]))[0].count, 1);
 });
 
 test("M2 (review 2026-11-03): tryRateHit is exact under concurrency in PostgreSQL: 40 attempts at once admit exactly 30, refusals write nothing, the window slides, keys are separate", async () => {
@@ -830,7 +893,9 @@ test("v8 in PostgreSQL: a several-asks answer keeps its further cards and missed
   const key = randomUUID();
   const asked = await assistant.ask(learner, { message: "My payment failed. Will I be charged twice? Can I get a refund?", locale: "en-GB", faqId: null, sessionId }, key);
   const stored = (await rows<{ texts: Record<string, unknown> }>("SELECT texts FROM helpdesk_assist_log WHERE id = $1", [asked.response.id]))[0];
-  assert.deepEqual(stored.texts, { opening: "Here's how:", closing: "Tell me if it works.", reply: null, explanation: null, nodeType: "answer", more: [{ faqId: second, question: "Charged twice?", answer: "No, a failed payment is not taken.", blocks: [] }], missed: 1 });
+  const releaseProof = { graphStamp: createHash("sha256").update(JSON.stringify(release)).digest("hex"),
+    navigation: { version: 3, source: null, next: null } };
+  assert.deepEqual(stored.texts, { ...releaseProof, opening: "Here's how:", closing: "Tell me if it works.", reply: null, explanation: null, nodeType: "answer", more: [{ faqId: second, question: "Charged twice?", answer: "No, a failed payment is not taken.", blocks: [] }], missed: 1 });
   const turn = (asked.response as unknown as { turn: { more?: unknown; missed?: number } }).turn;
   assert.deepEqual(turn.more, [{ faqId: second, question: "Charged twice?", answer: "No, a failed payment is not taken.", excerpt: null }]);
   assert.equal(turn.missed, 1);
@@ -840,5 +905,6 @@ test("v8 in PostgreSQL: a several-asks answer keeps its further cards and missed
   several = false;
   const single = await assistant.ask(learner, { message: "My payment failed", locale: "en-GB", faqId: null, sessionId }, randomUUID());
   const plain = (await rows<{ texts: Record<string, unknown> }>("SELECT texts FROM helpdesk_assist_log WHERE id = $1", [single.response.id]))[0];
-  assert.deepEqual(Object.keys(plain.texts).sort(), ["closing", "explanation", "nodeType", "opening", "reply"], "a one-ask row is as before v8");
+  assert.deepEqual(plain.texts, { ...releaseProof, opening: "Here's how:", closing: "Tell me if it works.",
+    reply: null, explanation: null, nodeType: "answer" }, "a one-ask row retains its release proof without more or missed");
 });

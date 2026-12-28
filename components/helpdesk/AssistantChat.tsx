@@ -192,7 +192,7 @@ export function AssistantChat({ locale, copy, questionMax, accountId, chips, onI
   const [rating, setRating] = useState<{ index: number; state: "saving" | "error" } | null>(null);
   const ratingRun = useRef(0);
   /** v4: the end line to move focus to after the next render (End chat, a rating saved or skipped). */
-  const focusEnd = useRef<number | null>(null);
+  const focusEnd = useRef<{ index: number; rating?: { active: Element | null; inputAt: number } } | null>(null);
   const touched = () => { lastInput.current = Date.now(); };
   /** The newest learner input: in the panel, or on the page around it. */
   const inputAt = useCallback(() => Math.max(lastInput.current, pageInput?.current ?? 0), [pageInput]);
@@ -252,12 +252,23 @@ export function AssistantChat({ locale, copy, questionMax, accountId, chips, onI
   // v4: after End chat the rating card (or the thanks) takes focus so it is read out; after a rating is saved or skipped, the end line keeps it.
   // v5: a rating card after thanks that was skipped is gone, so focus goes back to the input.
   useEffect(() => {
-    const index = focusEnd.current;
-    if (index === null) return;
+    const target = focusEnd.current;
+    if (!target) return;
     focusEnd.current = null;
+    const { index, rating } = target;
     const line = log.current?.querySelector<HTMLElement>(`[data-entry="${index}"] .helpdesk-chat-ended-card, [data-entry="${index}"] .helpdesk-chat-rate-card`);
+    if (rating) {
+      if (!line) return;
+      const active = document.activeElement;
+      if (!line.contains(active)) {
+        // Disabling the star may drop focus, and touching it may leave focus
+        // where it was. A new control or further input takes priority.
+        if (active && active !== rating.active && active !== document.body && active !== document.documentElement) return;
+        if (inputAt() > rating.inputAt) return;
+      }
+    }
     (line?.querySelector<HTMLElement>(".helpdesk-chat-rating") ?? line ?? input.current)?.focus();
-  }, [entries]);
+  }, [entries, inputAt]);
 
   /** v5: the session the next turn belongs to (the newest turn's, else the one the page or chat started). */
   const sessionId = () => chatSessionId(latest.current, situationNow.current.sessionId);
@@ -284,7 +295,7 @@ export function AssistantChat({ locale, copy, questionMax, accountId, chips, onI
     if (!currentSession(current).length) return;
     const ending = chatSessionId(current, situationNow.current.sessionId);
     const end = endSession(current, reason);
-    if (reason === "learner") focusEnd.current = current.length;
+    if (reason === "learner") focusEnd.current = { index: current.length };
     setEntries([...current, end]);
     nextSession(ending, reason === "idle" ? "idle" : "ended_by_learner");
     // End chat moves focus to the rating card (read out with its title) or to the thanks; an idle end leaves focus alone and is announced.
@@ -456,14 +467,14 @@ export function AssistantChat({ locale, copy, questionMax, accountId, chips, onI
   async function rate(index: number, assistId: string, stars: number) {
     if (rating?.state === "saving") return;
     touched();
+    const focus = { active: document.activeElement, inputAt: inputAt() };
     const run = ++ratingRun.current;
     setRating({ index, state: "saving" });
     const result = await rateAnswer(assistId, stars, newIdempotencyKey());
     if (run !== ratingRun.current) return;
     if (result.ok || result.status === 409) {
       setRating(null);
-      focusEnd.current = index;
-      // Focus moves to the end line, which now reads the thanks.
+      focusEnd.current ??= { index, rating: focus };
       setEntries((current) => current.map((entry, position) => (position === index && (entry.kind === "ended" || entry.kind === "rate") ? { ...entry, rating: "rated" } : entry)));
       return;
     }
@@ -475,7 +486,7 @@ export function AssistantChat({ locale, copy, questionMax, accountId, chips, onI
     touched();
     ratingRun.current += 1;
     setRating(null);
-    focusEnd.current = index;
+    focusEnd.current = { index };
     setEntries((current) => current.map((entry, position) => (position === index && (entry.kind === "ended" || entry.kind === "rate") ? { ...entry, rating: "skipped" } : entry)));
   }
 
@@ -599,7 +610,10 @@ export function AssistantChat({ locale, copy, questionMax, accountId, chips, onI
       const steps = turn.next?.steps ?? [];
       if (turn.nodeType === "choice") return <div className="helpdesk-chat-answer helpdesk-chat-choice">
         <div id={`${ids}-prompt-${index}`}><Markdown className="helpdesk-chat-answer-text helpdesk-chat-choice-prompt" text={reply.answer} /></div>
-        {steps.length ? stepButtons(entry, index, turn, steps) : null}
+        {steps.length ? stepButtons(entry, index, turn, steps) : chipButtons(
+          [{ key: "ask", label: text.inputLabel, onClick: () => input.current?.focus() }],
+          { className: "helpdesk-chat-alternatives", labelledBy: `${ids}-prompt-${index}` }
+        )}
       </div>;
       // v8: one message that asked several things: a card per ask in the order asked (待视觉验收: the quoted-card style
       // stacked), then the fixed line for the asks with no card; the first card's follow-ups are left out.

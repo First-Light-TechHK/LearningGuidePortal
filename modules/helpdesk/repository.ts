@@ -2,7 +2,7 @@
 // repositories/helpdeskRepository.ts (PostgreSQL, and a DEV-only local file
 // fallback). Every write is atomic: the ticket row, the optional message and
 // attachments, and exactly one event commit together or not at all.
-import type { AgentIdentity, AgentListQuery, AssistFeedback, AssistSource, AssistVia, ChatEndReason, CloseReason, FaqNodeType, HelpdeskAlternative, HelpdeskJob, HelpdeskLocale, JobStatus, JobTrigger, SituationSignal, SuggestIntent, SuggestKind, TicketCounts, TicketStatus } from "@/contracts/helpdesk";
+import type { AgentIdentity, AgentListQuery, AssistFeedback, AssistSource, AssistVia, AssistantTurn, ChatEndReason, CloseReason, FaqNodeType, HelpdeskAlternative, HelpdeskJob, HelpdeskLocale, JobStatus, JobTrigger, SituationSignal, SuggestIntent, SuggestKind, TicketCounts, TicketStatus } from "@/contracts/helpdesk";
 import type { AttachmentRecord, EventRecord, MessageRecord, TicketAggregate, TicketRecord } from "./domain";
 
 export type IdempotencyRecord = { ticketId: string; payloadHash: string };
@@ -89,7 +89,8 @@ export type AssistTurnColumns = {
  * verbatim and the excerpt's block ids, [] = the whole answer), in the order the user asked; missed = asks with no card.
  * Both are left out when there are none (and on every row written before v8).
  */
-export type AssistTexts = { opening: string | null; closing: string | null; reply: string | null; explanation: string | null; nodeType: FaqNodeType | null; more?: AssistMoreCard[]; missed?: number };
+export type AssistNavigation = { version: number; source: string | null; next: AssistantTurn["next"] };
+export type AssistTexts = { graphStamp?: string | null; navigation?: AssistNavigation; opening: string | null; closing: string | null; reply: string | null; explanation: string | null; nodeType: FaqNodeType | null; more?: AssistMoreCard[]; missed?: number };
 export type AssistMoreCard = { faqId: string; question: string; answer: string; blocks: string[] };
 
 /**
@@ -182,8 +183,22 @@ export type TicketChange = {
 /** A list row: the ticket plus its one-line preview source and tags. */
 export type TicketListItem = TicketRecord & { firstMessage: string; tags: string[] };
 
+export type TicketWriteRateInput = {
+  learnerId: string;
+  requestFingerprint: string;
+  atIso: string;
+  windowMs: number;
+  messageLimit: number;
+  /** Opening a ticket spends from both budgets. */
+  ticketLimit?: number;
+};
+
+export type TicketWriteRateResult =
+  | { allowed: true; reused: boolean }
+  | { allowed: false; kind: "messages" | "tickets"; oldestAt: string };
+
 export type HelpdeskRepository = {
-  findTicket(id: string): Promise<TicketAggregate | null>;
+  findTicket(id: string, ownerId?: string): Promise<TicketAggregate | null>;
   /** Idempotency lookup for ticket creation (helpdesk_tickets.client_event_id). */
   findTicketByKey(clientEventId: string): Promise<IdempotencyRecord | null>;
   /** Idempotency lookup for commands on an existing ticket (helpdesk_ticket_events.client_event_id). */
@@ -219,9 +234,12 @@ export type HelpdeskRepository = {
    * never pass the limit together. Hits outside the window are dropped.
    */
   tryRateHit(key: string, limit: number, windowMs: number, atIso: string): Promise<{ allowed: true } | { allowed: false; oldestAt: string }>;
+  /** Admit a logical ticket write once within the current window. Any missing charges are checked together. */
+  tryTicketWriteRateHit(input: TicketWriteRateInput): Promise<TicketWriteRateResult>;
   /** The same decision as tryRateHit without recording a hit: whether the next attempt would be admitted right now. */
   peekRateHit(key: string, limit: number, windowMs: number, atIso: string): Promise<{ allowed: true } | { allowed: false; oldestAt: string }>;
-  findAttachment(id: string): Promise<AttachmentRecord | null>;
+  /** Resolve an attachment on its own message. With ownerId, require a public message on that learner's ticket. */
+  findAttachment(id: string, ownerId?: string): Promise<AttachmentRecord | null>;
   // ---- v2 §4a AI assist log
   /** "duplicate" when the id or the Idempotency-Key is already stored. */
   insertAssist(record: AssistRecord): Promise<"inserted" | "duplicate">;

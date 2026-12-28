@@ -63,10 +63,10 @@ import { uuidv7 } from "@/lib/uuidv7";
 import { ADMIN_CHAT_SUGGEST_TIMEOUT_MS } from "./adminClient";
 import { TURN_TEMPLATES, cardLocale, excerptOf, frameVariant, nextOf, replyTemplate, screenTurnText, templateVariant } from "./assistantTurn";
 import { CHAT_SESSION_RULES } from "./chatSession";
-import { releaseGraph, type ReleaseGraph } from "./faqReleaseCache";
+import { releaseGraph, type FaqReleaseReadOptions, type ReleaseGraph } from "./faqReleaseCache";
 import { learnerSignals, type SignalSources } from "./learnerSignals";
 import { learnerState, type LearnerStateSources } from "./learnerState";
-import { answeredByPortal, type AssistMoreCard, type AssistRecord, type AssistTexts, type ChatSessionRecord, type HelpdeskRepository, type TurnUpdate } from "./repository";
+import { answeredByPortal, type AssistMoreCard, type AssistNavigation, type AssistRecord, type AssistTexts, type ChatSessionRecord, type HelpdeskRepository, type TurnUpdate } from "./repository";
 import type { LearnerIdentity } from "./service";
 import { chooseSituationChips, waitingTicketOf, type ChipCandidate } from "./situationChips";
 
@@ -109,7 +109,10 @@ export type AssistantDeps = {
   /** Upper bound on waiting for Admin: 16 s since Admin thinks before a chat answer (ADMIN_CHAT_SUGGEST_TIMEOUT_MS; v2 §4b had 4 s). */
   timeoutMs?: number;
   /** v5: Admin's published release (the cached copy, modules/helpdesk/faqReleaseCache.ts); without it there is never a release. */
-  release?: { current(locale: HelpdeskLocale, options?: { waitMs?: number; minVersion?: number | null }): Promise<FaqRelease | null> };
+  release?: {
+    current(locale: HelpdeskLocale, options?: FaqReleaseReadOptions): Promise<FaqRelease | null>;
+    scope?(): string | null;
+  };
   /** v5 Part A: the learner's own product records (services/productStore.ts); without it no product signal is ever on. */
   learnerRecords?: (learnerId: string) => Promise<LearnerRecords>;
   /**
@@ -146,6 +149,10 @@ function offered(reply: AdminSuggestReply, request: AdminSuggestRequest): Helpde
   }
   return found;
 }
+
+// One immutable release object is shared across requests by the release cache.
+type AnswerGraph = ReleaseGraph & { stamp: string };
+const graphs = new WeakMap<FaqRelease, AnswerGraph>();
 
 function hashOf(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -211,15 +218,21 @@ export function createAssistantService(deps: AssistantDeps) {
 
   // ------------------------------------------------------------ v5: the release, sessions and turns
 
-  const graphs = new WeakMap<FaqRelease, ReleaseGraph>();
   /** The cached release as a graph, or null (no release yet, or Admin not reachable before anything was cached). */
-  async function graphFor(locale: HelpdeskLocale, options: { waitMs?: number; minVersion?: number | null } = {}): Promise<ReleaseGraph | null> {
+  async function graphFor(locale: HelpdeskLocale, options: FaqReleaseReadOptions = {}): Promise<(AnswerGraph & { source: string | null }) | null> {
     if (!deps.release) return null;
+    const scope = deps.release.scope?.() ?? null;
     const release = await deps.release.current(locale, options).catch(() => null);
-    if (!release || release.locale !== locale) return null;
+    if (!release || release.locale !== locale || (options.minVersion != null && options.minVersion !== release.version)) return null;
+    if ((deps.release.scope?.() ?? null) !== scope) return null;
     let graph = graphs.get(release);
-    if (!graph) { graph = releaseGraph(release); graphs.set(release, graph); }
-    return graph;
+    if (!graph) { graph = { ...releaseGraph(release), stamp: hashOf(release) }; graphs.set(release, graph); }
+    return { ...graph, source: scope ? hashOf(scope) : null };
+  }
+
+  /** Persist what this release actually offered along with the answer in the same assist row. */
+  function navigationOf(graph: AnswerGraph & { source: string | null }, node: FaqNode): AssistNavigation {
+    return { version: graph.release.version, source: graph.source, next: nextOf(graph, node) };
   }
 
   /** The learner's situation signals right now (Part A), from Portal's own records only; any failure means none from that source. */
@@ -312,23 +325,27 @@ export function createAssistantService(deps: AssistantDeps) {
     const turn = reply.turn ?? null;
     const releaseVersion = turn?.releaseVersion ?? null;
     const columns = { sessionId: session.id, parentNodeId: session.currentNodeId, via: "typed" as const, intent: turn?.intent ?? null, releaseVersion, traceId: deps.traceId ?? null, signals: session.signals, blocks: null, expanded: null };
-    const graph = await graphFor(locale, { minVersion: releaseVersion });
+    const graph = releaseVersion !== null && (reply.suggestion || turn?.kind === "clarify")
+      ? await graphFor(locale, { minVersion: releaseVersion })
+      : null;
     // Portal's own fallbacks speak the learner's language and script, as Admin's templates do (zh-TW for Traditional).
     const variant = templateVariant(base.question);
     if (reply.suggestion) {
       // The card is locked content: whatever kind Admin said, an answer with a card is an answer.
       const node = graph?.node(reply.suggestion.faqId) ?? null;
-      const nodeType = node?.type ?? "answer";
+      const matched = node && node.answer === base.answer;
+      const nodeType = matched ? node.type : "answer";
       const opening = nodeType === "choice" || !turn ? { text: null, refused: null } : screened("opening", turn.opening);
       const closing = nodeType === "choice" || !turn ? { text: null, refused: null } : screened("closing", turn.closing);
-      const excerpt = node && node.answer === reply.suggestion.answer && turn ? excerptOf(node, turn.blocks) : null;
+      const excerpt = matched && turn ? excerptOf(node, turn.blocks) : null;
       // v8: one message that asked several things: the further cards, kept with the row so a replay shows the same reply.
       const more = nodeType === "answer" && turn ? moreShown(graph, turn.more ?? []) : [];
       const texts: AssistTexts = {
         // An Admin with turns frames an answer node always (its template when its own line failed); Portal's template when Portal refused it.
         opening: turn && nodeType === "answer" ? opening.text ?? TURN_TEMPLATES[variant].opening : null,
         closing: turn && nodeType === "answer" ? closing.text ?? TURN_TEMPLATES[variant].closing : null,
-        reply: null, explanation: null, nodeType,
+        reply: null, explanation: null, nodeType, graphStamp: matched ? graph?.stamp ?? null : null,
+        ...(matched && graph ? { navigation: navigationOf(graph, node) } : {}),
         ...(more.length ? { more } : {}), ...(nodeType === "answer" && turn?.missed ? { missed: turn.missed } : {})
       };
       return {
@@ -373,21 +390,48 @@ export function createAssistantService(deps: AssistantDeps) {
     });
   }
 
-  /** The v5 turn of a row, built from the row alone (so a fresh answer and an Idempotency-Key replay are the same) and the cached release. */
+  /** Keep only recorded steps the same, currently confirmed source still publishes. */
+  async function historicalNext(row: AssistRecord, navigation: AssistNavigation, current: { source: string | null; release: FaqRelease }): Promise<AssistantTurn["next"]> {
+    if (!row.nodeId || !navigation.next || !navigation.source || navigation.source !== current.source || current.release.version <= navigation.version) return null;
+    const graph = await graphFor(row.locale, { requireFresh: true, waitMs: 0 });
+    if (!graph || graph.source !== navigation.source || graph.release.version <= navigation.version) return null;
+    const parent = graph.node(row.nodeId);
+    const { kind, steps } = navigation.next;
+    if (!parent || (parent.type === "choice" ? "option" : "follow_up") !== kind) return null;
+    const available = steps.filter(({ nodeId }) => graph.node(nodeId) && graph.edge(parent.id, nodeId)?.kind === kind);
+    // Removing one option would change the displayed letters of later options.
+    if (available.length === 0 || (kind === "option" && available.length !== steps.length)) return null;
+    return { kind, steps: available };
+  }
+
+  /** Rebuild the reply from its stored answer and the publication evidence available today. */
   async function turnOf(row: AssistRecord): Promise<AssistantTurn | null> {
     if (!row.kind || row.kind === "handover" || !row.sessionId || !row.turnIndex || !row.via) return null;
-    const graph = row.nodeId && (row.kind === "answer") ? await graphFor(row.locale) : null;
-    const node: FaqNode | null = row.nodeId ? graph?.node(row.nodeId) ?? null : null;
     const texts = row.texts ?? null;
     const answered = row.kind === "answer" && row.answer !== null;
+    // Older rows with a graph stamp can still use that exact, positively identified release.
+    const saved = texts?.navigation;
+    const navigation = saved && (row.releaseVersion == null || row.releaseVersion === saved.version) ? saved : undefined;
+    const version = navigation?.version ?? row.releaseVersion ?? null;
+    const current = answered && row.nodeId && texts?.graphStamp && version !== null ? await graphFor(row.locale) : null;
+    const graph = current && texts?.graphStamp === current.stamp && version === current.release.version
+      && (!navigation?.source || navigation.source === current.source) ? current : null;
+    const node = row.nodeId ? graph?.node(row.nodeId) ?? null : null;
+    const matches = node && node.answer === row.answer && (!texts?.nodeType || texts.nodeType === node.type);
+    let next: AssistantTurn["next"] = null;
+    if (matches) next = navigation ? navigation.next : nextOf(graph, node);
+    else if (current && navigation) next = await historicalNext(row, navigation, current);
+    const nodeType = row.kind === "answer" && !(row.via === "typed" && version === null)
+      ? texts?.nodeType ?? node?.type ?? "answer"
+      : row.kind === "answer" ? "answer" : null;
     const covered = row.kind === "clarify" ? row.covered === true : null;
     // Part D: only "the model said the card does not say it" may claim so; a timeout, an error or a refused explanation gets the neutral line
     const uncovered = row.kind === "clarify" && !covered ? (row.guard === "not_covered" ? "not_covered" as const : "unavailable" as const) : null;
     return {
-      kind: row.kind, intent: row.intent ?? null, via: row.via, nodeId: row.nodeId ?? null, nodeType: row.kind === "answer" ? texts?.nodeType ?? node?.type ?? "answer" : null,
+      kind: row.kind, intent: row.intent ?? null, via: row.via, nodeId: row.nodeId ?? null, nodeType,
       opening: texts?.opening ?? null, closing: texts?.closing ?? null, reply: texts?.reply ?? null, explanation: texts?.explanation ?? null, covered, uncovered,
-      excerpt: answered && node && node.answer === row.answer ? excerptOf(node, row.blocks ?? []) : null,
-      next: answered ? nextOf(graph, node) : null,
+      excerpt: matches ? excerptOf(node, row.blocks ?? []) : null,
+      next,
       source: row.kind === "clarify" && row.faqId && row.faqQuestion ? { faqId: row.faqId, question: row.faqQuestion } : null,
       releaseVersion: row.releaseVersion ?? null, sessionId: row.sessionId, turnIndex: row.turnIndex,
       unsolved: row.kind === "no_match" || (row.kind === "clarify" && !covered) || (row.kind === "answer" && row.answer === null),
@@ -494,13 +538,20 @@ export function createAssistantService(deps: AssistantDeps) {
     const reply = await askAdmin(request, onStep);
     const base = record(run.runId, learner, source, locale, input.message, reply, now(), key, hash);
     if (!input.faqId) return storeTurn(await typedRow(base, reply, session, locale), key, hash);
-    // A chip through Admin's per-FAQ path: no model, so the fixed click templates frame the card. When the release
-    // is cached, its node type decides: a choice has no frame (as for a click); otherwise the card is an answer.
-    const graph = reply.suggestion ? await graphFor(locale) : null;
-    const nodeType = (reply.suggestion && graph?.node(reply.suggestion.faqId)?.type) || "answer";
+    // An older chip response with no turn still uses the cached card type.
+    // An explicit null version is per-card publishing and carries no graph binding.
+    const version = reply.turn?.releaseVersion ?? null;
+    const graph = reply.suggestion && (!reply.turn || version !== null) ? await graphFor(locale, { minVersion: version }) : null;
+    const node = reply.suggestion ? graph?.node(reply.suggestion.faqId) ?? null : null;
+    const matched = node && node.answer === base.answer;
+    const nodeType = (node && (!reply.turn || matched) ? node.type : null) ?? "answer";
     const framed = nodeType === "answer";
     const frame = TURN_TEMPLATES[variant];
-    const texts: AssistTexts | null = reply.suggestion ? { opening: framed ? frame.opening : null, closing: framed ? frame.closing : null, reply: null, explanation: null, nodeType } : null;
+    const texts: AssistTexts | null = reply.suggestion ? {
+      graphStamp: matched ? graph?.stamp ?? null : null,
+      ...(matched && graph ? { navigation: navigationOf(graph, node) } : {}),
+      opening: framed ? frame.opening : null, closing: framed ? frame.closing : null, reply: null, explanation: null, nodeType
+    } : null;
     const row: AssistRecord = {
       ...base, sessionId: session.id, nodeId: reply.suggestion?.faqId ?? null, parentNodeId: session.currentNodeId, via: input.via ?? "starter", kind: reply.suggestion ? "answer" : "no_match",
       intent: null, guard: null, releaseVersion: null, traceId: deps.traceId ?? null, signals: session.signals, blocks: [], expanded: null, covered: null, texts
@@ -551,10 +602,15 @@ export function createAssistantService(deps: AssistantDeps) {
       }
       const frame = TURN_TEMPLATES[variant];
       const at = now();
-      const texts: AssistTexts = { opening: node.type === "answer" ? frame.opening : null, closing: node.type === "answer" ? frame.closing : null, reply: null, explanation: null, nodeType: node.type };
+      const answer = clip(node.answer, 4000);
+      const texts: AssistTexts = {
+        graphStamp: graph.stamp,
+        ...(node.answer === answer ? { navigation: navigationOf(graph, node) } : {}),
+        opening: node.type === "answer" ? frame.opening : null, closing: node.type === "answer" ? frame.closing : null, reply: null, explanation: null, nodeType: node.type
+      };
       const row: AssistRecord = {
         id: uuidv7(at.getTime()), learnerId: learner.id, source: "chip", locale, question: clip(edge?.label ?? node.question, HELPDESK_LIMITS.assistQuestionMax),
-        faqId: node.id, faqQuestion: clip(node.question, 200), answer: clip(node.answer, 4000), feedback: null, ticketId: null, clientEventId: key, payloadHash: hash,
+        faqId: node.id, faqQuestion: clip(node.question, 200), answer, feedback: null, ticketId: null, clientEventId: key, payloadHash: hash,
         createdAt: at.toISOString(), feedbackDeliveredAt: null, feedbackAttemptedAt: null, alternatives: [],
         sessionId: session.id, nodeId: node.id, parentNodeId: input.fromNodeId ?? session.currentNodeId, via: input.via, kind: "answer", intent: null, guard: null,
         releaseVersion: graph.release.version, traceId: deps.traceId ?? null, signals: session.signals, blocks: [], expanded: null, covered: null, texts
