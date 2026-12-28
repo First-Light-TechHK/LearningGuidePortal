@@ -1,5 +1,28 @@
 # Phase 1：发布和上线运行手册
 
+## Portal 产品逻辑快照
+
+`learning_guide/product.json` 在 PostgreSQL 里只保存基础数据。通知、发送日志、已读状态、领取租约和新会话可能只存在于行表。直接复制 `app_files.content` 会漏数据。课程包只供课程迁移。完整产品数据用以下离线工具。工具不提供 HTTP 接口。
+
+1. 在受控工作目录以已有私密配置指定源库。要求 `DATABASE_URL` 和 `DATA_S3_BUCKET` 已配置，使用 PostgreSQL 存储，基础文件在数据库内，表结构与代码匹配。导出只读，不初始化数据，也不获取 S3 对象。产物含账户及个人数据，仅可放入仓库外的私有加密目录。文件须是新路径。
+2. 在 Portal 根目录设置 `SNAPSHOT` 为受控绝对路径。导出与导出后的核对均使用同一版本的应用。妥善独立保管输出的 SHA-256 摘要和备份时间，摘要用于核对完整性，不能证明来源可信。只使用此命令生成的原文件。
+
+```sh
+umask 077
+node --require ./scripts/register-tsconfig-paths.cjs --import tsx scripts/product-snapshot.ts export "$SNAPSHOT"
+```
+
+3. 切换到独立、未启动应用任务的空目标库。按发布流程预先应用 `db/migrations/009_product_payment_keys.sql`。自动建表不包含这项迁移。核准目标后，将 `SHA256` 设为原始摘要。恢复会按需初始化基础结构，随后在同一事务内检查产品数据为空，写入并逐字段读回，任一不符均回滚产品写入。工具不清表，不覆盖既有数据库。重开连接再次核验，退出码非零时不切流。
+
+```sh
+node --require ./scripts/register-tsconfig-paths.cjs --import tsx scripts/product-snapshot.ts restore "$SNAPSHOT" "$SHA256" --empty-only
+node --require ./scripts/register-tsconfig-paths.cjs --import tsx scripts/product-snapshot.ts verify "$SNAPSHOT" "$SHA256"
+```
+
+4. 快照是读取时点的逻辑内容。之后的写入会导致独立 `verify` 比对不一致。恢复较早的记录可能重新引入当时仍有效的会话、已删除的数据或待投递邮件，启用业务前须核对恢复时点与外部投递、撤销及删除记录。该工具不含学习小组专表、报表、工单、S3 文件或外部服务状态。保留现有数据库与对象备份。
+
+定向回归见 [product-snapshot-backup.test.ts](../../tests/io/postgres/product-snapshot-backup.test.ts)。
+
 课时导航验收以此为准。分别进入正式学习页和公开预览页，确认文本与视频模式首屏仅显示「返回课程」、居中品牌和「我的学习」。滚动后顶栏保持可见，目录跳转不遮挡正文，返回课程后可恢复已保存的进度。
 
 ## Stripe 共享沙盒验收
@@ -31,7 +54,7 @@
 
 ## Bilingual course delivery and reporting (2026-12-13)
 
-1. Build and test Portal first. Pin the reviewed Portal commit in Admin's `scripts/production-integration/portal.sha`. The paired job checks both language projections, publication limits and historical reads.
+1. Build and test Portal first. For DEV, publish Portal first and verify its running revision. Admin CI resolves Portal's dev branch once per run. Check both commit IDs in the paired result against the intended release before accepting it. The paired job checks both language projections, publication limits and historical reads.
 2. Verify that the target uses PostgreSQL 15 or newer. Migration `031_reporting_daily.sql` uses `NULLS NOT DISTINCT`. The normal schema bootstrap in `services/persistence/db.ts` applies the equivalent DDL in a transaction. Keep old events and their original flags. They remain part of date-range queries. Never backfill the same observations into both sources.
 3. Deploy Portal before Admin. Match each running source digest to its build. In an isolated store, verify both languages after a catalogue refresh and confirm that a Word image survives an export and a new course import. Verify that changing language during a pause keeps playback paused.
 4. Compare report counts for a period spanning the upgrade against the original events in an isolated test database. A visitor on both sides of the change must count once across the period. On application rollback, retain the event rows and additive schema. Restore the compatible Admin publisher first if the Portal reader also needs to roll back.
@@ -911,3 +934,23 @@ Verify Admin and Portal together before enabling publication of multi-video cont
 2. 用隔离课程分别验证双语署名、单语署名、清空后再发布和旧快照回滚。确认授权方、六条功能与顺序保持原值。
 3. 在隔离环境使用模拟通知事件和拦截邮件的测试传输。分别保存两种成功模板，检查重开、冲突、不同语言及邮件回退。验证关闭时只有站内信，开启后新事件才有邮件，重放和并发消费不会多发，关闭再开启不补历史。勿用真实付款或生产收件人。
 4. 出现异常先分别关闭两项邮件并回读确认。已交给邮件服务的投递无法撤回。保留可空列和模板数据，旧客户端省略教授姓名或邮件字段时仍应保留原配置。无需变更 Stripe 收据设置。
+
+### Registration row operations
+
+Apply migration 036 after 035. The application role needs access to the new sequence. A new coverage flag starts false until the next complete product save certifies all verification attempts. Older snapshots and document overrides keep the aggregate path. Back up the database or the complete hydrated snapshot, including ORM rows. Copying the base product file alone omits newer accounts and verification attempts.
+
+For password reset apply 039 and verify reset row coverage. With certified coverage, first sends and resends both use ordered rows. Verification replaces older links after delivery acceptance. Password reset replaces older links when reserving a new one. Test the current link, replay rejection, resend cooldown and unrelated accounts after restoring the complete data and sequences.
+
+All readers must merge ordered attempts before serving these writes. Drain incompatible readers and writers before enabling them. A reader that merely appends rows after the base can miss a recent attempt. Do not roll back to it against live deltas. Keep the additive schema and validate the supported reader and restored data together. No cross-version rollout is certified here.
+
+### Mixed-version Study Group writers
+
+A writer must recheck group status and the original course inside its join transaction and preserve the latest heartbeat of an open seat. Commit 505d3c66 predates these checks. Before admitting a mixed fleet, drain those unpatched writers, including outstanding grant lookups. Route join and room writes to compatible instances only. If route isolation is unavailable, pause affected writes during cutover. Apply migration 037 in a transaction and check `schemaIsCurrent()` before routing traffic. The same rule applies to rollback. Keep the additive database guards installed.
+
+A stale insert or reactivation after cancellation now aborts the transaction. The unpatched application would map that database error to HTTP 500. A supported writer returns the existing 404 with code `not_found`. Verify both the response and the absence of a newly active membership. Verify that an older heartbeat cannot shorten the current 30-second lease, while a real departure still releases the seat. Confirm membership history, active counts and login on both versions. Restore historical memberships before applying cancellations or restore the database with constraints and triggers in the normal post-data phase.
+
+### Portal startup and rollback checks
+
+The launcher waits for the migration process. On a nonzero exit it does not start Next or the API worker listener. Persistent DEV and SIT run the schema bootstrap before their existing boot data migrations. Other persistent environments check the schema without applying boot changes. Provision the additive schema before starting a new image there. A missing trigger, sequence or required column blocks admission even if a container is alive. Managed readiness rechecks the database schema with the other dependencies. The existing response cache can take up to 15 seconds to expire.
+
+During a rollout retain the expanded schema and old assets. Do not switch writers back to an image that cannot honor current data invariants. Validate the build identity and business probes as well as the deployment result. The PostgreSQL regression is tests/io/postgres/boot-readiness.test.ts. The listener failure regression is tests/unit/portal-start.test.mjs.

@@ -29,6 +29,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { assertUniqueRuntimeSources } from "../apprunner-env.mjs";
 
 const REGION = process.env.AWS_REGION || "ap-southeast-1";
 const POLL_MS = Number(process.env.APP_RUNNER_POLL_MS || 15_000);
@@ -156,8 +157,14 @@ async function main() {
   for (const key of plan.removeSecrets || []) delete secrets[key];
   Object.assign(env, plan.environmentVariables || {});
 
+  const plannedSecrets = plan.environmentSecrets || {};
+  assertUniqueRuntimeSources(env, { ...secrets, ...plannedSecrets }, [
+    ...Object.keys(plan.environmentVariables || {}),
+    ...Object.keys(plannedSecrets),
+  ]);
+
   const secretArns = {};
-  for (const [key, ref] of Object.entries(plan.environmentSecrets || {})) {
+  for (const [key, ref] of Object.entries(plannedSecrets)) {
     secretArns[key] = resolveSecretArn(ref);
     secrets[key] = secretArns[key];
   }

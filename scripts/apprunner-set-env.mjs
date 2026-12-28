@@ -52,7 +52,18 @@ const desired = {
     : {},
 };
 
-const current = aws("apprunner", "describe-service", { ServiceArn: arn }).Service;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A concurrent deployment may replace variables or secret references. Use
+// the settled response for both the no-op decision and the update payload.
+const describe = () => aws("apprunner", "describe-service", { ServiceArn: arn }).Service;
+let current = describe();
+for (let i = 0; !dryRun && current.Status === "OPERATION_IN_PROGRESS"; i += 1) {
+  if (i === 79) throw new Error(`Timed out waiting for Status=RUNNING (last ${current.Status})`);
+  await sleep(15000);
+  current = describe();
+}
+
 const { sourceConfiguration, changed, applied } = mergeRuntimeConfiguration(
   current.SourceConfiguration,
   desired,
@@ -76,17 +87,8 @@ if (dryRun) {
   process.exit(0);
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-// UpdateService requires a settled service; wait out any in-flight deployment.
-for (let i = 0; i < 80; i += 1) {
-  const status = aws("apprunner", "describe-service", { ServiceArn: arn }).Service.Status;
-  if (status === "RUNNING") break;
-  if (["PAUSED", "DELETED", "DELETE_FAILED", "CREATE_FAILED"].includes(status)) {
-    throw new Error(`Service is not deployable (Status=${status})`);
-  }
-  if (i === 79) throw new Error(`Timed out waiting for Status=RUNNING (last ${status})`);
-  await sleep(15000);
+if (current.Status !== "RUNNING") {
+  throw new Error(`Service is not deployable (Status=${current.Status})`);
 }
 
 const update = aws("apprunner", "update-service", {
