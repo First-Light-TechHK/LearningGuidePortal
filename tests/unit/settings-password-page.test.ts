@@ -11,12 +11,19 @@ test("personal settings edits profile fields and offers no password change", asy
   const bundle = await build({ stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {SettingsForm} from './components/portal/SettingsForm';import {getMessages} from './lib/i18n/messages';const root=createRoot(document.getElementById('root'));window.mountSettings=(locale, country, background)=>root.render(<SettingsForm key={locale} uiLocale={locale} initialLocale={locale} initialCountry={country} initialEducationalBackground={background} initialNickname="Learner" initialEmail="learner@example.test" hasAvatar={false} copy={getMessages(locale).settingsPage}/>);window.mountSettings('en-GB','China');`, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, outfile: 'settings.js', loader: { '.css': 'local-css' }, platform: 'browser', jsx: "automatic", plugins: [{ name: "cropper", setup(b) { b.onResolve({ filter: /AvatarCropper$/ }, () => ({ path: "cropper", namespace: "stub" })); b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export const AvatarCropper=()=>null" })); } }] });
   const browser = await chromium.launch();
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ locale: "en-GB" });
     const requests: Array<Record<string, unknown>> = [];
     await page.route("http://settings.test/**", (route) => route.fulfill({ body: '<div id="root"></div>', contentType: "text/html" }));
-    await page.route("**/api/me/profile", (route) => {
-      requests.push(route.request().postDataJSON() as Record<string, unknown>);
-      return route.fulfill({ status: 200, json: { ok: true } });
+    let user: Record<string, unknown> = { nickname: "Learner", country: "China", locale: "en-GB", ageRange: null, education: null, educationalBackground: null };
+    let hold: Promise<void> | undefined;
+    await page.route("**/api/me/profile", async route => {
+      if (route.request().method() === "PATCH") {
+        const update = route.request().postDataJSON() as Record<string, unknown>;
+        requests.push(update);
+        Object.assign(user, update);
+        await hold;
+      }
+      return route.fulfill({ status: 200, json: { ok: true, user } });
     });
     await page.goto("http://settings.test/");
     await page.addStyleTag({ content: await readFile("app/portal-design.css", "utf8") });
@@ -32,18 +39,18 @@ test("personal settings edits profile fields and offers no password change", asy
 
     const country = page.locator("label").filter({ has: page.locator("#settings-country") });
     const countrySelect = country.locator(".lg-ant-select");
-    const save = async () => {
+    const save = async (method = "PATCH") => {
       const [response] = await Promise.all([
-        page.waitForResponse(reply => reply.url().endsWith("/api/me/profile") && reply.request().method() === "PATCH"),
+        page.waitForResponse(reply => reply.url().endsWith("/api/me/profile") && reply.request().method() === method),
         page.locator(".settings-save-row button").click(),
       ]);
       assert.equal(response.status(), 200);
       await page.getByRole("status").waitFor();
     };
     await country.getByText("China", { exact: true }).waitFor();
-    await save();
-    assert.equal(requests.at(-1)?.country, "China");
-    assert.equal("educationalBackground" in (requests.at(-1) ?? {}), false);
+    await save("GET");
+    assert.equal(requests.length, 0);
+    await country.getByText("China", { exact: true }).waitFor();
 
     await countrySelect.click();
     const countryInput = country.getByRole("combobox", { name: "Country/Region", exact: true });
@@ -103,6 +110,41 @@ test("personal settings edits profile fields and offers no password change", asy
     assert.equal("currentPassword" in (requests.at(-1) ?? {}), false);
     assert.equal("newPassword" in (requests.at(-1) ?? {}), false);
 
+    // A different tab changed the rest of the profile after this page was opened.
+    Object.assign(user, { country: "FR", locale: "zh-CN", ageRange: "35–44", education: "Doctorate",
+      educationalBackground: { category: "science", field: "physics" } });
+    await name.fill(" Reader ");
+    await save();
+    assert.deepEqual(requests.at(-1), { nickname: "Reader" });
+    assert.equal(await name.inputValue(), "Reader");
+    await country.getByText("France", { exact: true }).waitFor();
+    await background.getByTitle("Physics", { exact: true }).waitFor();
+    await page.locator('label[for="settings-language"]').getByText(getMessages("en-GB").settingsPage.chinese, { exact: true }).waitFor();
+    for (const id of ["settings-age", "settings-education"]) {
+      const select = page.locator(`label[for="${id}"] .lg-ant-select`);
+      await select.hover();
+      await select.locator(".lg-ant-select-clear").click();
+    }
+    await save();
+    assert.deepEqual(requests.at(-1), { ageRange: null, education: null });
+    assert.equal(page.url(), "http://settings.test/");
+
+    let release!: () => void;
+    hold = new Promise<void>(resolve => { release = resolve; });
+    await name.fill("First");
+    const sent = page.waitForRequest(request => request.url().endsWith("/api/me/profile"));
+    await page.locator(".settings-save-row button").click();
+    await sent;
+    await name.fill("Second");
+    release();
+    await page.locator(".settings-save-row button:enabled").waitFor();
+    assert.equal(await name.inputValue(), "Second");
+    assert.equal(await page.getByRole("status").count(), 0);
+    await save();
+    assert.deepEqual(requests.at(-1), { nickname: "Second" });
+
+    user = { ...user, nickname: "Learner", locale: "zh-CN", country: "Hong Kong SAR",
+      educationalBackground: { category: "humanities", field: "history" } };
     await page.evaluate(() => {
       const mountSettings = (window as Window & { mountSettings?: (locale: string, country: string, background: EducationalBackground) => void }).mountSettings;
       if (!mountSettings) throw new Error("Settings test entry point is missing");
@@ -133,6 +175,22 @@ test("personal settings edits profile fields and offers no password change", asy
     assert.equal(await chineseBackground.getByRole("combobox", { name: "专业方向", exact: true }).count(), 0);
     await save();
     assert.equal(requests.at(-1)?.educationalBackground, null);
+
+    // An untouched suggestion must yield to another tab. Selecting the
+    // suggestion explicitly is a user choice, even if the value is unchanged.
+    user = { ...user, locale: "en-GB", country: "JP", educationalBackground: null };
+    await page.evaluate(() => {
+      const { mountSettings } = window as Window & { mountSettings?: (locale: string, country: null) => void };
+      if (!mountSettings) throw new Error("Settings test entry point is missing");
+      mountSettings("en-GB", null);
+    });
+    await country.getByText("United Kingdom", { exact: true }).waitFor();
+    await countryInput.click();
+    await countryInput.fill("United Kingdom");
+    await page.locator(".lg-ant-select-item-option").filter({ hasText: /^United Kingdom$/ }).click();
+    await save();
+    assert.deepEqual(requests.at(-1), { country: "GB" });
+    await country.getByText("United Kingdom", { exact: true }).waitFor();
   } finally {
     await browser.close();
   }

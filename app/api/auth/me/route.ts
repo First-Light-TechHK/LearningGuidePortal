@@ -1,3 +1,4 @@
+import { avatarVersion } from "@/services/avatar";
 import { NextResponse } from "next/server";
 import { completeCurrentPortalSessionDevice, currentPortalSession } from "@/services/productAuth";
 import { readLoginDeviceLabels } from "@/lib/loginDeviceLabels";
@@ -12,11 +13,18 @@ const noStore = { "Cache-Control": "private, no-store", Vary: "Cookie" };
 export async function GET() {
   const session = await currentPortalSession();
   const user = session?.user;
+  const headers = new Headers(noStore);
+  if (user) {
+    const pending = !user.avatarPath && "avatarRetired" in user &&
+      Array.isArray(user.avatarRetired) && user.avatarRetired.length > 0;
+    headers.set("X-Avatar-Version", avatarVersion(user));
+    headers.set("X-Avatar-Cleanup", pending ? "pending" : "clear");
+  }
   return NextResponse.json({
     ok: true,
     user: user ? { ...publicUser(user), avatarUrl: user.avatarPath ? "/api/my-learning/avatar" : null } : null,
     deviceCompletion: session?.deviceCompletion,
-  }, { headers: noStore });
+  }, { headers });
 }
 
 export async function PATCH(request: Request) {
