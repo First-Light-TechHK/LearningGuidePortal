@@ -117,6 +117,7 @@ export async function runAssessmentJob(initial: JobRecord) {
   let reply: AssessmentStep | undefined;
   let stopped = false;
   let issues: string[] = [];
+  let errorRetryAfterMs = 0;
   const timeLeft = () => Date.parse(job.expiresAt) - Date.now();
   const signal = AbortSignal.timeout(Math.max(1, Math.min(prepare ? 22000 : 68000, timeLeft())));
   const locale = current.locale!;
@@ -191,6 +192,7 @@ export async function runAssessmentJob(initial: JobRecord) {
     issues = reply.errors;
   } catch (error) {
     if (saving) throw error;
+    if (error instanceof KsTutorError) errorRetryAfterMs = error.retryAfterMs ?? 0;
     stopped =
       (error instanceof Error && error.message === "PLAN_CHANGED") ||
       (error instanceof AssessmentError && [401, 403, 404].includes(error.status)) ||
@@ -257,12 +259,13 @@ export async function runAssessmentJob(initial: JobRecord) {
   const delay = prepared
     ? 0
     : Math.max(
-        reply?.retryAfterMs ?? 0,
+        reply?.retryAfterMs ?? errorRetryAfterMs,
         (issues.length === 0 ? 0 : ([1000, 300, 2400, 9000][attempt] ?? 9000)) + Math.floor(Math.random() * 250)
       );
+  const scheduledAt = Date.now();
   if (
     stopped ||
-    timeLeft() <= delay ||
+    Date.parse(job.expiresAt) - scheduledAt <= delay ||
     job.attempts >= MAX_CALLS ||
     (prepare && !prepared && job.preparations >= MAX_PREPARATIONS)
   ) {
@@ -270,7 +273,7 @@ export async function runAssessmentJob(initial: JobRecord) {
     console.warn(JSON.stringify({ ...detail, event: "assessment_unavailable" }));
     return;
   }
-  const dueAt = iso(Date.now() + delay);
+  const dueAt = iso(scheduledAt + delay);
   const scheduled: JobRecord = {
     ...owned,
     assessmentJob: {
@@ -292,27 +295,35 @@ export async function runAssessmentJob(initial: JobRecord) {
   );
 }
 
-type WorkerHost = typeof globalThis & { __lgAssessmentTimer?: ReturnType<typeof setInterval> };
-export function startAssessmentWorker() {
+type StopAssessmentWorker = () => Promise<void>;
+type WorkerHost = typeof globalThis & {
+  __lgAssessmentStop?: StopAssessmentWorker;
+  __lgAssessmentShutdown?: { draining: boolean; drain?: StopAssessmentWorker };
+};
+
+export function startAssessmentWorker(): StopAssessmentWorker | undefined {
   const host = globalThis as WorkerHost;
+  const shutdown = host.__lgAssessmentShutdown;
   if (
-    host.__lgAssessmentTimer ||
+    shutdown?.draining ||
     process.env.NODE_ENV === "test" ||
     (!persistenceEnabled() &&
       !["local", "fs", "filesystem"].includes((process.env.STORAGE_BACKEND || "").toLowerCase()))
   )
     return;
-  const running = new Set<string>();
-  let scanning = false;
-  const tick = async () => {
-    if (scanning || running.size >= 3) return;
-    scanning = true;
+  if (host.__lgAssessmentStop) return host.__lgAssessmentStop;
+
+  const running = new Map<string, Promise<void>>();
+  let scan: Promise<void> | undefined;
+  let draining: Promise<void> | undefined;
+  const scanDue = async () => {
     try {
-      for (const job of await dueAssessments(iso(Date.now()))) {
+      const jobs = await dueAssessments(iso(Date.now()));
+      if (draining) return;
+      for (const job of jobs) {
         const id = job.evaluation!.id;
         if (running.has(id)) continue;
-        running.add(id);
-        void runAssessmentJob(job)
+        const work = runAssessmentJob(job)
           .catch((error) => {
             if (!(error instanceof AssessmentError && error.status === 409))
               console.warn(
@@ -323,15 +334,28 @@ export function startAssessmentWorker() {
                 })
               );
           })
-          .finally(() => running.delete(id));
+          .finally(() => { running.delete(id); });
+        running.set(id, work);
         if (running.size >= 3) break;
       }
     } catch {
       console.warn(JSON.stringify({ event: "assessment_scan_failed" }));
-    } finally {
-      scanning = false;
     }
   };
-  host.__lgAssessmentTimer = setInterval(() => void tick(), 2000);
-  host.__lgAssessmentTimer.unref?.();
+  const timer = setInterval(() => {
+    if (draining || scan || running.size >= 3) return;
+    scan = scanDue().finally(() => { scan = undefined; });
+  }, 2000);
+  timer.unref?.();
+
+  const stop = () => {
+    if (!draining) {
+      clearInterval(timer);
+      draining = Promise.all([scan, ...running.values()]).then(() => undefined);
+    }
+    return draining;
+  };
+  host.__lgAssessmentStop = stop;
+  if (shutdown) shutdown.drain = stop;
+  return stop;
 }

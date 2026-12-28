@@ -4,6 +4,8 @@
 // minutes later), so startup is never blocked. Node.js runtime only.
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
+    const { startAvatarUploadRecovery } = await import("./services/avatar");
+    startAvatarUploadRecovery();
     const { startHelpdeskBackgroundJobs } = await import("./modules/helpdesk/runtime");
     startHelpdeskBackgroundJobs();
     const { startUpgradeCancellationJobs } = await import("./services/stripeCreditUpgradePayment");
@@ -12,7 +14,9 @@ export async function register() {
     startAssessmentWorker();
     const { startNotificationScheduler } = await import("./services/notifications/scheduler");
     startNotificationScheduler();
-    const { startStudyGroupRescheduleWorker } = await import("./modules/group-study/runtime");
+    const { startStudyGroupRescheduleWorker, studyGroupService } = await import("./modules/group-study/runtime");
     startStudyGroupRescheduleWorker();
+    // API workers have no timers. Keep a single owner for presence and reminders.
+    if (process.env.PORTAL_API_WORKERS) studyGroupService();
   }
 }
