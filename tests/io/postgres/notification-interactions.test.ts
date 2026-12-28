@@ -1,44 +1,100 @@
-import assert from 'node:assert/strict';
-import {test, after} from 'node:test';
-import {randomUUID} from 'node:crypto';
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import test from "node:test";
+import { Client } from "pg";
+import { ensureSchema, getPool, postgresSsl } from "@/services/persistence/db";
 
-after(async()=>{if(process.env.NOTIFICATION_QA_DATABASE_URL) {const {getPool}=await import('../../../services/persistence/db'); await getPool().end();}});
+const origin = "http://localhost:3000";
 
-test('interaction append is ownership scoped, throttled and independent of product write lock', {skip: !process.env.NOTIFICATION_QA_DATABASE_URL},async()=>{
- process.env.DATABASE_URL=process.env.NOTIFICATION_QA_DATABASE_URL;process.env.DATA_S3_BUCKET='local-test-only';process.env.STORAGE_BACKEND='postgres';
- const {ensureSchema,getPool}=await import('../../../services/persistence/db');
- const {recordInteraction,resetInteractionRateForTests}=await import('../../../services/notifications/interactions');
- await ensureSchema();const pool=getPool();const id=`test-${randomUUID()}`,user={id:`user-${randomUUID()}`,locale:'en-GB'};
- await pool.query("INSERT INTO orm_rows(table_name,id,payload) VALUES ('notifications',$1,$2::jsonb)",[id,JSON.stringify({id,userId:user.id,category:'course',language:'en',templateId:'T'})]);
- const holder=await pool.connect();await holder.query('BEGIN');await holder.query('SELECT pg_advisory_xact_lock(719301,1)');
- try {
-  assert.equal(await Promise.race([recordInteraction(user,{event:'notification_item_clicked',notificationId:id}),new Promise((_,reject)=>setTimeout(()=>reject(new Error('blocked by product lock')),3000))]),true);
-  await assert.rejects(()=>recordInteraction({id:'wrong-user',locale:'en-GB'},{event:'notification_item_clicked',notificationId:id}));
-  resetInteractionRateForTests();
-  const results=await Promise.all(Array.from({length:31},()=>recordInteraction(user,{event:'notification_bell_opened'})));
-  assert.equal(results.filter(Boolean).length,29);
-  const rows=await pool.query('SELECT event,notification_id,template_id FROM notification_interaction_events WHERE user_id=$1',[user.id]);
-  assert.equal(rows.rowCount,30);assert.equal(rows.rows.filter(row=>row.notification_id===id && row.template_id==='T').length,1);
- } finally {
-  await holder.query('ROLLBACK');holder.release();
-  await pool.query('DELETE FROM notification_interaction_events WHERE user_id=$1',[user.id]);
-  await pool.query("DELETE FROM orm_rows WHERE table_name='notifications' AND id=$1",[id]);
- }
-});
+test("notification analytics uses isolated PostgreSQL accounts and events", async t => {
+  const db = process.env.NOTIFICATION_QA_DATABASE_URL || process.env.DATABASE_URL;
+  assert.ok(db, "provide a local PostgreSQL test database");
+  const original = { ...process.env };
+  const schema = "notice_analytics_" + randomUUID().replaceAll("-", "");
+  const control = new Client({ connectionString: db, ssl: postgresSsl(db) });
+  await control.connect();
+  await control.query("CREATE SCHEMA " + schema);
+  // The legacy write below runs product triggers that resolve table names
+  // through the same search path as the application connection.
+  await control.query("SET search_path TO " + schema);
+  const scoped = new URL(db);
+  scoped.searchParams.set("options", `-c search_path=${schema} -c lock_timeout=1500`);
+  Object.assign(process.env, { DATABASE_URL: scoped.toString(), DATA_S3_BUCKET: "unused-local", STORAGE_BACKEND: "postgres" });
+  try {
+    const { editProductData } = await import("@/repositories/productRepository");
+    const { recordInteraction, interactionUser, resetInteractionRateForTests } = await import("@/services/notifications/interactions");
+    const { POST: analytics } = await import("@/app/api/my-learning/notifications/analytics/route");
+    const user = { id: "owner", locale: "en-GB" } as const;
+    const viewer = { id: "viewer", locale: "en-GB" } as const;
+    const disabled = { id: "disabled", locale: "en-GB" } as const;
+    const token = randomUUID(), disabledToken = randomUUID();
+    const now = new Date().toISOString();
+    await ensureSchema();
+    await editProductData(data => {
+      for (const account of [user, viewer, disabled]) {
+        data.users.push({ ...account, nickname: account.id, role: "student", status: account === disabled ? "disabled" : "active",
+          passwordHash: null, email: `${account.id}@example.test`, emailVerifiedAt: now, createdAt: now });
+      }
+      for (const [account, sessionToken] of [[viewer, token], [disabled, disabledToken]] as const) {
+        data.sessions.push({ id: `${account.id}-session`, userId: account.id, createdAt: now, expiresAt: "2099-01-01T00:00:00.000Z",
+          tokenHash: createHash("sha256").update(sessionToken).digest("hex") });
+      }
+      data.notifications.push({ id: "item", userId: user.id, category: "course", language: "en", templateId: "T",
+        title: "Private notice", body: "Analytics fixture", readAt: null, createdAt: now });
+    });
 
-test('indexed session lookup rejects bogus and disabled accounts without product hydration', {skip: !process.env.NOTIFICATION_QA_DATABASE_URL},async()=>{
- process.env.DATABASE_URL=process.env.NOTIFICATION_QA_DATABASE_URL;process.env.DATA_S3_BUCKET='local-test-only';process.env.STORAGE_BACKEND='postgres';
- const {ensureSchema,getPool}=await import('../../../services/persistence/db');
- const {interactionUser}=await import('../../../services/notifications/interactions');
- const {createHash}=await import('node:crypto');
- await ensureSchema();const pool=getPool(),userId=`user-${randomUUID()}`,sessionId=`session-${randomUUID()}`,token=randomUUID(),hash=createHash('sha256').update(token).digest('hex');
- await pool.query("INSERT INTO orm_rows(table_name,id,payload) VALUES ('users',$1,$2::jsonb),('sessions',$3,$4::jsonb)",[userId,JSON.stringify({id:userId,status:'active',email:'synthetic@example.test',emailVerifiedAt:'2026-01-01',locale:'en-GB'}),sessionId,JSON.stringify({id:sessionId,userId,tokenHash:hash,expiresAt:new Date(Date.now()+60000).toISOString()})]);
- try {
-  assert.equal((await interactionUser(token))?.id,userId);
-  assert.equal(await interactionUser('not-a-session'),null);
-  await pool.query("UPDATE orm_rows SET payload=jsonb_set(payload,'{status}', '\"disabled\"') WHERE table_name='users' AND id=$1",[userId]);
-  assert.equal(await interactionUser(token),null);
- } finally {
-  await pool.query("DELETE FROM orm_rows WHERE (table_name='users' AND id=$1) OR (table_name='sessions' AND id=$2)",[userId,sessionId]);
- }
+    await t.test("append checks ownership and throttling without waiting for the product write lock", async () => {
+      await control.query("BEGIN");
+      try {
+        await control.query("SELECT pg_advisory_xact_lock(719301,1)");
+        const click = { event: "notification_item_clicked", notificationId: "item" } as const;
+        assert.equal(await recordInteraction(user, click), true);
+        await assert.rejects(() => recordInteraction(viewer, click), { message: "invalid" });
+        resetInteractionRateForTests();
+        const results = await Promise.all(Array.from({ length: 31 }, () => recordInteraction(user, { event: "notification_bell_opened" })));
+        assert.equal(results.filter(Boolean).length, 29);
+        const events = await control.query(`SELECT event, notification_id, template_id FROM ${schema}.notification_interaction_events WHERE user_id=$1`, [user.id]);
+        assert.equal(events.rowCount, 30);
+        assert.deepEqual(events.rows.filter(row => row.notification_id === "item"),
+          [{ event: "notification_item_clicked", notification_id: "item", template_id: "T" }]);
+      } finally {
+        await control.query("ROLLBACK");
+      }
+    });
+
+    await t.test("session lookup uses certified rows and rejects disabled users after coverage is lost", async () => {
+      const coverage = await control.query(`SELECT auth_ready FROM ${schema}.product_row_state WHERE singleton`);
+      assert.deepEqual(coverage.rows, [{ auth_ready: true }]);
+      const append = () => analytics(new Request(origin + "/api/my-learning/notifications/analytics", {
+        method: "POST", headers: { origin, host: "localhost:3000", cookie: "learning_guide_session=" + token + "; lg_analytics_consent=optional",
+          "content-type": "application/json" },
+        body: JSON.stringify({ event: "notification_bell_opened" }),
+      }));
+      await control.query("BEGIN");
+      try {
+        await control.query("SET LOCAL lock_timeout = '1500ms'");
+        await control.query(`LOCK TABLE ${schema}.app_files, ${schema}.orm_rows IN ACCESS EXCLUSIVE MODE`);
+        assert.equal((await interactionUser(token))?.id, viewer.id);
+        assert.equal(await interactionUser("not-a-session"), null);
+        assert.equal(await interactionUser(disabledToken), null);
+      } finally {
+        await control.query("ROLLBACK");
+      }
+      assert.equal((await append()).status, 204);
+
+      await control.query(`DELETE FROM ${schema}.product_row_state`);
+      assert.equal((await interactionUser(token))?.id, viewer.id);
+      await control.query(`UPDATE ${schema}.orm_rows SET payload=jsonb_set(payload,'{status}', '"disabled"')
+        WHERE table_name='users' AND id=$1`, [viewer.id]);
+      assert.equal(await interactionUser(token), null);
+      assert.equal((await append()).status, 401);
+      const events = await control.query(`SELECT event FROM ${schema}.notification_interaction_events WHERE user_id=$1`, [viewer.id]);
+      assert.deepEqual(events.rows, [{ event: "notification_bell_opened" }]);
+    });
+  } finally {
+    await getPool().end();
+    await control.query("DROP SCHEMA " + schema + " CASCADE");
+    await control.end();
+    process.env = original;
+  }
 });

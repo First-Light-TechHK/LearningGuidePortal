@@ -335,6 +335,9 @@ export type ProductNotification = {
   /** Unique per learner; the same event key never creates a second message. */
   eventKey?: string;
   isTest?: boolean;
+  moveId?: string;
+  /** Legacy reminders predate explicit plan generations. */
+  planGeneration?: number;
   // Set on T-10 reminder rows so the reminders view can be checked against
   // the Live Session's current state (BUG-0109). Rows written before this
   // linkage existed carry no sessionId and are never shown as pending
