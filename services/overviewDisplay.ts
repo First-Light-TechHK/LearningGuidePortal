@@ -6,14 +6,14 @@ import { courseKnowledgePoints } from "@/lib/knowledgeProgress";
 import { effectiveLessonNumber, lessonSlots } from "@/lib/courseSyllabus";
 import { courseTrackLanguage, eventEffectiveLanguage, lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
 import { latestValidBookmarkForLesson, recommendContinueLesson, resolveLastViewedLesson } from "@/lib/learningRecommendation";
-import { getLearningDashboard, getPortalContent, publicFirstLesson, type ProductLesson } from "./productStore";
+import { getLearningDashboard, publicFirstLesson, type ProductLesson } from "./productStore";
 import { lessonBookmarkSnapshot } from "./lessonBookmarkPolicy";
 import { availableLessonMode, localizedLessonModes } from "@/lib/previewLessonPresentation";
 import { signCourseCover } from "@/services/courseCoverSigning";
 import { localizedTitle } from "@/lib/courseTitles";
 
 export async function getOverviewDisplay(userId: string, name: string, locale: Locale): Promise<OverviewDisplay> {
-  const [{ overview, courses, cardRecords, cardEvents }, portal] = await Promise.all([getLearningDashboard(userId, locale, { prepareCardDetails: true }), getPortalContent()]);
+  const { overview, courses, cardRecords, cardEvents, portalCategories } = await getLearningDashboard(userId, locale, { prepareCardDetails: true });
   const catalogue = new Map(courses.map(course => [course.id, course]));
   const cards = await Promise.all([...overview.courses].sort((a,b) => (b.updatedAt || "").localeCompare(a.updatedAt || "")).map(async (record): Promise<OverviewDisplayCourse | null> => {
     const course = catalogue.get(record.courseId);
@@ -74,7 +74,7 @@ export async function getOverviewDisplay(userId: string, name: string, locale: L
     const currentLesson = currentLessonLesson ? effectiveLessonNumber(currentLessonLesson, lessons.indexOf(currentLessonLesson) + 1) : null;
     // Compatibility only: display state comes from bookmarks and Lesson completion.
     const progress = !points.length ? null : record.progress;
-    const category = portal.categories.find(item => item.id === course.categoryId || item.id === course.category || Object.values(item.labels).includes(course.category || ""));
+    const category = portalCategories.find(item => item.id === course.categoryId || item.id === course.category || Object.values(item.labels).includes(course.category || ""));
     const courseDetailHref = `/${locale}/portal/courses/${encodeURIComponent(course.origin === "admin" ? course.id : course.slug)}`;
     let action: OverviewDisplayCourse["action"] = "detail";
     let href = courseDetailHref;

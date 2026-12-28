@@ -6,7 +6,7 @@ import { getLearningDashboard, publicUser } from "@/services/productStore";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
-  const user = await currentProductUser();
+  const user = await currentProductUser(request);
   if (!user) return NextResponse.json({ ok: false, error: "Sign in is required." }, { status: 401 });
   const locale = new URL(request.url).searchParams.get("locale");
   if (locale !== null && !isLocale(locale)) return NextResponse.json({ ok: false, code: "invalid_locale" }, { status: 400 });
