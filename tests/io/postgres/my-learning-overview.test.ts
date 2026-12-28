@@ -111,7 +111,12 @@ test("My Learning preserves multi-course cards and bounds normal overview reads"
   const execute = Client.prototype.query;
   const statements: string[] = [];
   Object.assign(Client.prototype, { query(...args: unknown[]) {
-    if (typeof args[0] === "string") statements.push(args[0]);
+    // pg accepts both plain SQL and a query config for prepared statements.
+    const query = args[0];
+    if (typeof query === "string") statements.push(query);
+    else if (query && typeof query === "object" && "text" in query && typeof query.text === "string") {
+      statements.push(query.text);
+    }
     return Reflect.apply(execute, this, args);
   } });
   t.after(() => { Client.prototype.query = execute; });
