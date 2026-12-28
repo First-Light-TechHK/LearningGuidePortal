@@ -24,6 +24,8 @@ export type ProfileUpdateRequest = {
   nickname?: string;
   locale?: "en-GB" | "zh-CN";
   country?: string | null;
+  /** Browser suggestion only. Explicit selections always use country instead. */
+  countryIfUnset?: string;
   ageRange?: string | null;
   education?: string | null;
   educationalBackground?: EducationalBackground | null;
@@ -32,7 +34,7 @@ export type ProfileUpdateRequest = {
   newPassword?: string;
 };
 
-export type ProfileErrorCode = "CURRENT_PASSWORD_INCORRECT" | "EDUCATIONAL_BACKGROUND_INVALID" | `NEW_${PasswordIssue}`;
+export type ProfileErrorCode = "ACCOUNT_INACTIVE" | "CURRENT_PASSWORD_INCORRECT" | "EDUCATIONAL_BACKGROUND_INVALID" | `NEW_${PasswordIssue}`;
 
 export class ProfileError extends Error {
   constructor(public readonly code: ProfileErrorCode, message: string) {

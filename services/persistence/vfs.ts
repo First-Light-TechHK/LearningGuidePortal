@@ -115,12 +115,12 @@ export async function vfsWriteBuffer(systemRoot: string, absolutePath: string, b
   );
 }
 
-export async function vfsReadText(systemRoot: string, absolutePath: string) {
+export async function vfsReadText(systemRoot: string, absolutePath: string, read: typeof query = query) {
   if (!persistenceEnabled()) {
     return readFile(absolutePath, "utf8");
   }
   const relativePath = toRelativeDataPath(systemRoot, absolutePath);
-  const result = await query<{ storage: string; content: string | null; s3_key: string | null }>(
+  const result = await read<{ storage: string; content: string | null; s3_key: string | null }>(
     `SELECT storage, content, s3_key FROM app_files WHERE path = $1`,
     [relativePath]
   );
@@ -177,7 +177,7 @@ export interface VfsMediaSource {
 }
 
 /** Open one immutable view of the wrapper for its header and response bytes. */
-export async function openVfsMedia(systemRoot: string, absolutePath: string, signal?: AbortSignal): Promise<VfsMediaSource> {
+export async function openVfsMedia(systemRoot: string, absolutePath: string, signal?: AbortSignal, read: typeof query = query): Promise<VfsMediaSource> {
   signal?.throwIfAborted();
   const relativePath = toRelativeDataPath(systemRoot, absolutePath);
   if (!persistenceEnabled()) {
@@ -198,7 +198,7 @@ export async function openVfsMedia(systemRoot: string, absolutePath: string, sig
       throw error;
     }
   }
-  const result = await query<{ storage: string; content: string | null; s3_key: string | null; byte_size: number | string }>(
+  const result = await read<{ storage: string; content: string | null; s3_key: string | null; byte_size: number | string }>(
     `SELECT storage, content, s3_key, byte_size FROM app_files WHERE path = $1`,
     [relativePath]
   );
