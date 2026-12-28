@@ -217,6 +217,67 @@ test("deactivate signs out, blocks sign-in and every feature; activate restores 
   assert.equal((await store.authenticateUser(user.email, "password1")).id, user.id);
 });
 
+test("a suspended pending registration keeps its cooldown and refuses public resend without reserving a link", async () => {
+  const email = "inactive-pending@example.test";
+  const user = await store.registerUser({ email, password: "password1", nickname: "Unverified" });
+  await store.issueEmailVerificationToken(user.id);
+  await store.editProductData(data => { data.users.find(item => item.id === user.id)!.deactivatedAt = new Date().toISOString(); });
+  const links = async () => (await store.readProductData()).verificationTokens.filter(item => item.userId === user.id);
+  const before = await links();
+  await assert.rejects(store.requestEmailVerification(email));
+  assert.ok((await store.getEmailAuthState(email)).retryAfter > 0);
+  assert.deepEqual(await links(), before);
+});
+
+for (const exempt of [false, true]) {
+  test("changing an unfinished registration discards its unproven password, exempt=" + exempt, async () => {
+    const before = "unconfirmed-" + ++seq + "@example.test";
+    const after = "transferred-" + seq + "@example.test";
+    const owner = await store.registerUser({ email: before, password: "first-pass1", nickname: "New Learner" });
+    const verification = await store.issueEmailVerificationToken(owner.id);
+    const reset = await store.issuePasswordResetToken(owner.id);
+    const result = await sm.runStudentAction(owner.id, {
+      action: "change_email", actor, email: after, reason: "ticket 4",
+      exemption: exempt ? { reference: "confirmed identity" } : null
+    }, request);
+    assert.equal(result.student.emailVerification, exempt ? "admin_exempt" : "pending");
+    await assert.rejects(store.verifyEmailToken(verification));
+    await assert.rejects(store.resetPassword(reset, "another-pass2"));
+    if (!exempt) {
+      await assert.rejects(store.authenticateUser(after, "first-pass1"));
+      const send = await store.prepareVerificationEmail(owner.id, after, false);
+      let code = "";
+      await send(async token => { code = token; });
+      assert.equal((await store.verifyEmailToken(code)).id, owner.id);
+    }
+    assert.equal((await store.getEmailAuthState(after)).pending, false);
+    await assert.rejects(store.authenticateUser(after, "first-pass1"));
+    assert.deepEqual((await sm.getStudent(owner.id)).passwordLink, { available: true, kind: "setup" });
+    const { token } = await store.requestPasswordReset(after, false);
+    assert.ok(token);
+    await store.resetPassword(token, "new-owner2");
+    await assert.rejects(store.resetPassword(token, "another-pass2"));
+    assert.equal((await store.authenticateUser(after, "new-owner2")).id, owner.id);
+    await assert.rejects(store.authenticateUser(before, "new-owner2"));
+    assert.equal((await sm.getStudent(owner.id)).emailVerification, exempt ? "admin_exempt" : "verified");
+  });
+}
+
+test("an established password survives consecutive mailbox corrections before reverification", async () => {
+  const user = await learner();
+  const change = (email: string) => sm.runStudentAction(user.id, {
+    action: "change_email", actor, email, reason: "correction", exemption: null
+  }, request);
+  await change("intermediate@example.test");
+  const transient = await store.issueEmailVerificationToken(user.id);
+  const address = "corrected@example.test";
+  await change(address);
+  await assert.rejects(store.verifyEmailToken(transient));
+  await assert.rejects(store.authenticateUser(address, "password1"));
+  await store.verifyEmailToken(await store.issueEmailVerificationToken(user.id));
+  assert.equal((await store.authenticateUser(address, "password1")).id, user.id);
+});
+
 test("change email: never takes another account's address (ST-05); exempt marks verified, standard goes pending and signs out", async () => {
   const user = await learner();
   const other = await learner();
@@ -226,6 +287,7 @@ test("change email: never takes another account's address (ST-05); exempt marks 
   );
   const exempt = await sm.runStudentAction(user.id, { action: "change_email", actor, email: `new-${user.id}@example.test`, reason: "ticket 2", exemption: { reference: "ID check 42" } }, request);
   assert.equal(exempt.student.emailVerification, "admin_exempt");
+  assert.deepEqual(await store.requestEmailVerification(`new-${user.id}@example.test`), { accepted: true, delivery: null, retryAfter: 0 });
   assert.equal(exempt.student.emailExemption?.reference, "ID check 42");
   const session = await store.createSession(user.id);
   const standard = await sm.runStudentAction(user.id, { action: "change_email", actor, email: `pending-${user.id}@example.test`, reason: "ticket 3", exemption: null }, request);
@@ -234,6 +296,22 @@ test("change email: never takes another account's address (ST-05); exempt marks 
   // No SMTP in tests: the change is saved and reported as not sent, never as an error.
   assert.deepEqual(standard.email, { sent: false });
   assert.equal(await store.getUserBySessionToken(session.token), null);
+  // Allow the earlier registration cooldown to expire before requesting a new link.
+  await store.editProductData(data => {
+    for (const link of data.verificationTokens) if (link.userId === user.id) link.createdAt = new Date(Date.now() - DAY).toISOString();
+  });
+  const address = `pending-${user.id}@example.test`;
+  assert.equal((await store.getEmailAuthState(address)).pending, true);
+  const result = await store.requestEmailVerification(address);
+  assert.ok(result.accepted && result.delivery);
+  assert.equal(result.delivery.email, address);
+  assert.ok((await store.getEmailAuthState(address)).retryAfter > 0);
+  assert.equal((await store.requestEmailVerification(address)).accepted, false);
+  let raw = "";
+  await result.delivery.send(async token => { raw = token; });
+  assert.equal((await store.verifyEmailToken(raw)).id, user.id);
+  assert.equal((await store.getEmailAuthState(address)).pending, false);
+  assert.equal((await sm.getStudent(user.id)).emailVerification, "verified");
 });
 
 test("email actions report email_unavailable when the environment cannot send mail", async () => {
