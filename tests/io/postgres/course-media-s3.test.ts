@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { channel } from "node:diagnostics_channel";
-import type { Socket } from "node:net";
 import { createServer, type ServerResponse } from "node:http";
 import { readFileSync } from "node:fs";
 import { resetRawCourseMediaCache } from "@/services/courseMediaRaw";
@@ -9,6 +7,7 @@ import { once } from "node:events";
 import { setTimeout as wait } from "node:timers/promises";
 import test from "node:test";
 import { Client } from "pg";
+import { measurePoolBytes } from "./poolBytes";
 import { defaultData } from "@/services/productDefaults";
 import { getPool, ensureSchema, postgresSsl, query } from "@/services/persistence/db";
 import { serveCourseMedia, STORED_RANGE_CHUNK_BYTES } from "@/services/courseMedia";
@@ -150,17 +149,6 @@ test("PostgreSQL index → AWS SDK → streaming media under contention and canc
     await client.end();
     process.env = env;
   });
-  const sockets = new Set<Socket>();
-  const connections = channel("net.client.socket");
-  const track = (event: unknown) => {
-    const { socket } = event as { socket: Socket };
-    socket.once("connect", () => {
-      if (!socket.remoteAddress) sockets.add(socket);
-    });
-  };
-  const received = () => [...sockets].reduce((total, socket) => total + socket.bytesRead, 0);
-  connections.subscribe(track);
-  t.after(() => connections.unsubscribe(track));
   await client.query("CREATE SCHEMA " + schema);
   const scoped = new URL(db);
   scoped.searchParams.set("options", "-c search_path=" + schema);
@@ -193,6 +181,7 @@ test("PostgreSQL index → AWS SDK → streaming media under contention and canc
       { id: "unknown", title: "Unavailable video", type: "video", triggerTime: 3, url: thumbnailUrl(unknownVideoId) },
     ],
   }];
+  const received = measurePoolBytes(t, getPool());
   await ensureSchema();
   await query("INSERT INTO app_files(path,storage,content) VALUES ('learning_guide/product.json','db',$1)", [JSON.stringify(product)]);
   await query("INSERT INTO app_files(path,storage,s3_key,byte_size) VALUES ($1,'s3','qa/movie.bin',$2)",

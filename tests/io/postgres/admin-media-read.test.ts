@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { channel } from "node:diagnostics_channel";
-import type { Socket } from "node:net";
 import test from "node:test";
 import { Client } from "pg";
+import { measurePoolBytes } from "./poolBytes";
 import type { ProductUser } from "@/contracts/product";
 import { toProductCourseDetail } from "@/lib/adminCourseAdapter";
 import { editProductData } from "@/repositories/productRepository";
@@ -24,13 +23,7 @@ test("Admin media reads the current grant and course without transferring unrela
   Object.assign(process.env, { DATABASE_URL: scoped.toString(), DATA_S3_BUCKET: "unused-local",
     STORAGE_BACKEND: "postgres", PORTAL_COURSE_SOURCE: "admin", ADMIN_PORTAL_BASE_URL: "https://projection.invalid",
     ADMIN_PORTAL_API_TOKEN: "fixture", ADMIN_PORTAL_CACHE_TTL_SECONDS: "0" });
-  const sockets = new Set<Socket>(), connections = channel("net.client.socket");
-  const track = (event: unknown) => {
-    const { socket } = event as { socket: Socket };
-    socket.once("connect", () => { if (!socket.remoteAddress) sockets.add(socket); });
-  };
-  const received = () => [...sockets].reduce((n, socket) => n + socket.bytesRead, 0);
-  connections.subscribe(track);
+  const received = measurePoolBytes(t, getPool());
   try {
     await ensureSchema();
     const at = "2025-01-01T00:00:00Z", until = "2099-01-01T00:00:00Z";
@@ -221,7 +214,6 @@ test("Admin media reads the current grant and course without transferring unrela
     assert.equal((await media(user)).status, 206);
     await denied(other, 404);
   } finally {
-    connections.unsubscribe(track);
     globalThis.fetch = fetch;
     resetAdminCatalogueForTests();
     await getPool().end();
