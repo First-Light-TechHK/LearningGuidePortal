@@ -6,7 +6,8 @@ const fs = require('node:fs')
 const { execFileSync, spawn } = require('node:child_process')
 const { randomBytes } = require('node:crypto')
 const { createServer } = require('node:net')
-const { resolve, join } = require('node:path')
+const { resolve, isAbsolute, join } = require('node:path')
+const { tmpdir } = require('node:os')
 const { once } = require('node:events')
 const { setTimeout: delay } = require('node:timers/promises')
 const hex = n => randomBytes(n).toString('hex')
@@ -22,18 +23,34 @@ async function port() {
   return number
 }
 
-function cleanup() {
-  if (next?.exitCode === null && !next.signalCode) next.kill()
-  if (cluster) cluster()
-  if (root) fs.rmSync(root, { recursive: true, force: true })
+function workspace(env) {
+  const requested = env.RUNNER_TEMP ?? env.TMPDIR ?? tmpdir()
+  assert(isAbsolute(requested), 'Reporting requires an existing absolute temporary root')
+  const parent = fs.realpathSync(requested)
+  // pg_ctl builds a shell command for its log and data arguments. Allow spaces,
+  // but reject shell substitutions and leave room for PostgreSQL internal paths.
+  assert(fs.statSync(parent).isDirectory() && !/[\x00-\x1f"'$\x60\\]/.test(parent) &&
+    Buffer.byteLength(parent) <= 900, 'Unsupported PostgreSQL temporary root')
+  return fs.mkdtempSync(join(parent, 'lg-reports-'))
 }
-for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
-  try { cleanup() } finally { process.exit(130) }
-})
+
+let closing
+function cleanup() {
+  return closing ??= (async () => {
+    if (next?.pid && next.exitCode === null && !next.signalCode) {
+      const exited = once(next, 'exit')
+      next.kill()
+      await exited
+    }
+    if (cluster) cluster()
+    if (root) fs.rmSync(root, { recursive: true, force: true })
+  })()
+}
 
 async function run() {
   assert.equal(process.argv.length, 4, 'pass PostgreSQL 16 bin directory and source SHA')
   assert(!Object.keys(process.env).some(key => /^(DATABASE_URL|PG(HOST|HOSTADDR|PORT|USER|PASSWORD|DATABASE|DATA|SERVICE|SERVICEFILE))$/.test(key)))
+  const bin = fs.realpathSync(process.argv[2])
   process.chdir(resolve(__dirname, '../..'))
   assert(!fs.readdirSync('.').some(name => name.startsWith('.env') && !['.env.example', '.env.sample'].includes(name)))
   const head = process.argv[3]
@@ -49,8 +66,9 @@ async function run() {
   assert.equal(identity.buildCommit, head)
   assert.equal(identity.sourceDigest, sourceDigest(process.cwd()))
   assert.equal(identity.buildId, fs.readFileSync('.next/BUILD_ID', 'utf8').trim())
-  root = fs.realpathSync(fs.mkdtempSync('/tmp/lg-reports-'))
-  const bin = resolve(process.argv[2])
+  root = workspace(process.env)
+  const stat = fs.statSync(root)
+  assert(stat.uid === process.getuid() && !(stat.mode & 0o077), 'Expected a private reporting workspace')
   const env = { PATH: process.env.PATH, HOME: root, TMPDIR: root, LANG: 'C', AWS_EC2_METADATA_DISABLED: 'true', NEXT_TELEMETRY_DISABLED: '1' }
   const exec = (cmd, args, extra = {}) => execFileSync(cmd, args, { env: { ...env, ...extra },
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 })
@@ -69,11 +87,13 @@ async function run() {
   const stop = () => pg('pg_ctl', ['-D', data, '-w', '-m', 'fast', 'stop'])
   cluster = () => { if (fs.existsSync(join(data, 'postmaster.pid'))) stop() }
   pg('pg_ctl', ['-D', data, '-l', join(root, 'pg.log'), '-w', '-o',
-    `-h 127.0.0.1 -k ${root} -p ${dbPort} -c cluster_name=${owner}`, 'start'])
+    // All clients use loopback TCP. No shell-interpolated path or Unix socket length limit.
+    `-h 127.0.0.1 -c unix_socket_directories= -p ${dbPort} -c cluster_name=${owner}`, 'start'])
   const today = hkDay()
   function sql(statement) {
     assert.equal(hkDay(), today)
-    const guard = `DO $$ BEGIN IF current_setting('data_directory') <> '${data}'
+    const guard = `DO $$ BEGIN IF current_setting('data_directory') <> convert_from(decode('${Buffer.from(data).toString('hex')}', 'hex'), 'UTF8')
+      OR current_setting('unix_socket_directories') <> ''
       OR current_setting('cluster_name') <> '${owner}' OR current_database() <> 'postgres'
       OR current_user <> '${owner}' OR inet_server_addr() <> '127.0.0.1'::inet THEN
       RAISE EXCEPTION 'wrong cluster'; END IF; END $$;`
@@ -109,8 +129,14 @@ async function run() {
   console.log(JSON.stringify({ portalSha: head, portalDigest: identity.sourceDigest, ...result }))
 }
 
-run().finally(cleanup).catch(error => {
-  const line = error.stack?.match(/(?:contract|run)\.cjs:\d+/)?.[0] ?? ''
-  console.error('Reporting regression failed at', stage, line)
-  process.exitCode = 1
-})
+module.exports = { workspace }
+if (require.main === module) {
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
+    void cleanup().finally(() => process.exit(130))
+  })
+  run().finally(cleanup).catch(error => {
+    const line = error.stack?.match(/(?:contract|run)\.cjs:\d+/)?.[0] ?? ''
+    console.error('Reporting regression failed at', stage, line)
+    process.exitCode = 1
+  })
+}

@@ -25,4 +25,6 @@ jobs:
           BUILD_COMMIT: ${{ github.sha }}
         run: npm run build
       - name: Verify Next reports and ingestion on private PostgreSQL
-        run: node tests/production-reporting/run.cjs /usr/lib/postgresql/16/bin "$GITHUB_SHA"
+        run: |
+          bin="$(bash scripts/pg16-bin.sh server)"
+          node tests/production-reporting/run.cjs "$bin" "$GITHUB_SHA"

@@ -97,6 +97,12 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
     // A fresh visitor chooses the essential cookies before proceeding to login.
     await page.getByRole("button", { name: getMessages(locale).legal.rejectOptional }).click();
     const preview = page.locator('[data-course-cta-link="start_preview"]');
+    // The streamed response can leave a hidden suspense segment in the DOM
+    // until React finishes the handoff. Require one visible action and wait
+    // for the temporary duplicate to disappear before the strict link check.
+    await expect(preview.filter({ visible: true })).toHaveCount(1);
+    await expect(preview).toHaveCount(1);
+    await expect(preview).toBeVisible();
     await expect(preview).toHaveAttribute("href", `/${locale}/portal/sign-in?returnTo=${encodeURIComponent(destination)}`);
     await preview.click();
     await page.locator('.auth-entry-form input[type="email"]').fill(email);

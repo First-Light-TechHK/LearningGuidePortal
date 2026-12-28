@@ -1040,7 +1040,10 @@ async function hydrateQuoteWithJsonbKeyOrder(quoteId: string) {
   payload.upgradeProration = Object.fromEntries(Object.entries(payload.upgradeProration).sort(([a], [b]) => a.length - b.length || a.localeCompare(b)));
   expect(payload.upgradeProration).toEqual(original.upgradeProration);
   expect(JSON.stringify(payload.upgradeProration)).not.toBe(JSON.stringify(original.upgradeProration));
-  await hydrateOrmFromSql(data, { query: async sql => ({ rows: sql === "SELECT table_name, id, payload FROM orm_rows" ? [{ table_name: "quotes", id: quoteId, payload }] : [] }) });
+  // The fixture supplies the quote independently of other columns used by the ORM.
+  await hydrateOrmFromSql(data, { query: async sql => ({ rows: sql.includes("FROM orm_rows") ? [{ table_name: "quotes", id: quoteId, payload }] : [] }) });
+  const hydrated = data.quotes.find((row: { id: string }) => row.id === quoteId);
+  expect(JSON.stringify(hydrated.upgradeProration)).toBe(JSON.stringify(payload.upgradeProration));
   await writeFile(file, JSON.stringify(data));
 }
 
