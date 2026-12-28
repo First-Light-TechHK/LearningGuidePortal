@@ -128,18 +128,26 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
     await expect(error).toBeVisible();
     await expect(error).toHaveText(getMessages(locale).auth.authenticationFailed);
     expect(new URL(page.url()).searchParams.get("step")).toBe("password");
+    const expectLearnerMenu = async () => {
+      // React can retain a hidden, streamed copy briefly on return and reload.
+      const menu = page.locator(".account-menu-trigger");
+      await expect(menu.filter({ visible: true })).toHaveCount(1);
+      await expect(menu).toHaveCount(1);
+      await expect(menu).toBeVisible();
+      await expect(menu).toHaveAccessibleName(getMessages(locale).portal.accountMenu.replace("{name}", "Preview Learner"));
+    };
     const accepted = await submitPassword(PASSWORD);
     expect(accepted.status()).toBe(200);
     await page.waitForURL(url => url.pathname === destination && !url.search);
-    await expect(page.locator(".account-menu-trigger")).toBeVisible();
+    await expectLearnerMenu();
     await expect(page.locator(".auth-entry-form, .auth-credential-form")).toHaveCount(0);
     expect((await (await page.request.get("/api/auth/me")).json()).user.email).toBe(email);
     expect(loginRequests).toBe(2); // One rejected attempt, then one successful login.
     await page.reload();
-    await expect(page.locator(".account-menu-trigger")).toBeVisible();
+    await expectLearnerMenu();
     await page.goto(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(destination)}`);
     await page.waitForURL(url => url.pathname === destination && !url.search);
-    await expect(page.locator(".account-menu-trigger")).toBeVisible();
+    await expectLearnerMenu();
     expect(loginRequests).toBe(2);
   });
 }
