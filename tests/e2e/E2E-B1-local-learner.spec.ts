@@ -1,4 +1,5 @@
 import { expect, test, type Request } from "playwright/test";
+import { expectSingleVisible } from "./helpers/expect-single-visible";
 import { getMessages } from "../../lib/i18n/messages";
 import { expectError } from "./helpers/expect-error";
 
@@ -97,12 +98,7 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
     // A fresh visitor chooses the essential cookies before proceeding to login.
     await page.getByRole("button", { name: getMessages(locale).legal.rejectOptional }).click();
     const preview = page.locator('[data-course-cta-link="start_preview"]');
-    // The streamed response can leave a hidden suspense segment in the DOM
-    // until React finishes the handoff. Require one visible action and wait
-    // for the temporary duplicate to disappear before the strict link check.
-    await expect(preview.filter({ visible: true })).toHaveCount(1);
-    await expect(preview).toHaveCount(1);
-    await expect(preview).toBeVisible();
+    await expectSingleVisible(preview);
     await expect(preview).toHaveAttribute("href", `/${locale}/portal/sign-in?returnTo=${encodeURIComponent(destination)}`);
     await preview.click();
     await page.locator('.auth-entry-form input[type="email"]').fill(email);
@@ -129,11 +125,8 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
     await expect(error).toHaveText(getMessages(locale).auth.authenticationFailed);
     expect(new URL(page.url()).searchParams.get("step")).toBe("password");
     const expectLearnerMenu = async () => {
-      // React can retain a hidden, streamed copy briefly on return and reload.
       const menu = page.locator(".account-menu-trigger");
-      await expect(menu.filter({ visible: true })).toHaveCount(1);
-      await expect(menu).toHaveCount(1);
-      await expect(menu).toBeVisible();
+      await expectSingleVisible(menu);
       await expect(menu).toHaveAccessibleName(getMessages(locale).portal.accountMenu.replace("{name}", "Preview Learner"));
     };
     const accepted = await submitPassword(PASSWORD);

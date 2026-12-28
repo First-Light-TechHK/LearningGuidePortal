@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Page } from "playwright/test";
+import { expectSingleVisible } from "./helpers/expect-single-visible";
 import { locales, type Locale } from "../../lib/i18n/config";
 import { foreignText, renderedText } from "./locale-purity";
 import { getMessages, immersive, landmarks, other, redirects, routes, switches, unavailable } from "./locale-routes";
@@ -97,7 +98,7 @@ async function verifyPage(page: Page, target: string, locale: Locale, f: Fixture
   const path = "/" + locale + f.path(target);
   await expect(page).toHaveURL(url => url.pathname === path);
   await expect(page.locator("html")).toHaveAttribute("lang", locale);
-  await expect(page.locator("main").first()).toBeVisible();
+  await expectSingleVisible(page.locator("main:not([data-course-loading]):not([data-my-learning-loading])"));
   row.checks += 3;
   await expect.poll(async () => (await renderedText(page)).includes(expected[0]), { timeout: 7500, message: target + " landmark" }).toBe(true);
   const text = await renderedText(page);
@@ -120,7 +121,9 @@ async function verifyPage(page: Page, target: string, locale: Locale, f: Fixture
       await expect(toolbar.getByRole("link", { name: switchLabel[locale], exact: true })).toBeVisible();
       row.checks += 1;
     } else {
-      await expect(page.locator("nav.portal-nav")).toHaveAttribute("aria-label", messages.portal.navigation.primaryLabel);
+      const navigation = page.locator("nav.portal-nav");
+      await expectSingleVisible(navigation);
+      await expect(navigation).toHaveAttribute("aria-label", messages.portal.navigation.primaryLabel);
     }
     row.checks += 3;
   }

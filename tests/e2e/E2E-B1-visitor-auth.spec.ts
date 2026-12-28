@@ -1,4 +1,5 @@
 import { expect, test } from "playwright/test";
+import { expectSingleVisible } from "./helpers/expect-single-visible";
 import "../integration/helpers/preload-native-modules";
 import { useLocalStore } from "./helpers/local-store";
 import { getMessages } from "../../lib/i18n/messages";
@@ -217,7 +218,7 @@ test.describe("E2E-B1-001", () => {
     await page.goto("/en-GB/portal/courses");
     await page.locator('.portal-course-card:has(a.portal-course-link[href="/en-GB/portal/courses/epicureanism"])').click({ position: { x: 40, y: 40 } });
     await expect(page).toHaveURL(/\/en-GB\/portal\/courses\/epicureanism$/);
-    await expect(page.locator('[data-course-title="Epicureanism"]')).toBeVisible();
+    await expectSingleVisible(page.locator('[data-course-title="Epicureanism"]'));
     await page.goto("/en-GB/portal");
     const homeCard = page.locator('.home-course-card').first();
     const homeCourseHref = await homeCard.locator('a.home-course-link').getAttribute('href');

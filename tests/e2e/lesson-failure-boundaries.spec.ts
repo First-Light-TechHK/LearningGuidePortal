@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "playwright/test";
+import { expectSingleVisible } from "./helpers/expect-single-visible";
 import type { ProductData } from "../../contracts/product";
 import { register } from "./study-group-helpers";
 
@@ -154,8 +155,9 @@ test("one Start click opens the mode chooser, restores the action and saves only
     const view = await page.request.get(`/api/portal/courses/${courseId}?locale=en-GB`);
     expect((await view.json()).page.preferredMode).toBe("text");
     await page.goto(detail);
-    await expect(page.locator(`[data-lesson-id="${lessonId}"] a[data-course-cta-link]`)).toHaveAttribute("href",
-      `/en-GB/account/learn/${courseId}?lessonId=${lessonId}`);
+    const resume = page.locator(`[data-lesson-id="${lessonId}"] a[data-course-cta-link]`);
+    await expectSingleVisible(resume);
+    await expect(resume).toHaveAttribute("href", `/en-GB/account/learn/${courseId}?lessonId=${lessonId}`);
   } finally {
     await page.goto("about:blank");
     await writeFile(file, before);
