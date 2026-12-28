@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, rm, access } from 'node:fs/promises';
+import { mkdtemp, rm, access, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { Client } from 'pg';
+import { ensureOrmRuntime, hydrateOrmFromSql, ORM_RUNTIME_DDL, persistProductSnapshot } from '../../../services/ormRuntime';
+import { postgresSsl } from '../../../services/persistence/db';
 
 // Run only against an explicitly supplied disposable database.
 test('PostgreSQL product writes do not require a local lock directory', {skip: !process.env.NOTIFICATION_QA_DATABASE_URL}, async () => {
@@ -21,5 +25,111 @@ test('PostgreSQL product writes do not require a local lock directory', {skip: !
     await getPool().end();
     process.chdir(original);
     await rm(directory,{recursive:true,force:true});
+  }
+});
+
+for (const table of ['studyRecords', 'entitlements'] as const) test(`product snapshots replace only changed ${table} tuples and restore the latest data`, {
+  skip: !process.env.NOTIFICATION_QA_DATABASE_URL,
+}, async t => {
+  const connectionString = process.env.NOTIFICATION_QA_DATABASE_URL;
+  assert.ok(connectionString);
+  const db = new Client({ connectionString, ssl: postgresSsl(connectionString) });
+  await db.connect();
+  try {
+    // Neither the destructive reconciliation nor its fixtures can touch the shared schema.
+    const schema = 'snapshot_' + randomUUID().replaceAll('-', '');
+    await db.query('BEGIN');
+    await db.query('CREATE SCHEMA ' + schema);
+    await db.query('SET LOCAL search_path TO ' + schema);
+    await db.query(ORM_RUNTIME_DDL);
+    await db.query('CREATE TEMP TABLE app_files(path text, storage text, content text)');
+    // Within one transaction xmin and now() stay constant. A physical UPDATE,
+    // including a HOT update, must produce a different tuple location.
+    const versions = async () => new Map((await db.query<{ id: string; tuple: string }>(
+      "SELECT id, ctid::text AS tuple FROM orm_rows WHERE table_name = $1", [table]
+    )).rows.map(row => [row.id, row.tuple]));
+    const stable = Array.from({ length: 1001 }, (_, n) => ({ id: 'fixed-' + n, point: n }));
+    const initial = [
+      ...stable, { id: 'order', list: [1, 2] }, { id: 'number', point: 2 },
+      { id: 'type', point: 1 }, { id: 'remove' },
+    ];
+    const data = { [table]: initial, dataMigrations: ['a'], catalogueMigrations: ['a', 'b'] };
+    await persistProductSnapshot(data, db);
+    await db.query(`UPDATE orm_rows SET payload = '{"point":1.00,"id":"fixed-1"}'::jsonb
+      WHERE table_name = $1 AND id = 'fixed-1'`, [table]);
+    const before = await versions();
+    assert.equal(before.size, initial.length);
+    await persistProductSnapshot(data, db);
+    const replaced = (prior: Map<string, string>, current: Map<string, string>) => [...current]
+      .filter(([id, tuple]) => prior.has(id) && prior.get(id) !== tuple).map(([id]) => id).sort();
+    const replay = await versions();
+    assert.equal(replaced(before, replay).length, 0, 'an unchanged save created new tuple versions');
+    assert.deepEqual(replay, before);
+
+    const changed = [
+      { id: 'order', list: [2, 1] }, { id: 'number', point: 3 }, { id: 'type', point: '1' },
+    ];
+    const latest = [...stable, ...changed, { id: 'new' }];
+    await persistProductSnapshot({ [table]: [{ id: 'number', point: 0 }, ...latest] }, db);
+    const after = await versions();
+    const replacements = replaced(before, after);
+    assert.deepEqual(replacements, ['number', 'order', 'type']);
+    t.diagnostic(`${table} unchanged save 0/${before.size} replaced, edited save ${replacements.length} replaced`);
+
+    const restored = { studyRecords: [] as { id: string }[], entitlements: [] as { id: string }[], dataMigrations: [] as string[] };
+    await hydrateOrmFromSql(restored, db);
+    const keyed = (rows: { id: string }[]) => new Map(rows.map(row => [row.id, row]));
+    assert.deepEqual(restored[table].map(row => row.id), latest.map(row => row.id),
+      'the last occurrence supplies both the value and the ordinal');
+    assert.deepEqual(keyed(restored[table]), keyed(latest), 'insert, delete or last duplicate ID was lost');
+    assert.deepEqual(restored.dataMigrations.sort(), ['a', 'b']);
+    // Swap just two rows across the bulk writer's batch boundary.
+    const moved = latest.slice();
+    [moved[999], moved[1000]] = [moved[1000], moved[999]];
+    await persistProductSnapshot({ [table]: moved }, db);
+    const reordered = await versions();
+    assert.deepEqual(replaced(after, reordered), ['fixed-1000', 'fixed-999']);
+    restored[table] = [];
+    await hydrateOrmFromSql(restored, db);
+    assert.deepEqual(restored[table], moved);
+    await persistProductSnapshot({ [table]: moved }, db);
+    assert.deepEqual(await versions(), reordered);
+    await persistProductSnapshot({ [table]: [] }, db);
+    assert.equal((await versions()).size, 0);
+  } finally {
+    try { await db.query('ROLLBACK'); } finally { await db.end(); }
+  }
+});
+
+test('an upgraded ORM can boot again without locking ordinary readers out', {
+  skip: !process.env.NOTIFICATION_QA_DATABASE_URL,
+}, async () => {
+  const connectionString = process.env.NOTIFICATION_QA_DATABASE_URL;
+  assert.ok(connectionString);
+  const db = new Client({ connectionString, ssl: postgresSsl(connectionString) });
+  const schema = 'orm_upgrade_' + randomUUID().replaceAll('-', '');
+  await db.connect();
+  try {
+    await db.query('CREATE SCHEMA ' + schema);
+    await db.query('SET search_path TO ' + schema);
+    await db.query(await readFile('db/migrations/010_orm_runtime.sql', 'utf8'));
+    await db.query(`INSERT INTO orm_rows(table_name,id,payload) VALUES ('studyEvents','old','{"id":"old"}')`);
+    await ensureOrmRuntime(db);
+    const upgraded = await db.query("SELECT payload, study_position FROM orm_rows WHERE id='old'");
+    assert.deepEqual(upgraded.rows, [{ payload: { id: 'old' }, study_position: null }]);
+
+    // Inspect locks in a fresh transaction, after the one-time ALTER committed.
+    // No timing threshold or competing connection is needed.
+    await db.query('BEGIN');
+    await ensureOrmRuntime(db);
+    const locks = await db.query(`SELECT mode FROM pg_locks
+      WHERE pid=pg_backend_pid() AND relation='orm_rows'::regclass AND granted
+        AND mode='AccessExclusiveLock'`);
+    assert.deepEqual(locks.rows, [], 'a no-op boot holds an exclusive table lock until migration commit');
+  } finally {
+    try {
+      await db.query('ROLLBACK');
+      await db.query('DROP SCHEMA IF EXISTS ' + schema + ' CASCADE');
+    } finally { await db.end(); }
   }
 });
