@@ -108,18 +108,27 @@ Shallow to deep: public JSON shape → production leak → role → password tak
 
 
 ### Functional
+- Title: Admin signup creates an isolated operator session
+- Steps: Submit a new configured operator address on the Admin host in the local verification fixture in `tests/io/registration-consent.test.ts`.
+- Expected: Only the Admin cookie identifies the new operator. Its persisted session belongs to that account.
 - Title: Registering the operator email stays a student
 - Steps: Set BACKOFFICE_OPERATOR_EMAIL; POST register; GET /api/auth/me and GET /api/backoffice/courses
 - Expected: `user.role` is student; backoffice is 403
 
 
 ### Negative
+- Title: Admin registration rejects an unexpected host or operator
+- Steps: Submit from the Portal host or supply an unlisted address on the Admin host.
+- Expected: Wrong host returns 404 and unlisted operator returns 403. Neither creates a cookie or mutates stored data.
 - Title: Matching the operator email later does not open backoffice
 - Steps: Register a student; set BACKOFFICE_OPERATOR_EMAIL to that address; GET backoffice
 - Expected: HTTP 403; role stays student
 
 
 ### Edge
+- Title: Existing identities cannot acquire a new operator session by registering again
+- Steps: Repeat Admin registration for the same operator, then for an existing student added to the allowlist.
+- Expected: Neither request sets a cookie or changes the account. The student keeps the student role.
 - Title: Unauthenticated backoffice
 - Steps: GET /api/backoffice/courses with no cookie
 - Expected: HTTP 403
@@ -214,3 +223,20 @@ Shallow to deep: public JSON shape → production leak → role → password tak
 - Expected: HTTP 401; `ok: false`; no `url`
 
 Specified / not tested now (prose, not a function_id): AUTH-04 Google signup promotion has no live OAuth path. Local Google uses a fixed fixture email, not the operator address.
+
+## AUTH-07 Public registration consent
+
+### Functional
+- Title: Both public routes accept consent
+- Steps: Send valid registrations to register and sign-up with `termsAccepted: true` in `tests/io/registration-consent.test.ts`.
+- Expected: Both return 200 and persist the submitted name.
+
+### Negative
+- Title: Missing consent prevents registration
+- Steps: Omit consent or send false on each public route.
+- Expected: Both return 400 with REGISTRATION_CONSENT_REQUIRED, set no cookie and leave stored data unchanged.
+
+### Edge
+- Title: Truthy values cannot substitute for a Boolean
+- Steps: Send a string, number, object or array on each route.
+- Expected: The same rejection applies with no account, token or session changes.

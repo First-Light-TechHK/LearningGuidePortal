@@ -25,7 +25,7 @@ Payment and entitlements. Cases are black-box I/O against quote, checkout, demo 
 - PAY-04 Refund revive.
 - PAY-05 Webhook replay.
 - PAY-06 Grace D+3.
-- PAY-07 Invoice unsets cancel.
+- PAY-07 Explicit renewal changes before expiry. Invoices alone cannot restore renewal.
 - PAY-08 Overlap delete.
 - PAY-09 Device and repurchase.
 - PAY-10 Demo revive.
@@ -48,3 +48,4 @@ Payment and entitlements. Cases are black-box I/O against quote, checkout, demo 
 # Notes
 
 Suite is active. PAY-01..07 Stripe internals stay specified; executable I/O covers the HTTP-visible subset in `tests/io/payment.test.ts`. Do not rewrite PAY-10 to accept a second complete after cancel.
+`tests/io/subscription-management.test.ts` uses provider doubles to check expiry, operation reuse and notification deduplication.

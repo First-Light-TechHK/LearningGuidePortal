@@ -25,3 +25,15 @@ items:
     level: integration
     case_id: UC-PORTAL-1/io/edge
     type: edge
+  - function_id: UC-PORTAL-2
+    level: integration
+    case_id: UC-PORTAL-2/contact/functional
+    type: functional
+  - function_id: UC-PORTAL-2
+    level: integration
+    case_id: UC-PORTAL-2/contact/negative
+    type: negative
+  - function_id: UC-PORTAL-2
+    level: integration
+    case_id: UC-PORTAL-2/contact/edge
+    type: edge

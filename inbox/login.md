@@ -24,6 +24,7 @@ Registration and session. Cases are black-box I/O against `/api/auth/*`. The sui
 - AUTH-04 Operator email.
 - AUTH-05 Pending overwrite.
 - AUTH-06 Session kick.
+- AUTH-07 Consent on both public registration routes.
 
 # Out of scope
 
@@ -34,13 +35,13 @@ Registration and session. Cases are black-box I/O against `/api/auth/*`. The sui
 
 # User cases
 
-1. Check-email, register, login and resend do not reveal whether an address is pending or known.
+1. Email-first sign-in reports address existence. Preserve pending-login parity, resend limits and token confidentiality.
 2. Password-reset JSON never includes resetUrl or a raw token.
 3. APP_ENV=PRODUCTION does not leak reset URLs or local social sessions.
-4. Registering BACKOFFICE_OPERATOR_EMAIL stays a student.
+4. Public registration always creates a student. Operator signup requires both the configured Admin host and an allowed address.
 5. A second register for the same email does not take over the first password.
 6. A second sign-in or a password change invalidates the previous session.
 
 # Notes
 
-Suite is active. Executable I/O lives in `tests/io/login.test.ts`. Do not rewrite AUTH-01 / AUTH-02 to accept `exists`, `resetUrl`, or 503. `7f42330` / `ec9e129` add reset confirm, email-binding, and subscription portal leaves under the same AUTH ids.
+Suite is active. `tests/io/login.test.ts` covers the email-first contract in the integration brief. `tests/io/registration-consent.test.ts` checks consent and Admin registration. AUTH-02 still requires the documented response without reset URLs or tokens. `7f42330` / `ec9e129` add reset confirm, email-binding, and subscription portal leaves under the same AUTH ids.

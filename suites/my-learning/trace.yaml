@@ -32,3 +32,15 @@ items:
     level: unit
     case_id: ML-FR-007/unit/03
     type: edge
+  - function_id: ML-FR-007
+    level: integration
+    case_id: ML-FR-007/mode-position/functional
+    type: functional
+  - function_id: ML-FR-007
+    level: integration
+    case_id: ML-FR-007/mode-position/negative
+    type: negative
+  - function_id: ML-FR-007
+    level: integration
+    case_id: ML-FR-007/mode-position/edge
+    type: edge

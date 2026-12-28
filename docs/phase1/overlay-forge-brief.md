@@ -4,6 +4,22 @@
 
 Overlay I/O failures require a diagnosis against the current contract. Confirm that fixtures reach the behaviour under test, fix product defects, and keep concurrency and security assertions. A fixture correction must be explained and must not relax the invariant merely to make a check pass.
 
+## Portal I/O 套件分工
+
+九个套件保持启用。以下五个套件在原有命令中补齐七个顶层 I/O 文件。表中的文件均相对于 `tests/io/`。
+
+| 套件 | 补充文件 | 验收行为 |
+|---|---|---|
+| login | `registration-consent.test.ts` | AUTH-07 检查两个公开注册入口的同意字段。AUTH-04 检查 Admin 主机、操作员身份及会话隔离。 |
+| my-learning | `course-mode-position.test.ts` | ML-FR-007 检查文字和视频各自的恢复点、旧位置回退与撤权。沿用 2026-11-11 课时完成规则，课程百分比已退役。 |
+| portal | `contact.test.ts` | UC-PORTAL-2 检查联系请求归属、同意、重复提交和内容冲突。 |
+| order | `receipt-locale.test.ts`、`stripe-receipt-identity.test.ts`、`upgrade-receipt.test.ts` | ORDER-03 检查原付款归属、语言、收据跳转及拒绝路径。 |
+| payment | `subscription-management.test.ts` | PAY-07 区分本人到期前恢复续订和账单事件，检查失联重试及通知去重。 |
+
+以上补充使用临时本地存储或模拟服务，不访问真实邮件或支付服务。AUTH-07、UC-PORTAL-2、ORDER-03 是本仓套件内的追踪编号。用例和 trace 描述预期，实际结果以测试输出为准。
+
+`dev-science-expiry.test.ts` 留在 PostgreSQL I/O 作业中单独执行。ai-tutor、helpdesk、study-group、visitor-trial 沿用已有命令。小组脚本匹配 `tests/io/postgres/study-group-*.test.ts`。order、payment 和 visitor-trial 仍在前序测试成功后执行各自的 PostgreSQL 持久化测试。Verify 保留原有单元和页面回归。
+
 ## UAT incident safeguards (30 September 2026)
 
 - `overlay.yaml` explicitly selects `functional` and `regression` for `main`, `dev`, `sit`, `uat` and `ppe`, with the same `default` fallback. The six existing active suites remain selected. This makes the intended environment-branch scope explicit; it does not activate the deferred standalone `concurrency` or `agent` kinds. Concurrent-registration checks remain part of the active functional login suite.
@@ -51,7 +67,7 @@ The sections below record the original tool integration and historical expected 
 - `overlay-check.yml`：checkout `AIOps@overlay-v2.0.0` → `_aiops`，`overlay validate` + `cover` + `run`。不要把 `test:io` 加进 Verify。
 - `forge-check.yml`：checkout `AIOps@forge-v1.1.5` → `_aiops`，`forge check` + `forge status --check-state`。
 - `forge.yaml`：`protect: [main]`；required_checks = Typecheck / Lint / Build and test / overlay-check / forge-check。第一次不设 `deny_paths`。
-- `tests/io/*` 是 Overlay `product_command`。**不在** `test:ci` 里。
+- 顶层 `tests/io/*.test.ts` 由上方套件及 PostgreSQL I/O 作业分工执行。新增文件时同步确认执行入口。
 - `docs/STATE.md` 由 `forge status --write` 生成，不要手改。
 
 ## 规格红（预期，直到产品改）
