@@ -1,11 +1,12 @@
-import { readReportFacts } from "@/repositories/reportingRepository";
+import { readOrderReportFacts } from "@/repositories/reportingRepository";
 import type { Fact } from "./projection";
 import { appEnvironment } from "@/services/runtimeConfig";
 import { REPORTING_DAY_MS, reportingWindow, type ReportingPeriod } from "./window";
 
 // This report presents the USD slice of the stored order records.
 export const orderCurrency = "USD";
-const orderCurrencies = new Set(Intl.supportedValuesOf("currency"));
+const knownCurrencies = Intl.supportedValuesOf("currency");
+const orderCurrencies = new Set(knownCurrencies);
 
 type RecordedOrder = Pick<Fact<"orders">, "id" | "status" | "paymentMode" | "kind" | "amountMinor" | "paidAt"> & {
   currency: unknown;
@@ -16,7 +17,11 @@ type RecordedOrder = Pick<Fact<"orders">, "id" | "status" | "paymentMode" | "kin
  * cannot establish when money was returned or whether a transaction was live.
  */
 export function recordedOrderSummary(orders: RecordedOrder[], period: ReportingPeriod, now = new Date()) {
-  const { start, startDate, endDate, timeZone, dates } = reportingWindow(period, now);
+  return summarizeOrders(orders, period, reportingWindow(period, now));
+}
+
+function summarizeOrders(orders: RecordedOrder[], period: ReportingPeriod, window: ReturnType<typeof reportingWindow>) {
+  const { start, startDate, endDate, timeZone, dates } = window;
   const daily = dates.map(date => ({
     date, recordedOrders: 0, paidOrders: null, netCollectedMinor: null,
   }));
@@ -66,8 +71,11 @@ export function orderRecordsAvailable() {
   return ["DEV", "SIT", "UAT", "SANDBOX"].includes(appEnvironment());
 }
 
-export async function orderSummary(period: ReportingPeriod) {
+export async function orderSummary(period: ReportingPeriod, signal?: AbortSignal) {
   if (!orderRecordsAvailable()) throw new Error("Live payment reporting unavailable");
-  const orders = await readReportFacts("orders");
-  return recordedOrderSummary(orders, period);
+  const window = reportingWindow(period, new Date());
+  const orders = await readOrderReportFacts({
+    start: window.start, end: window.todayStart, currency: orderCurrency, knownCurrencies,
+  }, signal);
+  return summarizeOrders(orders, period, window);
 }

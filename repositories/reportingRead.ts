@@ -6,7 +6,7 @@ import { ensureSchema, getPool } from "@/services/persistence/db";
 export const REPORT_READ_MS = 6_500;
 export class ReportReadTimeout extends Error {}
 
-type ReportQuery = <Row extends QueryResultRow>(text: string, params: unknown[]) => Promise<{ rows: Row[] }>;
+export type ReportQuery = <Row extends QueryResultRow>(text: string, params: unknown[]) => Promise<{ rows: Row[] }>;
 
 export async function reportRead<T>(
   read: (query: ReportQuery, signal: AbortSignal) => Promise<T>,

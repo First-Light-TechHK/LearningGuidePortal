@@ -123,9 +123,9 @@ test("course name lookups keep a bounded budget and degrade to stable IDs", asyn
   const previous = { ...process.env };
   t.after(() => { process.env = previous; });
   process.env.STORAGE_BACKEND = "local";
-  assert.deepEqual(await courseNames(0, 9_000), { titles: new Map() });
-  assert.deepEqual(await courseNames(2, 6_500), { titles: new Map(), reason: "COURSE_NAMES_TIMEOUT" });
-  const named = await courseNames(1, 6_500, [{ id: "portal-slug", adminCourseId: "admin-course", title: "Readable" }]);
+  assert.deepEqual(await courseNames([], 9_000), { titles: new Map() });
+  assert.deepEqual(await courseNames(["course-a", "course-b"], 6_500), { titles: new Map(), reason: "COURSE_NAMES_TIMEOUT" });
+  const named = await courseNames(["admin-course"], 6_500, [{ id: "portal-slug", adminCourseId: "admin-course", title: "Readable" }]);
   assert.equal(named.reason, undefined);
   assert.equal(named.titles.get("admin-course"), "Readable");
 });

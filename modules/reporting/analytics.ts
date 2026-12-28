@@ -138,7 +138,7 @@ export async function courseSummary(selection: Selection, q?: Query, now = new D
     ranking.reduce((n, item) => n + item.totalViews, 0) !== totalViews || ranking.length !== coursesViewed) {
     throw new AnalyticsFailure("ANALYTICS_INVALID_RESULT", "analytics reconciliation failed");
   }
-  const names = await courseNames(ranking.length, performance.now() - started, catalogue, signal);
+  const names = await courseNames(ranking.map(({ courseId }) => courseId), performance.now() - started, catalogue, signal);
   return {
     ...window, ...r.coverage(totalViews > 0), totalViews: r.count(totalViews),
     uniqueViewers: r.count(numeric(totals[0].viewers)), coursesViewed: r.count(coursesViewed),

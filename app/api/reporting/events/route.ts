@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { analyticsConfigured, parseEvent, isReportingUuid } from "@/modules/reporting/events";
-import { currentProductUserFromRequest } from "@/services/productAuth";
+import { currentPersistedUserFromRequest, currentProductUserFromRequest } from "@/services/productAuth";
 import { isAdminHost, requestOriginMatches } from "@/services/adminHost";
 import { adminCatalogueEnabled } from "@/services/adminCatalogue";
 import { findVisibleCourse, readLearnerCourse, readPersistedProductSnapshot } from "@/services/productStore";
@@ -25,7 +25,7 @@ export async function GET(request: Request) {
   if (isAdminHost(request) || !consented(request)) return new Response(null, { status: 403, headers: noStore });
   const day = reportingDay();
   try {
-    const viewer = await currentProductUserFromRequest(request, false, readPersistedProductSnapshot);
+    const viewer = await currentPersistedUserFromRequest(request);
     return Response.json({ enabled }, { headers: { ...noStore, "x-reporting-context": context(id, day, viewer?.id) } });
   } catch {
     return new Response(null, { status: 503, headers: noStore });
@@ -40,10 +40,19 @@ export async function POST(request: Request) {
     const day = reportingDay();
     const raw = await request.text();
     if (raw.length > 1024) return new Response(null, { status: 400, headers: noStore });
-    const event = parseEvent(JSON.parse(raw));
+    let event: ReturnType<typeof parseEvent>;
+    try {
+      event = parseEvent(JSON.parse(raw));
+    } catch {
+      return new Response(null, { status: 400, headers: noStore });
+    }
     let snapshot: ReturnType<typeof readPersistedProductSnapshot> | undefined;
     const readData = () => snapshot ??= readPersistedProductSnapshot();
-    const user = await currentProductUserFromRequest(request, false, readData);
+    // An impression resolves course visibility from the same snapshot as the
+    // viewer. Lesson access has its own authoritative publication/grant read.
+    const user = event.type === "course"
+      ? await currentProductUserFromRequest(request, false, readData)
+      : await currentPersistedUserFromRequest(request);
     const expected = request.headers.get("x-reporting-context");
     if (expected !== null && expected !== context(event.id, day, user?.id)) return new Response(null, { status: 409, headers: noStore });
     const excluded = new Set((process.env.REPORTING_EXCLUDED_STUDENT_IDS || "").split(",").map(x => x.trim()).filter(Boolean));
@@ -65,7 +74,6 @@ export async function POST(request: Request) {
     const saved = await insertReportingEvent({ ...event, courseId }, user?.id ?? null, day);
     return new Response(null, { status: saved.rows[0]?.valid ? 204 : 409, headers: noStore });
   } catch (error) {
-    if (error instanceof SyntaxError || error instanceof Error && /^(invalid |missing )/.test(error.message)) return new Response(null, { status: 400, headers: noStore });
     console.error(JSON.stringify({ type: "reporting", event: "ingestion_failed", error: error instanceof Error ? error.name : "unknown" }));
     return new Response(null, { status: 503, headers: noStore });
   }

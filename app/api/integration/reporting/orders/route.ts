@@ -16,7 +16,7 @@ export async function GET(request: Request) {
     if ((params.get("currency") ?? orderCurrency).toUpperCase() !== orderCurrency || params.getAll("currency").length > 1)
       throw new StudentProblem("validation_failed", "Unsupported order currency", "currency");
     try {
-      return studentJson(await orderSummary(Number(period) as ReportingPeriod));
+      return studentJson(await orderSummary(Number(period) as ReportingPeriod, request.signal));
     } catch {
       return studentJson({ code: "orders_unavailable", message: "Order reporting is unavailable." }, 503);
     }
