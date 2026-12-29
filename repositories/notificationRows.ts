@@ -53,7 +53,8 @@ export async function readLearnerInboxPage(userId: string, cutoff: string, limit
       SELECT 1 FROM product_row_state WHERE ${inboxCoverage}
     ), visible AS MATERIALIZED (
       SELECT id AS key, payload->>'id' AS id, payload->>'createdAt' AS created_at,
-        NOT (${present("readAt")} OR ${present("isTest")}) AS unread
+        NOT (${present("readAt")} OR ${present("isTest")}) AS unread,
+        payload->>'templateId'='SUB_SUCCESS' AS subscription
       FROM orm_rows WHERE EXISTS (SELECT FROM covered) AND ${ownerScope}
         AND (${present("category")} OR ${present("templateId")} OR ${present("broadcastId")})
         AND NOT ${present("withdrawnAt")}
@@ -66,7 +67,7 @@ export async function readLearnerInboxPage(userId: string, cutoff: string, limit
           AND pg_input_is_valid(created_at, 'timestamp with time zone'), false)), true) AS canonical
       FROM visible
     ), page AS (
-      SELECT key, id, created_at FROM visible
+      SELECT key, id, created_at, subscription FROM visible
       WHERE created_at COLLATE "C">=$3 AND (NOT $4::bool OR unread)
         AND ($5::text IS NULL OR (created_at COLLATE "C", id COLLATE "C")<($5::text, $6::text))
       ORDER BY created_at COLLATE "C" DESC, id COLLATE "C" DESC LIMIT $7
@@ -75,9 +76,10 @@ export async function readLearnerInboxPage(userId: string, cutoff: string, limit
       ARRAY(SELECT n.payload FROM page JOIN orm_rows n ON n.table_name='notifications' AND n.id=page.key
         ORDER BY page.created_at COLLATE "C" DESC, page.id COLLATE "C" DESC) AS notifications,
       ARRAY(${learnerLocale}) AS users,
-      ARRAY(${subscriptionTemplates}) AS "notificationTemplates"
+      CASE WHEN EXISTS (SELECT FROM page WHERE subscription)
+        THEN ARRAY(${subscriptionTemplates}) ELSE ARRAY[]::jsonb[] END AS "notificationTemplates"
     FROM covered CROSS JOIN counts WHERE canonical`,
-  [requiredMigrations, userId, cutoff, unreadOnly, cursor?.createdAt ?? null, cursor?.id ?? null, limit + 1]);
+  [requiredMigrations, userId, cutoff, unreadOnly, cursor?.createdAt ?? null, cursor?.id ?? null, limit + 1], "lg_learner_inbox_v2");
   return page && hasSubscriptionCopy(page) ? page : undefined;
 }
 
@@ -94,7 +96,13 @@ export async function readLearnerInbox(userId: string) {
   return data && hasSubscriptionCopy(data) ? data : undefined;
 }
 
-// The application still applies historical date parsing and visibility rules.
+// Discard only unambiguous resolved states. Historical non-string values,
+// empty strings, visibility and the exact retention cutoff are checked in JS.
+const unreadCandidates = `${ownerScope}
+  AND payload->'isTest' IS DISTINCT FROM 'true'::jsonb
+  AND (jsonb_typeof(payload->'readAt') IS DISTINCT FROM 'string' OR payload->>'readAt'='')
+  AND (jsonb_typeof(payload->'withdrawnAt') IS DISTINCT FROM 'string' OR payload->>'withdrawnAt'='')`;
+
 const unreadProjection = `json_build_object('userId',payload->'userId','createdAt',payload->'createdAt',
   'readAt',payload->'readAt','isTest',payload->'isTest','withdrawnAt',payload->'withdrawnAt',
   'category',payload->'category','templateId',payload->'templateId','broadcastId',payload->'broadcastId')`;
@@ -102,8 +110,7 @@ const unreadProjection = `json_build_object('userId',payload->'userId','createdA
 export async function readLearnerUnread(userId: string) {
   if (!persistenceEnabled() || !validRowKey(userId)) return undefined;
   const { rows: [data] } = await query<{ notifications: UnreadNotice[] }>(`SELECT ARRAY(
-    SELECT ${unreadProjection} FROM orm_rows WHERE table_name='notifications'
-      AND payload->>'userId'=$2 AND payload->'noticePurged' IS DISTINCT FROM 'true'::jsonb
+    SELECT ${unreadProjection} FROM orm_rows WHERE ${unreadCandidates}
   ) AS notifications FROM product_row_state WHERE notice_rows AND ${rowCoverage(["notifications"])}`,
   [requiredMigrations, userId]);
   return data;
@@ -115,22 +122,26 @@ export async function readLearnerUnread(userId: string) {
 export function changeLearnerRead<T>(userId: string, id: string,
   apply: (data: ReadNoticeData, others: UnreadNotice[]) => T) {
   if (!validRowKey(userId) || !validRowKey(id)) return undefined;
-  return productRowTransaction("notice", "scheduler", async client => {
-    const { rows: [view] } = await client.query<{ target: ProductNotification | null; others: UnreadNotice[] }>(`
+  return productRowTransaction("inbox", userId, async client => {
+    const { rows: [view] } = await client.query<{ target: ProductNotification | null; others: UnreadNotice[] }>({
+      name: "lg_notice_mark_view_v1", text: `
       SELECT (SELECT payload FROM orm_rows WHERE table_name='notifications' AND id=$3
                 AND payload->'userId'=to_jsonb($2::text) AND payload->'noticePurged' IS DISTINCT FROM 'true'::jsonb) AS target,
-        ARRAY(SELECT ${unreadProjection}
-          FROM orm_rows WHERE table_name='notifications' AND payload->>'userId'=$2 AND id<>$3
-            AND payload->'noticePurged' IS DISTINCT FROM 'true'::jsonb) AS others
-      FROM product_row_state WHERE notice_rows AND ${rowCoverage(["notifications", "notificationLog"])}`, [requiredMigrations, userId, id]);
+        ARRAY(SELECT ${unreadProjection} FROM orm_rows WHERE ${unreadCandidates} AND id<>$3) AS others
+      FROM product_row_state WHERE notice_rows AND ${rowCoverage(["notifications", "notificationLog"])}`,
+      values: [requiredMigrations, userId, id],
+    });
     if (!view) return undefined;
     const data: ReadNoticeData = { notifications: view.target ? [view.target] : [], notificationLog: [] };
     const result = apply(data, view.others);
     if (view.target && data.notificationLog?.length) {
+      // Lock the global log order only after updating the target. The next
+      // statement must see the preceding appender's committed minimum position.
       const updated = await client.query(`UPDATE orm_rows SET updated_at=NOW(),
           payload=jsonb_set(payload,'{readAt}',$3::jsonb)
         WHERE table_name='notifications' AND id=$1 AND payload->'userId'=to_jsonb($2::text)
-          AND payload->'noticePurged' IS DISTINCT FROM 'true'::jsonb`, [id, userId, JSON.stringify(view.target.readAt)]);
+          AND payload->'noticePurged' IS DISTINCT FROM 'true'::jsonb
+        RETURNING pg_advisory_xact_lock(719312, 1)`, [id, userId, JSON.stringify(view.target.readAt)]);
       if (updated.rowCount !== 1) throw new Error("Notification changed while updating read status.");
       await prepend(client, "notificationLog", data.notificationLog);
     }
@@ -149,6 +160,37 @@ export async function syncReadDocuments(execute: typeof query, data: ReadNoticeD
     await execute("UPDATE orm_rows SET payload=$2::jsonb, updated_at=NOW() WHERE table_name=$1",
       [row.table_name, JSON.stringify(items)]);
   }
+}
+
+type InteractionRow = {
+  id: string; user_id: string; event: string; notification_id: string | null; template_id: string | null;
+  broadcast_id: string | null; category: string | null; language: string; channel: string; is_test: boolean;
+  filter: string | null;
+};
+
+// Run only after the per-user lock statement completes. Its snapshot predates
+// any writer we waited for. The thirtieth row suffices to reject an append.
+const quotaAvailable = `NOT EXISTS (SELECT FROM notification_interaction_events
+  WHERE user_id=$1 AND occurred_at > NOW() - interval '1 minute' OFFSET 29)`;
+
+export async function interactionQuotaAvailable(client: PoolClient, userId: string) {
+  const { rows } = await client.query<{ allowed: boolean }>(`SELECT ${quotaAvailable} AS allowed`, [userId]);
+  return rows[0].allowed;
+}
+
+export async function appendInteraction(client: PoolClient, event: InteractionRow) {
+  const { rows: [result] } = await client.query<{ allowed: boolean; saved: boolean }>({
+    name: "lg_append_interaction_v1",
+    text: `WITH quota AS MATERIALIZED (SELECT ${quotaAvailable} AS allowed), saved AS (
+      INSERT INTO notification_interaction_events
+        (user_id,id,event,notification_id,template_id,broadcast_id,category,language,channel,is_test,filter)
+      SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11 FROM quota WHERE allowed RETURNING id
+    ) SELECT allowed, EXISTS (SELECT FROM saved WHERE id=$2) AS saved FROM quota`,
+    values: [event.user_id,event.id,event.event,event.notification_id,event.template_id,event.broadcast_id,
+      event.category,event.language,event.channel,event.is_test,event.filter],
+  });
+  if (result.allowed !== result.saved) throw new Error("Notification interaction was not persisted");
+  return result.saved;
 }
 
 type InteractionNotice = Pick<ProductNotification, "id" | "userId" | "withdrawnAt" | "templateId"
@@ -191,6 +233,6 @@ export async function readReminderNotices(userId: string, titles: string[]) {
   if (!persistenceEnabled() || !validRowKey(userId)) return undefined;
   const { rows } = await query<{ notices: ProductNotification[] }>(
     `SELECT ${orderedNotices(true)} AS notices FROM product_row_state WHERE ${rowCoverage(["notifications"])}`,
-    [requiredMigrations, userId, titles]);
+    [requiredMigrations, userId, titles], "lg_group_reminders_v1");
   return rows[0]?.notices;
 }

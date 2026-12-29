@@ -6,7 +6,7 @@ import { portalRoute } from "../../../scripts/portal-routes";
 import { handle } from "../../../scripts/portal-worker";
 import { POST } from "@/app/api/my-learning/notifications/read/route";
 import { GET } from "@/app/api/my-learning/notifications/route";
-import { readLearnerInboxPage } from "@/repositories/notificationRows";
+import { readLearnerInboxPage, readLearnerUnread } from "@/repositories/notificationRows";
 import { editProductData, readProductData } from "@/repositories/productRepository";
 import { createSession } from "@/services/loginSessions";
 import { decodeCursor, notificationEmailRow } from "@/services/notifications/core";
@@ -24,6 +24,8 @@ test("marking a learner notification and recording its transition are atomic", a
   const scoped = new URL(db);
   scoped.searchParams.set("options", "-c search_path=" + schema + " -c lock_timeout=1500");
   Object.assign(process.env, { DATABASE_URL: scoped.toString(), STORAGE_BACKEND: "postgres", DATA_S3_BUCKET: "unused-local" });
+  // Two independent writers plus a reader in this single-pool fixture.
+  Object.assign(process.env, { PORTAL_DB_CONNECTION_BUDGET: "3", PORTAL_DB_MAX_PROCESSES: "1", PORTAL_API_WORKERS: "" });
   const now = new Date().toISOString();
   const old = new Date(Date.now() - 181 * 86400000).toISOString();
   const learner = { id: "learner", nickname: "Student", locale: "en-GB", status: "active", role: "student",
@@ -57,6 +59,32 @@ test("marking a learner notification and recording its transition are atomic", a
     }));
     const before = await readProductData();
     assert.equal(await unreadNotificationCount(learner.id), 2);
+    await t.test("waiting for notification log order leaves pool capacity for another learner", async () => {
+      const pool = getPool();
+      const blocked = async () => (await admin.query(`SELECT count(*)::int AS n FROM pg_locks
+        WHERE locktype='advisory' AND NOT granted AND classid=719309
+          AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`)).rows[0].n;
+      await admin.query("BEGIN");
+      await admin.query("SELECT pg_advisory_xact_lock(719309, hashtext('scheduler'))");
+      const writes = Promise.allSettled([
+        mark("missing", true),
+        ...Array.from({ length: pool.options.max! + 1 }, () => mark("first", false)),
+      ]);
+      try {
+        const deadline = Date.now() + 1000;
+        while (!await blocked() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+        assert.ok(await blocked(), "a writer must actually be waiting for the external lock");
+        // This must finish before the lock holder is released, without a writer timing out.
+        assert.equal(await unreadNotificationCount("other"), 1);
+        assert.equal(await blocked(), 1, "only the head writer should occupy a connection");
+      } finally {
+        await admin.query("ROLLBACK");
+        await writes;
+      }
+      const [missing, ...remaining] = await writes;
+      assert.equal(missing.status, "rejected");
+      assert.ok(remaining.every(item => item.status === "fulfilled"), "a failure must not strand later writes");
+    });
     await t.test("the owner sees one transition for concurrent retries while the base snapshot is unavailable", async () => {
       await admin.query("BEGIN");
       try {
@@ -194,6 +222,91 @@ test("marking a learner notification and recording its transition are atomic", a
       assert.deepEqual(after.notificationLog?.slice(1), before.notificationLog);
     });
 
+    await t.test("a blocked read transition does not stall another learner or reorder their audit entries", async () => {
+      const previous = await readProductData();
+      assert.equal(previous.notifications.find(n => n.id === "first")?.readAt, null);
+      assert.equal(previous.notifications.find(n => n.id === "foreign")?.readAt, null);
+      const blocked = async () => (await admin.query(`SELECT EXISTS (
+        SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))
+      ) AS waiting`)).rows[0].waiting;
+
+      let pending, otherReadAt;
+      await admin.query("BEGIN");
+      try {
+        const locked = await admin.query(`SELECT id FROM ${schema}.orm_rows
+          WHERE table_name='notifications' AND id='first' FOR UPDATE`);
+        assert.equal(locked.rowCount, 1);
+        // Observe the actual row wait before starting B. Catch A's lock timeout
+        // immediately, even if a global writer queue holds B until A fails.
+        pending = Promise.allSettled([mark("first", true)]);
+        const deadline = Date.now() + 1000;
+        while (!await blocked() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+        assert.ok(await blocked(), "the first learner must be waiting on the held row");
+        const other = await setNotificationRead("other", "foreign", true);
+        assert.equal(other.unreadCount, 0);
+        otherReadAt = other.notification.readAt;
+        assert.ok(otherReadAt);
+        const committed = await admin.query(`SELECT payload->>'readAt' AS stamp FROM ${schema}.orm_rows
+          WHERE table_name='notifications' AND id='foreign'`);
+        assert.equal(committed.rows[0].stamp, otherReadAt);
+        assert.ok(await blocked(), "the other learner must commit while the first is still waiting");
+      } finally {
+        await admin.query("ROLLBACK");
+        await pending;
+      }
+
+      const [a] = await pending;
+      if (a.status === "rejected") throw a.reason;
+      assert.equal(a.value.unreadCount, 0);
+      const readAt = a.value.notification.readAt;
+      assert.ok(readAt);
+      assert.deepEqual(await mark("first", true), a.value);
+      const after = await readProductData();
+      assert.deepEqual(after.notifications, previous.notifications.map(n =>
+        n.id === "first" ? { ...n, readAt } : n.id === "foreign" ? { ...n, readAt: otherReadAt } : n));
+      // B committed first. The newest transition is A, even if it started earlier.
+      assert.deepEqual(after.notificationLog?.slice(0, 2).map(log =>
+        [log.userId, log.notificationId, log.analyticsEvent, log.occurredAt]), [
+        [learner.id, "first", "notification_marked_read", readAt],
+        ["other", "foreign", "notification_marked_read", otherReadAt],
+      ]);
+      assert.deepEqual(after.notificationLog?.slice(2), previous.notificationLog);
+    });
+
+    await t.test("two learners reaching log allocation together keep distinct positions and leave read capacity", async () => {
+      const previous = await readProductData();
+      const position = async () => (await admin.query(`SELECT study_position, payload->>'notificationId' AS id
+        FROM ${schema}.orm_rows WHERE table_name='notificationLog'
+        ORDER BY study_position ASC NULLS LAST LIMIT 2`)).rows;
+      const priorMinimum = BigInt((await position())[0].study_position);
+      const waiters = async () => (await admin.query(`SELECT count(*)::int AS n FROM pg_locks
+        WHERE locktype='advisory' AND NOT granted AND classid=719312 AND objid=1
+          AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`)).rows[0].n;
+
+      await admin.query("BEGIN");
+      await admin.query("SELECT pg_advisory_xact_lock(719312, 1)");
+      const writes = Promise.allSettled([mark("first", false), setNotificationRead("other", "foreign", false)]);
+      try {
+        const deadline = Date.now() + 1000;
+        while (await waiters() < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+        assert.equal(await waiters(), 2, "both independent changes must reach the final append");
+        assert.equal(await unreadNotificationCount("other"), 0, "uncommitted transitions are hidden");
+      } finally {
+        await admin.query("ROLLBACK");
+        await writes;
+      }
+      for (const result of await writes) {
+        if (result.status === "rejected") throw result.reason;
+        assert.equal(result.value.unreadCount, 1);
+      }
+      const head = await position();
+      assert.deepEqual(head.map(x => BigInt(x.study_position)), [priorMinimum - BigInt(2), priorMinimum - BigInt(1)]);
+      assert.deepEqual(head.map(x => x.id).sort(), ["first", "foreign"]);
+      const current = await readProductData();
+      assert.deepEqual(current.notificationLog?.slice(0, 2).map(item => item.notificationId), head.map(x => x.id));
+      assert.deepEqual(current.notificationLog?.slice(2), previous.notificationLog);
+    });
+
     await t.test("5 and 20 item pages use the same counts, and a cursor preserves complete ordered coverage", async () => {
       const pager = { ...learner, id: "pager", email: "pager@example.test" };
       const ids = Array.from({ length: 23 }, (_, i) => `page-${String(i).padStart(2, "0")}`);
@@ -298,6 +411,30 @@ test("marking a learner notification and recording its transition are atomic", a
       } finally {
         await admin.query("ROLLBACK");
       }
+    });
+
+    await t.test("a bell page avoids unrelated template data and unread counts exclude resolved rows", async () => {
+      const owner = "template-pager";
+      await editProductData(data => {
+        data.users.push({ ...learner, id: owner, email: "template-pager@example.test" });
+        data.notifications.push(...Array.from({ length: 10 }, (_, i) => ({
+          ...first, id: "notification_1798323000001_0000000" + i, userId: owner, eventKey: "item-" + i,
+          templateId: i === 0 ? "SUB_SUCCESS" : undefined, isTest: i === 1,
+          readAt: i === 2 ? now : i === 4 ? "" : null, withdrawnAt: i === 3 ? now : null,
+        })));
+      });
+      const bell = await readLearnerInboxPage(owner, old, 5, false, null);
+      const all = await readLearnerInboxPage(owner, old, 50, false, null);
+      assert.ok(bell && all);
+      assert.equal(bell.unreadCount, all.unreadCount);
+      assert.equal(all.notificationTemplates?.[0]?.id, "SUB_SUCCESS");
+      assert.deepEqual(bell.notificationTemplates, []);
+      const candidates = await readLearnerUnread(owner);
+      assert.ok(candidates);
+      assert.ok(candidates.notifications.every(item => !item.readAt && !item.isTest && !item.withdrawnAt));
+      assert.equal(candidates.notifications.length, 7);
+      assert.equal(await unreadNotificationCount(owner), 7);
+      assert.equal((await setNotificationRead(owner, bell.notifications[0].id, true)).unreadCount, 6);
     });
 
     await t.test("authoritative documents win over stale rows and retain both changes after reload", async () => {

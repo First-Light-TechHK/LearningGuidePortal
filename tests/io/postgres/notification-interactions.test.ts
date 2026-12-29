@@ -18,7 +18,7 @@ test("notification analytics uses isolated PostgreSQL accounts and events", asyn
   // through the same search path as the application connection.
   await control.query("SET search_path TO " + schema);
   const scoped = new URL(db);
-  scoped.searchParams.set("options", `-c search_path=${schema} -c lock_timeout=1500`);
+  scoped.searchParams.set("options", `-c search_path=${schema} -c lock_timeout=1500 -c default_transaction_isolation=repeatable\\ read`);
   Object.assign(process.env, { DATABASE_URL: scoped.toString(), DATA_S3_BUCKET: "unused-local", STORAGE_BACKEND: "postgres" });
   try {
     const { editProductData } = await import("@/repositories/productRepository");
@@ -55,6 +55,11 @@ test("notification analytics uses isolated PostgreSQL accounts and events", asyn
         assert.equal(results.filter(Boolean).length, 29);
         const events = await control.query(`SELECT event, notification_id, template_id FROM ${schema}.notification_interaction_events WHERE user_id=$1`, [user.id]);
         assert.equal(events.rowCount, 30);
+        resetInteractionRateForTests();
+        // A different process can have an empty local bucket. The DB quota
+        // must still apply to both standalone actions and item validation.
+        assert.equal(await recordInteraction(user, click), false);
+        assert.equal(await recordInteraction(user, { event: "notification_filter_changed" }), false);
         assert.deepEqual(events.rows.filter(row => row.notification_id === "item"),
           [{ event: "notification_item_clicked", notification_id: "item", template_id: "T" }]);
       } finally {
