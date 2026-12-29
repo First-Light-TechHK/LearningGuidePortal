@@ -38,6 +38,7 @@ COPY --from=builder /app/db/migrations/resume/067_bookmark_record_owner.sql ./db
 COPY --from=builder /app/db/migrations/068_portal_legacy_snapshot.sql ./db/migrations/068_portal_legacy_snapshot.sql
 COPY --from=builder /app/db/migrations/069_study_record_owner.sql ./db/migrations/069_study_record_owner.sql
 COPY --from=builder /app/db/migrations/070_course_delivery.sql ./db/migrations/070_course_delivery.sql
+COPY --from=builder /app/db/migrations/071_bookmark_owner_lookup.sql ./db/migrations/071_bookmark_owner_lookup.sql
 COPY --from=builder /app/deploy/rds-ap-southeast-1.pem ./deploy/rds-ap-southeast-1.pem
 COPY --from=builder /app/next.config.ts ./next.config.ts
 RUN mkdir -p /app/data && chown -R nextjs:nextjs /app/data /app/.next

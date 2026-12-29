@@ -356,3 +356,13 @@ test("(j) 069 upgrades 068 without rebuilding study keys or changing learner his
     ORDER BY study_position NULLS LAST, id COLLATE "C"`, ["7"]);
   assert.deepEqual(rows, [{ id: "b" }, { id: "a" }]);
 });
+
+test("(k) 071 upgrades an installed 070 schema without the fresh bootstrap path", async () => {
+  const url = await emptySchema();
+  const [result] = await spawn<MigrateResult>([{ mode: "migrate", env: {
+    DATABASE_URL: url, LG_IO_MIGRATE_UPTO: "70", LG_IO_THEN_BOOTSTRAP: "1",
+  } }]);
+  assert.equal(result.readyAfterMigrations, false);
+  assert.equal(result.readyAfterBootstrap, true);
+  assert.deepEqual(diffCatalog(chainThenBootstrap.catalog, result.catalog, ["migrations", "upgrade"]), []);
+});

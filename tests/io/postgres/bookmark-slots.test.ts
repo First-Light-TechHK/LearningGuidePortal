@@ -6,7 +6,7 @@ import { Client } from "pg";
 import type { LessonBookmarkInput } from "@/contracts/lesson-bookmark";
 import { readIndexedBookmark, writeIndexedBookmark } from "@/repositories/bookmarkRows";
 import { editProductData } from "@/repositories/productRepository";
-import { ensureSchema, getPool, postgresSsl } from "@/services/persistence/db";
+import { ensureSchema, getPool, postgresSsl, schemaIsCurrent } from "@/services/persistence/db";
 import { defaultData } from "@/services/productDefaults";
 import { getLearningDashboard, getLessonBookmarks, readLessonSession, saveLessonBookmark } from "@/services/productStore";
 
@@ -86,6 +86,74 @@ test("relational lesson bookmarks retain the established product and compatibili
 
     await control.query(await readFile("db/migrations/resume/067_bookmark_record_owner.sql", "utf8"));
     assert.deepEqual(await positions("other"), backfilled, "owner promotion preserves backfilled positions");
+    // Replaying 067 restores the legacy trigger even if the newer function exists.
+    assert.equal(await schemaIsCurrent(), false);
+    const ownerLookup = await readFile("db/migrations/071_bookmark_owner_lookup.sql", "utf8");
+    await control.query(ownerLookup);
+    await control.query(ownerLookup);
+    assert.equal(await schemaIsCurrent(), true);
+    assert.deepEqual(await positions("other"), backfilled, "owner lookup upgrade leaves existing slots unchanged");
+
+    await t.test("first study writes stay local and an owner-only repair restores the exact bookmark", async sub => {
+      await control.query("BEGIN");
+      try {
+        const insert = async (id: string, userId?: string, revision?: number) => {
+          const maps = revision === undefined ? undefined : {
+            "en-GB": { [lessonId]: { text: { mode: "text", revision, textOffset: revision } } },
+          };
+          await control.query("INSERT INTO orm_rows(table_name,id,payload) VALUES('studyRecords',$1,$2::jsonb)",
+            [id, { id, userId, courseId, lessonBookmarksByLanguage: maps }]);
+        };
+        const firstId = "record-\u00e9", secondId = "record-e\u0301";
+        await insert(firstId, "peer-a", 7);
+        await insert(secondId, undefined, 11);
+        const slots = async () => (await control.query(`
+          SELECT record_id, language, lesson_id, mode, revision::int, bookmark FROM lesson_bookmark_slots
+          WHERE record_id COLLATE "C" IN ($1,$2) ORDER BY revision`, [firstId, secondId])).rows;
+        const expected = (record_id: string, revision: number) => ({
+          record_id, language: "en-GB", lesson_id: lessonId, mode: "text", revision,
+          bookmark: { mode: "text", revision, textOffset: revision },
+        });
+        assert.deepEqual(await slots(), [expected(firstId, 7)]);
+        // 043 skips unchanged maps. Only the newly created owner can restore the second slot.
+        await control.query(`UPDATE orm_rows SET payload=payload || '{"userId":"peer-b"}'::jsonb
+          WHERE table_name='studyRecords' AND id=$1`, [secondId]);
+        assert.deepEqual(await slots(), [expected(firstId, 7), expected(secondId, 11)]);
+        assert.deepEqual((await control.query(`SELECT record_id,user_id FROM study_record_keys
+          WHERE course_id=$1 AND user_id IN ('peer-a','peer-b') ORDER BY user_id`, [courseId])).rows,
+          [{ record_id: firstId, user_id: "peer-a" }, { record_id: secondId, user_id: "peer-b" }]);
+
+        // Count heap tuples visited by the actual trigger chain, not elapsed time or a specific plan.
+        const reads = async () => Number((await control.query(`
+          SELECT seq_tup_read + idx_tup_fetch AS n FROM pg_stat_xact_user_tables
+          WHERE relid='orm_rows'::regclass`)).rows[0].n);
+        const measure = async (label: string) => {
+          await control.query("ANALYZE orm_rows");
+          const before = await reads();
+          await insert(label + "-empty", label + "-reader");
+          const middle = await reads();
+          await insert(label + "-saved", label + "-writer", 1);
+          const after = await reads();
+          return [middle - before, after - middle];
+        };
+        const small = await measure("small");
+        const peers = 1024;
+        await control.query(`INSERT INTO orm_rows(table_name,id,payload)
+          SELECT 'studyRecords','peer-'||i,
+            jsonb_build_object('id','peer-'||i,'userId','peer-'||i,'courseId',$1::text)
+          FROM generate_series(1,$2::int) i`, [courseId, peers]);
+        const large = await measure("large");
+        sub.diagnostic(JSON.stringify({ peers, small, large }));
+        const before = await reads();
+        assert.equal((await control.query("SELECT payload FROM orm_rows WHERE table_name='studyRecords' AND id=$1",
+          [firstId])).rowCount, 1);
+        assert.ok(await reads() > before, "transaction tuple counters must be active");
+        assert.ok(large.every((n, i) => n >= 0 && n < small[i] + peers / 4), "first write visited unrelated study records");
+        assert.deepEqual(await positions("other"), backfilled);
+      } finally {
+        await control.query("ROLLBACK");
+      }
+    });
 
     await t.test("first keyed save, fallback language, unchanged replay and conflicts", async () => {
       const before = await document();

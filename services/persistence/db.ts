@@ -354,6 +354,9 @@ const SCHEMA_PROBE = `
     AND (SELECT count(*) FROM pg_trigger WHERE tgenabled IN ('O','A')
       AND (tgrelid,tgname) IN ((to_regclass('lesson_bookmark_slots'),'bookmark_slot_needs_owner'),
         (to_regclass('study_record_keys'),'study_owner_bookmark_slots'))) = 2) AS bookmark_owners,
+  EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('study_record_keys')
+    AND tgname='study_owner_bookmark_slots' AND tgenabled IN ('O','A')
+    AND tgfoid=to_regprocedure('sync_repaired_study_owner_bookmarks_v2()')) AS bookmark_owner_lookup,
   to_regprocedure('portal_legacy_snapshot()') IS NOT NULL AS legacy_snapshot,
   (to_regclass('auth_provider_overlay') IS NOT NULL AND to_regclass('auth_provider_owner_idx') IS NOT NULL
     AND to_regprocedure('auth_checkpoint_provider_identities()') IS NOT NULL
@@ -414,6 +417,7 @@ type SchemaProbe = {
   course_delivery: boolean;
   study_keys: boolean;
   bookmark_owners: boolean;
+  bookmark_owner_lookup: boolean;
   legacy_snapshot: boolean;
 };
 
@@ -423,7 +427,7 @@ function isCurrent(state: SchemaProbe | undefined) {
     && state.conversation_projection && state.auth_projection && state.bookmark_slots
     && state.provider_projection && state.avatar_upload_projection && state.ticket_admission && state.notice_audience
     && state.student_access && state.study_keys && state.bookmark_owners && state.legacy_snapshot
-    && state.study_record_owner && state.course_delivery;
+    && state.study_record_owner && state.course_delivery && state.bookmark_owner_lookup;
 }
 
 function readBootstrapMigration(migration: string) {
@@ -1267,6 +1271,10 @@ UPDATE product_row_state SET conversation_rows=FALSE WHERE conversation_rows;
     if (!state?.legacy_snapshot) await client.query(readBootstrapMigration("db/migrations/068_portal_legacy_snapshot.sql"));
     if (!state?.study_record_owner) await client.query(readBootstrapMigration("db/migrations/069_study_record_owner.sql"));
     if (!state?.course_delivery) await client.query(readBootstrapMigration("db/migrations/070_course_delivery.sql"));
+    // Reinstall the lookup whenever 067 has restored the previous trigger.
+    if (!state?.bookmark_owners || !state.bookmark_owner_lookup) {
+      await client.query(readBootstrapMigration("db/migrations/071_bookmark_owner_lookup.sql"));
+    }
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
