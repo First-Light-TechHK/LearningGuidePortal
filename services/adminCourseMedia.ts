@@ -2,6 +2,7 @@ import { lessonPreviewLimit, previewVideoAllowed } from "@/lib/lessonVideoSegmen
 import { isLocale, locales } from "@/lib/i18n/config";
 import { readAdminMediaRows } from "@/repositories/mediaAccessRows";
 import type { LessonNode } from "@/contracts/lesson-content";
+import { deliveryReady, deliverySource } from "@/repositories/courseDelivery";
 import { AdminCatalogueError, adminCatalogueConfig, getCourse } from "./adminCatalogue";
 import { hasMirroredMediaGrant, learningGrantCoversCourse, publicFirstLesson, readLearnerCourse, readProductData, type ProductCourse, type ProductLesson, type ProductUser } from "./productStore";
 import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
@@ -111,6 +112,7 @@ export async function proxyAdminCourseMedia(
   if (config.mode !== "admin") throw new AdminMediaError("Media not found.", 404);
   if (request.signal.aborted) throw new AdminMediaError("Course media is temporarily unavailable.", 502);
 
+  if (deliverySource() && !await deliveryReady()) throw new AdminMediaError("Course delivery pending.", 503);
   const asset = kind === "asset" ? assetId : undefined;
   if (kind === "asset" && !asset) throw new AdminMediaError("Media not found.", 404);
   const path = user && asset && /^[a-zA-Z0-9_-]+$/.test(asset)
@@ -133,6 +135,9 @@ export async function proxyAdminCourseMedia(
   };
   // An unscanned row is an identity only. Require the current UUID projection
   // and its grant before inspecting assets, even for direct course grants.
+  if (deliverySource() && course.adminCatalogueUnavailable) {
+    throw new AdminMediaError("Course delivery pending.", 503);
+  }
   const live = course.adminCatalogueUnavailable ? await readLearnerCourse(course.id, user?.id, request.signal) : undefined;
   if (live?.status === "unavailable") throw new AdminMediaError("Could not verify current course access.", 502);
   if (live && (live.status !== "available" || live.course.adminCourseId !== adminCourseId)) {
@@ -155,6 +160,17 @@ export async function proxyAdminCourseMedia(
     if (live) {
       current = live.course;
       entitled = live.entitled;
+    } else if (deliverySource()) {
+      // The media projection can be a header only. Read the full, published
+      // course and its viewer grants from Portal before opening any bytes.
+      const access = await readLearnerCourse(course.id, user?.id, request.signal);
+      if (access.status === "unavailable") throw new AdminMediaError("Course delivery pending.", 503);
+      if (access.status !== "available" || access.course.adminCourseId !== adminCourseId ||
+          Boolean(access.course.adminHidden) !== Boolean(course.adminHidden)) {
+        throw new AdminMediaError("Media not found.", 404);
+      }
+      current = access.course;
+      entitled = access.entitled;
     } else {
       const detail = await getCourse(adminCourseId, enrolledAudience, request.signal).catch((error: unknown) => {
         if (error instanceof AdminCatalogueError && error.status === 404) throw new AdminMediaError("Media not found.", 404);

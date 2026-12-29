@@ -1,8 +1,10 @@
+import { mirrorKeys } from "@/lib/courseMirrorKeys";
+import { deliverySource, deliveryReady } from "@/repositories/courseDelivery";
 import { changeCatalogue, changeSyllabus, readCatalogueRevision, readCatalogueRows } from "@/repositories/catalogueRows";
 import { readCourseView } from "@/repositories/courseLearnerRows";
 import { createHash, randomUUID } from "node:crypto";
 import { cache } from "react";
-import { AdminCatalogueError, adminCatalogueEnabled, getCourse, readCatalogueSnapshot } from "./adminCatalogue";
+import { AdminCatalogueError, adminCatalogueEnabled, getCourse, readCatalogueSnapshot, type CatalogueCheck, type CatalogueValidator } from "./adminCatalogue";
 import { toProductCourseDetail, toProductCourseSummary } from "@/lib/adminCourseAdapter";
 import { hasCurrentSyllabus, syllabusMatchesSummary } from "@/lib/courseSyllabus";
 import { canAccessHiddenCourse, editProductData, findVisibleCourse, readProductData, type ProductCourse, type ProductData } from "./productStore";
@@ -21,7 +23,10 @@ import { canAccessHiddenCourse, editProductData, findVisibleCourse, readProductD
 const DEFAULT_TTL_SECONDS = 60;
 let nextRead = 0;
 let lastSuccessfulRead = 0;
+// A hint only. The authoritative mirror and its revision are shared in PG.
+let verified: { revision: string; digest: string; validator: CatalogueValidator } | undefined;
 let preparingRead: Promise<boolean> | null = null;
+let ordinaryLists: { active: number; wake?: () => void } = { active: 0 };
 const detailInFlight = new Map<string, Promise<boolean>>();
 
 function ttlMs() {
@@ -45,58 +50,10 @@ function errorKind(error: unknown) {
 /** Test seam: forget TTL/in-flight state between cases. */
 export function resetAdminCourseMirrorForTests() {
   nextRead = lastSuccessfulRead = 0;
+  verified = undefined;
   preparingRead = null;
+  ordinaryLists = { active: 0 };
   detailInFlight.clear();
-}
-
-/**
- * Once allocated, a Portal key belongs to one Admin UUID, even after withdrawal.
- * Previously shared keys cannot safely identify the owner of historical grants or
- * progress. Reserve them and give each affected mirror a fresh, deterministic key.
- */
-function mirrorKeys(courses: ProductCourse[], incomingSlugs: string[], reserved: Iterable<string>) {
-  const occupied = new Set<string>();
-  const duplicate = new Set<string>();
-  const sharedAliases = new Set<string>();
-  const aliases = new Set<string>();
-  for (const slug of incomingSlugs) {
-    // On first sync a shared alias has no established owner. Never let response
-    // order decide which UUID takes it.
-    if (aliases.has(slug)) sharedAliases.add(slug);
-    aliases.add(slug);
-  }
-
-  for (const course of courses) {
-    if (occupied.has(course.id)) duplicate.add(course.id);
-    occupied.add(course.id);
-    aliases.add(course.slug);
-  }
-  for (const course of courses) {
-    if (course.adminConflictedId) occupied.add(course.adminConflictedId);
-  }
-
-  // A previous slug-based rename may already have orphaned persisted records.
-  // A later course must not accidentally inherit those keys on its first sync.
-  for (const key of reserved) occupied.add(key);
-
-  function allocate(adminId: string, preferred?: string) {
-    let key = preferred;
-    if (!key || occupied.has(key) || sharedAliases.has(key)) {
-      const base = `admin-${adminId}`;
-      key = base;
-      for (let n = 2; occupied.has(key) || aliases.has(key); n++) key = `${base}-${n}`;
-    }
-    occupied.add(key);
-    return key;
-  }
-
-  for (const course of courses) {
-    if (course.origin !== "admin" || !course.adminCourseId || !duplicate.has(course.id)) continue;
-    course.adminConflictedId = course.id;
-    course.id = allocate(course.adminCourseId);
-    course.adminAccessRevision = randomUUID();
-  }
-  return allocate;
 }
 
 export function sameAdminCourseAccess(left: ProductCourse, right: ProductCourse) {
@@ -146,8 +103,18 @@ async function catalogueState() {
   return { adminCatalogueSnapshot, unique: new Set(courses.map(course => course.id)).size === courses.length };
 }
 
+async function readOrdinaryList(check: CatalogueCheck) {
+  const lists = ordinaryLists;
+  lists.active++;
+  try {
+    return await readCatalogueSnapshot(true, check);
+  } finally {
+    lists.active--;
+    lists.wake?.();
+  }
+}
+
 async function reconcileCatalogue(force: boolean): Promise<boolean> {
-  const read = ++nextRead;
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
       // Readers can join until the upstream request actually begins. A later
@@ -155,24 +122,47 @@ async function reconcileCatalogue(force: boolean): Promise<boolean> {
       const before = await catalogueState().finally(() => {
         if (!force && attempt === 0) preparingRead = null;
       });
-      const revision = before.adminCatalogueSnapshot?.revision;
-      const snapshot = await readCatalogueSnapshot(true);
+      const read = ++nextRead;
+      const prior = before.adminCatalogueSnapshot;
+      const revision = prior?.revision;
+      const check: CatalogueCheck = {};
+      if (!force && attempt === 0 && before.unique && prior?.completeness === "complete"
+        && !prior.interruptedAfterId && verified && verified.revision === revision && verified.digest === prior.digest) {
+        check.previous = verified.validator;
+      }
+      const snapshot = force ? await readCatalogueSnapshot(true, check) : await readOrdinaryList(check);
+      if (read < lastSuccessfulRead) return true;
+      if (snapshot === null) {
+        // Another worker may have replaced the mirror while Admin was answering.
+        // In that case re-read the full page, never apply a 304 to the new rows.
+        const current = await catalogueState();
+        const marker = current.adminCatalogueSnapshot;
+        if (!check.previous || !current.unique || marker?.completeness !== "complete" || marker.interruptedAfterId
+          || marker.revision !== revision || marker.digest !== prior?.digest) continue;
+        lastSuccessfulRead = Math.max(lastSuccessfulRead, read);
+        return true;
+      }
       const summaries = snapshot.courses.filter(row => row.liveStatus === undefined || row.liveStatus === "ONLINE" || row.liveStatus === "HIDDEN");
       // Older projections silently dropped rows whose published version could
       // not be read. Their presence is positive evidence; their absence is not.
       const complete = snapshot.authoritative && snapshot.completeness === "complete" && summaries.length === snapshot.courses.length;
-      if (read < lastSuccessfulRead) return true;
       const { interruptedAfterId } = snapshot;
       const digest = createHash("sha256").update(JSON.stringify({ summaries, complete, interruptedAfterId, mirrorSchemaVersion: 3 })).digest("hex");
-      if (!force && before.adminCatalogueSnapshot?.digest === digest) {
-        const current = await catalogueState();
-        if (current.adminCatalogueSnapshot?.revision !== revision) continue;
-        // Imported legacy data may have ambiguous IDs even when Admin did not change.
-        if (current.unique) {
-          lastSuccessfulRead = Math.max(lastSuccessfulRead, read);
-          return true;
+      function accept(appliedRevision?: string) {
+        if (read >= lastSuccessfulRead) {
+          lastSuccessfulRead = read;
+          verified = complete && appliedRevision && check.received
+            ? { revision: appliedRevision, digest, validator: check.received } : undefined;
         }
+        return true;
       }
+      if (!force && prior?.digest === digest) {
+        const current = await catalogueState();
+        if (current.adminCatalogueSnapshot?.revision !== revision || current.adminCatalogueSnapshot?.digest !== digest) continue;
+        // Imported legacy data may have ambiguous IDs even when Admin did not change.
+        if (current.unique) return accept(revision);
+      }
+      const nextRevision = randomUUID();
       const apply = (data: Pick<ProductData, "courses" | "adminCatalogueSnapshot">, reserved: Iterable<string>) => {
         if (read < lastSuccessfulRead) return true;
         if (data.adminCatalogueSnapshot?.revision !== revision) return false;
@@ -217,15 +207,12 @@ async function reconcileCatalogue(force: boolean): Promise<boolean> {
             course.updatedAt = nowIso;
           }
         }
-        data.adminCatalogueSnapshot = { revision: randomUUID(), digest, completeness: complete ? "complete" : "partial", interruptedAfterId };
+        data.adminCatalogueSnapshot = { revision: nextRevision, digest, completeness: complete ? "complete" : "partial", interruptedAfterId };
         return true;
       };
       const committed = await changeCatalogue(summaries.map(row => row.id), apply)
         ?? await editProductData(data => apply(data, referencedKeys(data)));
-      if (committed) {
-        lastSuccessfulRead = Math.max(lastSuccessfulRead, read);
-        return true;
-      }
+      if (committed) return accept(nextRevision);
     }
   } catch (error) {
     log("degraded", { kind: errorKind(error) });
@@ -233,12 +220,30 @@ async function reconcileCatalogue(force: boolean): Promise<boolean> {
   return false;
 }
 
+function prepareCatalogueRead() {
+  const lists = ordinaryLists;
+  if (!lists.active) return reconcileCatalogue(false);
+
+  // Only one batch can be preparing. An earlier scan can wake it, never
+  // supply its result. Keep one timer, with no chained waiters on a hung scan.
+  return new Promise<void>(resolve => {
+    const timer = setTimeout(start, 3);
+    function start() {
+      clearTimeout(timer);
+      lists.wake = undefined;
+      resolve();
+    }
+    lists.wake = start;
+  }).then(() => reconcileCatalogue(false));
+}
+
 // React scopes this memo to one server render. Route handlers and other
 // callers outside a render can still share the pre-fetch work above.
-const validateForRender = cache(() => preparingRead ??= reconcileCatalogue(false));
+const validateForRender = cache(() => preparingRead ??= prepareCatalogueRead());
 
 export async function syncCatalogueIfStale(force = false): Promise<boolean> {
   if (!adminCatalogueEnabled()) return true;
+  if (deliverySource()) return deliveryReady();
   return force ? reconcileCatalogue(true) : validateForRender();
 }
 
@@ -272,6 +277,7 @@ export async function readPublicLessonCourse(slugOrId: string): Promise<ProductC
   if (course.origin !== "admin") return course;
   if (!verified || !course.adminCourseId) return null;
   try {
+    if (deliverySource()) return hasCurrentSyllabus(course) ? course : null;
     const detail = await getCourse(course.adminCourseId);
     if (!Array.isArray(detail.sections)) return null;
     const projected = toProductCourseDetail(detail, new Date().toISOString(), course);
@@ -307,6 +313,7 @@ export async function refreshCourseIfStale(slugOrId: string, force = false, user
 /** Hydrate a row selected from a verified catalogue without scanning that catalogue again. */
 export async function refreshVerifiedCourseDetail(course: ProductCourse, force = false): Promise<boolean> {
   if (course.origin !== "admin" || course.status !== "published" || course.adminCatalogueUnavailable || !course.adminCourseId) return false;
+  if (deliverySource()) return hasCurrentSyllabus(course) && await deliveryReady();
   const adminCourseId = course.adminCourseId;
   const detailSyncedAt = course.adminDetailSyncedAt ? Date.parse(course.adminDetailSyncedAt) : 0;
   if (!force && isFresh(detailSyncedAt) && hasCurrentSyllabus(course)) return true;

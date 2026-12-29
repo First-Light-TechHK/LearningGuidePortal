@@ -6,7 +6,7 @@ import React from "react";
 import { verifiedUser } from "./helpers/my-learning";
 import * as store from "../../services/productStore";
 import { resetAdminCatalogueForTests } from "../../services/adminCatalogue";
-import { courseNoticeTarget, refreshCourseIfStale, resetAdminCourseMirrorForTests } from "../../services/adminCourseMirror";
+import { courseNoticeTarget, refreshCourseIfStale, resetAdminCourseMirrorForTests, syncCatalogueIfStale } from "../../services/adminCourseMirror";
 import { checkEntitlement, editProductData, getCoursePage, getProductCourse, listPublishedCourses, readProductData } from "../../services/productStore";
 import { GET } from "../../app/api/portal/courses/route";
 import { toProductCourseSummary } from "../../lib/adminCourseAdapter";
@@ -31,13 +31,13 @@ async function fixture(t: TestContext) {
     ADMIN_PORTAL_API_TOKEN: "fixture", ADMIN_PORTAL_CACHE_TTL_SECONDS: "3600",
   });
   const upstream = {
-    list: async () => success([row]),
+    list: async (_init?: RequestInit) => success([row]),
     detail: async () => success({ ...row, sections: [] }),
   };
-  globalThis.fetch = async input => {
+  globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
     assert.equal(url.hostname, "projection.invalid");
-    return url.pathname.endsWith("/courses") ? upstream.list() : upstream.detail();
+    return url.pathname.endsWith("/courses") ? upstream.list(init) : upstream.detail();
   };
   assert.equal(await visible(), true);
   return upstream;
@@ -158,6 +158,54 @@ test("concurrent page and detail readers validate one projection and skip unchan
   assert.equal((await readProductData()).adminCatalogueSnapshot?.revision, revision);
   await visible();
   assert.equal(requests, 2, "an independent request checks visibility again");
+});
+
+test("a stalled list leaves room for a fresh batch across a forced scan", async t => {
+  const upstream = await fixture(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const started = Promise.withResolvers<void>();
+  const stalled = Promise.withResolvers<Response>();
+  upstream.list = async () => { started.resolve(); return stalled.promise; };
+  const old = syncCatalogueIfStale();
+  await started.promise;
+  try {
+    let requests = 0;
+    upstream.list = async () => { requests++; return success([row]); };
+    const waiting = syncCatalogueIfStale();
+    // A forced scan runs independently while the old upstream and the
+    // simulated coalescing clock are both stopped.
+    assert.equal(await syncCatalogueIfStale(true), true);
+    upstream.list = async () => { requests++; return success([]); };
+    const joined = syncCatalogueIfStale();
+    t.mock.timers.tick(5);
+    assert.deepEqual(await Promise.all([waiting, joined]), [true, true]);
+    assert.equal(requests, 2, "one forced scan and one fresh scan for both readers");
+    assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, "archived");
+  } finally {
+    stalled.resolve(success([row]));
+    await old;
+  }
+  assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, "archived");
+});
+
+test("a failed list releases the next readers without advancing the clock or reusing the failure", async t => {
+  const upstream = await fixture(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const started = Promise.withResolvers<void>();
+  const failed = Promise.withResolvers<Response>();
+  upstream.list = async () => { started.resolve(); return failed.promise; };
+  const old = syncCatalogueIfStale();
+  await started.promise;
+  let requests = 0;
+  upstream.list = async () => { requests++; return success([]); };
+  const readers = [syncCatalogueIfStale(), syncCatalogueIfStale()];
+  failed.resolve(new Response(null, { status: 503 }));
+  assert.equal(await old, false);
+  assert.deepEqual(await Promise.all(readers), [true, true]);
+  assert.equal(requests, 1);
+  assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, "archived");
+  upstream.list = async () => success([row]);
+  assert.equal(await visible(), true, "a solitary reader neither waits nor reuses a completed batch");
 });
 
 test("an independent entitlement lookup needs live detail even during catalogue failure", async t => {
@@ -507,4 +555,81 @@ test("a course relaunched with the same published version keeps cached syllabus 
   upstream.list = async () => success([{ ...online, publishedVersionId: "published-2" }]);
   assert.equal(await visible(), true);
   assert.deepEqual((await readProductData()).courses.find(course => course.id === row.slug)?.sections, []);
+});
+
+const strongTag = '"lg-catalogue-v1-aaaaaaaa-aaaa-8aaa-8aaa-aaaaaaaaaaaa"';
+const conditional = (init?: RequestInit) => new Headers(init?.headers).get("If-None-Match");
+function tagged(data: unknown, value = strongTag) {
+  const response = success(data);
+  response.headers.set("ETag", value);
+  return response;
+}
+const unchanged = (value = strongTag) => new Response(null, { status: 304, headers: { ETag: value } });
+
+test("conditional catalogue checks contact Admin every time and immediately archive a withdrawal", async t => {
+  const upstream = await fixture(t);
+  const calls: (string | null)[] = [];
+  upstream.list = async init => {
+    calls.push(conditional(init));
+    if (calls.length === 4) return success([]);
+    return conditional(init) ? unchanged() : tagged([row]);
+  };
+  assert.equal(await visible(), true);
+  assert.equal(await visible(), true);
+  assert.equal(await syncCatalogueIfStale(true), true);
+  assert.equal(await visible(), false);
+  assert.deepEqual(calls, [null, strongTag, null, strongTag]);
+  assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, "archived");
+});
+
+test("conditional catalogue checks never authorize on an unsolicited, mismatched or failed response", async t => {
+  const upstream = await fixture(t);
+  upstream.list = async () => unchanged();
+  assert.equal(await syncCatalogueIfStale(), false);
+  upstream.list = async () => tagged([row]);
+  assert.equal(await visible(), true);
+  for (const reply of [unchanged('"other"'), new Response(null, { status: 304 }), new Response(null, { status: 503 })]) {
+    upstream.list = async () => reply;
+    assert.equal(await syncCatalogueIfStale(), false);
+  }
+  let sent: string | null = "unexpected";
+  process.env.ADMIN_PORTAL_API_TOKEN = "other-fixture";
+  upstream.list = async init => { sent = conditional(init); return success([]); };
+  assert.equal(await visible(), false);
+  assert.equal(sent, null);
+});
+
+test("conditional catalogue checks refetch after a concurrent mirror change during 304", async t => {
+  const upstream = await fixture(t);
+  upstream.list = async () => tagged([row]);
+  assert.equal(await visible(), true);
+  const calls: (string | null)[] = [];
+  upstream.list = async init => {
+    calls.push(conditional(init));
+    if (calls.length > 1) return success([]);
+    await editProductData(data => {
+      data.adminCatalogueSnapshot = { ...data.adminCatalogueSnapshot!, revision: "other-writer" };
+    });
+    return unchanged();
+  };
+  assert.equal(await syncCatalogueIfStale(), true);
+  assert.deepEqual(calls, [strongTag, null]);
+  assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, "archived");
+});
+
+test("conditional catalogue checks ignore partial pages, cursors, legacy and generic tags", async t => {
+  const upstream = await fixture(t);
+  const calls: (string | null)[] = [];
+  const pages = [
+    tagged({ courses: [row], completeness: "partial", unavailableIds: ["missing"], nextAfterId: null }),
+    tagged({ courses: [row], completeness: "complete", unavailableIds: [], nextAfterId: row.id }),
+    tagged([]),
+    tagged([row], "W/" + strongTag),
+    tagged([row], '"unrelated"'),
+    Response.json({ success: true, data: [row] }, { headers: { ETag: strongTag } }),
+    success([]),
+  ];
+  upstream.list = async init => { calls.push(conditional(init)); return pages.shift()!; };
+  for (let n = 0; n < 6; n++) assert.equal(await syncCatalogueIfStale(), true);
+  assert.deepEqual(calls, Array(7).fill(null));
 });

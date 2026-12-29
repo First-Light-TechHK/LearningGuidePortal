@@ -1,3 +1,4 @@
+import { checkDeliveryOnBoot } from "../repositories/courseDeliveryBoot";
 import { appendStudentAccessAudit, hasStudentAccess, unimportedStudentAudit } from "../repositories/studentAccessRows";
 import type { query } from "../services/persistence/db";
 import { writeFile } from "node:fs/promises";
@@ -100,6 +101,7 @@ async function main() {
         // before admitting traffic. Elsewhere, only probe existing schema.
         if (apply) await ensureSchema();
         if (!await schemaIsCurrent()) throw new Error("Portal schema is not ready for this build");
+        await checkDeliveryOnBoot(getPool());
         if (!apply) {
           console.log(JSON.stringify({ skipped: true, reason: "boot persist is DEV/SIT only",
             environment: process.env.APP_ENV || null }));
