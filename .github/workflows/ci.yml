@@ -50,12 +50,13 @@ jobs:
       - name: Protect published migrations
         working-directory: .
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event_name == 'push' && github.event.before || github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           # The PR checkout is the merge result. A multi-commit push can have a more distant base.
-          if [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]]; then
-            [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == push && "$BASE" =~ ^0{40}$ ]]; then
+            echo "New ref with no previous revision. Check published history against the PR base."
+          elif [[ "$BASE" =~ ^[0-9a-f]{40}$ && ! "$BASE" =~ ^0{40}$ ]]; then
             git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE"
             # Drafts on unprotected feature branches are still editable.
             if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_REF_PROTECTED" == true ||
@@ -63,7 +64,8 @@ jobs:
               git diff --no-renames --exit-code --name-status --diff-filter=MDT "$BASE" HEAD -- 'db/migrations/*.sql'
             fi
           else
-            echo "No previous revision for this ref. Check published history against the PR base."
+            echo "Missing or invalid migration comparison commit" >&2
+            exit 1
           fi
 
       - uses: actions/setup-node@v4
