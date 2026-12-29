@@ -26,8 +26,9 @@ export async function currentProductUser(request?: Request): Promise<ProductUser
   return getUserBySessionToken(cookieStore.get(SESSION_COOKIE)?.value);
 }
 
-export async function currentPortalSession() {
-  return getPortalSessionByToken((await cookies()).get(SESSION_COOKIE)?.value);
+export async function currentPortalSession(request?: Request) {
+  const cookieStore = request instanceof NextRequest ? request.cookies : await cookies();
+  return getPortalSessionByToken(cookieStore.get(SESSION_COOKIE)?.value);
 }
 
 export function completeCurrentPortalSessionDevice(request: Request, proof: string, browserDevice: LoginDeviceLabels) {

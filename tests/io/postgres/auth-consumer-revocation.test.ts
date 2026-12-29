@@ -92,12 +92,26 @@ test("password change revokes both old devices at the learner API boundaries", a
       return handle({ id: 1, method, route, url: origin + path, headers, body });
     }
 
+    async function verifyWorkerOverview(token: string, expected: unknown, otherSession: string) {
+      // The job's cookie must win even if the Next test harness has a different learner.
+      setCookie(SESSION_COOKIE, otherSession);
+      const response = await workerRequest("GET", overviewPath, token);
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get("cache-control") ?? "", /\bprivate\b/i);
+      assert.match(response.headers.get("cache-control") ?? "", /\bno-store\b/i);
+      assert.match(response.headers.get("vary") ?? "", /\bcookie\b/i);
+      assert.equal(response.headers.has("set-cookie"), false);
+      assert.deepEqual(await response.json(), expected);
+      clearCookies();
+    }
+
     async function verifyOwnerReads(token: string) {
       const learning = await overview(new NextRequest(request("GET", overviewPath, token)));
       assert.equal(learning.status, 200);
       const page = await learning.json();
       assert.equal(page.user.id, owner.id);
       assert.ok(page.overview.courses.some((card: { courseId: string }) => card.courseId === courseId));
+      await verifyWorkerOverview(token, page, peerToken);
       const inbox = await workerRequest("GET", noticePath, token);
       assert.equal(inbox.status, 200);
       assert.ok((await inbox.json()).items.some((item: { id: string }) => item.id === noticeId));
@@ -110,6 +124,9 @@ test("password change revokes both old devices at the learner API boundaries", a
     const peerToken = await signIn(peerEmail, peerPassword);
     await verifyOwnerReads(first);
     await verifyOwnerReads(second);
+    const invalid = await workerRequest("GET", "/api/my-learning/overview?locale=fr", first);
+    assert.equal(invalid.status, 400);
+    assert.equal((await invalid.json()).code, "invalid_locale");
     // Put both old cookies into the legacy snapshot so a fallback bug could revive them.
     await editProductData(() => undefined);
     const rotation = await settings(request("PATCH", "/api/my-learning/settings", first, { currentPassword: oldPassword, newPassword }));
@@ -122,6 +139,14 @@ test("password change revokes both old devices at the learner API boundaries", a
     const click = { event: "notification_item_clicked", notificationId: noticeId };
     for (const token of [first, second]) {
       assert.equal((await overview(new NextRequest(request("GET", overviewPath, token)))).status, 401);
+      setCookie(SESSION_COOKIE, peerToken);
+      const revoked = await workerRequest("GET", overviewPath, token);
+      assert.equal(revoked.status, 401);
+      const deniedPage = await revoked.json();
+      assert.equal(deniedPage.ok, false);
+      assert.equal(deniedPage.user, undefined);
+      assert.equal(deniedPage.overview, undefined);
+      clearCookies();
       assert.equal((await workerRequest("GET", noticePath, token)).status, 401);
       assert.equal((await workerRequest("POST", markPath, token, markBody)).status, 401);
       assert.equal((await analytics(request("POST", analyticsPath, token, click))).status, 401);
@@ -141,6 +166,7 @@ test("password change revokes both old devices at the learner API boundaries", a
     const peerDashboard = await peerPage.json();
     assert.equal(peerDashboard.user.id, peer.id);
     assert.equal(peerDashboard.overview.courses.length, 0);
+    await verifyWorkerOverview(peerToken, peerDashboard, first);
     const peerInbox = await workerRequest("GET", noticePath, peerToken);
     assert.equal(peerInbox.status, 200);
     assert.equal((await peerInbox.json()).items.some((item: { id: string }) => item.id === noticeId), false);

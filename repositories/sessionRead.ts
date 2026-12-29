@@ -45,7 +45,9 @@ export async function readSessionOwner(tokenHash: string): Promise<string | null
 export async function readSessionRows(tokenHash: string, options: { settings?: boolean; client?: PoolClient } = {}): Promise<SessionRows | undefined> {
   if (!persistenceEnabled()) return undefined;
   const sql = lookup(Boolean(options.settings)), args = [requiredMigrations, tokenHash];
-  const { rows } = options.client ? await options.client.query<Match>(sql, args) : await query<Match>(sql, args);
+  const { rows } = options.client
+    ? await options.client.query<Match>(sql, args)
+    : await query<Match>(sql, args, options.settings ? undefined : "lg_session_lookup_v1");
   if (rows.length !== 1) return undefined;
   const { session, account, devices } = rows[0];
   if (!session) return { sessions: [], users: [] };

@@ -10,8 +10,11 @@ export const dynamic = "force-dynamic";
 
 const noStore = { "Cache-Control": "private, no-store", Vary: "Cookie" };
 
-export async function GET() {
-  const session = await currentPortalSession();
+// In-process callers can use Next's cookie store. Workers supply the request.
+export function GET(): Promise<NextResponse>;
+export function GET(request: Request): Promise<NextResponse>;
+export async function GET(request?: Request) {
+  const session = await currentPortalSession(request);
   const user = session?.user;
   const headers = new Headers(noStore);
   if (user) {

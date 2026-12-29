@@ -247,6 +247,8 @@ test("the proxy fallback stores allowlisted display labels at sign-in without ac
 
 test("the authenticated portal refresh completes only its own session and only missing device fields", async () => {
   const { GET: me, PATCH: recordDevice } = await import("../../../app/api/auth/me/route");
+  const { portalRoute } = await import("../../../scripts/portal-routes");
+  const { handle } = await import("../../../scripts/portal-worker");
   const { createSession, editProductData, getSettingsAccountBySessionToken } = await import("../../../services/productStore");
   const registered = await registerDevice({
     "user-agent": "Chrome/131.0", "cloudfront-viewer-country": "HK", "x-lg-login-geo-edge-token": geoProof,
@@ -256,9 +258,31 @@ test("the authenticated portal refresh completes only its own session and only m
   const meFor = async (token: string) => {
     clearCookies();
     setCookie(SESSION_COOKIE, token);
-    return (await me()).json();
+    const direct = await me();
+    const expected = await direct.json();
+    // Leave another session in Next's cookie store to detect any reliance on ambient state.
+    setCookie(SESSION_COOKIE, other.token);
+    const headers = { host: new URL(origin).host, cookie: `${SESSION_COOKIE}=${token}` };
+    const route = portalRoute("GET", "/api/auth/me", headers);
+    assert.ok(route);
+    const response = await handle({ id: 1, route, method: "GET", url: endpoint, headers });
+    assert.equal(response.status, 200);
+    assert.equal(response.status, direct.status);
+    assert.equal(response.headers.has("set-cookie"), false);
+    assert.match(response.headers.get("cache-control") ?? "", /\bprivate\b/i);
+    assert.match(response.headers.get("cache-control") ?? "", /\bno-store\b/i);
+    assert.match(response.headers.get("vary") ?? "", /\bcookie\b/i);
+    for (const name of ["x-avatar-version", "x-avatar-cleanup"]) {
+      assert.equal(response.headers.get(name), direct.headers.get(name));
+      assert.equal(response.headers.has(name), Boolean(expected.user));
+    }
+    const result = await response.json();
+    assert.deepEqual(result, expected);
+    return result;
   };
+  const beforeGet = await readStoredSessions(registered.userId);
   const { deviceCompletion } = await meFor(registered.token);
+  assert.deepEqual(await readStoredSessions(registered.userId), beforeGet, "session GET must not write device fields");
   assert.deepEqual(deviceCompletion?.labels, { type: null, system: null, browser: "Chrome" });
   const macLabels = { type: "pc", system: "Mac", browser: "Chrome" };
   const iphoneLabels = { type: "mobile", system: "iPhone", browser: "Safari" };
