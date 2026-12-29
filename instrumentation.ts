@@ -4,19 +4,34 @@
 // minutes later), so startup is never blocked. Node.js runtime only.
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
+    if (process.env.PORTAL_HTTP_PROCESSES === "2" && process.env.PORTAL_HTTP_SLOT !== "0") return;
+    const { portalRuntime, onPortalStop } = await import("./services/portalRuntime");
     const { startAvatarUploadRecovery } = await import("./services/avatar");
-    startAvatarUploadRecovery();
     const { startHelpdeskBackgroundJobs } = await import("./modules/helpdesk/runtime");
-    startHelpdeskBackgroundJobs();
     const { startUpgradeCancellationJobs } = await import("./services/stripeCreditUpgradePayment");
-    startUpgradeCancellationJobs();
     const { startAssessmentWorker } = await import("./services/applicationAssessmentWorker");
-    startAssessmentWorker();
-    const { startNotificationScheduler } = await import("./services/notifications/scheduler");
-    startNotificationScheduler();
+    const { startNotificationScheduler, stopNotificationScheduler } = await import("./services/notifications/scheduler");
     const { startStudyGroupRescheduleWorker, studyGroupService } = await import("./modules/group-study/runtime");
-    startStudyGroupRescheduleWorker();
-    // API workers have no timers. Keep a single owner for presence and reminders.
-    if (process.env.PORTAL_API_WORKERS) studyGroupService();
+
+    const runtime = portalRuntime();
+    function startJobs() {
+      if (runtime?.draining) return;
+      startAvatarUploadRecovery();
+      const helpdesk = startHelpdeskBackgroundJobs();
+      if (helpdesk) onPortalStop(() => helpdesk.stop());
+      startUpgradeCancellationJobs();
+      onPortalStop(() => {
+        const host = globalThis as typeof globalThis & { __lgUpgradeCancellationTimer?: ReturnType<typeof setInterval> };
+        clearInterval(host.__lgUpgradeCancellationTimer);
+      });
+      startAssessmentWorker();
+      startNotificationScheduler();
+      onPortalStop(stopNotificationScheduler);
+      startStudyGroupRescheduleWorker();
+      // API workers have no timers. Keep a single owner for presence and reminders.
+      if (process.env.PORTAL_API_WORKERS || process.env.PORTAL_HTTP_PROCESSES === "2") studyGroupService();
+    }
+    if (runtime?.ready === false) runtime.startJobs = startJobs;
+    else startJobs();
   }
 }

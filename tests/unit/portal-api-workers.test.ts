@@ -25,8 +25,53 @@ test("the API dispatcher keeps Next redirects, room actions, and streams on the 
   assert.equal(portalRoute("POST", "/api/study/bookmarks", { "content-length": "65537" }), undefined);
 });
 
+const mePath = "/api/auth/me";
+
+test("the session worker keeps guest reads private and leaves device writes on Next", async () => {
+  for (const path of [mePath, mePath + "?refresh=1"]) {
+    const guest = await handle(makeJob(path));
+    assert.equal(guest.status, 200);
+    assert.deepEqual(await guest.json(), { ok: true, user: null });
+    assert.match(guest.headers.get("cache-control") ?? "", /\bprivate\b/i);
+    assert.match(guest.headers.get("cache-control") ?? "", /\bno-store\b/i);
+    assert.match(guest.headers.get("vary") ?? "", /\bcookie\b/i);
+    for (const name of ["set-cookie", "x-avatar-version", "x-avatar-cleanup"]) {
+      assert.equal(guest.headers.has(name), false);
+    }
+  }
+  for (const method of ["HEAD", "OPTIONS", "POST", "PATCH", "DELETE"]) {
+    assert.equal(portalRoute(method, mePath, {}), undefined);
+  }
+  assert.equal(portalRoute("PATCH", mePath, { "content-length": "64" }), undefined);
+  assert.equal(portalRoute("GET", mePath, { "content-length": "1" }), undefined);
+  assert.equal(portalRoute("GET", mePath, { rsc: "1" }), undefined);
+  for (const path of [mePath + "/", mePath + "/device", "/api/auth/%6de", "/api/auth/login"]) {
+    assert.equal(portalRoute("GET", path, {}), undefined);
+  }
+});
+
+const overviewPath = "/api/my-learning/overview";
+
+test("only exact, bodyless overview GETs use the API workers", () => {
+  for (const suffix of ["", "?locale=en-GB", "?locale=zh-CN"]) {
+    assert.ok(portalRoute("GET", overviewPath + suffix, {}));
+  }
+  for (const suffix of ["/", "/extra", ".json", "#fragment"]) {
+    assert.equal(portalRoute("GET", overviewPath + suffix, {}), undefined);
+  }
+  assert.equal(portalRoute("GET", "/api/my-learning/%6fverview", {}), undefined);
+  for (const method of ["HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]) {
+    assert.equal(portalRoute(method, overviewPath, {}), undefined);
+  }
+  for (const headers of [{ "content-length": "1" }, { "transfer-encoding": "chunked" }, { "content-encoding": "gzip" },
+    { expect: "100-continue" }, { rsc: "1" }, { "next-action": "action" }, { upgrade: "websocket" }]) {
+    assert.equal(portalRoute("GET", overviewPath + "?locale=en-GB", headers), undefined);
+  }
+});
+
 test("direct handlers enforce the same admin host decision before login or data lookup", async () => {
-  for (const path of ["/api/my-learning", "/api/portal/courses/a", "/api/study-groups?view=mine", "/api/study/bookmarks"]) {
+  for (const path of [mePath, "/api/my-learning", overviewPath + "?locale=zh-CN", "/api/portal/courses/a",
+    "/api/study-groups?view=mine", "/api/study/bookmarks"]) {
     const job = makeJob(path);
     job.headers["x-forwarded-host"] = adminHosts()[0];
     const response = await handle(job);
@@ -38,6 +83,12 @@ test("no ambient cookie store, invalid locale and unauthenticated requests retai
   const mine = await handle(makeJob("/api/my-learning"));
   assert.equal(mine.status, 401);
   assert.equal((await mine.json()).ok, false);
+  // Even an invalid locale must not bypass the sign-in check.
+  for (const suffix of ["?locale=zh-CN", "?locale=fr"]) {
+    const guest = await handle(makeJob(overviewPath + suffix));
+    assert.equal(guest.status, 401);
+    assert.equal((await guest.json()).ok, false);
+  }
   const detail = await handle(makeJob("/api/portal/courses/a?locale=fr"));
   assert.equal(detail.status, 400);
   assert.equal((await detail.json()).code, "invalid_locale");

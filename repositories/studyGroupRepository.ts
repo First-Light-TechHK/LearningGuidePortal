@@ -1358,7 +1358,7 @@ export function createPostgresStudyGroupRepository(): StudyGroupRepository {
          FROM study_group_memberships mine
          JOIN study_groups g ON g.id = mine.group_id
          WHERE mine.user_id = $1 AND mine.left_at IS NULL AND g.status = 'active'`,
-        [actorUserId]
+        [actorUserId], "lg_groups_mine_v1"
       );
       return result.rows.map(row => ({ ...mapCard(row), role: row.role, joinedAt: iso(row.joined_at) }));
     },

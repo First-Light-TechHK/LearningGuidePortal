@@ -56,3 +56,32 @@ test("independent Next module copies share the budgeted pool without pre-connect
     } finally { await pool.end(); }
   } finally { process.env = original; }
 });
+
+test("a pair has two shared runtime pools, counted again for each overlapping instance", () => {
+  const pair = {
+    PG_APP_CONNECTION_BUDGET: "50", ADMIN_DB_CONNECTION_BUDGET: "20", PORTAL_DB_CONNECTION_BUDGET: "30",
+    PORTAL_HTTP_PROCESSES: "2", PORTAL_DB_MAX_PROCESSES: "1"
+  };
+  assert.equal(portalPoolLimit(pair), 10);
+  assert.equal(portalPoolLimit({ ...pair, PORTAL_DB_MAX_PROCESSES: "2" }), 7);
+  assert.equal(portalPoolLimit({ ...pair, PORTAL_DB_MAX_PROCESSES: "3" }), 5);
+  assert.throws(() => portalPoolLimit({ ...pair, PORTAL_API_WORKERS: "1" }));
+  assert.throws(() => portalPoolLimit({ ...pair, PORTAL_HTTP_PROCESSES: "3" }));
+  assert.throws(() => portalPoolLimit({ PORTAL_HTTP_PROCESSES: "2" }));
+});
+
+test("a downgrade reserves legacy connections, both applications and simultaneous replacements", () => {
+  const shared = {
+    PG_APP_CONNECTION_BUDGET: "62", PG_APP_LEGACY_CONNECTIONS: "12",
+    ADMIN_DB_CONNECTION_BUDGET: "20", PORTAL_DB_CONNECTION_BUDGET: "30",
+    PORTAL_DB_MAX_PROCESSES: "2", PORTAL_API_WORKERS: "2"
+  };
+  assert.equal(portalPoolLimit(shared), 5);
+  assert.equal(portalPoolLimit({ ...shared, PORTAL_DB_MAX_PROCESSES: "3" }), 3);
+  assert.equal(portalPoolLimit({ ...shared, ADMIN_DB_CONNECTION_BUDGET: "0" }), 5);
+  for (const invalid of [
+    { PG_APP_CONNECTION_BUDGET: "61" }, { PG_APP_CONNECTION_BUDGET: undefined },
+    { ADMIN_DB_CONNECTION_BUDGET: undefined }, { PG_APP_LEGACY_CONNECTIONS: "-1" },
+    { PORTAL_DB_CONNECTION_BUDGET: undefined, PORTAL_DB_MAX_PROCESSES: undefined }
+  ]) assert.throws(() => portalPoolLimit({ ...shared, ...invalid }));
+});

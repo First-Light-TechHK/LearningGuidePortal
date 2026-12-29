@@ -1,6 +1,6 @@
 import type { IncomingHttpHeaders } from "node:http";
 
-export type PortalRoute = "learning" | "groups" | "bookmarks" | "inbox" | "notificationRead" | { slug: string };
+export type PortalRoute = "me" | "learning" | "groups" | "bookmarks" | "inbox" | "notificationRead" | { slug: string };
 export type Job = {
   id: number;
   route: PortalRoute;
@@ -24,8 +24,10 @@ export function portalRoute(method: string, url: string, headers: IncomingHttpHe
   if (method === "POST" && target === "/api/my-learning/notifications/read"
       && /^[0-9]+$/.test(headers["content-length"] ?? "") && length > 0 && length <= 65536) return "notificationRead";
   if (method !== "GET" || length !== 0) return;
+  if (target === "/api/auth/me") return "me";
   if (target === "/api/my-learning/notifications") return "inbox";
-  if (target === "/api/my-learning") return "learning";
+  // The overview page revalidates through the same GET under its public alias.
+  if (target === "/api/my-learning" || target === "/api/my-learning/overview") return "learning";
   if (target === "/api/study/bookmarks") return "bookmarks";
   if (target === "/api/study-groups") {
     const view = new URL(url, "http://localhost").searchParams.get("view") || "discover";

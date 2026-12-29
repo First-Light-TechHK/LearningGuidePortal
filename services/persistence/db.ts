@@ -1,4 +1,5 @@
 import { Pool, type PoolClient, type QueryResultRow } from "pg";
+import { portalRuntime } from "../portalRuntime";
 import { resolve } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 
@@ -22,7 +23,16 @@ const DEFAULT_POOL_MAX = 10;
 export function portalPoolLimit(env: Record<string, string | undefined>) {
   const budget = env.PORTAL_DB_CONNECTION_BUDGET;
   const processes = env.PORTAL_DB_MAX_PROCESSES;
-  if (budget === undefined && processes === undefined) return DEFAULT_POOL_MAX;
+  const shared = env.PG_APP_CONNECTION_BUDGET !== undefined ||
+    env.PG_APP_LEGACY_CONNECTIONS !== undefined || env.ADMIN_DB_CONNECTION_BUDGET !== undefined;
+  const pair = env.PORTAL_HTTP_PROCESSES === "2";
+  if (env.PORTAL_HTTP_PROCESSES !== undefined && env.PORTAL_HTTP_PROCESSES !== "1" && !pair) {
+    throw new Error("Invalid PORTAL_HTTP_PROCESSES");
+  }
+  if (pair && (!shared || env.PORTAL_API_WORKERS)) {
+    throw new Error("Two HTTP processes require explicit connection budgets and no API workers");
+  }
+  if (!shared && budget === undefined && processes === undefined) return DEFAULT_POOL_MAX;
   function positive(key: string, raw?: string) {
     if (!raw || !/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
       throw new Error(key + " must be a positive integer");
@@ -30,9 +40,20 @@ export function portalPoolLimit(env: Record<string, string | undefined>) {
     return Number(raw);
   }
   const total = positive("PORTAL_DB_CONNECTION_BUDGET", budget);
+  if (shared) {
+    // Both services validate the same physical cluster envelope. Old
+    // allocations remain reserved until those processes actually exit.
+    const cluster = positive("PG_APP_CONNECTION_BUDGET", env.PG_APP_CONNECTION_BUDGET);
+    const admin = env.ADMIN_DB_CONNECTION_BUDGET === "0" ? 0 :
+      positive("ADMIN_DB_CONNECTION_BUDGET", env.ADMIN_DB_CONNECTION_BUDGET);
+    const legacy = env.PG_APP_LEGACY_CONNECTIONS ?? "0";
+    const reserved = legacy === "0" ? 0 : positive("PG_APP_LEGACY_CONNECTIONS", legacy);
+    if (total + admin + reserved > cluster) throw new Error("PG_APP_CONNECTION_BUDGET exceeded");
+  }
   const replicas = positive("PORTAL_DB_MAX_PROCESSES", processes);
   const workers = env.PORTAL_API_WORKERS ? positive("PORTAL_API_WORKERS", env.PORTAL_API_WORKERS) : 0;
-  const max = Math.floor(total / (replicas * (workers + 1)));
+  const perInstance = pair ? 2 : workers + 1;
+  const max = Math.floor(total / (replicas * perInstance));
   // Helpdesk holds a session advisory lock while its job borrows a second client.
   if (max < 2) throw new Error("PORTAL_DB_CONNECTION_BUDGET must allow at least two connections per pool");
   return Math.min(DEFAULT_POOL_MAX, max);
@@ -59,6 +80,9 @@ export function getPool() {
       ssl: postgresSsl(connectionString)
     });
     if (!existing) {
+      const runtime = portalRuntime();
+      const current = pool;
+      if (runtime) (runtime.closePools ??= new Set()).add(() => current.end());
       // pg-pool only forwards idle errors. A checked-out connection can die
       // between statements as well. A single socket loss may emit both a
       // backend error and an end error. Never log a client or replay writes.
@@ -78,7 +102,14 @@ export function getPool() {
 
 export async function ensureSchema() {
   if (!schemaReady) {
-    schemaReady = bootstrapSchema().catch((error) => {
+    schemaReady = bootstrapSchema().then(async () => {
+      // Once a source has taken ownership, a replacement instance with stale
+      // configuration cannot silently resume the legacy polling path.
+      const { rows: [origin] } = await getPool().query("SELECT source FROM course_delivery_origin WHERE singleton");
+      if (origin && origin.source !== process.env.COURSE_SYNC_SOURCE?.trim()) {
+        throw new Error("Portal course source differs from the configured delivery source");
+      }
+    }).catch((error) => {
       schemaReady = null;
       throw error;
     });
@@ -348,6 +379,16 @@ const SCHEMA_PROBE = `
     AND to_regclass('student_access_audit') IS NOT NULL
     AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('app_files')
       AND tgname='protect_legacy_student_access' AND tgenabled IN ('O','A'))) AS student_access,
+  EXISTS (SELECT FROM pg_index WHERE indexrelid=to_regclass('orm_study_record_owner_idx')
+    AND indrelid=to_regclass('orm_rows') AND indisvalid AND indisready AND indpred IS NOT NULL) AS study_record_owner,
+  (to_regclass('course_delivery_origin') IS NOT NULL
+    AND to_regclass('course_delivery_operation') IS NOT NULL
+    AND to_regclass('course_delivery_version') IS NOT NULL
+    AND to_regclass('course_delivery_one_activation') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('course_delivery_current')
+      AND attname='mirror_digest' AND NOT attisdropped)
+    AND (SELECT count(*) FROM pg_trigger WHERE tgrelid=to_regclass('orm_rows') AND tgenabled IN ('O','A')
+      AND tgname IN ('guard_delivery_insert','guard_delivery_update','guard_delivery_delete'))=3) AS course_delivery,
   (to_regclass('study_record_keys') IS NOT NULL
     AND to_regclass('orm_study_record_position_idx') IS NOT NULL
     AND EXISTS (SELECT FROM pg_index WHERE indexrelid=to_regclass('orm_study_event_business_key')
@@ -369,6 +410,8 @@ type SchemaProbe = {
   ticket_admission: boolean;
   notice_audience: boolean;
   student_access: boolean;
+  study_record_owner: boolean;
+  course_delivery: boolean;
   study_keys: boolean;
   bookmark_owners: boolean;
   legacy_snapshot: boolean;
@@ -379,7 +422,8 @@ function isCurrent(state: SchemaProbe | undefined) {
     && state.log_position && state.reset_projection && state.group_generations
     && state.conversation_projection && state.auth_projection && state.bookmark_slots
     && state.provider_projection && state.avatar_upload_projection && state.ticket_admission && state.notice_audience
-    && state.student_access && state.study_keys && state.bookmark_owners && state.legacy_snapshot;
+    && state.student_access && state.study_keys && state.bookmark_owners && state.legacy_snapshot
+    && state.study_record_owner && state.course_delivery;
 }
 
 function readBootstrapMigration(migration: string) {
@@ -1221,6 +1265,8 @@ UPDATE product_row_state SET conversation_rows=FALSE WHERE conversation_rows;
     if (!state?.study_keys) await client.query(readBootstrapMigration("db/migrations/study/066_study_business_keys.sql"));
     if (!state?.bookmark_owners) await client.query(readBootstrapMigration("db/migrations/resume/067_bookmark_record_owner.sql"));
     if (!state?.legacy_snapshot) await client.query(readBootstrapMigration("db/migrations/068_portal_legacy_snapshot.sql"));
+    if (!state?.study_record_owner) await client.query(readBootstrapMigration("db/migrations/069_study_record_owner.sql"));
+    if (!state?.course_delivery) await client.query(readBootstrapMigration("db/migrations/070_course_delivery.sql"));
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -1246,7 +1292,8 @@ async function bootstrapSchema(): Promise<void> {
   }
 }
 
-export async function query<T extends QueryResultRow = QueryResultRow>(text: string, params?: unknown[]) {
+// Only fixed SQL may have a name. A pooled connection reuses the statement, never the rows.
+export async function query<T extends QueryResultRow = QueryResultRow>(text: string, params?: unknown[], name?: string) {
   await ensureSchema();
-  return getPool().query<T>(text, params);
+  return name ? getPool().query<T>({ name, text, values: params }) : getPool().query<T>(text, params);
 }

@@ -399,17 +399,22 @@ export async function runNotificationJobsOnce(options: {
   appUrl?: string;
   send?: SendEmail;
   force?: boolean;
+  shutdown?: AbortSignal;
 } = {}): Promise<NotificationJobsSummary> {
   const renewal = await runRenewalReminderJob(options);
+  options.shutdown?.throwIfAborted();
   const expiry = await runSubscriptionExpiryNotificationJob({ now: options.now });
+  options.shutdown?.throwIfAborted();
   const emails = await dispatchPendingNotificationEmails({ scope: "other", now: options.now, appUrl: options.appUrl, send: options.send });
+  options.shutdown?.throwIfAborted();
   const retention = await runNotificationRetentionJob({ now: options.now, force: options.force });
   return { renewal, emails, expiry, retention };
 }
 
 type SchedulerHolder = typeof globalThis & {
   __lgNotificationSchedulerTimer?: ReturnType<typeof setInterval>;
-  __lgNotificationSchedulerRunning?: boolean;
+  __lgNotificationSchedulerRunning?: Promise<void>;
+  __lgNotificationShutdown?: AbortController;
 };
 
 /**
@@ -421,10 +426,11 @@ type SchedulerHolder = typeof globalThis & {
 export function startNotificationScheduler(): void {
   const holder = globalThis as SchedulerHolder;
   if (holder.__lgNotificationSchedulerTimer) return;
+  const shutdown = new AbortController();
+  holder.__lgNotificationShutdown = shutdown;
   const timer = setInterval(() => {
     if (holder.__lgNotificationSchedulerRunning) return;
-    holder.__lgNotificationSchedulerRunning = true;
-    void runNotificationJobsOnce()
+    holder.__lgNotificationSchedulerRunning = runNotificationJobsOnce({ shutdown: shutdown.signal })
       .then((result) => {
         if (result.renewal.created > 0 || result.emails.attempted > 0 || result.expiry.created > 0 || result.retention.ran) {
           console.info(JSON.stringify({
@@ -436,17 +442,22 @@ export function startNotificationScheduler(): void {
           }));
         }
       })
-      .catch(() => console.info(JSON.stringify({ type: "notifications.jobs_failed" })))
-      .finally(() => { holder.__lgNotificationSchedulerRunning = false; });
+      .catch(() => { if (!shutdown.signal.aborted) console.info(JSON.stringify({ type: "notifications.jobs_failed" })); })
+      .finally(() => { holder.__lgNotificationSchedulerRunning = undefined; });
   }, NOTIFICATION_JOB_TICK_MS);
   timer.unref?.();
   holder.__lgNotificationSchedulerTimer = timer;
 }
 
-export function stopNotificationScheduler(): void {
+export function stopNotificationScheduler(): Promise<void> | undefined {
   const holder = globalThis as SchedulerHolder;
-  if (!holder.__lgNotificationSchedulerTimer) return;
-  clearInterval(holder.__lgNotificationSchedulerTimer);
-  holder.__lgNotificationSchedulerTimer = undefined;
-  holder.__lgNotificationSchedulerRunning = false;
+  if (holder.__lgNotificationSchedulerTimer) {
+    clearInterval(holder.__lgNotificationSchedulerTimer);
+    holder.__lgNotificationShutdown?.abort();
+    holder.__lgNotificationShutdown = undefined;
+    holder.__lgNotificationSchedulerTimer = undefined;
+  }
+  // Stop new stages now. Keep the pool open for the current stage, including
+  // the claim receipt after SMTP. The launcher's original deadline still wins.
+  return holder.__lgNotificationSchedulerRunning;
 }

@@ -1,3 +1,4 @@
+import { backgroundInterval } from "./portalRuntime";
 import { randomUUID } from "node:crypto";
 import { avatarVersion } from "@/lib/avatarVersion.server";
 import path from "node:path";
@@ -81,7 +82,7 @@ let recoveryRunning = false;
 export function startAvatarUploadRecovery() {
   if (recoveryStarted || !persistenceEnabled()) return;
   recoveryStarted = true;
-  setInterval(() => {
+  backgroundInterval(() => {
     if (recoveryRunning) return;
     recoveryRunning = true;
     void reconcileAvatarUploads().catch(() => {

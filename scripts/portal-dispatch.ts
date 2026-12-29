@@ -1,7 +1,7 @@
 import type { ServerResponse } from "node:http";
 import type { Job } from "./portal-routes";
 
-type Lane = {
+export type Lane = {
   available: boolean;
   active: Map<number, ServerResponse>;
   worker: { postMessage(job: Job): void };

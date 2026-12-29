@@ -741,7 +741,11 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     if (load) {
       let courses: Promise<Map<string, CourseSummary>> | undefined;
       return async (courseId: string) => {
-        courses ??= load().then(rows => new Map(rows.map(row => [row.id, row])));
+        courses ??= load().then(rows => {
+          const byId = new Map<string, CourseSummary>();
+          for (const row of rows) byId.set(row.id, row);
+          return byId;
+        });
         return (await courses).get(courseId) ?? null;
       };
     }

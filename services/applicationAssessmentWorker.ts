@@ -72,7 +72,11 @@ function stop(record: JobRecord) {
   });
 }
 
-export async function runAssessmentJob(initial: JobRecord) {
+export function runAssessmentJob(initial: JobRecord) {
+  return executeAssessment(initial);
+}
+
+async function executeAssessment(initial: JobRecord, retiring?: AbortSignal) {
   const now = Date.now();
   const current = initial.evaluation;
   const pending = initial.assessmentJob;
@@ -119,11 +123,13 @@ export async function runAssessmentJob(initial: JobRecord) {
   let issues: string[] = [];
   let errorRetryAfterMs = 0;
   const timeLeft = () => Date.parse(job.expiresAt) - Date.now();
-  const signal = AbortSignal.timeout(Math.max(1, Math.min(prepare ? 22000 : 68000, timeLeft())));
+  const timeout = AbortSignal.timeout(Math.max(1, Math.min(prepare ? 22000 : 68000, timeLeft())));
+  const signal = retiring ? AbortSignal.any([timeout, retiring]) : timeout;
   const locale = current.locale!;
   let saving = false;
   try {
     const { course } = await assessmentContext(job.userId, job.courseId);
+    retiring?.throwIfAborted();
     const ref = tutorCourseRef(course);
     const source = evaluation.courseSource;
     if (source && (ref.source !== "commerce" || ref.key !== source.courseId || source.lessonId !== initial.lessonId ||
@@ -192,6 +198,9 @@ export async function runAssessmentJob(initial: JobRecord) {
     issues = reply.errors;
   } catch (error) {
     if (saving) throw error;
+    // Shutdown is not an assessment failure. Leave the fenced attempt in
+    // place for recovery after lease expiry, just as for a lost process.
+    if (retiring?.aborted) return;
     if (error instanceof KsTutorError) errorRetryAfterMs = error.retryAfterMs ?? 0;
     stopped =
       (error instanceof Error && error.message === "PLAN_CHANGED") ||
@@ -295,7 +304,7 @@ export async function runAssessmentJob(initial: JobRecord) {
   );
 }
 
-type StopAssessmentWorker = () => Promise<void>;
+type StopAssessmentWorker = (deadline?: number) => Promise<void>;
 type WorkerHost = typeof globalThis & {
   __lgAssessmentStop?: StopAssessmentWorker;
   __lgAssessmentShutdown?: { draining: boolean; drain?: StopAssessmentWorker };
@@ -313,6 +322,7 @@ export function startAssessmentWorker(): StopAssessmentWorker | undefined {
     return;
   if (host.__lgAssessmentStop) return host.__lgAssessmentStop;
 
+  const retiring = new AbortController();
   const running = new Map<string, Promise<void>>();
   let scan: Promise<void> | undefined;
   let draining: Promise<void> | undefined;
@@ -323,7 +333,7 @@ export function startAssessmentWorker(): StopAssessmentWorker | undefined {
       for (const job of jobs) {
         const id = job.evaluation!.id;
         if (running.has(id)) continue;
-        const work = runAssessmentJob(job)
+        const work = executeAssessment(job, retiring.signal)
           .catch((error) => {
             if (!(error instanceof AssessmentError && error.status === 409))
               console.warn(
@@ -348,10 +358,14 @@ export function startAssessmentWorker(): StopAssessmentWorker | undefined {
   }, 2000);
   timer.unref?.();
 
-  const stop = () => {
+  const stop = (deadline?: number) => {
     if (!draining) {
       clearInterval(timer);
-      draining = Promise.all([scan, ...running.values()]).then(() => undefined);
+      const abort = deadline === undefined ? undefined : setTimeout(
+        () => retiring.abort(),
+        Math.max(0, deadline - Number(process.hrtime.bigint()) / 1e6 - 1000)
+      ).unref();
+      draining = Promise.all([scan, ...running.values()]).then(() => clearTimeout(abort));
     }
     return draining;
   };

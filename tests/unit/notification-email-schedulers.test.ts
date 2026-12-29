@@ -200,6 +200,65 @@ test("a successful SMTP send creates no email log", async () => {
   assert.equal("logId" in result, false);
 });
 
+test("shutdown waits for SMTP and its claim receipt before closing the store", { timeout: 10000 }, async t => {
+  const user = await cleanUser("mail-drain@example.test");
+  const eventKey = "failed:drain:1";
+  await notifications.emitNotificationEvent({
+    eventType: "SUB_RENEWAL_FAILED", userId: user.id, eventKey,
+    params: { plan_name: "Everything", scope_name: "Everything", renewal_amount: 1000, grace_end_date: new Date().toISOString() },
+  });
+  const entered = Promise.withResolvers<void>();
+  const delivered = Promise.withResolvers<void>();
+  const locked = Promise.withResolvers<void>();
+  const commit = Promise.withResolvers<void>();
+  const sends: string[] = [];
+  t.mock.method(nodemailer, "createTransport", () => ({
+    sendMail: async (message: Mail) => {
+      sends.push(message.to);
+      entered.resolve();
+      await delivered.promise;
+      return { accepted: [message.to], rejected: [] };
+    }
+  }));
+  let releaseStore: Promise<unknown> | undefined;
+  let stopped = false;
+  try {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    scheduler.startNotificationScheduler();
+    t.mock.timers.tick(scheduler.NOTIFICATION_JOB_TICK_MS);
+    await entered.promise;
+    const read = async () => (await store.readProductData()).notifications.find(n => n.eventKey === eventKey)!;
+    assert.ok("emailClaimedAt" in await read());
+    releaseStore = store.editProductData(async () => {
+      locked.resolve();
+      await commit.promise;
+    });
+    await locked.promise;
+    const stopping = Promise.resolve(scheduler.stopNotificationScheduler()).then(() => { stopped = true; });
+    await Promise.resolve();
+    const stoppedDuringSend = stopped;
+    delivered.resolve();
+    // A provider receipt alone is insufficient. The write queue still
+    // holds the local claim completion behind the transaction above.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const stoppedBeforeCommit = stopped;
+    commit.resolve();
+    await releaseStore;
+    await stopping;
+    assert.equal(stoppedDuringSend, false);
+    assert.equal(stoppedBeforeCommit, false);
+    assert.equal("emailClaimedAt" in await read(), false);
+    assert.equal("params" in await read(), false);
+    await email.dispatchPendingNotificationEmails({ now: new Date(Date.now() + 11 * 60_000), appUrl: APP_URL });
+    assert.deepEqual(sends, [user.email]);
+  } finally {
+    delivered.resolve();
+    commit.resolve();
+    await releaseStore;
+    await scheduler.stopNotificationScheduler();
+  }
+});
+
 test("an SMTP failure keeps the in-app message without logging or resending the email", async () => {
   const user = await cleanUser("email-failed@example.test");
   const event = await notifications.emitNotificationEvent({

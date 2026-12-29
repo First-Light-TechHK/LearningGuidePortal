@@ -1,3 +1,4 @@
+import { backgroundInterval, onPortalStop, portalRuntime, wakeGroupOwner } from "@/services/portalRuntime";
 import { isMainThread } from "node:worker_threads";
 import path from "node:path";
 import { systemRoot } from "@/services/fileStore";
@@ -43,7 +44,7 @@ export async function studyGroupNotify(input: StudyGroupNotifyInput) {
       related: input.sessionId || null,
       now: input.catalogue.now,
     });
-    if (result.created && input.catalogue.deferReminderEmail && result.channels.includes("email")) moveWorker()?.mail();
+    if (result.created && input.catalogue.deferReminderEmail && result.channels.includes("email")) wakeGroup("mail");
     return;
   }
   await recordUserNotification(input.userId, input.title, input.body, input.sessionId, input.copies);
@@ -339,10 +340,23 @@ function moveWorker() {
   return (globalThis as WorkerGlobal).__lgMoveWorker;
 }
 
+function wakeGroup(kind: "moves" | "mail") {
+  const local = moveWorker();
+  if (local) local[kind]();
+  else wakeGroupOwner(kind);
+}
+
+function ownsGroupTimers() {
+  return isMainThread && !portalRuntime()?.draining &&
+    (process.env.PORTAL_HTTP_PROCESSES !== "2" || process.env.PORTAL_HTTP_SLOT === "0");
+}
+
 export function startStudyGroupRescheduleWorker() {
-  if (!isMainThread || moveWorker()) return;
+  if (!ownsGroupTimers() || moveWorker()) return;
   const moves = coalescedWake(async () => {
+    if (portalRuntime()?.draining) return false;
     const due = await runtimeRepository().listPendingReschedules({ now: new Date().toISOString(), limit: 8 });
+    if (portalRuntime()?.draining) return false;
     if (due.length) await studyGroupService().dispatchReschedules(due);
     // A single session can have more recipients than a single batch.
     // Every failed item already has a future retry time.
@@ -352,16 +366,28 @@ export function startStudyGroupRescheduleWorker() {
   // A session moved into the last minute cannot wait for the normal email
   // tick. Keep SMTP separate from move delivery and limit the leases held
   // while a provider is slow. Other email templates keep their own cadence.
+  let sending: Promise<unknown> | undefined;
+  onPortalStop(async () => {
+    // This independent timer can be awaiting a provider or its claim receipt.
+    // coalescedWake already reports failures and owns retries.
+    await sending?.catch(() => undefined);
+  });
   const mail = coalescedWake(async () => {
+    if (portalRuntime()?.draining) return false;
     const { dispatchPendingNotificationEmails } = await import("@/services/notifications/email");
-    const result = await dispatchPendingNotificationEmails({ scope: "live-reminders", limit: 2 });
+    if (portalRuntime()?.draining) return false;
+    const pending = dispatchPendingNotificationEmails({ scope: "live-reminders", limit: 2 });
+    sending = pending;
+    const result = await pending.finally(() => { sending = undefined; });
     if (result.failed) console.info(JSON.stringify({ type: "study_group.reminder_email_failed", count: result.failed }));
     return result.attempted === 2;
   }, () => console.info(JSON.stringify({ type: "study_group.reminder_dispatch_failed" })));
 
   (globalThis as WorkerGlobal).__lgMoveWorker = { moves, mail };
-  setInterval(moves, 15_000).unref();
-  setInterval(mail, 30_000).unref();
+  const runtime = portalRuntime();
+  if (runtime) runtime.wakeGroup = wakeGroup;
+  backgroundInterval(moves, 15_000).unref();
+  backgroundInterval(mail, 30_000).unref();
   moves();
   mail();
 }
@@ -422,7 +448,7 @@ export function studyGroupService() {
     },
     readDisplayNames: readUserDisplayNames,
     notify: studyGroupNotify,
-    wakeReschedules: () => moveWorker()?.moves(),
+    wakeReschedules: () => wakeGroup("moves"),
     // Student Management (owner 2026-11-03): a deactivated account keeps its
     // memberships and plans but is not notified.
     accountActive: async (userId) => {
@@ -507,12 +533,12 @@ export function studyGroupService() {
   services.set(key, service);
   // Each API worker has its own globalThis. The main Next thread owns
   // room probes, reminder delivery, reconciliation and operational timers.
-  if (!isMainThread) return service;
+  if (!ownsGroupTimers()) return service;
   const timers = globalThis as typeof globalThis & { __lgStudyGroupReminderTimers?: Set<string> };
   timers.__lgStudyGroupReminderTimers ??= new Set();
   if (!timers.__lgStudyGroupReminderTimers.has(key)) {
     timers.__lgStudyGroupReminderTimers.add(key);
-    const timer = setInterval(() => {
+    const timer = backgroundInterval(() => {
       // Seat leases and abandoned live sessions are swept on every backend
       // (presence.ts); the reminder dispatch shares the cadence.
       void service.sweepPresence().catch(() => undefined);
@@ -531,7 +557,7 @@ export function studyGroupService() {
   const emitUnconfigured = () => console.info(JSON.stringify({ type: "study_group.livekit_health", configured: false, ready: false, attentionRequired: false, projects: [] }));
   if (!liveKit.projects || !liveKit.gateway) {
     emitUnconfigured();
-    const timer = setInterval(emitUnconfigured, 5 * 60_000);
+    const timer = backgroundInterval(emitUnconfigured, 5 * 60_000);
     timer.unref();
   }
   const healthTimers = globalThis as typeof globalThis & { __lgStudyGroupLiveKitHealthTimers?: Set<string>; __lgStudyGroupLiveKitHealthStates?: Map<string, string> };
@@ -554,7 +580,7 @@ export function studyGroupService() {
       }).catch(() => undefined);
     };
     reportHealth();
-    const timer = setInterval(reportHealth, 5 * 60_000);
+    const timer = backgroundInterval(reportHealth, 5 * 60_000);
     timer.unref();
   }
   // Bounded reconciliation timer (slice-2 design §4): sweep A (stale webhook
@@ -567,7 +593,7 @@ export function studyGroupService() {
   reconcileTimers.__lgStudyGroupReconcileTimers ??= new Set();
   if (backend === "postgres" && liveKit.providerVerified && !reconcileTimers.__lgStudyGroupReconcileTimers.has(key)) {
     reconcileTimers.__lgStudyGroupReconcileTimers.add(key);
-    const timer = setInterval(() => {
+    const timer = backgroundInterval(() => {
       void (async () => {
         try {
           const result = await service.reconcileLiveKitState();
@@ -589,7 +615,7 @@ export function studyGroupService() {
   pruneTimers.__lgStudyGroupPruneTimers ??= new Set();
   if (backend === "postgres" && !pruneTimers.__lgStudyGroupPruneTimers.has(key)) {
     pruneTimers.__lgStudyGroupPruneTimers.add(key);
-    const timer = setInterval(() => {
+    const timer = backgroundInterval(() => {
       void (async () => {
         try {
           const result = await service.pruneHistory();
@@ -617,7 +643,7 @@ export function studyGroupService() {
   if (backend === "postgres" && liveKit.providerVerified && !tutorRecoveryTimers.__lgStudyGroupTutorRecoveryTimers.has(key)) {
     tutorRecoveryTimers.__lgStudyGroupTutorRecoveryTimers.add(key);
     void service.recoverTutorWork().catch(() => undefined);
-    const timer = setInterval(() => {
+    const timer = backgroundInterval(() => {
       void service.recoverTutorWork().catch(() => undefined);
     }, 15 * 1000);
     timer.unref();
@@ -636,7 +662,7 @@ export function studyGroupService() {
   metricsTimers.__lgStudyGroupMetricsTimers ??= new Set();
   if (backend === "postgres" && !metricsTimers.__lgStudyGroupMetricsTimers.has(key)) {
     metricsTimers.__lgStudyGroupMetricsTimers.add(key);
-    const timer = setInterval(() => {
+    const timer = backgroundInterval(() => {
       const rejectionLine = webhookRejectionLogLine(service);
       if (rejectionLine) console.info(rejectionLine);
       if (reminderMailFailures > 0) {

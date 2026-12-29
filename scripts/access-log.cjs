@@ -38,10 +38,81 @@ function bindAccess(req, res, started, write) {
   res.on("close", () => emit(res.writableFinished ? "finish" : "aborted"));
 }
 
+// The preloaded HTTP hook and the worker server share this module. Only
+// the explicitly selected server batches lines. Plain Next keeps its writer.
+const accessWriter = Symbol("accessWriter");
+function batchAccess(server, output = process.stdout) {
+  const limit = 16 * 1024;
+  let chunk = "", bytes = 0, timer;
+  let blocked = false, failed = false, pending = 0, resolveDrain;
+
+  function failedWrite() {
+    if (failed) return;
+    failed = true;
+    // The sink may have written part of a batch. Never replay it or expose
+    // the error object, which can contain request data.
+    console.error("Portal access log output failed");
+  }
+  output.on("error", failedWrite);
+  function written(error) {
+    if (error) failedWrite();
+    if (--pending === 0) resolveDrain?.();
+  }
+  function resume() {
+    blocked = false;
+    flush();
+  }
+  function flush() {
+    clearTimeout(timer);
+    timer = undefined;
+    if (!bytes) return;
+    const data = chunk;
+    chunk = "";
+    bytes = 0;
+    pending++;
+    try {
+      if (!output.write(data, written) && !blocked) {
+        blocked = true;
+        output.once("drain", resume);
+      }
+    } catch (error) { written(error); }
+  }
+  server[accessWriter] = line => {
+    const length = Buffer.byteLength(line);
+    if (bytes + length > limit) flush();
+    chunk += line;
+    bytes += length;
+    // During backpressure keep just one partial batch here. Full batches
+    // still go to the stream's ordered queue without blocking responses.
+    if (bytes >= limit) flush();
+    else if (!blocked && !timer) timer = setTimeout(flush, 8);
+  };
+  return async function drain() {
+    flush();
+    if (pending) await new Promise(resolve => { resolveDrain = resolve; });
+    // An error event can follow the final write callback on the next tick.
+    await new Promise(resolve => setImmediate(resolve));
+    output.off("drain", resume);
+    output.off("error", failedWrite);
+    return !failed;
+  };
+}
+
 const KEEP_ALIVE_MS = 121000;
 const HEADERS_TIMEOUT_MS = 122000;
 
 function holdConnection(server) {
+  const runtime = globalThis.__lgAssessmentShutdown;
+  // In plain Next mode the CLI owns the listener and receives SIGTERM
+  // after its existing requests and the background jobs have drained.
+  if (runtime && !process.env.PORTAL_API_WORKERS && process.env.PORTAL_HTTP_PROCESSES !== "2") {
+    server.once("listening", () => {
+      if (runtime.draining) return server.close();
+      runtime.ready = true;
+      runtime.startJobs?.();
+      runtime.closeHTTP = () => new Promise(resolve => server.close(resolve));
+    });
+  }
   server.headersTimeout = HEADERS_TIMEOUT_MS;
   server.keepAliveTimeout = KEEP_ALIVE_MS;
   // server.close() reaps connections that are idle when shutdown begins.
@@ -56,7 +127,7 @@ function holdConnection(server) {
     });
   }
   server.on("request", (req, res) => {
-    bindAccess(req, res, Date.now());
+    bindAccess(req, res, Date.now(), server[accessWriter]);
     res.once("finish", afterResponse);
   });
 }
@@ -78,4 +149,4 @@ function installAccessLog() {
   patchCreateServer(require("https"));
 }
 
-module.exports = { accessPath, accessLogLine, logAccess, bindAccess, holdConnection, KEEP_ALIVE_MS, HEADERS_TIMEOUT_MS, installAccessLog };
+module.exports = { accessPath, accessLogLine, logAccess, bindAccess, batchAccess, holdConnection, KEEP_ALIVE_MS, HEADERS_TIMEOUT_MS, installAccessLog };
