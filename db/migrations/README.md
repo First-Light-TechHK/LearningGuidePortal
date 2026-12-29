@@ -72,6 +72,7 @@ After 041, the server installs the following projections under the product write
 - db/migrations/069_study_record_owner.sql
 - db/migrations/070_course_delivery.sql
 - db/migrations/071_bookmark_owner_lookup.sql
+- db/migrations/072_product_snapshot_fields.sql
 
 068 installs a read-only invoker function after 028, 044 and 064. It binds the file reader and both file guards to the application schema so schema-qualified writes use that schema's state. The portal and dashboard can fall back within the same statement snapshot without locking app_files on a certified row hit. Earlier versions ignore the function. No data conversion is required.
 
@@ -80,3 +81,5 @@ After 041, the server installs the following projections under the product write
 070 stores the course source, pending changes, editions and receipts. Inactive until first explicit delivery. Bring both services up with a matching COURSE_SYNC_SOURCE only after all writers implement the protocol. Reconcile the full catalogue before enabling readers. Do not downgrade to a writer that bypasses a pending restriction.
 
 071 replaces the study owner insert trigger to probe the existing orm_rows primary key using its default collation and still require byte-exact record IDs. Apply after 067. It does not backfill rows, update bookmarks or add an index. The trigger replacement needs a brief lock on study_record_keys. Transaction rollback restores the previous binding. Older readers and writers can retain the new trigger.
+
+072 reads historical provider accounts and protected access fields without converting the entire file to JSONB. Apply after 044, 064 and 068. Rebinding the access guard briefly locks app_files. The upgrade preserves the file, pending provider mappings and existing coverage. On a populated database older than 044, run the schema bootstrap first, even before a standalone data migration. Under the product writer lock it defers 044's final provider checkpoint until 072 is installed in the same transaction. Running the original 044 file directly on a large document can exceed the JSONB limit before reaching 072. The ordered raw migration chain remains suitable for empty databases. Outside DEV/SIT boot requires the schema to be current. Retain 072 on application rollback. Older application queries that cast the entire document to JSONB cannot serve oversized historical files safely.

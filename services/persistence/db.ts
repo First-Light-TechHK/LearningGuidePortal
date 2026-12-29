@@ -358,6 +358,12 @@ const SCHEMA_PROBE = `
     AND tgname='study_owner_bookmark_slots' AND tgenabled IN ('O','A')
     AND tgfoid=to_regprocedure('sync_repaired_study_owner_bookmarks_v2()')) AS bookmark_owner_lookup,
   to_regprocedure('portal_legacy_snapshot()') IS NOT NULL AS legacy_snapshot,
+  (to_regprocedure('auth_effective_provider_records(json)') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_proc WHERE oid=to_regprocedure('auth_checkpoint_provider_identities()')
+      AND proconfig IS NOT NULL)
+    AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('app_files')
+      AND tgname='protect_legacy_student_access' AND tgenabled IN ('O','A')
+      AND tgfoid=to_regprocedure('guard_legacy_student_access_v2()'))) AS snapshot_fields,
   (to_regclass('auth_provider_overlay') IS NOT NULL AND to_regclass('auth_provider_owner_idx') IS NOT NULL
     AND to_regprocedure('auth_checkpoint_provider_identities()') IS NOT NULL
     AND to_regprocedure('auth_export_provider_identities()') IS NOT NULL
@@ -419,6 +425,7 @@ type SchemaProbe = {
   bookmark_owners: boolean;
   bookmark_owner_lookup: boolean;
   legacy_snapshot: boolean;
+  snapshot_fields: boolean;
 };
 
 function isCurrent(state: SchemaProbe | undefined) {
@@ -426,7 +433,7 @@ function isCurrent(state: SchemaProbe | undefined) {
     && state.log_position && state.reset_projection && state.group_generations
     && state.conversation_projection && state.auth_projection && state.bookmark_slots
     && state.provider_projection && state.avatar_upload_projection && state.ticket_admission && state.notice_audience
-    && state.student_access && state.study_keys && state.bookmark_owners && state.legacy_snapshot
+    && state.student_access && state.study_keys && state.bookmark_owners && state.legacy_snapshot && state.snapshot_fields
     && state.study_record_owner && state.course_delivery && state.bookmark_owner_lookup;
 }
 
@@ -1260,7 +1267,15 @@ UPDATE product_row_state SET conversation_rows=FALSE WHERE conversation_rows;
     `);
     if (!state?.auth_projection) await client.query(readBootstrapMigration("db/migrations/042_auth_relations.sql"));
     if (!state?.bookmark_slots) await client.query(readBootstrapMigration("db/migrations/resume/043_lesson_bookmark_slots.sql"));
-    if (!state?.provider_projection) await client.query(readBootstrapMigration("db/migrations/044_provider_identities.sql"));
+    // 044 ends by certifying the current legacy file. On a populated upgrade
+    // run exactly that statement after 072 installs the large-document reader.
+    // Neither the DDL nor its invalidation may be skipped, even on repair.
+    const checkpoint = "SELECT auth_checkpoint_provider_identities();";
+    if (!state?.provider_projection) {
+      const provider = readBootstrapMigration("db/migrations/044_provider_identities.sql").trimEnd();
+      if (!provider.endsWith(checkpoint)) throw new Error("Unexpected provider migration checkpoint");
+      await client.query(provider.slice(0, -checkpoint.length));
+    }
     if (!state?.avatar_upload_projection) await client.query(readBootstrapMigration("db/migrations/045_avatar_upload_intents.sql"));
     // A missing helpdesk field alone must not replay 034 and invalidate product coverage.
     if (!state?.ticket_admission) await client.query("ALTER TABLE helpdesk_rate_hits ADD COLUMN IF NOT EXISTS request_fingerprint TEXT");
@@ -1275,6 +1290,10 @@ UPDATE product_row_state SET conversation_rows=FALSE WHERE conversation_rows;
     if (!state?.bookmark_owners || !state.bookmark_owner_lookup) {
       await client.query(readBootstrapMigration("db/migrations/071_bookmark_owner_lookup.sql"));
     }
+    if (!state?.snapshot_fields || !state.provider_projection || !state.student_access) {
+      await client.query(readBootstrapMigration("db/migrations/072_product_snapshot_fields.sql"));
+    }
+    if (!state?.provider_projection) await client.query(checkpoint);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);

@@ -366,3 +366,115 @@ test("(k) 071 upgrades an installed 070 schema without the fresh bootstrap path"
   assert.equal(result.readyAfterBootstrap, true);
   assert.deepEqual(diffCatalog(chainThenBootstrap.catalog, result.catalog, ["migrations", "upgrade"]), []);
 });
+
+// Valid PostgreSQL JSON, but the unrelated number exceeds JSONB's numeric
+// range. This catches whole-document conversions without allocating 256 MiB.
+for (const version of ["43", "71"]) {
+  test(`072 preserves provider ownership and access guards when upgrading from 0${version}`, async () => {
+    const url = await emptySchema();
+    const schema = schemas[schemas.length - 1];
+    await spawn<MigrateResult>([{ mode: "migrate", env: { DATABASE_URL: url, LG_IO_MIGRATE_UPTO: version } }]);
+    const path = "learning_guide/product.json";
+    const createdAt = "2020-01-01T00:00:00Z";
+    const user = { id: "reader", email: null, passwordHash: null, nickname: "Reader", role: "student",
+      status: "active", locale: "en-GB", emailVerifiedAt: null, createdAt };
+    const account = (id: string) => ({ id, userId: user.id, provider: "google", providerSubject: id, createdAt });
+    const body = JSON.stringify({
+      users: [user], accounts: [account("base"), account("changed")], featureAccess: { a: 1, b: 2 },
+      studentAdminEvents: [{ id: "first" }], studyRecords: [{ id: "keep" }], entitlements: [{ id: "keep" }],
+    }).replace("{", '{"unrelated":1e200000,');
+    const client = await getPool().connect();
+    const certify = "INSERT INTO product_row_state(singleton,ordered_rows,registration_rows) VALUES(true,true,true)";
+    const mappings = async () => (await client.query(
+      "SELECT id,provider_subject,user_id FROM auth_provider_identities ORDER BY id")).rows;
+    const checkpoint = async () => (await client.query("SELECT auth_checkpoint_provider_identities() AS ok")).rows[0].ok;
+    try {
+      await client.query("SET search_path TO " + schema);
+      await assert.rejects(client.query("SELECT $1::jsonb", [body]), { code: "22003" });
+      await client.query("INSERT INTO app_files(path,storage,content) VALUES($1,'db',$2)", [path, body]);
+      await client.query(`INSERT INTO orm_rows(table_name,id,payload,study_position)
+        VALUES ('users','reader',$1,0),('accounts','changed',$2,0)`,
+      [user, { ...account("changed"), providerSubject: "replacement" }]);
+      await client.query(certify);
+      assert.equal((await client.query("SELECT auth_ready FROM product_row_state")).rows[0].auth_ready, true);
+      if (version === "71") {
+        await client.query(`INSERT INTO auth_provider_identities(id,user_id,provider,provider_subject,created_at,legacy_dirty)
+          VALUES('pending','reader','google','pending',$1,true)`, [createdAt]);
+        await client.query("INSERT INTO student_access_state(version) VALUES(3)");
+      }
+      const [after] = await spawn<BootstrapResult>([{ mode: "bootstrap", env: { DATABASE_URL: url } }]);
+      assert.equal(after.readyBefore, false);
+      assert.equal(after.readyAfter, true);
+      assert.deepEqual((await client.query("SELECT content FROM app_files WHERE path=$1", [path])).rows, [{ content: body }]);
+      const expected = [
+        { id: "base", provider_subject: "base", user_id: "reader" },
+        { id: "changed", provider_subject: "replacement", user_id: "reader" },
+      ];
+      if (version === "71") {
+        const pending = { id: "pending", provider_subject: "pending", user_id: "reader" };
+        assert.equal(await checkpoint(), false);
+        assert.deepEqual(await mappings(), [pending]);
+        await assert.rejects(client.query("UPDATE app_files SET content=content WHERE path=$1", [path]), { code: "23514" });
+        await client.query("SELECT auth_export_provider_identities()");
+        expected.push(pending);
+      } else {
+        // 044's deferred import already ran. A later manual retry must not hide a missed import.
+        assert.deepEqual(await mappings(), expected);
+        await client.query("INSERT INTO student_access_state(version) VALUES(3)");
+      }
+      assert.equal(await checkpoint(), true);
+      assert.deepEqual(await mappings(), expected);
+      const upsert = (value: string) => getPool().query(`INSERT INTO ${schema}.app_files(path,storage,content)
+        VALUES($1,'db',$2) ON CONFLICT(path) DO UPDATE SET content=excluded.content`, [path, value]);
+      await assert.rejects(upsert('{"featureAccess":'), { code: "22P02" });
+      await upsert(body.replace('"a":1,"b":2', '"b":2,"a":1'));
+      await assert.rejects(upsert(body.replace('"a":1', '"a":9')), { code: "23514" });
+      await assert.rejects(upsert(body.replace('"first"', '"changed"')), { code: "23514" });
+      await assert.rejects(client.query("UPDATE app_files SET storage='s3',content=NULL WHERE path=$1", [path]), { code: "23514" });
+      await upsert("{}");
+      await assert.rejects(upsert('{"featureAccess":null}'), { code: "23514" });
+      await assert.rejects(upsert('{"studentAdminEvents":null}'), { code: "23514" });
+      await upsert(JSON.stringify({ accounts: [account("changed"), account("changed")] }));
+      await client.query(certify);
+      assert.equal(await checkpoint(), false, "an overlay cannot conceal duplicate base keys");
+      assert.deepEqual(await mappings(), []);
+      for (const accounts of [null, {}, [{ ...account("missing"), userId: "absent" }]]) {
+        await upsert(JSON.stringify({ accounts }));
+        await client.query(certify);
+        assert.equal(await checkpoint(), false);
+        assert.deepEqual(await mappings(), []);
+      }
+      await upsert("{}");
+      await client.query(certify);
+      assert.equal(await checkpoint(), true, "an omitted accounts field permits an ORM-only checkpoint");
+      assert.deepEqual(await mappings(), expected.filter(row => row.id !== "base"));
+      assert.equal((await client.query("SELECT version FROM student_access_state")).rows[0].version, "3");
+    } finally {
+      client.release(true);
+    }
+  });
+}
+
+test("072 repairs a replay of 064 plus 068 without reopening access data", async () => {
+  const url = await emptySchema();
+  const schema = schemas[schemas.length - 1];
+  await spawn<BootstrapResult>([{ mode: "bootstrap", env: { DATABASE_URL: url } }]);
+  const client = await getPool().connect();
+  try {
+    await client.query("SET search_path TO " + schema);
+    await client.query("INSERT INTO student_access_state(version) VALUES(4)");
+    for (const name of ["064_student_access", "068_portal_legacy_snapshot"]) {
+      await client.query(readFileSync(path.resolve(HERE, "../../../db/migrations/" + name + ".sql"), "utf8"));
+    }
+    const [after] = await spawn<BootstrapResult>([{ mode: "bootstrap", env: { DATABASE_URL: url } }]);
+    assert.equal(after.readyBefore, false);
+    assert.equal(after.readyAfter, true);
+    await client.query(`INSERT INTO app_files(path,storage,content)
+      VALUES('learning_guide/product.json','db','{"unrelated":1e200000}')`);
+    await assert.rejects(client.query(`UPDATE app_files SET content='{"studentAdminEvents":[]}'
+      WHERE path='learning_guide/product.json'`), { code: "23514" });
+    assert.equal((await client.query("SELECT version FROM student_access_state")).rows[0].version, "4");
+  } finally {
+    client.release(true);
+  }
+});
