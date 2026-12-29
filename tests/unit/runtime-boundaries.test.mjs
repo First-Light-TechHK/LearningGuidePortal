@@ -83,3 +83,77 @@ test("Windows paths preserve nested imports and deferred exceptions", () => {
   files.set("services\\notifications\\email.ts", 'import "@/modules/group-study/runtime"');
   assert.match(inspect(files).join(), /runtime cycle/);
 });
+
+test("production entries can use the API, but cannot reach UI even through helper scripts", () => {
+  const server = "scripts/portal-server.ts", worker = "scripts/portal-worker.ts", log = "scripts/access-log.cjs";
+  const files = new Map([
+    [server, 'import { createRequire } from "node:module"; createRequire(__filename)("./portal-worker.cjs");' +
+      'createRequire(__filename)(join(process.cwd(), "scripts/access-log.cjs"));'],
+    [worker, 'import "@/app/api/auth/me/route"; import type { Job } from "./portal-server"'],
+    ["app/api/auth/me/route.ts", 'import "@/services/a"'], [a, ""],
+    [log, 'require("./helper.cjs")'], ["scripts/helper.cjs", ""], ["components/Panel.tsx", ""],
+  ]);
+  assert.deepEqual(inspect(files), []);
+  files.set(worker, 'import "./portal-server"');
+  assert.match(inspect(files).join(), /runtime cycle: .*portal-worker/);
+  files.set(worker, "");
+  files.set(server, 'import {createRequire as load} from "module"; const req = load(__filename); req("./access-log.cjs")');
+  files.set("scripts/helper.cjs", 'require("./portal-server"); import("../components/Panel")');
+  const errors = inspect(files).join();
+  assert.match(errors, /runtime cycle: .*access-log/);
+  assert.match(errors, /server depends on UI: .*helper.*Panel/);
+});
+
+test("database connections are created centrally, including renamed and forwarded constructors", () => {
+  const db = "services/persistence/db.ts";
+  const files = new Map([
+    [db, 'import pg from "pg"; export const getPool = () => new pg.Pool()'],
+    ["lib/bridge.ts", 'export { Pool as Database } from "pg"'],
+    [a, 'import type { Pool } from "pg"; import { getPool } from "./persistence/db"; getPool().query("SELECT 1")'],
+  ]);
+  assert.deepEqual(inspect(files), []);
+  for (const change of [
+    'import { Database as Store } from "@/lib/bridge"; new Store()',
+    'import * as p from "pg"; const DB = p.Pool; new DB()',
+    'const { Client: Direct } = require("pg"); new Direct()',
+    'const Constructor = require("pg-pool"); new Constructor()',
+    'const {Pool} = await import("pg"); new Pool()',
+    'import postgres from "pg"; new postgres.native.Pool()',
+    'import {createRequire as load} from "node:module"; const get = load(__filename); new (get("pg").Client)()',
+  ]) {
+    files.set(a, change);
+    assert.match(inspect(files).join(), /shared PostgreSQL pool: pg\.(Pool|Client) in services\/a\.ts/, change);
+  }
+  files.set(a, 'const local = require("custom"); new local.Pool(); local.readFileSync()');
+  assert.deepEqual(inspect(files), []);
+  files.set(db, files.get(db) + '; export function separate() { return new pg.Pool() }');
+  assert.match(inspect(files).join(), /shared PostgreSQL pool/);
+});
+
+test("production calls reject blocking I/O and costly synchronous APIs, without matching unrelated local names", () => {
+  for (const [file, source, api] of [
+    ["scripts/access-log.cjs", 'const {appendFileSync: append} = require("fs"); append(file, line)', "fs.appendFileSync"],
+    ["scripts/portal-server.ts", 'import sys from "node:child_process"; sys.execSync(command)', "child_process.execSync"],
+    ["scripts/portal-worker.ts", 'import {scryptSync as hash} from "crypto"; hash(value)', "crypto.scryptSync"],
+    ["scripts/portal-routes.ts", 'import * as zip from "node:zlib"; zip.gzipSync(body)', "zlib.gzipSync"],
+    ["scripts/portal-dispatch.ts", 'import {createRequire} from "node:module"; createRequire(__filename)("fs").readFileSync(file)', "fs.readFileSync"],
+    ["repositories/a.ts", 'const fs = await import("node:fs"); fs.writeFileSync(file, text)', "fs.writeFileSync"],
+    ["modules/a.ts", 'import { load } from "@/lib/reader"; load(file)', "fs.readFileSync"],
+  ]) {
+    const errors = inspect(new Map([[file, source], ["lib/reader.ts", 'export {readFileSync as load} from "node:fs"']]));
+    assert.ok(errors.some(error => error.startsWith("blocking runtime call: " + api + " in " + file + ":")), source);
+  }
+  const db = "services/persistence/db.ts";
+  const files = new Map([
+    [db, 'import { readFileSync as read } from "node:fs"; function postgresSsl() { return read(caFile) }'],
+    ["scripts/standalone-migration.ts", 'require("fs").writeFileSync(file, text)'],
+    [a, 'import {scrypt} from "node:crypto"; scrypt(value, cb); import { readFile } from "fs/promises"; await readFile(file);' +
+      'class Pool {} new Pool(); function writeFileSync() {} writeFileSync(); // fs.readFileSync(file)'],
+  ]);
+  assert.deepEqual(inspect(files), []);
+  files.set(db, files.get(db) + '; function onRequest() { return read(file) }');
+  assert.match(inspect(files).join(), /blocking runtime call: fs\.readFileSync/);
+  files.set(db, "");
+  files.set("scripts/portal-routes.ts", 'import "./standalone-migration"');
+  assert.match(inspect(files).join(), /blocking runtime call: fs\.writeFileSync/);
+});
