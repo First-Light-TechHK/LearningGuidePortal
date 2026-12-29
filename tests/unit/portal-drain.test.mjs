@@ -59,7 +59,7 @@ async function fixture(t, output) {
       }
     };
   }
-  return { client, drainLog, stop() {
+  return { server, client, drainLog, stop() {
     const closed = once(server, "close");
     server.close();
     return closed;
@@ -108,6 +108,56 @@ test("a real keep-alive response finished during shutdown also reaches the worke
   await drained(Promise.all([closed, peer.closed]));
   assert.equal(await drainLog(), true);
   assert.deepEqual(entries.join("").trim().split("\n").map(line => JSON.parse(line).path), ["/warm", "/last"]);
+});
+
+function plainNext(t) {
+  const previous = globalThis.__lgAssessmentShutdown;
+  const env = process.env;
+  process.env = { ...env, PORTAL_API_WORKERS: "", PORTAL_HTTP_PROCESSES: "1" };
+  const runtime = globalThis.__lgAssessmentShutdown = { draining: false };
+  t.after(() => {
+    if (previous === undefined) delete globalThis.__lgAssessmentShutdown;
+    else globalThis.__lgAssessmentShutdown = previous;
+    process.env = env;
+  });
+  return runtime;
+}
+
+test("plain Next finishes its response before CLI cleanup and closes the listener once", { timeout: 5000 }, async t => {
+  const runtime = plainNext(t);
+  const { client, server } = await fixture(t);
+  const peer = await client();
+  const { res, response } = await peer.start("/in-flight");
+  res.write("first-");
+  let closes = 0;
+  server.on("close", () => closes++);
+  runtime.draining = true;
+  const stopped = runtime.closeHTTP();
+  assert.equal(server.listening, false);
+  assert.equal(closes, 0);
+  res.end("last");
+  assert.equal(await response, "first-last");
+  await drained(Promise.all([stopped, peer.closed]));
+  // The launcher now sends SIGTERM. Next calls close(callback) before its own cleanup.
+  const error = await new Promise(resolve => {
+    assert.equal(server.close(resolve), server);
+  });
+  assert.ifError(error);
+  assert.equal(closes, 1);
+});
+
+test("plain Next cleanup receives the original listener error", async t => {
+  const runtime = plainNext(t);
+  const failure = new Error("close failed");
+  let calls = 0;
+  const server = Object.assign(new EventEmitter(), {
+    close(callback) { process.nextTick(callback, calls++ ? undefined : failure); return this; }
+  });
+  holdConnection(server);
+  server.emit("listening");
+  runtime.draining = true;
+  await runtime.closeHTTP();
+  assert.equal(await new Promise(resolve => server.close(resolve)), failure);
 });
 
 function accessFixture(write) {

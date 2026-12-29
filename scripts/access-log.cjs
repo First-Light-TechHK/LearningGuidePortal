@@ -101,16 +101,28 @@ function batchAccess(server, output = process.stdout) {
 const KEEP_ALIVE_MS = 121000;
 const HEADERS_TIMEOUT_MS = 122000;
 
+// Only during terminal drain. Next's SIGTERM cleanup also closes this
+// listener before running its own hooks. Share the native callback result,
+// including failures, without closing the socket a second time.
+function drainNext(server) {
+  const closed = new Promise(resolve => server.close(resolve));
+  server.close = callback => {
+    if (callback) closed.then(error => callback.call(server, error));
+    return server;
+  };
+  return closed;
+}
+
 function holdConnection(server) {
   const runtime = globalThis.__lgAssessmentShutdown;
   // In plain Next mode the CLI owns the listener and receives SIGTERM
   // after its existing requests and the background jobs have drained.
   if (runtime && !process.env.PORTAL_API_WORKERS && process.env.PORTAL_HTTP_PROCESSES !== "2") {
     server.once("listening", () => {
-      if (runtime.draining) return server.close();
+      if (runtime.draining) return drainNext(server);
       runtime.ready = true;
       runtime.startJobs?.();
-      runtime.closeHTTP = () => new Promise(resolve => server.close(resolve));
+      runtime.closeHTTP = () => drainNext(server);
     });
   }
   server.headersTimeout = HEADERS_TIMEOUT_MS;
