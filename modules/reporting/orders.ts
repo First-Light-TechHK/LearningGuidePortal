@@ -1,3 +1,4 @@
+import { orderNet } from "./orderNet";
 import { readOrderReportFacts } from "@/repositories/reportingRepository";
 import type { Fact } from "./projection";
 import { appEnvironment } from "@/services/runtimeConfig";
@@ -85,9 +86,13 @@ export function orderRecordsAvailable() {
 
 export async function orderSummary(selection: OrderSelection, signal?: AbortSignal) {
   if (!orderRecordsAvailable()) throw new Error("Live payment reporting unavailable");
-  const window = orderWindow(selection, new Date());
+  const started = performance.now();
+  const now = new Date();
+  const window = orderWindow(selection, now);
   const orders = await readOrderReportFacts({
     start: window.start, end: window.end, currency: orderCurrency, knownCurrencies,
   }, signal);
-  return summarizeOrders(orders, window);
+  const gross = summarizeOrders(orders, window);
+  const net = await orderNet(gross, { start: window.start, end: window.end }, now.getTime(), started, signal);
+  return net ? { ...gross, ...net } : gross;
 }
