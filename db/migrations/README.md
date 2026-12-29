@@ -69,5 +69,11 @@ After 041, the server installs the following projections under the product write
 - db/migrations/study/066_study_business_keys.sql
 - db/migrations/resume/067_bookmark_record_owner.sql
 - db/migrations/068_portal_legacy_snapshot.sql
+- db/migrations/069_study_record_owner.sql
+- db/migrations/070_course_delivery.sql
 
 068 installs a read-only invoker function after 028, 044 and 064. It binds the file reader and both file guards to the application schema so schema-qualified writes use that schema's state. The portal and dashboard can fall back within the same statement snapshot without locking app_files on a certified row hit. Earlier versions ignore the function. No data conversion is required.
+
+069 adds a partial hash index for a learner's study records. It leaves the shared 034 owner index and the 066 position index in place. Building the index takes a write-blocking lock on orm_rows until commit. A failed transaction rolls it back without changing records or coverage. Older application versions can keep the index.
+
+070 stores the course source, pending changes, editions and receipts. Inactive until first explicit delivery. Bring both services up with a matching COURSE_SYNC_SOURCE only after all writers implement the protocol. Reconcile the full catalogue before enabling readers. Do not downgrade to a writer that bypasses a pending restriction.

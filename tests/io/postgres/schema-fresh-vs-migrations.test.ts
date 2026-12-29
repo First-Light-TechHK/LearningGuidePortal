@@ -303,3 +303,56 @@ test("(i) 041 certifies only an unambiguous conversation mirror and preserves co
     client.release();
   }
 });
+
+test("(j) 069 upgrades 068 without rebuilding study keys or changing learner history", async () => {
+  const url = await emptySchema();
+  const schema = schemas[schemas.length - 1];
+  const [old] = await spawn<MigrateResult>([{ mode: "migrate", env: { DATABASE_URL: url, LG_IO_MIGRATE_UPTO: "68" } }]);
+  assert.equal(old.readyAfterMigrations, false);
+  assert.ok(old.catalog.indexes.orm_study_record_position_idx);
+  assert.equal(old.catalog.indexes.orm_study_record_owner_idx, undefined);
+
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL search_path TO " + schema);
+    await client.query(`INSERT INTO orm_rows(table_name,id,payload,study_position) VALUES
+      ('studyRecords','a','{"id":"a","userId":"7","courseId":"a"}',2),
+      ('studyRecords','b','{"id":"b","userId":"7","courseId":"b"}',1),
+      ('studyRecords','c','{"id":"c","userId":"8","courseId":"a"}',1),
+      ('studyRecords','legacy','{"id":"legacy","userId":7,"courseId":"c"}',0)`);
+    await client.query(`INSERT INTO product_row_state(singleton, ordered_rows) VALUES (true, true)
+      ON CONFLICT (singleton) DO UPDATE SET ordered_rows=true`);
+    await client.query("SAVEPOINT before_index");
+    await client.query(readFileSync(path.resolve(HERE, "../../../db/migrations/069_study_record_owner.sql"), "utf8"));
+    await client.query("ROLLBACK TO SAVEPOINT before_index");
+    const { rows } = await client.query("SELECT to_regclass('orm_study_record_owner_idx') AS idx");
+    assert.equal(rows[0].idx, null);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  // Replaying 034 clears the coverage row. Replaying 066 replaces the key trigger.
+  const state = async () => (await getPool().query(`SELECT s.ordered_rows, t.xmin::text AS trigger_version,
+    (SELECT count(*) FROM ${schema}.orm_rows WHERE table_name='studyRecords') AS records
+    FROM ${schema}.product_row_state s CROSS JOIN pg_trigger t
+    WHERE s.singleton AND t.tgrelid='${schema}.orm_rows'::regclass AND t.tgname='study_record_key_insert'`)).rows;
+  const beforeUpgrade = await state();
+  assert.equal(beforeUpgrade.length, 1);
+  assert.equal(beforeUpgrade[0].ordered_rows, true);
+  assert.equal(Number(beforeUpgrade[0].records), 4);
+  const [upgraded] = await spawn<BootstrapResult>([{ mode: "bootstrap", env: { DATABASE_URL: url } }]);
+  assert.equal(upgraded.readyBefore, false);
+  assert.equal(upgraded.readyAfter, true);
+  assert.deepEqual(await state(), beforeUpgrade);
+  assert.deepEqual(diffCatalog(chainThenBootstrap.catalog, upgraded.catalog, ["migrations", "upgrade"]), []);
+  assert.match(upgraded.catalog.indexes.orm_study_record_owner_idx, /USING hash .*userId.*WHERE .*studyRecords/);
+  const { rows } = await getPool().query(`SELECT id FROM ${schema}.orm_rows WHERE table_name='studyRecords'
+    AND payload->>'userId'=$1 AND payload->'userId'=to_jsonb($1::text)
+    ORDER BY study_position NULLS LAST, id COLLATE "C"`, ["7"]);
+  assert.deepEqual(rows, [{ id: "b" }, { id: "a" }]);
+});
