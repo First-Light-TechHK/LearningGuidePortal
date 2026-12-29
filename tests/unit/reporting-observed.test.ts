@@ -182,6 +182,35 @@ test("paid order records use the Hong Kong payment day and never stand in for li
   assert.throws(() => recordedOrderSummary([order, { ...order, amountMinor: 200 }], 1, now), /Conflicting/);
 });
 
+test("today counts each original USD payment once from Hong Kong midnight through the query instant", () => {
+  const paid = { id: "midnight", paymentMode: "stripe", amountMinor: 500, status: "paid", currency: "USD",
+    paidAt: "2026-12-08T00:00:00+08:00" } as const;
+  const earlier = { ...paid, id: "yesterday", amountMinor: 800, paidAt: "2026-12-07T15:59:59.999Z" };
+  const report = recordedOrderSummary([
+    earlier, paid, paid,
+    { ...paid, id: "refunded", status: "refunded", amountMinor: 150, paidAt: now.toISOString() },
+    { ...paid, id: "later", paidAt: "2026-12-08T09:00:00.001+08:00" },
+    { ...paid, id: "unknown", paidAt: undefined },
+    { ...paid, id: "foreign", currency: "HKD" },
+    { ...paid, id: "demo", paymentMode: "demo" },
+    { ...paid, id: "trial", kind: "trial_activation" },
+  ], "today", now);
+  assert.equal(report.recordedOrders, 2);
+  assert.equal(report.recordedAmountMinor, 650);
+  assert.equal(report.undatedOrders, 1);
+  assert.equal(report.netCollectedMinor, null);
+  assert.deepEqual(report.daily, [{ date: "2026-12-08", recordedOrders: 2, paidOrders: null, netCollectedMinor: null }]);
+  assert.throws(() => recordedOrderSummary([paid, { ...paid, amountMinor: 10 }], "today", now), /Conflicting/);
+  for (const period of [1, 7, 30] as const) {
+    const completed = recordedOrderSummary([earlier, paid], period, now);
+    assert.equal(completed.daily.length, period);
+    assert.equal(completed.endDate, "2026-12-07");
+    assert.equal(completed.recordedAmountMinor, 800);
+    assert.equal(Object.hasOwn(completed, "window"), false);
+    assert.equal(Object.hasOwn(completed, "asOf"), false);
+  }
+});
+
 test("USD order reports exclude other currencies and reject missing currencies or bad USD amounts", () => {
   const usd = {
     id: "usd", paymentMode: "stripe", amountMinor: 1935, status: "paid", currency: "usd",
@@ -213,9 +242,18 @@ test("order records require integration auth, a valid period, USD and an explici
   const request = (query: string, token = true) => new Request("https://portal.test/?" + query,
     { headers: token ? { authorization: "Bearer reporting-unit-test" } : {} });
   assert.equal((await orders(request("", false))).status, 401);
-  for (const query of ["period=2", "period=1&period=7", "currency=EUR", "currency=USD&currency=USD"]) {
-    assert.equal((await orders(request(query))).status, 400);
+  const today = "period=1&window=through-today";
+  assert.equal((await orders(request(today, false))).status, 401);
+  for (const query of [
+    "period=2", "period=1&period=7", "currency=EUR", "currency=USD&currency=USD",
+    "window=through-today", "period=7&window=through-today", "period=30&window=through-today",
+    "period=1&window=", "period=1&window=unknown", today + "&window=through-today",
+    today + "&period=1", today + "&currency=HKD", today + "&coverage=observed",
+  ]) {
+    assert.equal((await orders(request(query))).status, 400, query);
   }
+  assert.equal((await orders(request(today))).status, 503);
+  assert.equal((await orders(request("period=7&coverage=observed"))).status, 503);
   assert.equal((await orders(request("period=7"))).status, 503);
 });
 

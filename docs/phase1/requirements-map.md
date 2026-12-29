@@ -556,6 +556,8 @@ Study Group (PRD v0.10, source doc in `source-prd/Learning_Guide_Study_Group_PRD
 
 `Exploration`、`Reporting`、Partner 的 `Accounting`、`HR`、`BI/Dashboard` 在 Phase 1 只保留页面或接口位置，不把未给出业务规则的功能写成完成。
 
+Order report date selection. `modules/reporting/orders.ts` accepts today as a separate single-day option alongside yesterday and the last 7 or 30 completed days. `tests/unit/reporting-observed.test.ts` and `tests/io/postgres/reporting-source-integrity.test.ts` check the Hong Kong cutoff, compatibility and source filters.
+
 Reporting integration read paths. The authenticated student, course-view and test-environment order reports use `repositories/reportingRepository.ts` for product facts and `repositories/reportingEventsRepository.ts` for event aggregates. `modules/reporting/students.ts` combines registration and visitor availability for the same Hong Kong window. Database coverage includes legacy stores, partial mirrors, duplicate identities, malformed data, verified zero and unavailable sources in `tests/io/postgres/reporting-source-integrity.test.ts`.
 
 BUG-0419 and BUG-0420. The current-day option in `modules/reporting/window.ts` is shared by student and course reports. Aggregation clips browsing to available dates independently of account history. `tests/io/postgres/reporting-source-integrity.test.ts` checks the two authenticated routes, legacy observations, partial coverage, delayed titles and recovery. `tests/production-reporting/contract.cjs` exercises completed-window reports against a running build.

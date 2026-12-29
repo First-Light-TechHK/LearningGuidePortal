@@ -64,6 +64,10 @@ test("Reporting preserves source integrity and historical course identity", {
     const request = (report: string, period = 1) => new Request(`https://portal.example/api/integration/reporting/${report}?period=${period}`, {
       headers: { authorization: "Bearer reporting-test-token" },
     });
+    const todayOrders = () => {
+      const base = request("orders");
+      return new Request(base.url + "&window=through-today&currency=USD", { headers: base.headers });
+    };
     const live = (report: string, period = 30) => {
       const base = request(report, period);
       return new Request(base.url + "&coverage=observed&window=through-today", { headers: base.headers });
@@ -289,26 +293,61 @@ test("Reporting preserves source integrity and historical course identity", {
       assert.equal((await getOrders(request("orders"))).status, 200);
     });
 
-    await t.test("an orders response keeps the completed window from when the request began", async () => {
-      process.env.APP_ENV = "DEV";
-      const beforeMidnight = new Date("2026-12-04T15:59:59.999Z");
-      const afterMidnight = new Date("2026-12-04T16:00:00Z");
+    const orderReportAcrossMidnight = async (input: Request, startedAt: string) => {
       await client.query("BEGIN");
       try {
         await client.query("LOCK TABLE " + schema + ".app_files IN ACCESS EXCLUSIVE MODE");
-        t.mock.timers.setTime(beforeMidnight.getTime());
+        t.mock.timers.setTime(Date.parse(startedAt));
         const acquired = new Promise<void>(resolve => pool.once("acquire", () => resolve()));
-        const pending = getOrders(request("orders"));
-        await acquired;
-        t.mock.timers.setTime(afterMidnight.getTime());
+        const pending = getOrders(input);
+        assert.equal(await Promise.race([acquired, pending]), undefined, "orders returned before reading the database");
+        t.mock.timers.setTime(Date.parse("2026-12-04T16:00:00Z"));
         await client.query("ROLLBACK");
         const response = await pending;
         assert.equal(response.status, 200);
-        const data = await response.json();
-        assert.equal(data.endDate, "2026-12-03");
-        assert.equal(data.recordedAmountMinor, 13800);
+        return response.json();
       } finally {
         await client.query("ROLLBACK");
+        t.mock.timers.setTime(Date.parse("2026-12-04T03:00:00Z"));
+      }
+    };
+
+    await t.test("an orders response keeps the completed window from when the request began", async () => {
+      process.env.APP_ENV = "DEV";
+      const data = await orderReportAcrossMidnight(request("orders"), "2026-12-04T15:59:59.999Z");
+      assert.equal(data.endDate, "2026-12-03");
+      assert.equal(data.recordedAmountMinor, 13800);
+      assert.equal(Object.hasOwn(data, "window"), false);
+      assert.equal(Object.hasOwn(data, "asOf"), false);
+    });
+
+    await t.test("today's order request crossing Hong Kong midnight keeps its initial date and cutoff", async () => {
+      process.env.APP_ENV = "DEV";
+      const order = { paymentMode: "stripe", status: "paid", kind: "purchase", currency: "usd", amountMinor: 100 };
+      const asOf = "2026-12-04T15:59:59.998Z";
+      await writeProductFixture(JSON.stringify({
+        version: 1, users: [], sessions: [], courses: [], orders: [
+          { ...order, id: "at-cutoff", paidAt: asOf },
+          { ...order, id: "after-cutoff", paidAt: "2026-12-04T15:59:59.999Z", amountMinor: 200 },
+          { ...order, id: "tomorrow", paidAt: "2026-12-05T00:00:00+08:00", amountMinor: 400 },
+        ],
+      }));
+      const data = await orderReportAcrossMidnight(todayOrders(), asOf);
+      assert.equal(data.window, "through-today");
+      assert.equal(data.asOf, asOf);
+      assert.equal(data.period, 1);
+      assert.equal(data.timeZone, "Asia/Hong_Kong");
+      assert.equal(data.startDate, "2026-12-04");
+      assert.equal(data.endDate, data.startDate);
+      assert.equal(data.recordedOrders, 1);
+      assert.equal(data.recordedAmountMinor, 100);
+      assert.deepEqual(data.daily, [{ date: data.startDate, recordedOrders: 1, paidOrders: null, netCollectedMinor: null }]);
+      t.mock.timers.setTime(Date.parse("2026-12-04T16:00:00Z"));
+      try {
+        const next = await (await getOrders(todayOrders())).json();
+        assert.equal(next.startDate, "2026-12-05");
+        assert.equal(next.recordedAmountMinor, 400);
+      } finally {
         t.mock.timers.setTime(Date.parse("2026-12-04T03:00:00Z"));
       }
     });
@@ -331,6 +370,8 @@ test("Reporting preserves source integrity and historical course identity", {
           { ...fixture, id: "old", quoteId: "old", amountMinor: 3200, status: "paid", paidAt: "2026-12-02T15:59:59.999Z" },
           { ...fixture, id: "cutoff", quoteId: "cutoff", amountMinor: 4200, status: "paid", paidAt: "2026-12-03T16:00:00Z" },
           { ...fixture, id: "future-offset", quoteId: "future-offset", amountMinor: 5200, status: "paid", paidAt: "2026-12-04T00:00:00.001+08:00" },
+          { ...fixture, id: "at-asof", quoteId: "at-asof", amountMinor: 600, status: "refunded", paidAt: "2026-12-04T11:00:00+08:00" },
+          { ...fixture, id: "after-asof", quoteId: "after-asof", amountMinor: 700, status: "paid", paidAt: "2026-12-04T03:00:00.001Z" },
           { ...fixture, id: "invalid-date", quoteId: "invalid-date", amountMinor: 6200, status: "paid", paidAt: "2026-13-03T01:00:00Z" },
           { ...fixture, id: "foreign", quoteId: "foreign", amountMinor: 7200, status: "paid", paidAt: createdAt },
           { ...fixture, id: "zero", quoteId: "zero", amountMinor: 0, status: "paid", paidAt: createdAt },
@@ -344,11 +385,11 @@ test("Reporting preserves source integrity and historical course identity", {
       const versions = async () => (await query(`SELECT path AS key, xmin::text FROM app_files
         UNION ALL SELECT table_name || ':' || id, xmin::text FROM orm_rows ORDER BY 1`)).rows;
       const before = await versions();
-      const reportWithFileLocked = async () => {
+      const reportWithFileLocked = async (input = request("orders")) => {
         await client.query("BEGIN");
         try {
           await client.query("LOCK TABLE " + schema + ".app_files IN ACCESS EXCLUSIVE MODE");
-          const response = await getOrders(request("orders"));
+          const response = await getOrders(input);
           assert.equal(response.status, 200);
           return await response.json();
         } finally {
@@ -373,7 +414,15 @@ test("Reporting preserves source integrity and historical course identity", {
       try {
         pool.on("acquire", capture);
         let data;
-        try { data = await reportWithFileLocked(); } finally {
+        let today;
+        try {
+          data = await reportWithFileLocked();
+          const ids = reads.map(row => (row as { fact?: { id: string } }).fact?.id);
+          console.log("certified order rows returned to the application", ids);
+          assert.deepEqual(ids, ["dated-order", "undated-order", "start-offset", "invalid-date"]);
+          reads.length = 0;
+          today = await reportWithFileLocked(todayOrders());
+        } finally {
           pool.off("acquire", capture);
           for (const [borrowed, original] of originalQueries) borrowed.query = original;
         }
@@ -382,9 +431,13 @@ test("Reporting preserves source integrity and historical course identity", {
         assert.equal(data.undatedOrders, 2);
         assert.equal(data.netCollectedMinor, null);
         assert.deepEqual(await versions(), before);
+        assert.equal(today.asOf, "2026-12-04T03:00:00.000Z");
+        assert.equal(today.recordedOrders, 3);
+        assert.equal(today.recordedAmountMinor, 10000);
+        assert.equal(today.undatedOrders, 2);
+        assert.equal(today.netCollectedMinor, null);
         const ids = reads.map(row => (row as { fact?: { id: string } }).fact?.id);
-        console.log("certified order rows returned to the application", ids);
-        assert.deepEqual(ids, ["dated-order", "undated-order", "start-offset", "invalid-date"]);
+        assert.deepEqual(ids, ["undated-order", "cutoff", "future-offset", "at-asof", "invalid-date"]);
 
         const invalid = async ({ currency, amountMinor = 100 }: { currency?: string; amountMinor?: number }) => {
           await editProductData(data => {
