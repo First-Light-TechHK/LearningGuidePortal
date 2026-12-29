@@ -15,6 +15,15 @@ Overlay I/O failures require a diagnosis against the current contract. Confirm t
 
 报表作业保留独立结果。Overlay 回执只涵盖选中的套件，报表作业失败会使整个工作流失败。发布脚本使用的四个工作流路径和检查名保持不变。Admin 的 CI 另行验证跨仓操作，并在当次运行中固定两端提交号。
 
+## 轻量回归
+
+两个套件直接运行 `tests/unit/` 下的现有用例，无需启动数据库。
+
+- `my-learning` 用 `admin-overview-visibility.test.ts` 检查课程卡片共享一次目录读取、按权限补齐详情、仅重试失败项。用 `notification-sync.test.ts` 检查重复点击只发送一次，迟到响应不会覆盖新状态。
+- `portal` 用 `portal-pool.test.ts` 检查多实例连接预算、连接池复用与按需连接。用 `product-write-boundary.test.ts` 检查本地写入顺序、失败不重放和无部分提交。
+
+数据库锁等待、扫描范围和传输量仍由原 PostgreSQL I/O 作业验证。
+
 ## Portal I/O 套件分工
 
 九个套件保持启用。以下五个套件在原有命令中补齐七个顶层 I/O 文件。表中的文件均相对于 `tests/io/`。
