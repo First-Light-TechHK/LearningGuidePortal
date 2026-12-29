@@ -4,7 +4,7 @@ import { reportRead, type ReportQuery } from "./reportingRead";
 import { requiredMigrations, rowCoverage } from "./rowCoverage";
 import { s3Get } from "@/services/persistence/s3";
 import { stableCourseId } from "@/modules/reporting/events";
-import { fields, legacyFacts, mergeReportFacts, type Fact, type Table } from "@/modules/reporting/projection";
+import { fields, legacyFacts, mergeReportFacts, type Fact, type Projection, type Table } from "@/modules/reporting/projection";
 
 // Committed user deltas take precedence even when the fast account path
 // loses coverage. Project the reporting fields directly from relational rows.
@@ -43,7 +43,7 @@ const amount = "o.payload->>'amountMinor'";
 // legacy timestamps must reach the application's parser, including timestamps
 // counted as undated. Check the actual calendar day before casting to preserve
 // the behavior for malformed dates and keep it valid on PostgreSQL 15.
-const withinOrderWindow = `CASE
+export const withinOrderWindow = `CASE
   WHEN (${paidAt}) COLLATE "C" ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]{1,3})?(Z|[+-](0[0-9]|1[0-5]):[0-5][0-9])$'
     AND left(${paidAt}, 4) <> '0000'
   THEN CASE
@@ -90,7 +90,7 @@ const certifiedCourseTitles = `SELECT CASE WHEN c.id IS NOT NULL THEN
 // Keep JSON value types (including missing vs null) for the existing accounting checks.
 // Preserve ORM hydration of legacy JSON strings and optional orders. Without
 // an orders array, at least one valid ORM order is required to supply that collection.
-const projection = (table: Table) => `
+const projection = (table: Projection) => `
   WITH source AS MATERIALIZED (
     SELECT f.storage, f.s3_key, CASE $2 WHEN 'users' THEN doc.users
       WHEN 'courses' THEN doc.courses
@@ -105,7 +105,9 @@ const projection = (table: Table) => `
       AND json_typeof(doc.sessions) = 'array'))
   )
   SELECT source.storage, source.s3_key, item.overlay,
-         (SELECT json_object_agg(key, value) FROM json_each(item.payload)
+         (SELECT json_object_agg(key, ${table === "orderLinks" ? `CASE
+            WHEN key IN ('refundOperation','refundConfirmedAt') THEN to_json(json_typeof(value) <> 'null')
+            ELSE value END` : "value"}) FROM json_each(item.payload)
           WHERE key = ANY($3::text[])) AS fact
   FROM source
   LEFT JOIN LATERAL (
@@ -120,7 +122,7 @@ const projection = (table: Table) => `
   WHERE source.storage = 's3' OR source.items IS NOT NULL OR item.overlay
   ORDER BY item.overlay, item.ordinality`;
 
-type Projected<K extends Table> = {
+type Projected<K extends Projection> = {
   storage: string; s3_key: string | null;
   overlay: boolean | null; fact: Fact<K> | null;
 };
@@ -129,7 +131,7 @@ type LegacyRead = (key: string, signal?: AbortSignal) => Promise<Buffer>;
 
 // Older VFS writes can point to a single S3 object. Preserve that reader only
 // for those rows. Normal product transactions keep the snapshot in PostgreSQL.
-async function legacyRows<K extends Table>(table: K, source: Projected<K>, read: LegacyRead, signal: AbortSignal): Promise<Fact<K>[]> {
+async function legacyRows<K extends Projection>(table: K, source: Projected<K>, read: LegacyRead, signal: AbortSignal): Promise<Fact<K>[]> {
   if (!source.s3_key) throw new Error("Missing legacy object key");
   const bytes = await read(source.s3_key, signal);
   signal.throwIfAborted();
@@ -183,10 +185,12 @@ export async function readReportCourseTitles(courseIds: readonly string[], paren
   }, budgetMs, parent);
 }
 
-async function readProjectedFacts<K extends Table>(
+export async function readProjectedFacts<K extends Projection>(
   table: K, readLegacy: LegacyRead, query: ReportQuery, signal: AbortSignal,
 ): Promise<Fact<K>[]> {
-  const { rows } = await query<Projected<K>>(projection(table), ["learning_guide/product.json", table, fields[table]]);
+  const { rows } = await query<Projected<K>>(projection(table), [
+    "learning_guide/product.json", table === "orderLinks" ? "orders" : table, fields[table],
+  ]);
   signal.throwIfAborted();
   const source = rows[0];
   if (!source) throw new Error("Report source unavailable");
