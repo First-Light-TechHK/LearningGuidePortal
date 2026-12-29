@@ -16,7 +16,9 @@ const coverage = rowCoverage(["users", "courses", "entitlements", "studyRecords"
 async function readEventRows(client: PoolClient, userId: string, courseId: string, target: EventTarget, indexed: boolean) {
   const records = indexed ? `
       SELECT stored.payload FROM study_record_keys AS key
-      JOIN orm_rows AS stored ON stored.table_name='studyRecords' AND stored.id=key.record_id
+      JOIN orm_rows AS stored ON stored.table_name='studyRecords'
+        -- Probe the default-collation primary key, then require byte-exact identity.
+        AND stored.id=key.record_id COLLATE "default" AND stored.id=key.record_id
       WHERE key.user_id=$1 AND key.course_id=$2 FOR UPDATE OF stored` : `
       SELECT payload FROM orm_rows WHERE table_name='studyRecords'
         AND payload->>'userId'=$1 AND payload->>'courseId'=$2 LIMIT 2 FOR UPDATE`;
@@ -67,13 +69,15 @@ async function readEventRows(client: PoolClient, userId: string, courseId: strin
   return view;
 }
 
-async function saveRecord(client: PoolClient, previous: ProductStudyRecord | undefined, record: ProductStudyRecord) {
+// $1 and $2 are the event id and payload. Only a saved record may emit the event.
+function recordMutation(previous: ProductStudyRecord | undefined, record: ProductStudyRecord) {
   if (!previous) {
-    await client.query(`INSERT INTO orm_rows(table_name,id,payload,study_position)
-      VALUES ('studyRecords',$1,$2::jsonb,(SELECT COALESCE(MIN(study_position),0)-1
-        FROM orm_rows WHERE table_name='studyRecords'))`,
-      [record.id, record]);
-    return;
+    return {
+      sql: `INSERT INTO orm_rows(table_name,id,payload,study_position)
+        VALUES ('studyRecords',$3,$4::jsonb,(SELECT COALESCE(MIN(study_position),0)-1
+          FROM orm_rows WHERE table_name='studyRecords')) RETURNING id`,
+      values: [record.id, record],
+    };
   }
   if (previous.id !== record.id) throw new Error("Study record identity changed");
   // The projection retains references for fields it did not modify, so old
@@ -82,11 +86,13 @@ async function saveRecord(client: PoolClient, previous: ProductStudyRecord | und
     value !== undefined && value !== previous[field as keyof ProductStudyRecord]));
   const removed = Object.keys(previous).filter(field =>
     !Object.hasOwn(record, field) || record[field as keyof ProductStudyRecord] === undefined);
-  if (!Object.keys(changed).length && !removed.length) return;
-  const updated = await client.query(`UPDATE orm_rows SET payload=(payload - $5::text[]) || $2::jsonb, updated_at=NOW()
-    WHERE table_name='studyRecords' AND id=$1 AND payload->>'userId'=$3 AND payload->>'courseId'=$4`,
-    [record.id, changed, record.userId, record.courseId, removed]);
-  if (updated.rowCount !== 1) throw new Error("Study record write lost its owner");
+  if (!Object.keys(changed).length && !removed.length) return { sql: "SELECT 1", values: [] };
+  return {
+    sql: `UPDATE orm_rows SET payload=(payload - $7::text[]) || $4::jsonb, updated_at=NOW()
+      WHERE table_name='studyRecords' AND id=$3 AND payload->>'userId'=$5 AND payload->>'courseId'=$6
+      RETURNING id`,
+    values: [record.id, changed, record.userId, record.courseId, removed],
+  };
 }
 
 export function writeStudyEventRows(userId: string, courseId: string, target: EventTarget,
@@ -109,12 +115,14 @@ export function writeStudyEventRows(userId: string, courseId: string, target: Ev
       event.clientEventId !== target.clientEventId || record.userId !== userId || record.courseId !== courseId) {
       throw new Error("Study event identity mismatch");
     }
-    await saveRecord(client, view.studyRecords[0], record);
+    const mutation = recordMutation(view.studyRecords[0], record);
     // The existing partial index supplies the maximum. Only same-user appends
     // require a distinct ordinal because histories are projected per learner.
-    await client.query(`INSERT INTO orm_rows(table_name,id,payload,study_position)
-      VALUES ('studyEvents',$1,$2::jsonb,(SELECT COALESCE(MAX(study_position),0)+1
-        FROM orm_rows WHERE table_name='studyEvents'))`, [event.id, event]);
+    const saved = await client.query(`WITH saved_record AS (${mutation.sql})
+      INSERT INTO orm_rows(table_name,id,payload,study_position)
+      SELECT 'studyEvents',$1,$2::jsonb,(SELECT COALESCE(MAX(study_position),0)+1
+        FROM orm_rows WHERE table_name='studyEvents') FROM saved_record`, [event.id, event, ...mutation.values]);
+    if (saved.rowCount !== 1) throw new Error("Study record or event was not persisted");
     return change;
   });
 }

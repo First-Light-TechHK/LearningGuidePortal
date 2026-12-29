@@ -201,6 +201,38 @@ test("public catalogue SSR preserves visible cards, order and bilingual filters 
         [visibleRow.id])).rows[0];
       assert.equal(retired.status, "archived");
       assert.equal(listRequests, 3);
+      for (const visibility of ["WITHDRAWN", "HIDDEN"] as const) {
+        state = visibility;
+        const groups = await store.listStudyGroupCourses();
+        assert.deepEqual(groups.map(course => course.id), storeOrder.filter(id => id !== "map"));
+      }
+    });
+
+    await t.test("group labels preserve catalogue order without fetching artwork or long copy", async () => {
+      process.env.PORTAL_COURSE_SOURCE = "store";
+      await editProductData(data => {
+        const course = data.courses.find(row => row.id === "angle")!;
+        course.description = poison;
+        course.shortDescription = "Picker copy";
+        data.entitlements.push({ id: "angle-grant", userId: "member", courseId: course.id,
+          scope: "course", scopeId: course.id, source: "purchase", state: "active", validTo: "2099-01-01T00:00:00Z" });
+      });
+      await observer.query("BEGIN");
+      try {
+        await observer.query("LOCK TABLE " + schema + ".app_files IN ACCESS EXCLUSIVE MODE");
+        const start = received();
+        const groups = await store.listStudyGroupCourses();
+        const bytes = received() - start;
+        t.diagnostic("Group labels read " + bytes + " bytes from PostgreSQL");
+        assert.ok(bytes > 0 && bytes < 64_000, "group labels must not transfer the long description");
+        assert.deepEqual(groups.map(course => course.id), storeOrder);
+        const angle = { id: "angle", title: "Angles", slug: "angle" };
+        assert.deepEqual(groups[1], angle);
+        assert.deepEqual(await store.listStudyGroupCourses("member"), [{ ...angle, shortDescription: "Picker copy" }]);
+        assert.deepEqual(await store.listStudyGroupCourses("other"), []);
+      } finally {
+        await observer.query("ROLLBACK");
+      }
     });
   } finally {
     globalThis.fetch = originalFetch;

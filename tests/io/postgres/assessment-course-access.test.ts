@@ -14,7 +14,7 @@ import { verifiedUser } from "../../unit/helpers/my-learning";
 test("assessment reads scope course and grants, then recheck rights after live Admin detail", async t => {
   const database = process.env.DATABASE_URL;
   assert.ok(database);
-  const schema = "m15_course_access";
+  const schema = "m15_course_access_" + randomUUID().replaceAll("-", "");
   const scoped = new URL(database);
   scoped.searchParams.set("options", `-c search_path=${schema} -c lock_timeout=2000`);
   const setup = new Client({ connectionString: database });
@@ -58,9 +58,10 @@ test("assessment reads scope course and grants, then recheck rights after live A
 
   const pool = getPool(), query = pool.query.bind(pool);
   const statements: string[] = [];
-  t.mock.method(pool, "query", (sql: string, values?: unknown[]) => {
-    statements.push(sql);
-    return query(sql, values);
+  t.mock.method(pool, "query", (...args: [string | { text: string }, ...unknown[]]) => {
+    const [sql] = args;
+    statements.push(typeof sql === "string" ? sql : sql.text);
+    return Reflect.apply(query, pool, args);
   });
   const reads = () => statements.filter(sql => sql.includes("WITH candidates AS MATERIALIZED")).length;
   const attempts = async () => (await audit.query(`SELECT *, xmin::text AS row_commit FROM lesson_assessments

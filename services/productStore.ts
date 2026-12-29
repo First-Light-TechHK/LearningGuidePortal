@@ -1,4 +1,4 @@
-import { readCatalogueCardRows, readCatalogueRows } from "@/repositories/catalogueRows";
+import { readCatalogueCardRows, readCatalogueRows, readGroupCourseRows } from "@/repositories/catalogueRows";
 import type { CatalogueCardCourse } from "@/repositories/courseCard";
 import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
 import { stripeSandboxEnvironment } from "./stripeSandboxEnvironment";
@@ -42,6 +42,7 @@ import { promisify } from "util";
 import { now, readBinary } from "./fileStore";
 import { AvatarChanged, avatarFile, avatarVersion, changeAvatar } from "./avatar";
 import { isS3ObjectMissing } from "./persistence/s3";
+import { deliveryReady, deliverySource } from "@/repositories/courseDelivery";
 import { AdminCatalogueError, adminCatalogueEnabled, getCourse as getAdminCourse } from "./adminCatalogue";
 import { cache } from "react";
 import type { SocialUserInput } from "@/contracts/wechat";
@@ -71,7 +72,7 @@ import { withCourseExpiry } from "@/repositories/coursePageRows";
 import { readPortalContent } from "@/repositories/portalContentRepository";
 import { readCourseView, readIndexedCourseView, readStoreCourseGrants } from "@/repositories/courseLearnerRows";
 import { subscriptionDisplayState } from "@/services/subscriptionRecords";
-import { readIndexedPlans, readLearningView, readLessonView, readSubscriptionView, readOrderView, type LearningView, type SubscriptionView, readProfile, type BookmarkView } from "@/repositories/learnerReads";
+import { readIndexedPlans, readDeliveredLearningView, readLearningView, readLessonView, readSubscriptionView, readOrderView, type LearningView, type SubscriptionView, readProfile, type BookmarkView } from "@/repositories/learnerReads";
 import { readReminderNotices } from "@/repositories/notificationRows";
 import { withdrawFromSnapshot, withdrawReminderRows } from "@/repositories/groupWithdrawal";
 import { isStudyGroupReminderRow, isStudyGroupRescheduleRow, reminderPolicy,
@@ -1362,6 +1363,10 @@ async function verifyStudyCourse(courseId: string, userId?: string, signal?: Abo
   if (course.origin !== "admin") return "local" as const;
   if (!course.adminCourseId || course.adminHidden && (!userId || !full || !canAccessHiddenCourse(full, userId, course))) return null;
   try {
+    if (deliverySource()) {
+      if (course.adminCatalogueUnavailable || !hasCurrentSyllabus(course) || !await deliveryReady() || signal?.aborted) return undefined;
+      return { course, source: course };
+    }
     const detail = await getAdminCourse(course.adminCourseId, Boolean(course.adminHidden), signal);
     if (signal?.aborted || !Array.isArray(detail.sections)) return undefined;
     const projected = toProductCourseDetail(detail, now(), course);
@@ -1650,18 +1655,21 @@ export const getCourseDetail = getCourseDetailView;
 export async function getCourseDetailView(slug: string, userId?: string | null, locale?: string) {
   // Network work happens before any product write lock (Sandbox plan §4.5).
   const adminMode = adminCatalogueEnabled();
-  const verified = await ensureCourseSourceFresh(slug);
+  const source = adminMode ? deliverySource() : undefined;
+  let verified = !source && await ensureCourseSourceFresh(slug);
+  const unavailable = (course: ProductCourse) => course.origin === "admin"
+    && (!verified || course.status === "published" && !hasCurrentSyllabus(course));
   const view = (page: CoursePage, course: ProductCourse | null, courses: ProductCourse[]) => {
-    const publishedCopy = course?.origin === "admin" && (!verified || course.status !== "published" || !hasCurrentSyllabus(course))
-      ? null : course;
+    const publishedCopy = course?.origin === "admin" && course.status !== "published" ? null : course;
     const hidden = !publishedCopy && adminMode ? findVisibleCourse(courses, slug, true, true) : null;
     return { page, course: publishedCopy,
       hidden: hidden?.origin === "admin" && hidden.status === "published" && hidden.adminHidden === true };
   };
   if (!userId) {
-    const { courses } = await readCourseView(slug);
+    const { courses, deliveryReady: ready } = await readCourseView(slug, undefined, source);
+    if (source) verified = ready ?? await deliveryReady();
     const course = findVisibleCourse(courses, slug, adminMode);
-    if (course?.origin === "admin" && (!verified || course.status === "published" && !hasCurrentSyllabus(course))) {
+    if (course && unavailable(course)) {
       return view(emptyFailedCoursePage(), null, [course]);
     }
     const page = buildCoursePage({
@@ -1694,7 +1702,7 @@ export async function getCourseDetailView(slug: string, userId?: string | null, 
   };
 
   const project = (data: LearningView, course: ProductCourse | null): CoursePage => {
-    if (!course || course.origin === "admin" && (!verified || course.status === "published" && !hasCurrentSyllabus(course))) return emptyFailedCoursePage();
+    if (!course) return emptyFailedCoursePage();
 
     const entitlement = activeLearningEntitlement(data, userId, course.id);
     const subscriptions = data.subscriptions.filter((item) => item.userId === userId);
@@ -1719,8 +1727,9 @@ export async function getCourseDetailView(slug: string, userId?: string | null, 
       completedLessonIds,
     });
     const preferredMode = preferredCourseMode(data.users.find(user => user.id === userId), course.id, entitlement ? "entitled" : "preview", learningLanguage, defaultLanguage, record);
+    const completed = new Set(completedLessonIds);
     const continuable = new Set(Object.entries(snapshot.bookmarks).filter(([lessonId, modes]) =>
-      !completedLessonIds.includes(lessonId) && Object.values(modes).some(bookmark =>
+      !completed.has(lessonId) && Object.values(modes).some(bookmark =>
         Boolean(bookmark && bookmark.contentVersion === snapshot.versions[lessonId]?.[bookmark.mode]))).map(([lessonId]) => lessonId));
     let lastViewedLessonId: string | null = null;
     let recommendedLessonId: string | null = null;
@@ -1746,7 +1755,7 @@ export async function getCourseDetailView(slug: string, userId?: string | null, 
     return {
       ...page, bookmarkRevision, preferredMode, recommendedLessonId, lastViewedLessonId,
       ...(entitlementScope ? { entitlementScope } : {}),
-      syllabus: page.syllabus.map(lesson => lesson.access !== "entitled" ? lesson : completedLessonIds.includes(lesson.lessonId)
+      syllabus: page.syllabus.map(lesson => lesson.access !== "entitled" ? lesson : completed.has(lesson.lessonId)
         ? { ...lesson, completed: true } : continuable.has(lesson.lessonId) ? { ...lesson, continuable: true } : lesson),
       progress: 0, actionLessonId,
     };
@@ -1754,11 +1763,13 @@ export async function getCourseDetailView(slug: string, userId?: string | null, 
 
   const render = (data: LearningView) => {
     const course = findVisibleCourse(data.courses, slug, adminMode);
+    if (course && unavailable(course)) return view(emptyFailedCoursePage(), null, data.courses);
     return view(project(data, course), course, data.courses);
   };
 
   if (persistenceEnabled()) {
-    const indexed = await readIndexedCourseView(userId, slug);
+    const indexed = await readIndexedCourseView(userId, slug, undefined, true, source);
+    if (source) verified = indexed?.deliveryReady ?? await deliveryReady();
     const snapshot = indexed ?? await ensureProductData();
     const at = new Date();
     if (!indexed?.expiryCandidates?.some(value => new Date(value) <= at) && !sweep(snapshot, at)) {
@@ -1770,8 +1781,9 @@ export async function getCourseDetailView(slug: string, userId?: string | null, 
     if (indexed) {
       // Recheck under the barrier. A renewal can win after the initial read.
       const detail = await withCourseExpiry(async client => {
-        const current = await readIndexedCourseView(userId, slug, client, false);
+        const current = await readIndexedCourseView(userId, slug, client, false, source);
         if (!current) return undefined;
+        if (source) verified = current.deliveryReady === true;
         const at = new Date();
         const active = current.entitlements.filter(item => item.state === "active");
         sweep(current, at);
@@ -1903,12 +1915,16 @@ export function hasMirroredMediaGrant(data: LearningView, userId: string, course
 /** One verified snapshot for group discovery or the learner's permitted course picker. */
 export async function listStudyGroupCourses(entitledUserId?: string) {
   const verified = await ensureCourseSourceSynced();
+  if (entitledUserId === undefined) {
+    const data = await readGroupCourseRows() ?? await ensureProductData();
+    return currentLearnerCourses(data, verified)
+      .filter(course => course.status === "published")
+      .map(({ id, title, slug }) => ({ id, title, slug }));
+  }
   const data = await readCatalogueRows(true, entitledUserId) ?? await ensureProductData();
   return currentLearnerCourses(data, verified)
-    .filter(course => course.status === "published"
-      && (entitledUserId === undefined || activeGrantForCourse(data, entitledUserId, course)))
+    .filter(course => course.status === "published" && activeGrantForCourse(data, entitledUserId, course))
     .map(({ id, title, slug, shortDescription, origin, subtitle, description }) => {
-      if (entitledUserId === undefined) return { id, title, slug };
       // Locally authored courses store their introductory copy in subtitle or description.
       const summary = shortDescription?.trim() || (origin === "admin" ? "" : subtitle?.trim() || description?.trim());
       return { id, title, slug, shortDescription: summary || "" };
@@ -2907,8 +2923,22 @@ export async function getSubscriptionOverview(userId: string) {
 
 /** Resolve visibility first. Cards and access share a single read-only snapshot. */
 export async function getLearningDashboard(userId: string, requestedLanguage?: "en-GB" | "zh-CN", options?: { prepareCardDetails?: boolean }) {
+  return loadLearningDashboard(userId, requestedLanguage, options?.prepareCardDetails ? "cards" : "dashboard");
+}
+
+// Only the API returns the overview alone. Dashboard callers also consume course metadata.
+export async function getSyncedLearningOverview(userId: string, requestedLanguage?: "en-GB" | "zh-CN") {
+  return (await loadLearningDashboard(userId, requestedLanguage, "overview")).overview;
+}
+
+async function loadLearningDashboard(userId: string, requestedLanguage: "en-GB" | "zh-CN" | undefined, scope: "dashboard" | "overview" | "cards") {
+  const withPortalCategories = scope === "cards";
+  const source = adminCatalogueEnabled() && deliverySource();
+  if (source) {
+    const current = await readDeliveredLearningView(userId, source, withPortalCategories, scope === "overview");
+    if (current) return readLearningSnapshot(userId, requestedLanguage, true, current);
+  }
   const verified = await ensureCourseSourceSynced();
-  const withPortalCategories = Boolean(options?.prepareCardDetails);
   let view = await readLearningView(userId, withPortalCategories);
   if (withPortalCategories && verified && adminCatalogueEnabled() && await refreshLearningCardDetails(view, userId)) {
     view = await readLearningView(userId, withPortalCategories);
@@ -2947,7 +2977,7 @@ async function refreshLearningCardDetails(data: LearningView, userId: string) {
   return true;
 }
 
-function currentLearnerCourses(data: Pick<ProductData, "courses">, verified: boolean, includeHidden = false) {
+function currentLearnerCourses<T extends CourseVisibility>(data: { courses: T[] }, verified: boolean, includeHidden = false) {
   return learnerCourses(data.courses, adminCatalogueEnabled(), includeHidden).filter(course => verified || course.origin !== "admin");
 }
 
@@ -2956,6 +2986,12 @@ export async function getLearnerCatalogue() {
   const verified = await ensureCourseSourceSynced();
   const data = await ensureProductData();
   return { data, courses: currentLearnerCourses(data, verified), catalogueVerified: verified, adminMode };
+}
+
+function firstById<T extends { id: string }>(items: T[]) {
+  const index = new Map<string, T>();
+  for (const item of items) if (!index.has(item.id)) index.set(item.id, item);
+  return index;
 }
 
 async function readLearningSnapshot(userId: string, requestedLanguage: "en-GB" | "zh-CN" | undefined, verified: boolean,
@@ -2970,24 +3006,43 @@ async function readLearningSnapshot(userId: string, requestedLanguage: "en-GB" |
   const courseIds = learningHistoryCourseIds(data, userId);
   const { subscriptions, orders } = subscriptionSummary(data, currentTime);
   const accessState = accessStateFromSubscriptions(subscriptions);
-  const available = currentLearnerCourses(data, verified, true)
-    .filter(course => !course.adminHidden || canAccessHiddenCourse(data, userId, course))
+  const user = data.users.find(item => item.id === userId);
+  // Keep input order, including preview events needed to rebuild mixed history.
+  const records = Map.groupBy(data.studyRecords, record => record.courseId);
+  const events = Map.groupBy(data.studyEvents, event => event.courseId);
+  // A category or global grant can precede a direct grant. Keep the original priority in that case.
+  const directGrants = data.entitlements.every(grant => grant.scope === "course" || !grant.scope && grant.courseId !== "*")
+    ? Map.groupBy(data.entitlements, grant => grant.scopeId || grant.courseId) : null;
+  const forCourse = (id: string): LearningView => ({
+    ...data,
+    studyRecords: records.get(id) ?? [],
+    studyEvents: events.get(id) ?? [],
+    entitlements: directGrants ? directGrants.get(id) ?? [] : data.entitlements,
+  });
+  // Local duplicates may have different statuses. Access uses the first published
+  // edition with its original syllabus, display the first visible one.
+  const catalogue = currentLearnerCourses(data, verified, true);
+  const publishedById = firstById(catalogue.filter(course => course.status === "published"));
+  const available = catalogue
+    .filter(course => !course.adminHidden || canAccessHiddenCourse(forCourse(course.id), userId, course))
     .map(course => courseIds.has(course.id) && hasCurrentSyllabus(course) ? course : { ...course, adminDetailSyncedAt: undefined, sections: [] });
+  const visibleById = firstById(available);
   // Server-only. Keep card positions on the same verified revision as their access and syllabus.
   const cardRecords = new Map<string, ProductStudyRecord>();
   const cardEvents = new Map<string, ProductStudyEvent[]>();
   const courses = [...courseIds].flatMap((courseId) => {
-    const course = available.find((item) => item.id === courseId);
+    const course = visibleById.get(courseId);
     if (!course) return [];
     // Recover authorised Study events even if the aggregate record is missing.
-    const { record, events: courseEvents } = studyHistoryFor(data, userId, course);
+    const scoped = forCourse(courseId);
+    const { record, events: courseEvents } = studyHistoryFor(scoped, userId, course);
     if (!record) return [];
-    const entitlement = activeLearningEntitlement(data, userId, courseId);
+    const published = publishedById.get(courseId);
+    const entitlement = published ? learningGrantForCourse(scoped, userId, published) : null;
     if (entitlement) {
       cardRecords.set(courseId, record);
       cardEvents.set(courseId, courseEvents);
     }
-    const user = data.users.find(item => item.id === userId);
     const siteLanguage = localeFrom(requestedLanguage || user?.locale || course.defaultContentLanguage);
     const defaultLanguage = localeFrom(course.defaultContentLanguage);
     const learningLanguage = courseTrackLanguage(course, siteLanguage);
@@ -3036,7 +3091,7 @@ async function readLearningSnapshot(userId: string, requestedLanguage: "en-GB" |
     const previewLessons = previewLesson ? [previewLesson] : [];
     const previewLessonIds = previewLessons.map((lesson) => lesson.id);
     const completedPreviewIds = previewLessonIds.filter((id) => completedLessonIds.includes(id));
-    const accessEnded = data.entitlements.some((item) => item.userId === userId && (item.state === "expired" || item.state === "revoked") && learningGrantCoversCourse(item, course));
+    const accessEnded = scoped.entitlements.some((item) => item.userId === userId && (item.state === "expired" || item.state === "revoked") && learningGrantCoversCourse(item, course));
     const { cardState, cta } = resolveOverviewCard({
       courseStatus: course.status,
       progressFailed: computed.progressFailed,
@@ -3086,7 +3141,10 @@ async function readLearningSnapshot(userId: string, requestedLanguage: "en-GB" |
   // D2 LEARN-04: the "Current access" list follows the same existence + published
   // requirement as activeEntitlement; an entitlement only covers an unpublished
   // course must not be presented as live access.
-  const entitlements = data.entitlements.filter((item) => item.userId === userId && item.state === "active" && new Date(item.validTo) > currentTime && available.some((course) => course.status === "published" && learningGrantCoversCourse(item, course)));
+  const publishedCourses = available.filter(course => course.status === "published");
+  const publishedIds = directGrants && new Set(publishedCourses.map(course => course.id));
+  const entitlements = data.entitlements.filter(item => item.userId === userId && item.state === "active" && new Date(item.validTo) > currentTime
+    && (publishedIds ? publishedIds.has(item.scopeId || item.courseId) : publishedCourses.some(course => learningGrantCoversCourse(item, course))));
   const overview = {
     courses,
     subscriptions,
@@ -3100,7 +3158,7 @@ async function readLearningSnapshot(userId: string, requestedLanguage: "en-GB" |
     emptyCta: empty.emptyCta,
   };
   return { overview, cardRecords, cardEvents, portalCategories: view.portalCategories ?? defaultPortalContent.categories,
-    courses: available.filter(course => course.status === "published") };
+    courses: publishedCourses };
 }
 
 export async function getOrderForUser(userId: string, orderId: string) {
@@ -4264,12 +4322,28 @@ function prepareLessonBookmark(userId: string, input: LessonBookmarkInput, cours
   return { bookmark, record };
 }
 
+// A delivered public course can be verified without hydrating this learner's
+// history or all their bookmark slots. The write still rechecks this edition,
+// permissions and the target lesson after acquiring the learner/course lock.
+async function verifyBookmarkEdition(courseId: string, userId: string) {
+  const source = adminCatalogueEnabled() && deliverySource();
+  if (source) {
+    const view = await readCourseView(courseId, undefined, source);
+    const course = publishedCourseById(view, courseId);
+    if (view.deliveryReady && course?.origin === "admin" && hasCurrentSyllabus(course)) {
+      return { course, source: course };
+    }
+  }
+  // Hidden courses, incomplete mirrors and other sources need the full policy.
+  return verifyStudyCourse(courseId, userId);
+}
+
 /** Transactional optimistic concurrency: late tabs cannot overwrite newer positions. */
 export async function saveLessonBookmark(userId: string, body: unknown) {
   const parsed = lessonBookmarkInput.safeParse(body);
   if (!parsed.success) throw new LessonBookmarkError("invalid_request", 400);
   const input = parsed.data;
-  const verified = await verifyStudyCourse(input.courseId, userId);
+  const verified = await verifyBookmarkEdition(input.courseId, userId);
   if (verified && !(verified === "local" && adminCatalogueEnabled())) {
     const saved = await writeIndexedBookmark(userId, input.courseId, input.lessonId, view => {
       // Only the aggregate preserves grant order. If any covering grant can expire,

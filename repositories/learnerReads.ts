@@ -5,7 +5,7 @@ import { bindLegacyEntitlements } from "@/modules/subscription-management/legacy
 import { ensureProductData, prepareStoredPlans } from "./productRepository";
 import type { PoolClient } from "pg";
 import { defaultData } from "@/services/productDefaults";
-import { courseCard } from "./courseCard";
+import { courseAccessCard, courseCard } from "./courseCard";
 import { courseCandidates, dueProjection } from "./coursePageRows";
 import { validRowKey } from "./productRowTransaction";
 import { requiredMigrations as required, rowCoverage } from "./rowCoverage";
@@ -227,7 +227,22 @@ export async function readOrderView(userId: string, orderId?: string): Promise<P
   return { orders: orders.filter(o => o.userId === userId && (orderId === undefined || o.id === orderId)), plans };
 }
 
-function indexedLearningSql(course: boolean, expiry: boolean, withCategories: boolean) {
+// The API alone discards the catalogue after resolving history and grants.
+// A direct grant may use a different scopeId. Keep both keys, including for
+// expired grants. Category/global access needs the whole published set, and
+// local candidates need every Admin alias/tombstone for collision checks.
+const overviewTargets = `, targets AS (
+    SELECT id FROM history
+    UNION ALL SELECT unnest(ARRAY[g->>'courseId', g->>'scopeId'])
+      FROM learner, unnest(learner.entitlements) g
+  )`;
+const overviewFilter = `AND (id IN (SELECT id FROM targets)
+    OR EXISTS (SELECT FROM learner, unnest(learner.entitlements) g
+      WHERE g->>'courseId'='*' OR g->>'scope'<>'course')
+    OR EXISTS (SELECT FROM orm_rows c WHERE c.table_name='courses'
+      AND c.id=ANY(ARRAY(SELECT id FROM targets)) AND c.payload->>'origin' IS DISTINCT FROM 'admin'))`;
+
+function indexedLearningSql(course: boolean, expiry: boolean, withCategories: boolean, overviewOnly = false) {
   const restrict = course ? "AND payload->>'courseId' IN (SELECT id FROM candidates WHERE route_match)" : "";
   const tables = course ? [...learningTables, "adminCatalogueSnapshot"] : learningTables;
   const learner = `SELECT ${accountRows}, ${ownedRows("entitlements")},
@@ -242,9 +257,10 @@ function indexedLearningSql(course: boolean, expiry: boolean, withCategories: bo
       SELECT r->>'courseId' AS id FROM learner, unnest(learner."studyRecords") r
       UNION ALL SELECT e->>'courseId' FROM learner, unnest(learner."studyEvents") e
         WHERE e->>'accessContext' IS DISTINCT FROM 'preview'
-    )
+    )${overviewOnly ? overviewTargets : ""}
     SELECT learner.*, ARRAY(SELECT CASE WHEN id IN (SELECT id FROM history) THEN payload::json
-      ELSE ${courseCard("payload", false)} END FROM orm_rows WHERE table_name='courses' ${orderBy}) AS courses
+      ELSE ${overviewOnly ? courseAccessCard : courseCard("payload", false)} END
+      FROM orm_rows WHERE table_name='courses' ${overviewOnly ? overviewFilter : ""} ${orderBy}) AS courses
     ${withCategories ? ', portal.categories AS "portalCategories"' : ""}
     FROM learner ${withCategories ? "CROSS JOIN (SELECT count(*) AS copies, json_agg(payload->'categories')->0 AS categories FROM orm_rows WHERE table_name='doc:portalContent') portal WHERE portal.copies<=1" : ""}`;
 }
@@ -407,8 +423,18 @@ export async function readSubscriptionView(userId: string): Promise<Subscription
   return owned(await selectAccount<SubscriptionView>(billing, userId, []) ?? await ensureProductData(), userId);
 }
 
-// Each connection may reuse a plan for each projection. The migration set,
-// overlay coverage, ownership and grants are evaluated again on every call.
+// Keep legacy JSON joins out of the normal overview plan. Card rendering
+// still uses the combined statement, including on partially migrated stores.
+const indexedOverview = {
+  name: "lg_learning_indexed_overview_v1",
+  text: `WITH indexed AS MATERIALIZED (${indexedLearningSql(false, false, false)})
+      SELECT true AS covered, row_to_json(current_view) AS result FROM indexed current_view`,
+};
+
+type LearningProjection =
+  | { covered: true; result: LearningView }
+  | { covered: false; result: LearningView & { overrides: LearningView["plans"] } };
+
 function learningProjection(withCategories: boolean) {
   // The legacy query uses $2 for its table allowlist and $3 for this learner.
   // Keep both branches on one snapshot. Only a miss can open the old file.
@@ -425,14 +451,44 @@ function learningProjection(withCategories: boolean) {
 const overviewProjection = learningProjection(false);
 const cardsProjection = learningProjection(true);
 
+// Bind the publication fence and the learner snapshot to the same statement.
+// Only a certified, fully indexed store may serve this fast path.
+function deliveredView(name: string, cards: boolean, overviewOnly = false) {
+  return {
+    name,
+    text: `SELECT row_to_json(v) AS result
+           FROM (${indexedLearningSql(false, false, cards, overviewOnly)}) v
+           WHERE EXISTS (SELECT FROM course_delivery_origin WHERE source=$3 AND ready)`,
+  };
+}
+const deliveredCards = deliveredView("lg_delivered_cards_v1", true);
+const deliveredDashboard = deliveredView("lg_delivered_overview_v1", false);
+const deliveredOverview = deliveredView("lg_delivered_overview_v3", false, true);
+
+export async function readDeliveredLearningView(userId: string, source: string, cards: boolean, overviewOnly = false) {
+  if (!persistenceEnabled() || !validRowKey(userId)) return;
+  const statement = cards ? deliveredCards : overviewOnly ? deliveredOverview : deliveredDashboard;
+  const { rows } = await query<{ result: LearningView }>(statement.text, [required, userId, source], statement.name);
+  if (!rows.length) return;
+  const data = addMissingPlans(rows[0].result);
+  bindLegacyEntitlements(data);
+  return data;
+}
+
 export async function readLearningView(userId: string, withPortalCategories = false): Promise<LearningView> {
   let view: LearningView | undefined;
   if (persistenceEnabled() && validRowKey(userId)) {
     await ensureSchema();
-    const { rows: [row] } = await getPool().query<{ covered: boolean; result: LearningView & { overrides: LearningView["plans"] } }>({
+    const pool = getPool();
+    const current = withPortalCategories ? undefined : (await pool.query<LearningProjection>({
+      ...indexedOverview, values: [required, userId],
+    })).rows[0];
+    // A miss supplies no data. Recheck coverage and read the winning source in
+    // one fresh snapshot in case another writer restored the mirror meanwhile.
+    const row = current ?? (await pool.query<LearningProjection>({
       ...(withPortalCategories ? cardsProjection : overviewProjection),
       values: [required, learningTables.flatMap(name => [name, "doc:" + name]), userId],
-    });
+    })).rows[0];
     if (row?.covered) {
       const current = addMissingPlans(row.result);
       bindLegacyEntitlements(current);

@@ -3,7 +3,7 @@ import type { LessonBookmark, LessonBookmarks, LessonBookmarksByLanguage } from 
 import type { ProductStudyRecord } from "@/contracts/product";
 import { dataMigrations } from "@/db/data-migrations";
 import { persistenceEnabled } from "@/services/persistence/config";
-import { ensureSchema, getPool, query } from "@/services/persistence/db";
+import { ensureSchema, getPool } from "@/services/persistence/db";
 import { readBookmarkView, type BookmarkView } from "./learnerReads";
 import { lockStudy } from "./productRowTransaction";
 
@@ -14,8 +14,11 @@ const slotSchema = `
       AND convalidated) AS "hasOwners"`;
 const validKey = (key: string) => typeof key === "string" && key.length > 0 && key.isWellFormed() && !key.includes("\0");
 
-async function bookmarkSchema() {
-  return (await query<{ ready: boolean; hasOwners: boolean }>(slotSchema)).rows[0];
+async function bookmarkSchema(client: PoolClient, forWrite = false) {
+  // Aggregate writers hold the exclusive barrier. Acquire its shared form
+  // with the schema probe, before taking the learner/course lock.
+  const text = forWrite ? slotSchema + " FROM pg_advisory_xact_lock_shared(719301, 1)" : slotSchema;
+  return (await client.query<{ ready: boolean; hasOwners: boolean }>(text)).rows[0];
 }
 
 async function inBookmarkTransaction<T>(readOnly: boolean, operation: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -62,10 +65,12 @@ async function hasParent(client: PoolClient, record: ProductStudyRecord, hasOwne
 const requiredBookmarkMigrations = dataMigrations.map(migration => migration.id);
 
 async function readOwnedBookmarkView(client: PoolClient, userId: string, courseId: string, forWrite = false) {
-  const { rows } = await client.query<BookmarkView>(`
+  // Match the primary key’s default collation for lookup and the owner key’s C collation for identity.
+  const text = `
     WITH owned AS MATERIALIZED (
-      SELECT stored.payload FROM study_record_keys AS owner
-      JOIN orm_rows AS stored ON stored.table_name='studyRecords' AND stored.id=owner.record_id
+      SELECT stored.id, stored.payload FROM study_record_keys AS owner
+      JOIN orm_rows AS stored ON stored.table_name='studyRecords'
+        AND stored.id=owner.record_id COLLATE "default" AND stored.id=owner.record_id
       WHERE owner.user_id=$1 AND owner.course_id=$2
       ${forWrite ? "FOR UPDATE OF stored" : ""}
     )
@@ -78,6 +83,7 @@ async function readOwnedBookmarkView(client: PoolClient, userId: string, courseI
           OR COALESCE(NULLIF(payload->>'scopeId', ''), payload->>'courseId')=$2)
         ORDER BY study_position NULLS LAST, id COLLATE "C") AS entitlements
     FROM product_row_state WHERE singleton AND ordered_rows
+      AND NOT EXISTS (SELECT FROM owned WHERE payload->'id' IS DISTINCT FROM to_jsonb(id))
       AND NOT EXISTS (SELECT id FROM unnest($3::text[]) required(id) EXCEPT SELECT id FROM data_migrations)
       AND NOT EXISTS (SELECT FROM orm_rows WHERE table_name IN
         ('doc:courses','doc:studyRecords','doc:entitlements','doc:studyEvents','doc:dataMigrations','doc:catalogueMigrations')
@@ -88,7 +94,11 @@ async function readOwnedBookmarkView(client: PoolClient, userId: string, courseI
       AND (NOT $4::boolean OR NOT EXISTS (SELECT FROM orm_rows WHERE table_name='studyEvents'
         AND payload->>'userId'=$1 AND payload->>'courseId'=$2
         AND (payload->'accessContext' IS DISTINCT FROM '"entitled"'::jsonb OR NOT EXISTS (SELECT FROM owned))))
-  `, [userId, courseId, requiredBookmarkMigrations, forWrite]);
+  `;
+  const { rows } = await client.query<BookmarkView>({
+    name: forWrite ? "lg_bookmark_locked_v2" : "lg_bookmark_read_v2",
+    text, values: [userId, courseId, requiredBookmarkMigrations, forWrite]
+  });
   const view = rows[0];
   const course = view?.courses[0];
   if (!course || course.id !== courseId || !course.category || course.adminHidden
@@ -113,13 +123,13 @@ async function readSlots(client: PoolClient, recordId: string, lessonId?: string
 
 export async function readIndexedBookmark(userId: string, courseId: string) {
   if (!persistenceEnabled() || !validKey(userId) || !validKey(courseId)) return undefined;
-  const schema = await bookmarkSchema();
-  if (!schema.ready) return readBookmarkView(userId, courseId);
   return inBookmarkTransaction(true, async client => {
-    const view = (schema.hasOwners ? await readOwnedBookmarkView(client, userId, courseId) : undefined)
-      ?? await readBookmarkView(userId, courseId, { client });
+    const schema = await bookmarkSchema(client);
+    if (!schema.ready) return readBookmarkView(userId, courseId, { client });
+    const owned = schema.hasOwners ? await readOwnedBookmarkView(client, userId, courseId) : undefined;
+    const view = owned ?? await readBookmarkView(userId, courseId, { client });
     const raw = view?.studyRecords[0];
-    if (view && raw && indexedMap(raw) && await hasParent(client, raw, schema.hasOwners)) {
+    if (view && raw && indexedMap(raw) && (owned || await hasParent(client, raw, schema.hasOwners))) {
       view.studyRecords[0] = { ...raw, lessonBookmarksByLanguage: await readSlots(client, raw.id) };
     }
     return view;
@@ -132,20 +142,17 @@ export async function writeIndexedBookmark(userId: string, courseId: string, les
   prepare: (view: BookmarkView) => BookmarkChange | undefined): Promise<LessonBookmark | undefined> {
   if (!persistenceEnabled() || ![userId, courseId, lessonId].every(validKey)
     || Buffer.byteLength(lessonId) > 1024) return undefined;
-  const schema = await bookmarkSchema();
-  if (!schema.ready) return undefined;
   return inBookmarkTransaction(false, async client => {
-    // Older aggregate writers take the exclusive form of the same barrier.
-    // The user/course lock also protects first record creation and its cursor.
-    await client.query("SELECT pg_advisory_xact_lock_shared(719301, 1)");
+    const schema = await bookmarkSchema(client, true);
+    if (!schema.ready) return undefined;
     await lockStudy(client, userId, courseId);
-    const view = (schema.hasOwners ? await readOwnedBookmarkView(client, userId, courseId, true) : undefined)
-      ?? await readBookmarkView(userId, courseId, { client, forWrite: true });
+    const owned = schema.hasOwners ? await readOwnedBookmarkView(client, userId, courseId, true) : undefined;
+    const view = owned ?? await readBookmarkView(userId, courseId, { client, forWrite: true });
     if (!view) return undefined;
     const previous = view.studyRecords[0];
     if (previous) {
       if (previous.accessContext !== "entitled" || Buffer.byteLength(previous.id) > 1024
-        || !await hasParent(client, previous, schema.hasOwners)) return undefined;
+        || (!owned && !await hasParent(client, previous, schema.hasOwners))) return undefined;
       if (indexedMap(previous)) {
         view.studyRecords[0] = { ...previous, lessonBookmarksByLanguage: await readSlots(client, previous.id, lessonId) };
       } else if (previous.lessonBookmarksByLanguage != null || Object.keys(previous.lessonBookmarks ?? {}).length) {

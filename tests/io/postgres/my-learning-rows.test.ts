@@ -117,6 +117,37 @@ test("My Learning reads the current learner's history, subscription and receipts
       await editProductData(data => { data.users[0].nickname = "New name"; });
       assert.deepEqual(await cards(), before);
     });
+    await t.test("a restored mirror wins over the legacy file if access changes after an overview miss", async () => {
+      await query("INSERT INTO orm_rows(table_name,id,payload) VALUES ('doc:entitlements','entitlements','[]')");
+      const pool = getPool();
+      const execute = pool.query;
+      let restored = false;
+      await admin.query("BEGIN");
+      try {
+        // A fallback that went straight to the old file would block here.
+        await admin.query(`LOCK TABLE ${schema}.app_files IN ACCESS EXCLUSIVE MODE`);
+        Object.assign(pool, { async query(...args: unknown[]) {
+          const result = await Reflect.apply(execute, this, args);
+          if (!restored && result.rowCount === 0) {
+            pool.query = execute;
+            // Commit both changes between the failed lookup and its retry.
+            await query(`WITH cleared AS (
+              DELETE FROM orm_rows WHERE table_name='doc:entitlements' AND id='entitlements'
+            ) UPDATE orm_rows SET payload=payload || '{"state":"revoked"}'::jsonb
+              WHERE table_name='entitlements' AND id='granta'`);
+            restored = true;
+          }
+          return result;
+        } });
+        const view = await readLearningView("a");
+        assert.ok(restored);
+        assert.deepEqual(view.entitlements.map(g => [g.id, g.state]), [["granta", "revoked"]]);
+        assert.deepEqual((await getLearningDashboard("a")).overview.entitlements, []);
+      } finally {
+        pool.query = execute;
+        await admin.query("ROLLBACK");
+      }
+    });
     await t.test("the legacy default category applies to base courses, never to missing ORM fields", async () => {
       const ids = ["legacy-base", "legacy-overlay"];
       await editProductData(data => {

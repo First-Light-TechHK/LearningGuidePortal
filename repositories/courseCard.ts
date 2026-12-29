@@ -2,7 +2,7 @@ import type { ProductCourse, ProductCourseDetailCopy, ProductLesson } from "@/co
 
 // Project metadata in one pass. Never ship sections or archived lesson bodies
 // for a course used only to resolve catalogue identity, visibility or a card.
-export function courseCard(item = "payload", includeDescription = true) {
+function projectCard(item: string, shape: "access" | "card" | "description") {
   if (!/^(?:[a-zA-Z_]+\.)?(?:payload|item)$/.test(item)) throw new Error("Invalid course column");
   const source = item === "item"
     ? "json_to_record(CASE WHEN json_typeof(item) = 'object' THEN item ELSE '{}'::json END)"
@@ -11,10 +11,18 @@ export function courseCard(item = "payload", includeDescription = true) {
     SELECT fields.*, '[]'::json AS sections FROM ${source}
       AS fields(id json, slug json, status json, origin json, "adminCourseId" json, "adminConflictedId" json,
         "adminHidden" json, "adminCatalogueUnavailable" json, "categoryUnmapped" json, "categoryId" json,
-        category json, title json, "titlesByLanguage" json, "thumbnailPath" json, cover json
-        ${includeDescription ? ', "shortDescription" json, subtitle json, description json' : ""})
+        category json
+        ${shape === "access" ? "" : ', title json, "titlesByLanguage" json, "thumbnailPath" json, cover json'}
+        ${shape === "description" ? ', "shortDescription" json, subtitle json, description json' : ""})
   ) card)`;
 }
+
+export function courseCard(item = "payload", includeDescription = true) {
+  return projectCard(item, includeDescription ? "description" : "card");
+}
+
+// Non-history courses still determine shadowed IDs, publication and category grants.
+export const courseAccessCard = projectCard("payload", "access");
 
 type CatalogueLesson = Partial<Pick<ProductLesson, "durationMinutes" | "videoDurationSeconds">>;
 

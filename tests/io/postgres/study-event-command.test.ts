@@ -172,6 +172,18 @@ test("the study event route persists and replays only the authorized course rows
       assert.equal(await snapshot(), beforeSnapshot);
     });
 
+    await t.test("an event suppressed without a database error cannot commit the progress update", async () => {
+      await control.query(`CREATE FUNCTION ${schema}.skip_event() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RETURN NULL; END $$;
+        CREATE TRIGGER skip_event BEFORE INSERT ON ${schema}.orm_rows FOR EACH ROW
+        WHEN (NEW.table_name='studyEvents' AND NEW.payload->>'clientEventId'='suppressed-event')
+        EXECUTE FUNCTION ${schema}.skip_event()`);
+      const before = await versions();
+      const failed = await send(tokenA, a, command(alpha, second, "suppressed-event", { event: "text_progress", seconds: 9 }));
+      assert.equal(failed.status, 400);
+      assert.deepEqual(await versions(), before);
+    });
+
     await control.query(`ALTER TABLE ${schema}.unavailable_app_files RENAME TO app_files`);
     snapshotOffline = false;
     await t.test("the existing lesson session reads back completion for just the original course", async () => {

@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import type { ProductCourse, ProductData } from "@/contracts/product";
 import type { PortalCategory } from "@/lib/portalContent";
 import { persistenceEnabled } from "@/services/persistence/config";
@@ -16,10 +17,12 @@ const courseRows = (cards: boolean) => `to_json(ARRAY(SELECT ${cards ? courseCar
 export async function readCatalogueRows(cards: boolean, userId?: string) {
   if (!persistenceEnabled() || userId !== undefined && !validRowKey(userId)) return undefined;
   const withGrants = userId !== undefined;
+  const cardStatement = withGrants ? "lg_catalogue_granted_cards_v1" : "lg_catalogue_cards_v1";
   const { rows } = await query<Picker>(`SELECT ${courseRows(cards)},
     ${withGrants ? "ARRAY(SELECT payload FROM orm_rows WHERE table_name='entitlements' AND payload->>'userId'=$2 ORDER BY study_position NULLS LAST, id COLLATE \"C\")" : "ARRAY[]::jsonb[]"} AS entitlements
     FROM product_row_state WHERE ${rowCoverage(withGrants ? ["courses", "entitlements"] : ["courses"])}`,
-    withGrants ? [requiredMigrations, userId] : [requiredMigrations]);
+    withGrants ? [requiredMigrations, userId] : [requiredMigrations],
+    cards ? cardStatement : undefined);
   return rows[0];
 }
 
@@ -49,7 +52,8 @@ export async function readCatalogueCategoryLabels() {
 export async function readCatalogueRevision() {
   if (!persistenceEnabled()) return undefined;
   const { rows } = await query<Pick<Catalogue, "adminCatalogueSnapshot">>(
-    `SELECT catalogue AS "adminCatalogueSnapshot" FROM product_row_state WHERE ${coverage}`, [requiredMigrations]);
+    `SELECT catalogue AS "adminCatalogueSnapshot" FROM product_row_state WHERE ${coverage}`,
+    [requiredMigrations], "lg_catalogue_revision_v1");
   return rows[0];
 }
 
@@ -65,16 +69,7 @@ export function changeCatalogue(adminIds: string[], apply: (view: Catalogue, res
     const known = new Set(view.courses.filter(c => c.origin === "admin").map(c => c.adminCourseId));
     // Existing Admin IDs never need a fresh key. Only new IDs must account
     // for orphaned grants, plans and study records from older slug renames.
-    const reserved = adminIds.some(id => !known.has(id))
-      ? (await client.query<{ key: string }>(`SELECT DISTINCT key FROM orm_rows
-          CROSS JOIN LATERAL (VALUES (payload->>'courseId'),
-            (CASE WHEN payload->>'scope'='course' OR (COALESCE(payload->>'scope','')=''
-                AND payload->>'courseId' IS DISTINCT FROM '*') THEN payload->>'scopeId' END)) refs(key)
-          WHERE table_name IN ('studyRecords','studyEvents','entitlements','subscriptions','plans')
-            AND key IS NOT NULL
-          UNION SELECT plan->>'courseId' FROM jsonb_array_elements($1::jsonb) plan
-            WHERE NOT EXISTS (SELECT FROM orm_rows WHERE table_name='plans' AND id=plan->>'id')`,
-          [JSON.stringify(defaultData().plans)])).rows.map(row => row.key) : [];
+    const reserved = adminIds.some(id => !known.has(id)) ? await reservedCourseKeys(client) : [];
     const revision = view.adminCatalogueSnapshot?.revision;
     const before = view.courses.map(row => JSON.stringify(row));
     if (!apply(view, reserved)) return false;
@@ -116,4 +111,35 @@ export function changeSyllabus(adminId: string, apply: (course: ProductCourse) =
       [view.course.id, JSON.stringify(view.course)]);
     return true;
   });
+}
+
+type GroupCourse = Pick<ProductCourse, "id" | "slug" | "title" | "status" | "origin" |
+  "adminCourseId" | "adminConflictedId" | "adminHidden" | "adminCatalogueUnavailable">;
+
+// Keep the whole identity set, including hidden and retired aliases. A group
+// label needs neither the course copy and artwork nor a viewer's grants.
+const groupCourses = `SELECT (
+    SELECT COALESCE(json_agg(fields ORDER BY r.study_position NULLS LAST, r.id COLLATE "C"), '[]'::json)
+    FROM orm_rows r CROSS JOIN LATERAL jsonb_to_record(r.payload) AS fields(
+      id json, slug json, title json, status json, origin json, "adminCourseId" json,
+      "adminConflictedId" json, "adminHidden" json, "adminCatalogueUnavailable" json)
+    WHERE r.table_name='courses'
+  ) AS courses FROM product_row_state WHERE ${rowCoverage(["courses"])}`;
+
+export async function readGroupCourseRows() {
+  if (!persistenceEnabled()) return undefined;
+  const { rows } = await query<{ courses: GroupCourse[] }>(groupCourses, [requiredMigrations], "lg_group_courses_v1");
+  return rows[0];
+}
+
+export async function reservedCourseKeys(client: PoolClient) {
+  return (await client.query<{ key: string }>(`SELECT DISTINCT key FROM orm_rows
+          CROSS JOIN LATERAL (VALUES (payload->>'courseId'),
+            (CASE WHEN payload->>'scope'='course' OR (COALESCE(payload->>'scope','')=''
+                AND payload->>'courseId' IS DISTINCT FROM '*') THEN payload->>'scopeId' END)) refs(key)
+          WHERE table_name IN ('studyRecords','studyEvents','entitlements','subscriptions','plans')
+            AND key IS NOT NULL
+          UNION SELECT plan->>'courseId' FROM jsonb_array_elements($1::jsonb) plan
+            WHERE NOT EXISTS (SELECT FROM orm_rows WHERE table_name='plans' AND id=plan->>'id')`,
+          [JSON.stringify(defaultData().plans)])).rows.map(row => row.key);
 }

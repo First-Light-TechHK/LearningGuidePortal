@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { Client } from "pg";
 import type { LessonBookmarkInput } from "@/contracts/lesson-bookmark";
+import { readIndexedBookmark, writeIndexedBookmark } from "@/repositories/bookmarkRows";
 import { editProductData } from "@/repositories/productRepository";
 import { ensureSchema, getPool, postgresSsl } from "@/services/persistence/db";
 import { defaultData } from "@/services/productDefaults";
@@ -106,6 +107,29 @@ test("relational lesson bookmarks retain the established product and compatibili
       assert.deepEqual(await record("learner"), r);
       assert.deepEqual(await positions("other"), backfilled);
       assert.equal(await document(), before);
+    });
+
+    await t.test("an indexed read and an unchanged replay each use a single pool checkout", async () => {
+      const before = await positions("learner");
+      const pool = getPool();
+      let acquisitions = 0;
+      const acquired = () => { acquisitions++; };
+      pool.on("acquire", acquired);
+      try {
+        const view = await readIndexedBookmark("learner", courseId);
+        assert.deepEqual(view?.studyRecords[0].lessonBookmarksByLanguage?.["en-GB"]?.[lessonId]?.text, before[0].position);
+        assert.equal(acquisitions, 1);
+        acquisitions = 0;
+        const replay = await writeIndexedBookmark("learner", courseId, lessonId, state => {
+          const bookmark = state.studyRecords[0].lessonBookmarksByLanguage?.["en-GB"]?.[lessonId]?.text;
+          return bookmark ? { bookmark } : undefined;
+        });
+        assert.deepEqual(replay, before[0].position);
+        assert.equal(acquisitions, 1);
+      } finally {
+        pool.off("acquire", acquired);
+      }
+      assert.deepEqual(await positions("learner"), before);
     });
 
     await t.test("bookmark GET reads the installed slot instead of the compatibility payload", async () => {

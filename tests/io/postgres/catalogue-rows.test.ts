@@ -8,6 +8,7 @@ import { GET as getCatalogue } from "@/app/api/portal/courses/route";
 import { totalCourseMinutes } from "@/lib/courseDuration";
 import { localizedCourseCopy, localizedCourseTitle } from "@/lib/courseTitles";
 import { readCatalogueCardRows, readCatalogueRows } from "@/repositories/catalogueRows";
+import { readReminderNotices } from "@/repositories/notificationRows";
 import { defaultData } from "@/services/productDefaults";
 import { editProductData, readProductData } from "@/repositories/productRepository";
 import { ensureSchema, getPool, postgresSsl, query } from "@/services/persistence/db";
@@ -52,6 +53,33 @@ test("Admin catalogue changes and public readers use course rows even when the b
     await editProductData(data => {
       data.entitlements.push({ id: "orphan", userId: "reader", courseId: item.slug, scope: "course",
         scopeId: item.slug, source: "purchase", state: "active", validTo: "2099-01-01T00:00:00Z" });
+      const notice = { body: "Meeting", title: "Reminder", createdAt: "2026-01-01T00:00:00Z", readAt: null };
+      data.notifications.push(
+        { ...notice, id: "legacy", userId: "reader" },
+        { ...notice, id: "peer", userId: "other" },
+        { ...notice, id: "live", userId: "reader", title: "Live", templateId: "LIVE_SESSION_REMINDER" },
+      );
+    });
+    await t.test("group cards and reminders reuse separate statements without retaining the last reader or filter", async () => {
+      // The sequential pool returns its last idle connection. Measure reuse in that backend only.
+      const usage = async () => (await query<{ pid: number; calls: Record<string, number> }>(
+        `SELECT pg_backend_pid() AS pid, COALESCE(json_object_agg(name, generic_plans + custom_plans), '{}'::json) AS calls
+         FROM pg_prepared_statements WHERE NOT from_sql`)).rows[0];
+      const before = await usage();
+      for (let pass = 0; pass < 6; pass++) {
+        const reader = await readCatalogueRows(true, "reader");
+        assert.deepEqual(reader?.entitlements.map(grant => grant.id), ["orphan"]);
+        assert.deepEqual((await readCatalogueRows(true))?.entitlements, []);
+        assert.deepEqual((await readCatalogueRows(true, "other"))?.entitlements, []);
+        const notices = async (id: string, titles: string[]) => (await readReminderNotices(id, titles))?.map(row => row.id);
+        assert.deepEqual(await notices("reader", ["Reminder"]), ["legacy", "live"]);
+        assert.deepEqual(await notices("other", ["Reminder"]), ["peer"]);
+        assert.deepEqual(await notices("reader", []), ["live"]);
+      }
+      const after = await usage();
+      assert.equal(after.pid, before.pid);
+      const reused = Object.entries(after.calls).filter(([name, count]) => count - (before.calls[name] ?? 0) >= 6);
+      assert.equal(reused.length, 3, "public cards, learner cards and reminder filters should each reuse a statement");
     });
     await admin.query("BEGIN");
     try {
@@ -80,6 +108,63 @@ test("Admin catalogue changes and public readers use course rows even when the b
     assert.equal(changed.courses.find(row => row.adminCourseId === item.id)?.status, "archived");
     await editProductData(() => undefined);
     assert.deepEqual((await readProductData()).adminCatalogueSnapshot, changed.adminCatalogueSnapshot);
+
+    await t.test("a 304 keeps the live PostgreSQL view and cannot mask a concurrent catalogue change", async () => {
+      const upstream = globalThis.fetch;
+      const tag = '"lg-catalogue-v1-aaaaaaaa-aaaa-8aaa-8aaa-aaaaaaaaaaaa"';
+      const requests: (string | null)[] = [];
+      const peerRevision = randomUUID();
+      const mirrored = async () => (await admin.query(`
+        SELECT catalogue->>'revision' AS revision, payload->>'status' AS status
+        FROM ${schema}.product_row_state, ${schema}.orm_rows
+        WHERE singleton AND table_name='courses' AND payload->>'adminCourseId'=$1`, [item.id])).rows;
+      online = true;
+      globalThis.fetch = async (input, init) => {
+        const sent = new Headers(init?.headers).get("If-None-Match");
+        requests.push(sent);
+        if (sent === tag) {
+          if (!online) {
+            // Another writer commits a different shared revision before this old 304 arrives.
+            const peer = await admin.query(`WITH stamp AS (
+              UPDATE ${schema}.orm_rows SET payload=jsonb_set(payload,'{revision}',to_jsonb($1::text))
+              WHERE table_name='doc:adminCatalogueSnapshot' AND id='adminCatalogueSnapshot' RETURNING payload)
+              UPDATE ${schema}.product_row_state SET catalogue=stamp.payload FROM stamp WHERE singleton`, [peerRevision]);
+            assert.equal(peer.rowCount, 1);
+          }
+          return new Response(null, { status: 304, headers: { ETag: tag } });
+        }
+        const response = await upstream(input, init);
+        if (online) response.headers.set("ETag", tag);
+        return response;
+      };
+      try {
+        const first = (await listPublishedCourses()).find(row => row.slug === item.slug);
+        assert.ok(first);
+        const published = await mirrored();
+        assert.equal(published.length, 1);
+        assert.ok(published[0].revision);
+        assert.equal(published[0].status, "published");
+        // A syllabus writer can change the detail without changing the catalogue revision.
+        await admin.query(`UPDATE ${schema}.orm_rows SET payload=jsonb_set(payload,'{sections,0,title}',to_jsonb($1::text))
+          WHERE table_name='courses' AND id=$2`, ["Peer syllabus", first.id]);
+        const current = (await listPublishedCourses()).find(row => row.id === first.id);
+        assert.equal(current?.sections[0]?.title, "Peer syllabus");
+        assert.deepEqual(await mirrored(), published);
+        assert.deepEqual(requests, [null, tag]);
+
+        online = false;
+        assert.equal((await listPublishedCourses("card")).some(row => row.id === first.id), false);
+        assert.deepEqual(requests, [null, tag, tag, null]);
+        const withdrawn = await mirrored();
+        assert.equal(withdrawn.length, 1);
+        assert.equal(withdrawn[0].status, "archived");
+        assert.notEqual(withdrawn[0].revision, peerRevision);
+        assert.notEqual(withdrawn[0].revision, published[0].revision);
+      } finally {
+        online = false;
+        globalThis.fetch = upstream;
+      }
+    });
 
     online = true;
     const checkUnrelated = async () => {
