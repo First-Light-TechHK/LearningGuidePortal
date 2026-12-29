@@ -68,7 +68,7 @@ test("the runtime bootstrap creates every 017 and 018 table and both artifacts r
   await getPool().query(MIGRATION);
   await getPool().query(MIGRATION_V2);
   await getPool().query(MIGRATION_V2);
-  const columns = await rows<{ column_name: string; is_nullable: string }>("SELECT column_name, is_nullable FROM information_schema.columns WHERE table_name = 'helpdesk_tickets' AND column_name IN ('flagged_at', 'flagged_by') ORDER BY column_name");
+  const columns = await rows<{ column_name: string; is_nullable: string }>("SELECT column_name, is_nullable FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'helpdesk_tickets' AND column_name IN ('flagged_at', 'flagged_by') ORDER BY column_name");
   assert.deepEqual(columns, [{ column_name: "flagged_at", is_nullable: "YES" }, { column_name: "flagged_by", is_nullable: "YES" }]);
   const constraints = await rows<{ definition: string }>(`SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conrelid = 'helpdesk_ticket_events'::regclass AND contype = 'u'`);
   assert.ok(constraints.some((row) => row.definition === "UNIQUE (subject, sequence)"));
@@ -440,7 +440,7 @@ test("v2 in PostgreSQL: assist log rows, first-wins feedback under a race, the h
 test("019 in PostgreSQL: re-applies; declined is stored with the ticket; undelivered outcomes are listed least recently tried first; mark_read ignores agent-only events", async () => {
   await getPool().query(MIGRATION_019);
   await getPool().query(MIGRATION_019);
-  const columns = await rows<{ column_name: string }>("SELECT column_name FROM information_schema.columns WHERE table_name = 'helpdesk_assist_log' AND column_name LIKE 'feedback_%' ORDER BY column_name");
+  const columns = await rows<{ column_name: string }>("SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'helpdesk_assist_log' AND column_name LIKE 'feedback_%' ORDER BY column_name");
   assert.deepEqual(columns.map((row) => row.column_name), ["feedback_attempted_at", "feedback_delivered_at"]);
   let clock = Date.parse("2026-10-28T06:00:00.000Z");
   const now = () => new Date(clock);
@@ -544,7 +544,7 @@ test("020 by the runtime bootstrap: a database at 019 with logged answers gains 
   await coldStartBootstrap();
   const table = await rows<{ name: string | null }>("SELECT to_regclass('helpdesk_ai_ratings')::text AS name");
   assert.equal(table[0].name, "helpdesk_ai_ratings");
-  const column = await rows<{ data_type: string }>("SELECT data_type FROM information_schema.columns WHERE table_name = 'helpdesk_assist_log' AND column_name = 'alternatives'");
+  const column = await rows<{ data_type: string }>("SELECT data_type FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'helpdesk_assist_log' AND column_name = 'alternatives'");
   assert.deepEqual(column, [{ data_type: "jsonb" }]);
   const stored = await repository.findAssist(old.id);
   assert.equal(stored?.answer, "Use **Forgot password**.", "the old row is kept");
@@ -599,7 +599,7 @@ test("022 in PostgreSQL: re-applies; the bootstrap adds order_id to a database a
   // Back to the 020 schema, keeping the ticket.
   await getPool().query("ALTER TABLE helpdesk_tickets DROP COLUMN order_id");
   await coldStartBootstrap();
-  const column = await rows<{ data_type: string; is_nullable: string }>("SELECT data_type, is_nullable FROM information_schema.columns WHERE table_name = 'helpdesk_tickets' AND column_name = 'order_id'");
+  const column = await rows<{ data_type: string; is_nullable: string }>("SELECT data_type, is_nullable FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'helpdesk_tickets' AND column_name = 'order_id'");
   assert.deepEqual(column, [{ data_type: "text", is_nullable: "YES" }]);
   assert.equal((await createPostgresHelpdeskRepository().findTicket(old.ticket.id))?.ticket.orderId, null, "an old ticket has no order");
   const created = await linked.createTicket(learner, { ...input("Paid but locked"), orderId: ORDER }, randomUUID());

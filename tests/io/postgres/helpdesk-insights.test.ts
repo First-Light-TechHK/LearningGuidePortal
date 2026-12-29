@@ -85,7 +85,7 @@ test("the runtime bootstrap creates the 024 objects and the artifact re-applies 
   assert.deepEqual(present.map((item) => item.name), ["helpdesk_job_runs", "helpdesk_assist_outcomes", "helpdesk_assist_log_retention_idx", "helpdesk_job_runs_daily_idx"]);
   await getPool().query(MIGRATION_024);
   await getPool().query(MIGRATION_024);
-  const columns = await rows<{ column_name: string }>("SELECT column_name FROM information_schema.columns WHERE table_name = 'helpdesk_assist_log' AND column_name = 'scrubbed_at'");
+  const columns = await rows<{ column_name: string }>("SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'helpdesk_assist_log' AND column_name = 'scrubbed_at'");
   assert.equal(columns.length, 1);
 });
 
