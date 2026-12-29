@@ -125,16 +125,14 @@ export async function readSettingsSessionRows(tokenHash: string): Promise<Sessio
 
     type Session = SessionRows["sessions"][number];
     const { rows: [file] } = await read<{ storage: string; sessions: Session[] | null }>(`
-      WITH file AS (
-        SELECT storage, CASE WHEN storage='db' THEN content::jsonb END AS snapshot
-        FROM app_files WHERE path='learning_guide/product.json'
-      )
-      SELECT storage, CASE WHEN snapshot->'version'='1'::jsonb
-        AND jsonb_typeof(snapshot->'users')='array' AND jsonb_typeof(snapshot->'courses')='array'
-        AND jsonb_typeof(snapshot->'plans')='array' AND jsonb_typeof(snapshot->'sessions')='array'
-        THEN to_jsonb(ARRAY(SELECT old FROM jsonb_array_elements(snapshot->'sessions') old
-          WHERE old->>'id'=ANY($1::text[]))) END AS sessions
-      FROM file`, [[...missing]]);
+      SELECT f.storage, CASE WHEN doc.version::jsonb='1'::jsonb
+        AND json_typeof(doc.users)='array' AND json_typeof(doc.courses)='array'
+        AND json_typeof(doc.plans)='array' AND json_typeof(doc.sessions)='array'
+        THEN ARRAY(SELECT old::jsonb FROM json_array_elements(doc.sessions) old
+          WHERE old->>'id'=ANY($1::text[])) END AS sessions
+      FROM app_files f LEFT JOIN LATERAL json_to_record(CASE WHEN f.storage='db' THEN f.content::json END)
+        AS doc(version json, users json, courses json, plans json, sessions json) ON true
+      WHERE f.path='learning_guide/product.json'`, [[...missing]]);
     if (!file) throw new Error("Stored product snapshot is missing while product rows remain");
     const historical = file.storage === "db" ? file.sessions
       : parseSnapshot(await vfsReadText(systemRoot(), productFile(), read)).sessions;

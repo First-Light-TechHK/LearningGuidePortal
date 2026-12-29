@@ -39,8 +39,8 @@ const isoEnd = "^[0-9]{4}-((01|03|05|07|08|10|12)-(0[1-9]|[12][0-9]|3[01])|(04|0
 const isoSort = "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$";
 
 const accessSource = "authority AS MATERIALIZED (SELECT EXISTS (SELECT FROM student_access_state) AS relational)";
-const legacyOverrides = `COALESCE((SELECT content::jsonb#>'{featureAccess,overrides}'
-  FROM app_files WHERE path='learning_guide/product.json' AND storage='db'), '[]'::jsonb)`;
+const legacyOverrides = `COALESCE((SELECT content::json#>'{featureAccess,overrides}'
+  FROM app_files WHERE path='learning_guide/product.json' AND storage='db'), '[]'::json)`;
 
 // Permit inline historical overrides until 064's import is committed.
 const coverage = `auth_ready AND ${rowCoverage(["users", "subscriptions", "plans", "courses"])}
@@ -88,7 +88,7 @@ async function readPageKeys(read: Read, input: StudentListQuery, at: number, now
       SELECT ${legacyOverrides} AS overrides FROM eligible WHERE NOT relational AND $5::text IS NOT NULL
     ), legacy AS MATERIALIZED (
       SELECT item->>'userId' AS user_id,item->>'feature' AS feature
-      FROM legacy_source CROSS JOIN LATERAL jsonb_array_elements(overrides) AS item
+      FROM legacy_source CROSS JOIN LATERAL json_array_elements(overrides) AS item
     ), filtered AS MATERIALIZED (
       SELECT u.id,u.created_at FROM learners u CROSS JOIN eligible e
       WHERE NOT $12::boolean
@@ -146,7 +146,7 @@ async function readPageData(read: Read, ids: string[]) {
         SELECT jsonb_build_object('userId',o.user_id,'feature',o.feature,'value',o.value)
         FROM page p JOIN student_access_overrides o ON o.user_id=p.id
       ) ELSE ARRAY(
-        SELECT legacy FROM jsonb_array_elements(${legacyOverrides}) AS legacy WHERE legacy->>'userId'=ANY($1::text[])
+        SELECT legacy::jsonb FROM json_array_elements(${legacyOverrides}) AS legacy WHERE legacy->>'userId'=ANY($1::text[])
       ) END AS overrides
     FROM authority`, [ids]);
   return data;

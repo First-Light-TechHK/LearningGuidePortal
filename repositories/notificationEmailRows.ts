@@ -163,7 +163,7 @@ export async function readReminderFacts(execute: typeof query, sessionId: string
 // Project only its session entry and leave document overrides authoritative.
 export async function readLegacyReminderMove(sessionId: string) {
   const { rows: [view] } = await query<{ move: ReminderMove | null }>(`
-    SELECT content::jsonb->'studyGroupMoves'->($1::text) AS move FROM app_files
+    SELECT (content::json->'studyGroupMoves'->($1::text))::jsonb AS move FROM app_files
     WHERE path='learning_guide/product.json' AND storage='db'
       AND NOT EXISTS(SELECT FROM orm_rows WHERE table_name='doc:studyGroupMoves')`, [sessionId]);
   return view;

@@ -66,6 +66,10 @@ const bindingCollections = ["accounts", "emailBindingTokens"];
 const bindingCoverage = "auth_ready AND provider_identities_ready AND " + rowCoverage(bindingCollections);
 const mergeCollections = ["quotes", "orders", "subscriptions", "entitlements", "studyRecords",
   "studyEvents", "conversations", "courses", "authoringActivities", "notifications"];
+// These static names are the same ones used by the merge coverage check.
+// Extract all protected fields once, then test historical rows by owner.
+const historyFields = mergeCollections.map(name => `"${name}" json`).join(", ");
+const historyValues = mergeCollections.map(name => `('${name}',snapshot."${name}")`).join(", ");
 
 async function bindingState(client: PoolClient, merge = false) {
   const coverage = merge
@@ -180,7 +184,10 @@ export async function bindingDelivery(digest: string, acknowledge: (token: Bindi
 async function sourceHistory(client: PoolClient, userId: string) {
   const { rows: [state] } = await client.query<{ found: boolean }>(
     `WITH snapshot AS MATERIALIZED (
-      SELECT content::jsonb AS document FROM app_files WHERE path='learning_guide/product.json' AND storage='db'
+      SELECT doc.* FROM app_files f
+      CROSS JOIN LATERAL json_to_record(CASE WHEN f.storage='db' THEN f.content::json END)
+        AS doc(${historyFields})
+      WHERE f.path='learning_guide/product.json' AND f.storage='db'
     )
     SELECT EXISTS (
       SELECT FROM orm_rows WHERE table_name IN ('quotes','orders','subscriptions','entitlements','studyRecords','studyEvents','conversations')
@@ -190,18 +197,20 @@ async function sourceHistory(client: PoolClient, userId: string) {
         AND payload->'noticePurged' IS DISTINCT FROM 'true'::jsonb
         AND payload->>'title' IS DISTINCT FROM 'Welcome to Learning Guide'
       UNION ALL
-      SELECT FROM snapshot, unnest($2::text[]) AS collection(name),
-        LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(document->collection.name)='array'
-          THEN document->collection.name ELSE '[]'::jsonb END) AS record
+      SELECT FROM snapshot, LATERAL (VALUES
+        ${historyValues}
+      ) AS collection(name, items),
+        LATERAL json_array_elements(CASE WHEN json_typeof(collection.items)='array'
+          THEN collection.items ELSE '[]'::json END) AS record
       WHERE CASE collection.name
         WHEN 'authoringActivities' THEN record->>'actorId'=$1 OR record->>'targetUserId'=$1
-        WHEN 'courses' THEN (record->'authorIds') ? $1
+        WHEN 'courses' THEN (record->'authorIds')::jsonb ? $1
         WHEN 'notifications' THEN record->>'userId'=$1 AND record->>'title' IS DISTINCT FROM 'Welcome to Learning Guide'
         ELSE record->>'userId'=$1
         END
         AND (collection.name='authoringActivities' OR NOT EXISTS (SELECT FROM orm_rows r
           WHERE r.table_name=collection.name AND r.id=record->>'id'))
-    ) AS found`, [userId, mergeCollections]);
+    ) AS found`, [userId]);
   return state.found || await hasIndependentEmailBindingHistory(userId, [], (text, values) => client.query(text, values));
 }
 
