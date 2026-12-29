@@ -485,6 +485,58 @@ test("marking a learner notification and recording its transition are atomic", a
       assert.equal((await setNotificationRead(owner, bell.notifications[0].id, true)).unreadCount, 6);
     });
 
+    await t.test("bell results stay bounded as another inbox and the learner's own history grow", async t => {
+      const owner = "growth-owner", other = "growth-other";
+      const instant = new Date();
+      const recent = new Date(instant.getTime() - 60_000).toISOString();
+      const earlier = new Date(instant.getTime() - 86_400_000).toISOString();
+      const notices = (userId: string, createdAt: string, count: number) => Array.from({ length: count }, (_, i) => ({
+        ...first, userId, createdAt, eventKey: userId + "-" + createdAt + "-" + i,
+        id: `notification_${Date.parse(createdAt)}_${i.toString(16).padStart(8, "0")}`,
+        readAt: createdAt === earlier && i % 2 === 0 ? recent : null,
+      }));
+      const head = notices(owner, recent, 8);
+      await editProductData(data => {
+        for (const id of [owner, other]) data.users.push({ ...learner, id, email: id + "@example.test" });
+        data.notifications.push(...head);
+      });
+
+      // Count all decoded PG results, including arrays inside one row, before JS can trim them.
+      // This measures returned data, not the server-side work needed for exact counts.
+      const bell = async () => {
+        const pool = getPool(), execute = pool.query;
+        let bytes = 0;
+        Object.assign(pool, { async query(...args: unknown[]) {
+          const result = await Reflect.apply(execute, this, args);
+          bytes += Buffer.byteLength(JSON.stringify(result.rows));
+          return result;
+        } });
+        try {
+          const page = await listLearnerNotifications(owner, { now: instant, limit: 5 });
+          assert.ok(bytes > 0, "missing PG observation");
+          t.diagnostic(`bell: total=${page.total} unread=${page.unreadCount} decoded bytes=${bytes}`);
+          return { page, bytes };
+        } finally {
+          pool.query = execute;
+        }
+      };
+      const baseline = await bell();
+      assert.deepEqual(baseline.page.items.map(item => item.id), head.toReversed().slice(0, 5).map(item => item.id));
+      assert.ok(baseline.page.nextCursor);
+      assert.equal(baseline.page.total, 8);
+      assert.equal(baseline.page.unreadCount, 8);
+      await editProductData(data => { data.notifications.push(...notices(other, instant.toISOString(), 100)); });
+      const foreign = await bell();
+      assert.deepEqual(foreign.page, baseline.page);
+      await editProductData(data => { data.notifications.push(...notices(owner, earlier, 100)); });
+      const personal = await bell();
+      assert.deepEqual(personal.page, { ...baseline.page, total: 108, unreadCount: 58 });
+      // Allow count digits and small metadata changes, not a growing list of IDs or payloads.
+      for (const sample of [foreign, personal]) {
+        assert.ok(sample.bytes <= baseline.bytes + 256, `bell data grew from ${baseline.bytes} to ${sample.bytes} bytes`);
+      }
+    });
+
     await t.test("authoritative documents win over stale rows and retain both changes after reload", async () => {
       const previous = await readProductData();
       const replacement = [{ ...first, id: "replacement" }];
