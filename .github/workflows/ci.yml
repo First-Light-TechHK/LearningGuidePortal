@@ -45,6 +45,26 @@ jobs:
       CI: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Protect published migrations
+        working-directory: .
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          # The PR checkout is the merge result. A multi-commit push can have a more distant base.
+          if [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]]; then
+            [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
+            git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE"
+            # Drafts on unprotected feature branches are still editable.
+            if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_REF_PROTECTED" == true ||
+                  "$GITHUB_REF" == refs/heads/dev || "$GITHUB_REF" == refs/heads/main ]]; then
+              git diff --no-renames --exit-code --name-status --diff-filter=MDT "$BASE" HEAD -- 'db/migrations/*.sql'
+            fi
+          else
+            echo "No previous revision for this ref. Check published history against the PR base."
+          fi
 
       - uses: actions/setup-node@v4
         with:
