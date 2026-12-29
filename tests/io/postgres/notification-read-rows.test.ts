@@ -307,6 +307,54 @@ test("marking a learner notification and recording its transition are atomic", a
       assert.deepEqual(current.notificationLog?.slice(2), previous.notificationLog);
     });
 
+    await t.test("blocked writes from more inboxes than pool slots still allow an unrelated read", async () => {
+      const [reader, ...writers] = Array.from({ length: 5 }, (_, i) => ({
+        ...first, id: "held-" + i, userId: "inbox-" + i, eventKey: "held-" + i,
+      }));
+      assert.ok(writers.length > getPool().options.max!, "the writes must exceed the pool budget");
+      await editProductData(data => {
+        for (const notice of [reader, ...writers]) {
+          data.users.push({ ...learner, id: notice.userId, email: notice.userId + "@example.test" });
+          data.notifications.push(notice);
+        }
+      });
+
+      // Hold only the target rows. A read that succeeds after a writer times out must fail this test.
+      const waiting = async () => (await admin.query(`SELECT EXISTS (
+        SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))
+      ) AS waiting`)).rows[0].waiting;
+      await admin.query("BEGIN");
+      let pending;
+      try {
+        const locked = await admin.query(`SELECT id FROM ${schema}.orm_rows
+          WHERE table_name='notifications' AND id=ANY($1::text[]) FOR UPDATE`, [writers.map(n => n.id)]);
+        assert.equal(locked.rowCount, writers.length);
+        pending = Promise.allSettled(writers.map(n => setNotificationRead(n.userId, n.id, true)));
+        const deadline = Date.now() + 1000;
+        while (!await waiting() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+        assert.ok(await waiting(), "no writer reached the locked rows");
+        assert.equal(await unreadNotificationCount(reader.userId), 1);
+        assert.ok(await waiting(), "the reader must finish while writes are blocked");
+      } finally {
+        await admin.query("ROLLBACK");
+        await pending;
+      }
+
+      for (const result of await pending) {
+        if (result.status === "rejected") throw result.reason;
+        assert.equal(result.value.unreadCount, 0);
+      }
+      const after = await readProductData();
+      for (const notice of [reader, ...writers]) {
+        const row = after.notifications.find(n => n.id === notice.id);
+        assert.equal(row?.userId, notice.userId);
+        assert.equal(Boolean(row?.readAt), notice !== reader);
+        const changes = after.notificationLog?.filter(log => log.notificationId === notice.id);
+        assert.deepEqual(changes?.map(log => [log.userId, log.analyticsEvent]),
+          notice === reader ? [] : [[notice.userId, "notification_marked_read"]]);
+      }
+    });
+
     await t.test("5 and 20 item pages use the same counts, and a cursor preserves complete ordered coverage", async () => {
       const pager = { ...learner, id: "pager", email: "pager@example.test" };
       const ids = Array.from({ length: 23 }, (_, i) => `page-${String(i).padStart(2, "0")}`);
