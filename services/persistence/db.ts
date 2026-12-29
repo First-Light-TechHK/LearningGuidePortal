@@ -358,6 +358,12 @@ const SCHEMA_PROBE = `
     AND tgname='study_owner_bookmark_slots' AND tgenabled IN ('O','A')
     AND tgfoid=to_regprocedure('sync_repaired_study_owner_bookmarks_v2()')) AS bookmark_owner_lookup,
   to_regprocedure('portal_legacy_snapshot()') IS NOT NULL AS legacy_snapshot,
+  (to_regclass('study_order_batches') IS NOT NULL
+    AND to_regprocedure('saved_study_order()') IS NOT NULL
+    AND to_regprocedure('checkpoint_study_order(text[])') IS NOT NULL
+    AND (SELECT count(*) FROM pg_trigger WHERE tgrelid=to_regclass('app_files')
+      AND tgfoid=to_regprocedure('reset_study_order()') AND tgenabled IN ('O','A')
+      AND tgname IN ('study_order_file','study_order_clear')) = 2) AS study_order,
   (to_regprocedure('auth_effective_provider_records(json)') IS NOT NULL
     AND EXISTS (SELECT FROM pg_proc WHERE oid=to_regprocedure('auth_checkpoint_provider_identities()')
       AND proconfig IS NOT NULL)
@@ -426,6 +432,7 @@ type SchemaProbe = {
   bookmark_owner_lookup: boolean;
   legacy_snapshot: boolean;
   snapshot_fields: boolean;
+  study_order: boolean;
 };
 
 function isCurrent(state: SchemaProbe | undefined) {
@@ -434,7 +441,7 @@ function isCurrent(state: SchemaProbe | undefined) {
     && state.conversation_projection && state.auth_projection && state.bookmark_slots
     && state.provider_projection && state.avatar_upload_projection && state.ticket_admission && state.notice_audience
     && state.student_access && state.study_keys && state.bookmark_owners && state.legacy_snapshot && state.snapshot_fields
-    && state.study_record_owner && state.course_delivery && state.bookmark_owner_lookup;
+    && state.study_record_owner && state.course_delivery && state.bookmark_owner_lookup && state.study_order;
 }
 
 function readBootstrapMigration(migration: string) {
@@ -1293,6 +1300,7 @@ UPDATE product_row_state SET conversation_rows=FALSE WHERE conversation_rows;
     if (!state?.snapshot_fields || !state.provider_projection || !state.student_access) {
       await client.query(readBootstrapMigration("db/migrations/072_product_snapshot_fields.sql"));
     }
+    if (!state?.study_order) await client.query(readBootstrapMigration("db/migrations/073_study_order.sql"));
     if (!state?.provider_projection) await client.query(checkpoint);
     await client.query("COMMIT");
   } catch (error) {

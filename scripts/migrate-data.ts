@@ -56,13 +56,13 @@ async function currentBoot(db: PoolClient) {
       AND doc."ormExtras"#>'{tables,notificationTemplates}' IS NULL
       AND NOT EXISTS (SELECT FROM student_access_state WHERE doc."featureAccess" IS NOT NULL
         OR doc."studentAdminEvents" IS NOT NULL OR EXISTS (SELECT FROM orm_rows WHERE table_name='studentAdminEvents'))
-  ) SELECT 1 FROM base
-    WHERE NOT EXISTS (SELECT FROM orm_rows WHERE table_name='entitlements' AND study_position IS NULL)
+  ) SELECT CASE WHEN NOT EXISTS (SELECT FROM orm_rows WHERE table_name='entitlements' AND study_position IS NULL)
       AND grants=ARRAY(SELECT id FROM orm_rows WHERE table_name='entitlements'
         ORDER BY study_position NULLS LAST, id COLLATE "C" LIMIT cardinality(base.grants))
-      AND records=ARRAY(SELECT id FROM orm_rows WHERE table_name='studyRecords'
-        ORDER BY study_position NULLS LAST, id COLLATE "C" LIMIT cardinality(base.records))`);
-  if (order.rowCount) return { ...report, storage: "postgresql", persisted: false, productTouched: false, current: true };
+    THEN checkpoint_study_order(records) END AS history FROM base`);
+  const history = order.rows[0]?.history;
+  if (history) return { ...report, storage: "postgresql", persisted: history.appended > 0, productTouched: false,
+    current: true, history };
 }
 
 async function applyCloud(persist: boolean, initialize: boolean) {

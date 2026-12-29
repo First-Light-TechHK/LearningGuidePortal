@@ -15,7 +15,7 @@ import { writeProductSnapshot } from "./productTransactionRepository";
 const destinationTables = ["app_files", "orm_rows", "product_row_state", "data_migrations",
   "product_payment_keys", ...AUTH_PRODUCT_TABLES, "avatar_upload_intents",
   "student_access_state", "student_access_globals", "student_access_user_versions", "student_access_overrides",
-  "student_access_audit", "lesson_bookmark_slots", "study_record_keys"];
+  "student_access_audit", "lesson_bookmark_slots", "study_record_keys", "study_order_batches"];
 
 const productOrmNames = [...PRODUCT_TABLES, ...PRODUCT_DOCS.map(name => "doc:" + name), "doc:studyGroupMoves", "doc:adminCatalogueSnapshot"];
 type SnapshotData = ProductData & { notificationJobState?: unknown; ormExtras?: OrmExtras };

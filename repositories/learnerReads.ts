@@ -53,14 +53,18 @@ type Selection = {
 };
 function collection(name: Collection, { key, scope, projection = "item", base = "base.value" }: Selection = {}) {
   const ordered = name === "studyEvents";
+  // On a coverage miss the boot checkpoint extends the file. Only
+  // uncheckpointed overlay rows retain the legacy ID tie-breaker.
+  const saved = name === "studyRecords" && scope === "user";
   const matches = (value: string) => `${value}->>'userId' = $3${scope === "bookmark" ? ` AND ${value}->>'courseId' = $4` : ""}`;
-  return `(SELECT COALESCE(json_agg(${projection} ORDER BY pos, ${ordered ? "event_position, " : ""}overlay_id), '[]'::json) FROM (
+  return `(SELECT COALESCE(json_agg(${projection} ORDER BY pos, ${ordered ? "event_position, " : saved ? "saved_pos, " : ""}overlay_id), '[]'::json) FROM (
     SELECT COALESCE(overlay.payload::json, ${base}) AS item, base.ordinality AS pos, overlay.id AS overlay_id
-      ${ordered ? ", overlay.study_position AS event_position" : ""}
+      ${ordered ? ", overlay.study_position AS event_position" : saved ? ", saved.ord AS saved_pos" : ""}
     FROM (SELECT value, ordinality FROM json_array_elements(snapshot."${name}") WITH ORDINALITY
           ${key ? `WHERE value->>'id' ${key}` : ""}) base
     FULL JOIN (SELECT id, payload${ordered ? ", study_position" : ""} FROM orm_rows WHERE table_name = '${name}' ${key ? `AND id ${key}` : ""}) overlay
       ON overlay.id = base.value->>'id'
+    ${saved ? "LEFT JOIN unnest(saved_study_order()) WITH ORDINALITY saved(id,ord) ON saved.id=overlay.id" : ""}
     ${scope ? `WHERE CASE WHEN overlay.id IS NULL THEN ${matches("base.value")} ELSE ${matches("overlay.payload")} END` : ""}
   ) AS merged) AS "${name}"`;
 }

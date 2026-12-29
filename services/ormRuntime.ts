@@ -235,6 +235,7 @@ export async function hydrateOrmFromSql(data: Record<string, unknown>, db: SqlCl
   const { rows: [schema] } = await db.query(`SELECT
     to_regclass('auth_overlay') IS NOT NULL AS auth_overlay,
     to_regclass('auth_provider_overlay') IS NOT NULL AS provider_overlay,
+    to_regclass('study_order_batches') IS NOT NULL AS study_order,
     EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('orm_rows')
       AND attname='study_position' AND NOT attisdropped) AS has_positions`);
   const position = schema?.has_positions ? ", study_position" : "";
@@ -298,6 +299,27 @@ export async function hydrateOrmFromSql(data: Record<string, unknown>, db: SqlCl
     const list: Identified[] = extras.tables[tableName] || [];
     mergeRow(tableName, list, payload);
     extras.tables[tableName] = list;
+  }
+
+  // Restore the exact extension the last boot would have written into
+  // product.json. New first lessons can have lower positions than that prefix.
+  if (schema?.study_order && !documents.has("studyRecords")) {
+    const { rows: [batch] } = await db.query("SELECT saved_study_order() AS ids");
+    const saved = batch.ids as string[];
+    if (saved.length) {
+      const tail = appended.get("studyRecords");
+      const items = data.studyRecords as Identified[];
+      const index = indexes.get("studyRecords");
+      const seen = new Set(saved);
+      if (!tail || !index || seen.size !== saved.length) throw new Error("Invalid saved study order");
+      const prefix = saved.map(id => {
+        const pos = index.get(id);
+        if (pos === undefined || pos < tail.start) throw new Error("Missing saved study record");
+        return items[pos];
+      });
+      data.studyRecords = items.slice(0, tail.start).concat(prefix, items.slice(tail.start).filter(row => !seen.has(row.id)));
+      tail.start += saved.length;
+    }
   }
 
   // Keep the base array intact. Physical row order is not insertion order,
@@ -441,6 +463,7 @@ export async function persistProductSnapshot(data: Record<string, unknown>, db: 
   // Only the exclusive snapshot writer reaches this point. The complete
   // aggregate already includes the delta. Rollback restores both atomically.
   const changes = await db.query(`SELECT to_regclass('auth_changes') IS NOT NULL AS available,
+    to_regclass('study_order_batches') IS NOT NULL AS study_order,
     to_regclass('auth_provider_identities') IS NOT NULL AS providers`);
   if (changes.rows[0]?.providers) {
     const { rows } = await db.query("UPDATE auth_provider_identities SET legacy_dirty=false WHERE legacy_dirty RETURNING id");
@@ -532,6 +555,9 @@ export async function persistProductSnapshot(data: Record<string, unknown>, db: 
   for (const id of ledger) {
     await db.query("INSERT INTO data_migrations (id) VALUES ($1) ON CONFLICT (id) DO NOTHING", [id]);
   }
+  // The full writer has consumed the order, even if removing the last
+  // row-only additions leaves the replacement file byte-identical.
+  if (changes.rows[0]?.study_order) await db.query("DELETE FROM study_order_batches");
   return complete;
 }
 
