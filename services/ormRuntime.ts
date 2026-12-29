@@ -366,11 +366,14 @@ indexedCollections.delete("notificationLog");
 indexedCollections.delete("studentAdminEvents");
 for (const table of linkCollections) indexedCollections.delete(table);
 
-async function stableStudyRecordPositions(db: SqlClient, records: readonly Identified[]) {
+async function stableSnapshotPositions(
+  db: SqlClient, table: "studyRecords" | "entitlements", records: readonly Identified[],
+) {
   const { rows } = await db.query(`
     SELECT id, study_position::text AS position FROM orm_rows
-    WHERE table_name='studyRecords' AND study_position IS NOT NULL`);
-  const saved = new Map(rows.map(row => [row.id as string, BigInt(row.position as string)]));
+    WHERE table_name=$1 AND study_position IS NOT NULL`, [table]);
+  const saved = new Map<string, bigint>();
+  for (const row of rows) saved.set(row.id as string, BigInt(row.position as string));
   const first = records.findIndex(record => saved.has(record.id));
   let prior = first < 0 ? BigInt(0) : saved.get(records[first].id)! - BigInt(first + 1);
   const values: string[] = [];
@@ -472,7 +475,8 @@ export async function persistProductSnapshot(data: Record<string, unknown>, db: 
       // Compare under the conflicting row's lock. JSONB ignores object key order
       // and equivalent numeric spellings but preserves array order and value types.
       const condition = skipUnchangedRows.has(table) ? " WHERE orm_rows.payload IS DISTINCT FROM EXCLUDED.payload" : "";
-      const studyPositions = table === "studyRecords" ? await stableStudyRecordPositions(db, uniqueRows) : undefined;
+      const studyPositions = table === "studyRecords" || table === "entitlements"
+        ? await stableSnapshotPositions(db, table, uniqueRows) : undefined;
       for (let offset = 0; offset < uniqueRows.length; offset += 1000) {
         const batch = uniqueRows.slice(offset, offset + 1000);
         // Session ties keep the same relative order after compaction.
@@ -490,7 +494,7 @@ export async function persistProductSnapshot(data: Record<string, unknown>, db: 
             ON CONFLICT (table_name, id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()
               ${ordered ? ", study_position = EXCLUDED.study_position" : ""}${condition}
               ${ordered && condition ? "OR orm_rows.study_position IS DISTINCT FROM EXCLUDED.study_position" : ""}
-              ${studyPositions ? "AND orm_rows.study_position IS NOT NULL" : ""}`,
+              ${studyPositions && table === "studyRecords" ? "AND orm_rows.study_position IS NOT NULL" : ""}`,
           args,
         );
       }

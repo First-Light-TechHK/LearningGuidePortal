@@ -101,6 +101,64 @@ for (const table of ['studyRecords', 'entitlements'] as const) test(`product sna
   }
 });
 
+test('sparse grants survive a checkpoint without renumbering, including tied and historical rows', {
+  skip: !process.env.NOTIFICATION_QA_DATABASE_URL,
+}, async () => {
+  const url = process.env.NOTIFICATION_QA_DATABASE_URL;
+  assert.ok(url);
+  const db = new Client({ connectionString: url, ssl: postgresSsl(url) });
+  await db.connect();
+  try {
+    const schema = 'grants_' + randomUUID().replaceAll('-', '');
+    await db.query('BEGIN');
+    await db.query('CREATE SCHEMA ' + schema);
+    await db.query('SET LOCAL search_path TO ' + schema);
+    await db.query(ORM_RUNTIME_DDL);
+    await db.query('CREATE TEMP TABLE app_files(path text, storage text, content text)');
+    await db.query(`INSERT INTO orm_rows(table_name,id,payload,study_position)
+      SELECT 'entitlements', id, jsonb_build_object('id',id,'userId',id,'state','active'), pos
+      FROM (VALUES ('original',1::bigint),('z',9007199254740993),('a',9007199254740993),('b',9007199254740994)) s(id,pos)`);
+    const rows = async () => (await db.query<{ id: string; tuple: string; position: string | null }>(
+      `SELECT id, ctid::text AS tuple, study_position::text AS position FROM orm_rows
+       WHERE table_name='entitlements' ORDER BY study_position NULLS LAST,id COLLATE "C"`)).rows;
+    const grant = (id: string) => ({ id, userId: id, state: 'active' });
+    const original = ['original', 'a', 'z', 'b'].map(grant);
+    const data = { entitlements: [grant('original')] };
+    await hydrateOrmFromSql(data, db);
+    assert.deepEqual(data.entitlements, original);
+    const before = await rows();
+    await persistProductSnapshot(data, db);
+    assert.deepEqual(await rows(), before, 'no changes should create zero physical updates');
+    const updated = [grant('new'), grant('original'), { ...grant('a'), state: 'revoked' }, grant('b'), grant('last')];
+    await persistProductSnapshot({ entitlements: updated }, db);
+    const after = await rows();
+    assert.deepEqual(after.map(r => r.id), updated.map(g => g.id));
+    assert.deepEqual(after[1], before[0]);
+    assert.deepEqual(after[3], before[3]);
+    assert.notEqual(after[2].tuple, before[1].tuple);
+    const restored = { entitlements: [] };
+    await hydrateOrmFromSql(restored, db);
+    assert.deepEqual(restored.entitlements, updated);
+
+    // Legacy NULL positions still need backfill. A real move across a gapless
+    // boundary, or an append beyond bigint, must safely reassign positions.
+    await db.query(`UPDATE orm_rows SET study_position=NULL WHERE table_name='entitlements' AND id='last'`);
+    await persistProductSnapshot({ entitlements: updated }, db);
+    assert.deepEqual((await rows()).map(r => r.position), after.map(r => r.position));
+    await db.query(`UPDATE orm_rows SET study_position=9223372036854775807 WHERE table_name='entitlements' AND id='last'`);
+    const more = [...updated, grant('next')];
+    await persistProductSnapshot({ entitlements: more }, db);
+    assert.deepEqual((await rows()).map(r => r.id), more.map(r => r.id));
+    const moved = [more[3], ...more.slice(0, 3), ...more.slice(4)];
+    await persistProductSnapshot({ entitlements: moved }, db);
+    const reloaded = { entitlements: [] };
+    await hydrateOrmFromSql(reloaded, db);
+    assert.deepEqual(reloaded.entitlements, moved);
+  } finally {
+    try { await db.query('ROLLBACK'); } finally { await db.end(); }
+  }
+});
+
 test('an upgraded ORM can boot again without locking ordinary readers out', {
   skip: !process.env.NOTIFICATION_QA_DATABASE_URL,
 }, async () => {
