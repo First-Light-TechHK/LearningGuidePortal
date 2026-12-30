@@ -99,7 +99,17 @@ test("course detail hides the plan card for entitled learners and retains purcha
       const creditCourse = creditData.courses.find((item: { id: string }) => item.id === COURSE_ID);
       creditCourse.professor = locale === "en-GB" ? "Professor Example" : " ";
       creditCourse.teacherName = "Teacher Example";
-      creditCourse.learningLanguages = [locale === "en-GB" ? "zh-CN" : "en-GB"];
+      // BUG-0477: a translated syllabus need not have a matching teaching edition.
+      const teachingLanguage = locale === "en-GB" ? "zh-CN" : "en-GB";
+      creditCourse.learningLanguages = [teachingLanguage];
+      const titles = { "en-GB": "The public sphere", "zh-CN": "公共领域" };
+      const summaries = { "en-GB": "How ideas spread.", "zh-CN": "思想如何传播。" };
+      const translated = creditCourse.sections[0].lessons.find((item: { id: string }) => item.id === "unstarted-fixture");
+      Object.assign(translated, {
+        title: titles[teachingLanguage], titlesByLanguage: titles,
+        summary: summaries[teachingLanguage], summariesByLanguage: summaries,
+        mediaByLanguage: { [teachingLanguage]: { summary: summaries[teachingLanguage], contents: translated.contents ?? [] } },
+      });
       await writeProductData(creditData);
       const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } }), copy = getMessages(locale).courseDetailDesign;
       await page.route("http://course-card.test/**", async route => {
@@ -140,6 +150,13 @@ test("course detail hides the plan card for entitled learners and retains purcha
         assert.equal(await page.locator("[data-course-entitlement-tag]").count(), 0);
         assert.equal(await page.getByText(copy.lastStudied, { exact: true }).count(), 0, `${locale}/${fixture.name}: no Lesson is marked Last viewed before this language's history exists`);
         const syllabus = page.locator('[data-syllabus]');
+        const translatedRow = syllabus.locator('[data-lesson-id="unstarted-fixture"]');
+        for (const [field, text] of [["h3 span[title]", titles[locale]], ["p[title]", summaries[locale]]] as const) {
+          const value = translatedRow.locator(field);
+          assert.ok(await value.isVisible(), `${locale}/${fixture.name}: translated lesson metadata is visible`);
+          assert.equal(await value.innerText(), text);
+          assert.equal(await value.getAttribute("title"), text);
+        }
         const entries = syllabus.locator('[data-course-cta-link]');
         const coursePage = await store.getCoursePage(COURSE_ID, fixture.user?.id);
         assert.equal(await entries.count(), fixture.included ? coursePage.syllabus.length : 1, `${locale}/${fixture.name}: each entitled Lesson has its own entry; previews retain one`);

@@ -27,12 +27,45 @@ test("public catalogue returns an explicit metadata allowlist, never author or l
   const course = await store.createCourseForOperator({ title: "Public catalogue boundary" });
   await store.addLessonToCourse({ courseId: course.id, title: "Private lesson", body: "PRIVATE MATERIAL", durationMinutes: 5 });
   await store.setCourseStatus(course.id, "published");
+  await store.editProductData(data => {
+    const published = data.courses.find(item => item.id === course.id)!;
+    published.description = "Original description";
+    published.defaultContentLanguage = "en-GB";
+    published.learningLanguages = ["en-GB"];
+    published.titlesByLanguage = { "en-GB": "Course", "zh-CN": "课程" };
+    published.detailByLanguage = {
+      "en-GB": { shortDescription: "English introduction" },
+      "zh-CN": { shortDescription: "中文简介", overview: "PRIVATE MATERIAL" },
+    };
+  });
   const { GET } = await import("../../app/api/portal/courses/route");
   const body = await (await GET()).json();
   const result = body.courses.find((item: { id: string }) => item.id === course.id);
   assert.ok(result);
   assert.deepEqual(Object.keys(result).sort(), ["id", "slug", "title", "description", "category", "thumbnailPath", "status", "createdAt", "updatedAt"].sort());
   assert.doesNotMatch(JSON.stringify(body), /PRIVATE MATERIAL|authorIds|archivedSections|contents/);
+  assert.equal(result.title, course.title);
+  assert.equal(result.description, "Original description");
+
+  const request = (locale: string) => GET(new Request(`https://portal.test/api/portal/courses?locale=${locale}`));
+  async function checkCopy(locale: string, title: string, description: string) {
+    const response = await request(locale);
+    assert.equal(response.status, 200);
+    const { courses } = await response.json();
+    const translated = courses.find((item: { id: string }) => item.id === course.id);
+    assert.deepEqual(translated, { ...result, title, description });
+  }
+  await checkCopy("zh-CN", "课程", "中文简介");
+  await checkCopy("en-GB", "Course", "English introduction");
+  await store.editProductData(data => {
+    const published = data.courses.find(item => item.id === course.id)!;
+    delete published.titlesByLanguage!["zh-CN"];
+    delete published.detailByLanguage!["zh-CN"];
+  });
+  await checkCopy("zh-CN", course.title, "English introduction");
+  const invalid = await request("unsupported");
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.json()).code, "invalid_locale");
 });
 
 test("tutor request receives sanitised structured lesson and quiz context", async () => {
