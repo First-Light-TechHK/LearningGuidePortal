@@ -96,6 +96,19 @@ test("owned categories and course terms cannot be selected or submitted in eithe
         await page.getByRole("alert").waitFor();
         assert.equal(quotedPlans.at(-1), `everything-pc-${term}`);
       }
+      // Resumed checkout errors can arrive in the account language while the page uses another locale.
+      const accountError = getMessages(locale === "en-GB" ? "zh-CN" : "en-GB").paymentErrors.payment_pending;
+      await page.route("http://subscription.test/api/subscription/quote", route => route.fulfill({
+        json: { ok: true, quote: { id: "quote-pending" }, resumePending: true },
+      }), { times: 1 });
+      await page.route("http://subscription.test/api/purchase/checkout", route => route.fulfill({
+        status: 409, json: { ok: false, code: "payment_pending", error: accountError, blockingOrderId: "order-pending" },
+      }), { times: 1 });
+      await categoryCard.locator(".purchase-actions button").click();
+      await categoryCard.getByRole("alert").waitFor();
+      const viewOrder = categoryCard.getByRole("link", { name: getMessages(locale).orderManagement.viewOrders, exact: true });
+      assert.equal(await viewOrder.getAttribute("href"), `/${locale}/portal/payment/orders?orderId=order-pending`);
+      assert.equal(await categoryCard.getByRole("alert").textContent(), getMessages(locale).paymentErrors.payment_pending);
       await page.close();
     }
   } finally { await browser.close(); }

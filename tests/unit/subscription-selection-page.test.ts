@@ -173,6 +173,16 @@ test("five subscription designs retain bilingual responsive states, original ico
     await page.waitForFunction(() => document.querySelector(".pricing-upgrade-card .pricing-card-price strong")?.textContent === "US$14.67");
     assert.equal(await page.locator(".pricing-upgrade-card .pricing-card-price strong").textContent(), "US$14.67");
     assert.ok((await page.locator(".pricing-upgrade-action button").last().textContent())?.includes("US$14.67"));
+    const accountError = getMessages(locale === "en-GB" ? "zh-CN" : "en-GB").paymentErrors.upgrade_in_progress;
+    await page.route("http://selection.test/api/purchase/checkout", route => route.fulfill({
+      status: 409, json: { code: "upgrade_in_progress", error: accountError, blockingOrderId: "pending-upgrade" },
+    }), { times: 1 });
+    const action = page.locator(".pricing-upgrade-action");
+    await action.getByRole("button").last().click();
+    await action.getByRole("alert").waitFor();
+    assert.equal(await action.getByRole("alert").textContent(), copy.paymentErrors.upgrade_in_progress);
+    assert.equal(await action.getByRole("link", { name: copy.orderManagement.viewOrders }).getAttribute("href"),
+      `/${locale}/portal/payment/orders?orderId=pending-upgrade`);
     await Promise.all([page.waitForResponse(hostedCheckout), page.locator(".pricing-upgrade-action button").last().click()]);
     assert.deepEqual(resumes, Array.from({ length: 2 }, () => ({ quoteId: "trusted-quote", locale, resumeOnly: true })));
     resumePending = false;

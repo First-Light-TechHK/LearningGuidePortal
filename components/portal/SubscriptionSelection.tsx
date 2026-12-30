@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { SubscriptionSelectionState } from "@/contracts/subscription-selection";
 import type { UpgradeQuoteDisplay } from "@/contracts/stripe-upgrade";
 import { getMessages } from "@/lib/i18n/messages";
+import { paymentErrorMessage } from "@/lib/i18n/paymentError";
 import { subscriptionOrdersPath } from "@/lib/subscriptionOrdersPath";
 import { formatPlanPrice } from "@/lib/planPricing";
 import { PricingPlans } from "./PricingPlans";
@@ -94,9 +95,9 @@ function ExpandedSelection({ locale, plans, categories, courseTitles, selection,
     void (async () => {
       try {
         const response = await fetch("/api/subscription/quote", { method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "upgrade", subscriptionId: source.id }) });
-        const data = await response.json() as { quote?: UpgradeQuoteDisplay; resumePending?: boolean; code?: keyof ReturnType<typeof getMessages>["paymentErrors"]; blockingOrderId?: string };
+        const data = await response.json() as { quote?: UpgradeQuoteDisplay; resumePending?: boolean; code?: string; blockingOrderId?: string };
         if (data.blockingOrderId && !controller.signal.aborted) setBlockingOrderId(data.blockingOrderId);
-        if (!response.ok || !data.quote || !Number.isSafeInteger(data.quote.amountMinor) || data.quote.amountMinor < 0 || !Number.isFinite(Date.parse(data.quote.expiresAt)) || Date.parse(data.quote.expiresAt) <= Date.now()) throw new Error(data.code && getMessages(locale).paymentErrors[data.code] || text.quoteError);
+        if (!response.ok || !data.quote || !Number.isSafeInteger(data.quote.amountMinor) || data.quote.amountMinor < 0 || !Number.isFinite(Date.parse(data.quote.expiresAt)) || Date.parse(data.quote.expiresAt) <= Date.now()) throw new Error(paymentErrorMessage(locale, data.code, text.quoteError));
         if (controller.signal.aborted) return;
         setQuote({ ...data.quote, resumePending: data.resumePending });
         timer = setTimeout(() => { setQuote(null); setRefresh(value => value + 1); }, Date.parse(data.quote.expiresAt) - Date.now());
@@ -115,9 +116,9 @@ function ExpandedSelection({ locale, plans, categories, courseTitles, selection,
       let destination = `/${locale}/portal/subscription/confirmation?quoteId=${encodeURIComponent(quote.id)}`;
       if (quote.resumePending) {
         const response = await fetch("/api/purchase/checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ quoteId: quote.id, locale, resumeOnly: true }) });
-        const result = await response.json() as { checkoutUrl?: string | null; error?: string; blockingOrderId?: string };
+        const result = await response.json() as { checkoutUrl?: string | null; code?: string; error?: string; blockingOrderId?: string };
         setBlockingOrderId(result.blockingOrderId || null);
-        if (!response.ok) throw new Error(result.error || text.quoteError);
+        if (!response.ok) throw new Error(paymentErrorMessage(locale, result.code, result.error || text.quoteError));
         destination = result.checkoutUrl || destination;
       }
       window.location.assign(destination);

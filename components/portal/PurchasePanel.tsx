@@ -8,6 +8,7 @@ import { formatPlanPrice } from "@/lib/planPricing";
 
 import { useEffect, useId, useRef, useState } from "react";
 import { getMessages } from "@/lib/i18n/messages";
+import { paymentErrorMessage } from "@/lib/i18n/paymentError";
 import { subscriptionPlanLabel } from "@/lib/subscriptionPlanLabel";
 import { subscriptionOrdersPath } from "@/lib/subscriptionOrdersPath";
 import Link from "next/link";
@@ -64,7 +65,7 @@ function PurchasePanelContent({ locale, courseId, plans, allowTrial = true, comp
       const data = await response.json() as { error?: string; quote?: { id: string }; code?: string; blockingOrderId?: string };
       setBlockingOrderId(data.blockingOrderId || null);
       if (response.status === 401) { signInForPlan(); return; }
-      if (!response.ok) throw new Error(data.code === "already_subscribed" || data.code === "upgrade_unavailable" ? messages.paymentErrors[data.code] : data.error || "Trial activation failed.");
+      if (!response.ok) throw new Error(paymentErrorMessage(locale, data.code, data.error || messages.paymentErrors.payment_unavailable));
       if (!data.quote) throw new Error("Trial quote was not created.");
       window.location.assign(`/${locale}/portal/subscription/confirmation?quoteId=${encodeURIComponent(data.quote.id)}`);
     } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Trial activation failed."); submitting.current = false; setPendingAction(null); setBusy(false); }
@@ -78,13 +79,13 @@ function PurchasePanelContent({ locale, courseId, plans, allowTrial = true, comp
       const quoteData = await quoteResponse.json() as { quote?: { id: string }; resumePending?: boolean; error?: string; code?: string; blockingOrderId?: string };
       setBlockingOrderId(quoteData.blockingOrderId || null);
       if (quoteResponse.status === 401) { signInForPlan(); return; }
-      if (!quoteResponse.ok || !quoteData.quote) throw new Error(quoteData.code === "already_subscribed" || quoteData.code === "upgrade_unavailable" ? messages.paymentErrors[quoteData.code] : quoteData.error || "Price calculation failed.");
+      if (!quoteResponse.ok || !quoteData.quote) throw new Error(paymentErrorMessage(locale, quoteData.code, quoteData.error || messages.paymentErrors.payment_unavailable));
       let destination = `/${locale}/portal/subscription/confirmation?quoteId=${encodeURIComponent(quoteData.quote.id)}`;
       if (quoteData.resumePending) {
         const response = await fetch("/api/purchase/checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ quoteId: quoteData.quote.id, locale, resumeOnly: true }) });
-        const result = await response.json() as { checkoutUrl?: string | null; error?: string; blockingOrderId?: string };
+        const result = await response.json() as { checkoutUrl?: string | null; code?: string; error?: string; blockingOrderId?: string };
         setBlockingOrderId(result.blockingOrderId || null);
-        if (!response.ok) throw new Error(result.error || messages.paymentErrors.payment_unavailable);
+        if (!response.ok) throw new Error(paymentErrorMessage(locale, result.code, result.error || messages.paymentErrors.payment_unavailable));
         destination = result.checkoutUrl || destination;
       }
       window.location.assign(destination);

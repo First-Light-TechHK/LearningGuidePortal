@@ -11,6 +11,7 @@ import Image from "next/image";
 import { formatPlanPrice } from "@/lib/planPricing";
 import { keepFocusInDialog } from "@/lib/dialogFocus";
 import { getMessages } from "@/lib/i18n/messages";
+import { paymentErrorMessage } from "@/lib/i18n/paymentError";
 import { subscriptionOrdersPath } from "@/lib/subscriptionOrdersPath";
 import type { StripeUpgradeProration, StripeUpgradeCredit } from "@/contracts/stripe-upgrade";
 import type { SubscriptionConfirmationDisplay } from "@/contracts/subscription-confirmation";
@@ -87,9 +88,7 @@ function SubscriptionConfirmationContent({ locale, quote, plan, copy, planHeadin
       if (response.status === 401) { window.location.assign(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`); return; }
       if (!response.ok || !data.checkoutUrl) {
         if (data.blockingOrderId) setBlockingOrderId(data.blockingOrderId);
-        const errors = getMessages(locale).paymentErrors;
-        const translated = data.code && Object.hasOwn(errors, data.code) ? errors[data.code as keyof typeof errors] : undefined;
-        throw new Error(translated || data.error || details.checkoutError);
+        throw new Error(paymentErrorMessage(locale, data.code, data.error || details.checkoutError));
       }
       window.location.assign(data.checkoutUrl);
     } catch (requestError) {
