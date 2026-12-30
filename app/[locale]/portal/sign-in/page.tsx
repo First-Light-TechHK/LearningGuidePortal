@@ -24,7 +24,7 @@ export default async function SignInPage({ params, searchParams }: { params: Pro
 
   return (
     <main className={`portal-page portal-auth-page ${showPassword ? "portal-auth-password-page" : "portal-auth-entry-page"}`}>
-      <PortalHeader locale={locale} active={showPassword ? undefined : "study-groups"} />
+      <PortalHeader locale={locale} />
       <div className="portal-auth-stage">
         <div className="portal-auth-card">
           <div className="auth-entry-title">
