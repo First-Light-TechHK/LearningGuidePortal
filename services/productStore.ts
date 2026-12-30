@@ -24,6 +24,7 @@ export { publicFirstLesson } from "@/modules/study/progress";
 import { lessonForLanguage, toProductCourseDetail } from "@/lib/adminCourseAdapter";
 import { completedLessonIdsForEffectiveLanguage, courseTrackLanguage, eventEffectiveLanguage, eventsForEffectiveLanguage, lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
 import { latestValidBookmarkForLesson, recommendContinueLesson, resolveLastViewedLesson } from "@/lib/learningRecommendation";
+import { localizedCourseTitle } from "@/lib/courseTitles";
 import { isLocale, localeFrom } from "@/lib/i18n/config";
 import { resolveUpgradeCredit } from "./stripeUpgradeCreditPrice";
 import { previewStripeUpgrade } from "./stripeUpgradeProration";
@@ -1913,20 +1914,23 @@ export function hasMirroredMediaGrant(data: LearningView, userId: string, course
 }
 
 /** One verified snapshot for group discovery or the learner's permitted course picker. */
-export async function listStudyGroupCourses(entitledUserId?: string) {
+export async function listStudyGroupCourses(entitledUserId?: string, locale?: Locale) {
   const verified = await ensureCourseSourceSynced();
   if (entitledUserId === undefined) {
     const data = await readGroupCourseRows() ?? await ensureProductData();
     return currentLearnerCourses(data, verified)
       .filter(course => course.status === "published")
-      .map(({ id, title, slug }) => ({ id, title, slug }));
+      .map(({ id, title, slug, titlesByLanguage }) => ({ id, title, slug, ...(titlesByLanguage ? { titlesByLanguage } : {}) }));
   }
   const data = await readCatalogueRows(true, entitledUserId) ?? await ensureProductData();
   return currentLearnerCourses(data, verified)
     .filter(course => course.status === "published" && activeGrantForCourse(data, entitledUserId, course))
-    .map(({ id, title, slug, shortDescription, origin, subtitle, description }) => {
+    .map(course => {
+      const { id, slug, shortDescription, origin, subtitle, description } = course;
+      const title = locale ? localizedCourseTitle(course, locale) : course.title;
+      const translated = locale && course.detailByLanguage?.[locale]?.shortDescription?.trim();
       // Locally authored courses store their introductory copy in subtitle or description.
-      const summary = shortDescription?.trim() || (origin === "admin" ? "" : subtitle?.trim() || description?.trim());
+      const summary = translated || shortDescription?.trim() || (origin === "admin" ? "" : subtitle?.trim() || description?.trim());
       return { id, title, slug, shortDescription: summary || "" };
     });
 }

@@ -4,21 +4,21 @@ import type { PortalCategory } from "@/lib/portalContent";
 import { persistenceEnabled } from "@/services/persistence/config";
 import { defaultData } from "@/services/productDefaults";
 import { query } from "@/services/persistence/db";
-import { catalogueCard, courseCard, type CatalogueCardCourse } from "./courseCard";
+import { catalogueCard, courseCard, coursePickerCard, type CatalogueCardCourse } from "./courseCard";
 import { exclusiveProductTransaction, productRowTransaction, validRowKey } from "./productRowTransaction";
 import { requiredMigrations, rowCoverage } from "./rowCoverage";
 
 type Catalogue = Pick<ProductData, "courses" | "adminCatalogueSnapshot">;
 type Picker = Pick<ProductData, "courses" | "entitlements">;
 const coverage = rowCoverage(["courses", "adminCatalogueSnapshot"]);
-const courseRows = (cards: boolean) => `to_json(ARRAY(SELECT ${cards ? courseCard() : "payload"}
+const courseRows = (cards: boolean, picker = false) => `to_json(ARRAY(SELECT ${!cards ? "payload" : picker ? coursePickerCard() : courseCard()}
   FROM orm_rows WHERE table_name='courses' ORDER BY study_position NULLS LAST, id COLLATE "C")) AS courses`;
 
 export async function readCatalogueRows(cards: boolean, userId?: string) {
   if (!persistenceEnabled() || userId !== undefined && !validRowKey(userId)) return undefined;
   const withGrants = userId !== undefined;
   const cardStatement = withGrants ? "lg_catalogue_granted_cards_v1" : "lg_catalogue_cards_v1";
-  const { rows } = await query<Picker>(`SELECT ${courseRows(cards)},
+  const { rows } = await query<Picker>(`SELECT ${courseRows(cards, withGrants)},
     ${withGrants ? "ARRAY(SELECT payload FROM orm_rows WHERE table_name='entitlements' AND payload->>'userId'=$2 ORDER BY study_position NULLS LAST, id COLLATE \"C\")" : "ARRAY[]::jsonb[]"} AS entitlements
     FROM product_row_state WHERE ${rowCoverage(withGrants ? ["courses", "entitlements"] : ["courses"])}`,
     withGrants ? [requiredMigrations, userId] : [requiredMigrations],
@@ -113,7 +113,7 @@ export function changeSyllabus(adminId: string, apply: (course: ProductCourse) =
   });
 }
 
-type GroupCourse = Pick<ProductCourse, "id" | "slug" | "title" | "status" | "origin" |
+type GroupCourse = Pick<ProductCourse, "id" | "slug" | "title" | "titlesByLanguage" | "status" | "origin" |
   "adminCourseId" | "adminConflictedId" | "adminHidden" | "adminCatalogueUnavailable">;
 
 // Keep the whole identity set, including hidden and retired aliases. A group
@@ -121,7 +121,7 @@ type GroupCourse = Pick<ProductCourse, "id" | "slug" | "title" | "status" | "ori
 const groupCourses = `SELECT (
     SELECT COALESCE(json_agg(fields ORDER BY r.study_position NULLS LAST, r.id COLLATE "C"), '[]'::json)
     FROM orm_rows r CROSS JOIN LATERAL jsonb_to_record(r.payload) AS fields(
-      id json, slug json, title json, status json, origin json, "adminCourseId" json,
+      id json, slug json, title json, "titlesByLanguage" json, status json, origin json, "adminCourseId" json,
       "adminConflictedId" json, "adminHidden" json, "adminCatalogueUnavailable" json)
     WHERE r.table_name='courses'
   ) AS courses FROM product_row_state WHERE ${rowCoverage(["courses"])}`;

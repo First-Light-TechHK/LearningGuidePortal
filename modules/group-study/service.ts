@@ -1,3 +1,5 @@
+import { localizedCourseTitle } from "@/lib/courseTitles";
+import { locales, type Locale } from "@/lib/i18n/config";
 import { createHash, randomUUID } from "node:crypto";
 import {
   SESSION_DURATION_SECONDS,
@@ -54,7 +56,7 @@ export function tutorAvailabilityFromKs(ks: { online: boolean; reason?: "not-con
 }
 type TutorAnswerFailure = "busy" | "provider" | "offline";
 
-export type CourseSummary = { id: string; title: string; slug: string; shortDescription?: string };
+export type CourseSummary = { id: string; title: string; slug: string; shortDescription?: string; titlesByLanguage?: Record<string, string> };
 export type UserProfile = { id: string; displayName: string; email: string | null; locale: "en-GB" | "zh-CN" };
 
 /** A Live Session notice routed through the Notification P0 catalogue. */
@@ -93,8 +95,8 @@ export type StudyGroupDeps = {
   courseAccess?: (userId: string, courseId: string) => Promise<{ course: CourseSummary | null; allowed: boolean }>;
   courseSummary: (courseId: string) => Promise<CourseSummary | null>;
   listCourseSummaries?: () => Promise<CourseSummary[]>;
-  courseLessons?: (courseId: string) => Promise<Array<{ id: string; title: string }>>;
-  accessibleCourses: (userId: string) => Promise<Array<CourseSummary & { shortDescription?: string }>>;
+  courseLessons?: (courseId: string, locale?: Locale) => Promise<Array<{ id: string; title: string }>>;
+  accessibleCourses: (userId: string, locale?: Locale) => Promise<Array<CourseSummary & { shortDescription?: string }>>;
   userProfile: (userId: string) => Promise<UserProfile | null>;
   readDisplayNames?: (userIds: readonly string[]) => Promise<ReadonlyMap<string, string> | undefined>;
   wakeReschedules?: () => void;
@@ -760,17 +762,17 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     };
   }
 
-  async function toView(group: StudyGroupRow, store: StudyGroupStore, memberCount: number, role: GroupRole | null, courseSummary = deps.courseSummary): Promise<GroupView> {
+  async function toView(group: StudyGroupRow, store: StudyGroupStore, memberCount: number, role: GroupRole | null, courseSummary = deps.courseSummary, locale?: Locale): Promise<GroupView> {
     const course = await courseSummary(group.courseId);
-    return groupView({ group, role, memberCount, live: groupIsLive(store, group.id) }, course);
+    return groupView({ group, role, memberCount, live: groupIsLive(store, group.id) }, course, locale);
   }
 
-  function groupView({ group, role, memberCount, live }: GroupCard, course: CourseSummary | null): GroupView {
+  function groupView({ group, role, memberCount, live }: GroupCard, course: CourseSummary | null, locale?: Locale): GroupView {
     return {
       ...group,
       role,
       memberCount,
-      courseTitle: course?.title || "",
+      courseTitle: course && locale ? localizedCourseTitle(course, locale) : course?.title || "",
       courseSlug: course?.slug || "",
       courseAvailable: Boolean(course),
       live
@@ -1514,7 +1516,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     return names;
   }
 
-  async function readGroupDetail(input: { actorUserId: string | null; groupId: string }, includeTutorStatus: boolean) {
+  async function readGroupDetail(input: { locale?: Locale; actorUserId: string | null; groupId: string }, includeTutorStatus: boolean) {
     const store = await (deps.repository.readView?.({ detail: input.groupId, viewer: input.actorUserId })
       ?? deps.repository.read({ group: input.groupId }));
     const group = store.groups.find((item) => item.id === input.groupId && item.status === "active");
@@ -1535,7 +1537,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     const joinAccess = !mine && input.actorUserId && deps.courseAccess
       ? deps.courseAccess(input.actorUserId, group.courseId) : undefined;
     const [view, displayNames] = await Promise.all([
-      toView(group, store, active.length, mine?.role || null, joinAccess ? async () => (await joinAccess).course : deps.courseSummary),
+      toView(group, store, active.length, mine?.role || null, joinAccess ? async () => (await joinAccess).course : deps.courseSummary, input.locale),
       groupDisplayNames([...userIds])
     ]);
     const members = active.map(({ userId, role }) => ({ userId, displayName: displayNames.get(userId) || "", role }));
@@ -1677,7 +1679,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
   }
 
   return {
-    async createGroup(input: { actorUserId: string; title: string; courseId: string; about?: string }) {
+    async createGroup(input: { locale?: Locale; actorUserId: string; title: string; courseId: string; about?: string }) {
       const title = requireText(input.title, "Study Group Title", 50);
       const about = boundedText(input.about, "About this Study Group", 200);
       const courseId = clean(input.courseId || "");
@@ -1695,7 +1697,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       const duplicate = () => new StudyGroupError("group_already_exists", "You already have a Study Group for this course.");
       if (deps.repository.createHostGroup) {
         if (!await deps.repository.createHostGroup(row)) throw duplicate();
-        return groupView({ group: row, role: "host", memberCount: 1, live: false }, course);
+        return groupView({ group: row, role: "host", memberCount: 1, live: false }, course, input.locale);
       }
       const card = await saveHostCard((store) => {
         if (store.groups.some(item => item.status === "active" && item.hostUserId === input.actorUserId && item.courseId === courseId)) {
@@ -1712,17 +1714,17 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         });
         return row;
       });
-      return groupView(card, course);
+      return groupView(card, course, input.locale);
     },
 
-    async listMine(actorUserId: string) {
+    async listMine(actorUserId: string, locale?: Locale) {
       const views: GroupView[] = [];
       const joinedAt = new Map<string, string>();
       const courseSummary = courseSummaries();
       if (deps.repository.readMine) {
         for (const row of await deps.repository.readMine(actorUserId)) {
           joinedAt.set(row.group.id, row.joinedAt);
-          views.push(groupView(row, await courseSummary(row.group.courseId)));
+          views.push(groupView(row, await courseSummary(row.group.courseId), locale));
         }
       } else {
         // Legacy stores can contain duplicate IDs and memberships. Keep their
@@ -1733,7 +1735,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
           if (!group) continue;
           const memberCount = store.memberships.filter((item) => item.groupId === group.id && !item.leftAt).length;
           joinedAt.set(group.id, membership.joinedAt);
-          views.push(await toView(group, store, memberCount, membership.role, courseSummary));
+          views.push(await toView(group, store, memberCount, membership.role, courseSummary, locale));
         }
       }
       // BUG-0120: newest first, falling back to newer membership on equal creation stamps.
@@ -1757,24 +1759,24 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       };
     },
 
-    async getGroup(input: { actorUserId: string | null; groupId: string }) {
+    async getGroup(input: { locale?: Locale; actorUserId: string | null; groupId: string }) {
       const detail = await readGroupDetail(input, true);
       // Preserve the combined view for clients that have not switched to the
       // independently loaded course lessons and Tutor status.
-      const lessons = detail.role ? await deps.courseLessons?.(detail.courseId) ?? [] : [];
+      const lessons = detail.role ? await deps.courseLessons?.(detail.courseId, input.locale) ?? [] : [];
       // KS-owned Tutor (2026-10-23): the Host's schedule dialog disables the
       // AI Tutor switch when the related course's Tutor is offline.
       const tutorOnline = deps.tutorStatus && detail.role === "host" ? (await tutorAvailability(detail.courseId, { fresh: true })).available : undefined;
       return { ...detail, lessons, ...(tutorOnline === undefined ? {} : { tutorOnline }) };
     },
 
-    getGroupContent(input: { actorUserId: string | null; groupId: string }) {
+    getGroupContent(input: { locale?: Locale; actorUserId: string | null; groupId: string }) {
       return readGroupDetail(input, false);
     },
 
-    async getGroupLessons(input: { actorUserId: string; groupId: string }) {
+    async getGroupLessons(input: { locale?: Locale; actorUserId: string; groupId: string }) {
       const { group } = await requireGroupMember(input);
-      return { lessons: await deps.courseLessons?.(group.courseId) ?? [] };
+      return { lessons: await deps.courseLessons?.(group.courseId, input.locale) ?? [] };
     },
 
     async getGroupTutorStatus(input: { actorUserId: string; groupId: string }): Promise<
@@ -1787,12 +1789,12 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       return status.available ? { tutorOnline: true } : { tutorOnline: false, reason: status.reason };
     },
 
-    async joinGroup(input: { actorUserId: string; groupId: string }) {
+    async joinGroup(input: { locale?: Locale; actorUserId: string; groupId: string }) {
       const { groupId, actorUserId } = input;
       const card = await groupCard(input);
       const { group } = card;
       // A retry acknowledges an existing membership. It grants no course or session access.
-      if (card.role) return groupView(card, await deps.courseSummary(group.courseId));
+      if (card.role) return groupView(card, await deps.courseSummary(group.courseId), input.locale);
       const access = await courseAccess(actorUserId, group.courseId);
       if (!access.course) throw new StudyGroupError("course_unavailable", "This Course is no longer available.");
       if (!access.allowed) throw new StudyGroupError("course_access_required", "Valid Course access is required.");
@@ -1814,7 +1816,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
           return { ...card, role: "member" as const, memberCount: card.memberCount + 1 };
         }, { group: groupId });
       if (!joined?.role) throw new StudyGroupError("not_found", "Study Group was not found.");
-      return groupView(joined, access.course);
+      return groupView(joined, access.course, input.locale);
     },
 
     async leaveGroup(input: { actorUserId: string; groupId: string }) {
@@ -1886,7 +1888,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       await Promise.all(liveRooms.map((room) => removeFromRoom({ id: room.id, liveKitProjectId: room.projectId }, [departed.retiredIdentity])));
     },
 
-    async listDiscover(input: { actorUserId: string | null; courseId?: string; query?: string }) {
+    async listDiscover(input: { locale?: Locale; actorUserId: string | null; courseId?: string; query?: string }) {
       const needle = clean(input.query || "").toLowerCase();
       const views: GroupView[] = [];
       const courseSummary = courseSummaries();
@@ -1895,9 +1897,9 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         const course = await courseSummary(group.courseId);
         // A group whose Course is no longer available cannot be joined (QA M7).
         if (!course) continue;
-        const haystack = `${group.title} ${group.about} ${course?.title || ""}`.toLowerCase();
-        if (needle && !haystack.includes(needle)) continue;
-        views.push(groupView(card, course));
+        if (needle && !`${group.title} ${group.about} ${course.title}`.toLowerCase().includes(needle)
+          && !locales.some(locale => localizedCourseTitle(course, locale).toLowerCase().includes(needle))) continue;
+        views.push(groupView(card, course, input.locale));
       }
       // Newest first, like the My list (QA 2026-10-19 N11): the store's row
       // order is not an order (PostgreSQL returns rows in any order).
@@ -1905,7 +1907,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       return views;
     },
 
-    async editGroup(input: { actorUserId: string; groupId: string; title: string; about?: string | null; courseId?: string }) {
+    async editGroup(input: { locale?: Locale; actorUserId: string; groupId: string; title: string; about?: string | null; courseId?: string }) {
       const title = requireText(input.title, "Study Group Title", 50);
       const about = input.about === undefined ? undefined : boundedText(input.about, "About this Study Group", 200);
       const now = deps.now().toISOString();
@@ -1921,7 +1923,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       const card = deps.repository.editHostGroup
         ? await deps.repository.editHostGroup(input.groupId, input.actorUserId, edit)
         : await saveHostCard(store => edit(storedCard(store, input.groupId, input.actorUserId)).group, { group: input.groupId });
-      return groupView(card, await deps.courseSummary(card.group.courseId));
+      return groupView(card, await deps.courseSummary(card.group.courseId), input.locale);
     },
 
     async cancelGroup(input: { actorUserId: string; groupId: string }) {
@@ -2245,7 +2247,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
     // Anyone else signed in sees what the deep-link page shows (title, focus,
     // time, size, Course) so they know what they would join or buy; the
     // current occupancy is a member's only, like the group's session list.
-    async sessionEntry(input: { actorUserId: string | null; sessionId: string }) {
+    async sessionEntry(input: { locale?: Locale; actorUserId: string | null; sessionId: string }) {
       const now = deps.now();
       const userId = input.actorUserId;
       // `now` is the server's clock: the page times its re-check from it, so
@@ -2304,7 +2306,7 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
         // Only the id, for the way on; nothing of a group whose Course is no
         // longer offered to anyone outside it (it is not listed anywhere).
         group: next === "course_unavailable" || (!course && !member) ? null : { id: group.id },
-        course: course ? { id: course.id, title: course.title, slug: course.slug } : null
+        course: course ? { id: course.id, title: input.locale ? localizedCourseTitle(course, input.locale) : course.title, slug: course.slug } : null
       };
     },
 
@@ -2837,8 +2839,8 @@ export function createStudyGroupService(deps: StudyGroupDeps) {
       return deps.listReminders(actorUserId, locale);
     },
 
-    listCreatableCourses(actorUserId: string) {
-      return deps.accessibleCourses(actorUserId);
+    listCreatableCourses(actorUserId: string, locale?: Locale) {
+      return deps.accessibleCourses(actorUserId, locale);
     }
   };
 }

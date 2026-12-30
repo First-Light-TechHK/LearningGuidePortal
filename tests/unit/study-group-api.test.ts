@@ -780,3 +780,83 @@ test("the four list routes preserve course access, public discovery and the sign
   assert.deepEqual((await list("courses", strangerToken)).body.data, []);
   for (const view of ["mine", "courses", "reminders"]) assert.equal((await list(view)).status, 401);
 });
+
+test("Study Group labels follow the page language without changing authored names or disclosing lessons", async () => {
+  const { editProductData } = await import("../../repositories/productRepository");
+  const courseId = "group-localised";
+  await editProductData(data => {
+    const now = new Date().toISOString();
+    data.courses.push({
+      id: courseId, slug: courseId, title: "German History", description: "Course",
+      status: "published", createdAt: now, updatedAt: now, learningLanguages: ["en-GB"],
+      titlesByLanguage: { "zh-CN": "德国史" },
+      detailByLanguage: { "zh-CN": { shortDescription: "近代史简介", overview: "NOT-PICKER-COPY" } },
+      sections: [{ id: "section", title: "Section", lessons: [
+        { id: "one", title: "Culture", titlesByLanguage: { "zh-CN": "文化" }, body: "MEMBERS-ONLY-BODY", durationMinutes: 3, isPublic: false },
+        { id: "two", title: "Art", titlesByLanguage: { "zh-CN": " " }, body: "", durationMinutes: 2, isPublic: false },
+      ] }],
+    });
+    data.entitlements.push({ id: "group-access", userId: "api-host", courseId, state: "active", source: "purchase",
+      validTo: "2099-01-01T00:00:00Z", scope: "course", scopeId: courseId, device: "pc" });
+  });
+  const request = async (handler: Route, suffix: string, locale: string, cookie: string, params: Record<string, string> = {}, body?: object) => {
+    const response = await handler(new Request("http://localhost/api/study-groups" + suffix, {
+      headers: { "x-portal-locale": locale, cookie: `${SESSION_COOKIE}=${cookie}`, origin: "http://localhost", "content-type": "application/json" },
+      method: body ? "POST" : "GET", body: body && JSON.stringify(body),
+    }), { params: Promise.resolve(params) });
+    const result = await response.json();
+    assert.doesNotMatch(JSON.stringify(result), /MEMBERS-ONLY-BODY|NOT-PICKER-COPY|titlesByLanguage|detailByLanguage/);
+    return result;
+  };
+  const created = await request(postGroup, "", "zh-CN", token, {}, { title: "Reading Club", courseId });
+  assert.equal(created.data.courseTitle, "德国史");
+  const groupId = created.data.id;
+  const [zh, en] = await Promise.all(["zh-CN", "en-GB"].map(locale => request(getGroups, "?view=mine", locale, token)));
+  assert.equal(zh.data[0].courseTitle, "德国史");
+  assert.equal(en.data[0].courseTitle, "German History");
+  assert.equal(zh.data[0].title, "Reading Club");
+  const courses = await request(getGroups, "?view=courses", "zh-CN", token);
+  assert.deepEqual(courses.data.find((course: { id: string }) => course.id === courseId),
+    { id: courseId, slug: courseId, title: "德国史", shortDescription: "近代史简介" });
+  for (const query of ["德国史", "German History", "Reading Club"]) {
+    const result = await request(getGroups, "?view=discover&q=" + encodeURIComponent(query), "zh-CN", strangerToken);
+    assert.equal(result.data[0].courseTitle, "德国史");
+  }
+  const content = await request(getGroup, "/" + groupId + "?view=content", "zh-CN", strangerToken, { groupId });
+  assert.equal(content.data.courseTitle, "德国史");
+  assert.equal(content.data.lessons, undefined);
+  const lessons = "/" + groupId + "?view=lessons";
+  assert.equal((await request(getGroup, lessons, "zh-CN", strangerToken, { groupId })).code, "forbidden");
+  const expected = [{ id: "one", title: "文化" }, { id: "two", title: "Art" }];
+  assert.deepEqual((await request(getGroup, lessons, "zh-CN", token, { groupId })).data.lessons, expected);
+  assert.deepEqual((await request(getGroup, "/" + groupId, "zh-CN", token, { groupId })).data.lessons, expected);
+  const scheduled = await request(postSession, "/" + groupId + "/sessions", "zh-CN", token, { groupId }, {
+    title: "First Session", startsAt: new Date(Date.now() + 300_000).toISOString(), durationSeconds: 1800, maxParticipants: 2,
+  });
+  const sessionId = scheduled.data.id;
+  const entry = await request(getEntry, "/sessions/" + sessionId + "/entry", "zh-CN", token, { sessionId });
+  assert.equal(entry.data.course.title, "德国史");
+  assert.equal(entry.data.session.title, "First Session");
+});
+
+test("Study Group requests track the current page locale, including a language switch", async t => {
+  const { studyGroupRequest } = await import("../../components/portal/studyGroupClient");
+  const { studyGroupLocale } = await import("../../modules/group-study/http");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const location = { pathname: "/zh-CN/portal/study-groups" };
+  Object.defineProperty(globalThis, "window", { value: { location }, configurable: true });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const request = new Request(new URL(url, "http://localhost"), init);
+    return Response.json({ ok: true, code: "ok", message: "", data: studyGroupLocale(request) ?? null });
+  });
+  const read = () => studyGroupRequest<string | null>("/api/study-groups?view=mine");
+  assert.equal((await read()).data, "zh-CN");
+  location.pathname = "/en-GB/portal/study-groups/sessions/example";
+  assert.equal((await read()).data, "en-GB");
+  location.pathname = "/other/portal/study-groups";
+  assert.equal((await read()).data, null);
+});

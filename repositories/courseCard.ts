@@ -37,6 +37,15 @@ export type CatalogueCardCourse = Pick<ProductCourse,
   sections: { lessons: CatalogueLesson[] }[];
 };
 
+const localizedSummaries = `COALESCE((SELECT jsonb_object_agg(language, jsonb_strip_nulls(jsonb_build_object('shortDescription', copy->'shortDescription')))
+        FROM jsonb_each(CASE WHEN jsonb_typeof(payload->'detailByLanguage')='object' THEN payload->'detailByLanguage' END)
+          AS localized(language, copy)), '{}')`;
+
+// Reuse catalogue summaries without loading the syllabus or translated overviews.
+export function coursePickerCard() {
+  return `${courseCard()}::jsonb || jsonb_build_object('detailByLanguage', ${localizedSummaries})`;
+}
+
 export function catalogueCard() {
   const fields = [
     "id", "slug", "status", "origin", "adminCourseId", "adminConflictedId", "adminHidden",
@@ -50,9 +59,7 @@ export function catalogueCard() {
   return `(SELECT COALESCE(jsonb_object_agg(key, payload->key), '{}'::jsonb)
       FROM unnest(ARRAY[${keys}]) AS fields(key) WHERE payload ? key)
     || jsonb_build_object(
-      'detailByLanguage', COALESCE((SELECT jsonb_object_agg(language, jsonb_strip_nulls(jsonb_build_object('shortDescription', copy->'shortDescription')))
-        FROM jsonb_each(CASE WHEN jsonb_typeof(payload->'detailByLanguage')='object' THEN payload->'detailByLanguage' END)
-          AS localized(language, copy)), '{}'),
+      'detailByLanguage', ${localizedSummaries},
       'sections', COALESCE((SELECT jsonb_agg(jsonb_build_object('lessons', COALESCE((
           SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('durationMinutes', lesson->'durationMinutes',
             'videoDurationSeconds', lesson->'videoDurationSeconds')) ORDER BY lesson_no)

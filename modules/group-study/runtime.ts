@@ -4,6 +4,7 @@ import path from "node:path";
 import { systemRoot } from "@/services/fileStore";
 import { isManagedEnvironment, publicAppOrigin } from "@/services/runtimeConfig";
 import { sendStudyGroupReminderEmail } from "@/services/emailService";
+import { localizedTitle } from "@/lib/courseTitles";
 import { readLearnerCourse, getUserById, listStudyGroupCourses, listStudyGroupReminders, recordUserNotification, withdrawStudyGroupReminders } from "@/services/productStore";
 import { acceptsPlanNotice, createPostgresStudyGroupRepository } from "@/repositories/studyGroupRepository";
 import { readUserDisplayNames } from "@/repositories/learnerReads";
@@ -406,8 +407,8 @@ async function groupCourseAccess(userId: string, courseId: string) {
     throw new StudyGroupError("course_verification_unavailable", "Course access could not be verified. Please try again in a moment.");
   }
   if (result.status === "missing") return { course: null, allowed: false };
-  const { id, title, slug, adminHidden } = result.course;
-  return { course: adminHidden ? null : { id, title, slug }, allowed: result.entitled };
+  const { id, title, slug, titlesByLanguage, adminHidden } = result.course;
+  return { course: adminHidden ? null : { id, title, slug, titlesByLanguage }, allowed: result.entitled };
 }
 
 export function studyGroupService() {
@@ -431,17 +432,17 @@ export function studyGroupService() {
     courseAccess: groupCourseAccess,
     courseSummary: async (courseId) => {
       const course = await groupCourseById(courseId);
-      return course ? { id: course.id, title: course.title, slug: course.slug } : null;
+      return course ? { id: course.id, title: course.title, slug: course.slug, titlesByLanguage: course.titlesByLanguage } : null;
     },
-    courseLessons: async (courseId) => {
+    courseLessons: async (courseId, locale) => {
       const course = await groupCourseById(courseId);
       return (course?.sections ?? []).flatMap((section) => section.lessons).flatMap((lesson) => {
-        const title = lesson.title.trim();
+        const title = (locale ? localizedTitle(lesson.title, lesson.titlesByLanguage, locale) : lesson.title).trim();
         return title ? [{ id: lesson.id, title }] : [];
       });
     },
     listCourseSummaries: () => listStudyGroupCourses(),
-    accessibleCourses: userId => listStudyGroupCourses(userId),
+    accessibleCourses: (userId, locale) => listStudyGroupCourses(userId, locale),
     userProfile: async (userId) => {
       const user = await getUserById(userId);
       return user ? studyGroupProfile(user) : null;

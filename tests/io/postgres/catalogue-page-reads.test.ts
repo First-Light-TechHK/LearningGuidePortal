@@ -214,6 +214,7 @@ test("public catalogue SSR preserves visible cards, order and bilingual filters 
         const course = data.courses.find(row => row.id === "angle")!;
         course.description = poison;
         course.shortDescription = "Picker copy";
+        course.detailByLanguage = { "zh-CN": { shortDescription: "角度简介", overview: poison } };
         data.entitlements.push({ id: "angle-grant", userId: "member", courseId: course.id,
           scope: "course", scopeId: course.id, source: "purchase", state: "active", validTo: "2099-01-01T00:00:00Z" });
       });
@@ -227,7 +228,8 @@ test("public catalogue SSR preserves visible cards, order and bilingual filters 
         assert.ok(bytes > 0 && bytes < 64_000, "group labels must not transfer the long description");
         assert.deepEqual(groups.map(course => course.id), storeOrder);
         const angle = { id: "angle", title: "Angles", slug: "angle" };
-        assert.deepEqual(groups[1], angle);
+        assert.deepEqual(groups[1], { ...angle, titlesByLanguage: { "zh-CN": "角度" } });
+        assert.deepEqual(await store.listStudyGroupCourses("member", "zh-CN"), [{ ...angle, title: "角度", shortDescription: "角度简介" }]);
         assert.deepEqual(await store.listStudyGroupCourses("member"), [{ ...angle, shortDescription: "Picker copy" }]);
         assert.deepEqual(await store.listStudyGroupCourses("other"), []);
       } finally {
