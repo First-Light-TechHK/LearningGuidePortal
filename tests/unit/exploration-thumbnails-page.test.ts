@@ -20,6 +20,7 @@ test("Exploration uses real Next Image to load authenticated and redirected exhi
     if (pathname === "/_next/image") { optimizerRequests.push(request.url!); response.writeHead(400); response.end("Internal image response is invalid"); return; }
     if (pathname.startsWith("/api/course-media/")) {
       mediaRequests.push(pathname); authenticated.push((request.headers.cookie || "").includes("thumbnail-session=signed-in-test-user"));
+      if (pathname.endsWith("original-2")) { response.writeHead(404); response.end(); return; }
       if (pathname.endsWith("thumbnail-2")) { response.writeHead(307, { Location: "/fixtures/thumbnail-2.png" }); response.end(); return; }
       response.writeHead(200, { "Content-Type": "image/png" }); response.end(images[0]); return;
     }
@@ -48,6 +49,16 @@ test("Exploration uses real Next Image to load authenticated and redirected exhi
       const dialog = page.getByRole("dialog"), copy = getMessages(locale).exploration;
       await dialog.getByRole("tab", { name: copy.exhibits, exact: true }).click();
       const thumbnails = dialog.locator("[data-exhibit-id] > img:first-child");
+      const viewer = getMessages(locale).exhibitDialog;
+      async function openThumbnail() {
+        // BUG-0473. Hit the image itself, not the centre of the containing row.
+        await thumbnails.first().click();
+        const original = dialog.getByRole("img", { name: exhibits[0].node.title, exact: true });
+        await original.evaluate(image => (image as HTMLImageElement).decode());
+        assert.ok(mediaRequests.includes("/api/course-media/modeling-life/original-1"));
+        await dialog.getByRole("button", { name: viewer.close, exact: true }).click();
+        await thumbnails.first().waitFor();
+      }
       async function verify(count: number) {
         assert.equal(await thumbnails.count(), count);
         for (const thumbnail of await thumbnails.all()) {
@@ -60,10 +71,19 @@ test("Exploration uses real Next Image to load authenticated and redirected exhi
       await verify(2);
       assert.ok(mediaRequests.includes("/api/course-media/modeling-life/thumbnail-1"));
       assert.ok(mediaRequests.includes("/api/course-media/modeling-life/thumbnail-2"));
+      await openThumbnail();
+      await thumbnails.nth(1).click();
+      const alert = dialog.getByRole("alert");
+      await alert.waitFor();
+      assert.equal(await alert.textContent(), viewer.failed, "a missing original gives a localized explanation");
+      await page.keyboard.press("Escape");
+      await thumbnails.nth(1).waitFor();
       await dialog.getByRole("button", { name: copy.wholeCourse, exact: true }).click(); await verify(4);
       await page.screenshot({ path: `test-results/exploration-thumbnails/${locale}-desktop.png` });
       await page.setViewportSize({ width: 390, height: 844 }); await verify(4);
       await page.screenshot({ path: `test-results/exploration-thumbnails/${locale}-mobile.png` });
+      await openThumbnail();
+      assert.equal(await thumbnails.count(), 4, "closing the image keeps the whole-course scope");
       assert.deepEqual(optimizerRequests, [], "exhibit thumbnails never go through /_next/image");
       assert.ok(authenticated.length > 0 && authenticated.every(Boolean), "browser thumbnail requests retain the session cookie");
       await context.close();
