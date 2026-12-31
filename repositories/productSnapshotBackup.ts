@@ -9,6 +9,7 @@ import {
   AUTH_PRODUCT_TABLES, ProductSnapshotPrerequisite, readStoredProduct,
 } from "./productRepository";
 import { exclusiveProductTransaction, validRowKey } from "./productRowTransaction";
+import { pendingQuotes, quoteDeltaLab } from "./quoteDeltaRepository";
 import { importStudentAccess } from "./studentAccessRows";
 import { writeProductSnapshot } from "./productTransactionRepository";
 
@@ -133,6 +134,11 @@ export async function restoreProductSnapshot(snapshot: ProductData) {
     // Keep even bootstrap tools that do not use the advisory lock from
     // populating a checked-empty destination before the restore commits.
     await client.query(`LOCK TABLE ${destinationTables.join(", ")} IN SHARE ROW EXCLUSIVE MODE`);
+    if (quoteDeltaLab()) {
+      await client.query("LOCK TABLE product_quote_state, product_quote_deltas IN SHARE ROW EXCLUSIVE MODE");
+      const state = await pendingQuotes((sql, args) => client.query(sql, args));
+      if (state.published !== "0") throw new ProductSnapshotPrerequisite("Product destination is not empty.");
+    }
     const nonempty = destinationTables.map(table => `SELECT 1 FROM ${table}`).join(" UNION ALL ");
     const result = await client.query(`${nonempty} LIMIT 1`);
     if (result.rows.length) throw new ProductSnapshotPrerequisite("Product destination is not empty.");

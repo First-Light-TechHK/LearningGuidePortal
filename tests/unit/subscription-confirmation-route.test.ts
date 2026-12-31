@@ -26,7 +26,17 @@ test("confirmation route authenticates before resolving the caller's quote and p
     await assert.rejects(invoke(), /redirect:\/en-GB\/subscription$/); assert.deepEqual(state.calls, ["owner:owned-quote"]);
     for (const locale of ["en-GB", "zh-CN"] as const) for (const kind of ["category", "everything", "upgrade"]) {
       state.result = { quote: { id: "owned-quote", createdAt: "2026-10-13T00:00:00Z", kind: kind === "upgrade" ? "upgrade" : "purchase", upgradeProration: kind === "upgrade" ? { periodEnd: Date.parse("2027-02-01T00:00:00Z") / 1000, prorationDate: Date.parse("2026-10-14T00:00:00Z") / 1000 } : undefined }, plan: { id: "plan", scope: kind === "category" ? "category" : "everything", scopeId: "Science", termMonths: 6, aiPoints: 1500 }, sourceSubscription: kind === "upgrade" ? { validTo: "2027-02-03T00:00:00Z" } : undefined, sourcePlan: kind === "upgrade" ? { scopeId: "Science", aiPoints: 500 } : undefined };
+      if (kind !== "upgrade") {
+        await assert.rejects(invoke(locale), /redirect:.*subscription\?planId=plan/);
+        state.result.purchaseOrder = { id: "pending", status: "pending" };
+        await assert.rejects(invoke(locale), /redirect:.*subscription\?orderId=pending/);
+        delete state.result.purchaseOrder;
+        Object.assign(state.result.quote, { currency: "usd", amountMinor: 3900,
+          price: { stripePriceId: "price_mock", amountMinor: 3900, currency: "usd", billingPeriod: { interval: "day", intervalCount: 31 } },
+          stripeSubscriptionPreview: { stripePriceId: "price_mock", amountDueMinor: 3900, currency: "usd", periodStart: 1791849600, periodEnd: 1794528000 } });
+      }
       const page = await invoke(locale), props = page.props.children[1].props;
+      if (kind !== "upgrade") assert.equal(props.display.billingPeriod.intervalCount, 31);
       assert.equal(state.calls.at(-1), "owner:owned-quote");
       assert.equal(props.display.categoryCount, 3);
       assert.equal(props.display.planKind, kind === "category" ? "category" : "everything");

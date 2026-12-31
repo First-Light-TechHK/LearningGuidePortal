@@ -41,6 +41,11 @@ export async function readSubscriptionPrice(planId: string) {
     return { price, snapshot };
   } catch (error) {
     if (error instanceof PaymentError) throw error;
+    const provider = error as { statusCode?: number; type?: string; code?: string };
+    if (provider.statusCode === 429 || provider.statusCode === 408 || (provider.statusCode ?? 0) >= 500 ||
+      provider.type === "StripeConnectionError" || /^(ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ECONNREFUSED)$/.test(provider.code || "")) {
+      throw new PaymentError("payment_unavailable", 503);
+    }
     // Never expose provider URLs, request bodies or credentials to the browser.
     throw new PaymentError("price_unavailable", 503);
   }

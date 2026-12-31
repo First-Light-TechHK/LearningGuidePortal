@@ -30,6 +30,10 @@ test("video pages always offer entitled manual completion, isolate content, save
       const assessments = new Map<string, unknown>();
       await page.route("http://completion.test/**",async route=>{
         const url = new URL(route.request().url());
+        if (url.pathname === "/api/ai-tutor" && route.request().method() === "GET") {
+          const mode = url.searchParams.get("mode") === "socratic" ? "socratic" : "lecture";
+          return route.fulfill({ json: { ok: true, conversation: { id: "conversation-completion", mode, messages: [] }, welcome: "" } });
+        }
         if(url.pathname.includes("/assessments/")) {
           if(route.request().method()==="PUT") {
             const body=route.request().postDataJSON();

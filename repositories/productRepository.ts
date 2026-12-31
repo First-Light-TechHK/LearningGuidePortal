@@ -1,8 +1,12 @@
 import type { PoolClient } from "pg";
+import { omittedFields, overlayQuotes, pendingQuotes, quoteDeltaLab, type QuoteProbe } from "./quoteDeltaRepository";
 import { readStudentAccess, readStudentAccessAudit, unimportedStudentAudit } from "./studentAccessRows";
 import { needsLegacySessionRegion, readOrderedSessionRows, readSessionRows, type SessionRows } from "./sessionRead";
 import type { ProductData } from "@/contracts/product";
 import { productTransaction } from "@/repositories/productTransactionRepository";
+import { paymentLease } from "./paymentLease";
+import type { CheckoutOrderCheck } from "./checkoutOrders";
+import { startPaymentRead, startPaymentWrite, type CheckoutDelta, type PaymentRead, type PaymentReadTiming, type PaymentStep } from "./paymentWriteTiming";
 import { readPrivateText } from "@/repositories/readPrivateText";
 import { constants as fsConstants } from "fs";
 import { open as openFile, unlink } from "fs/promises";
@@ -22,7 +26,7 @@ import { bindLegacyEntitlements } from "@/modules/subscription-management/legacy
 export function productDir() { return path.join(systemRoot(), "learning_guide"); }
 function productFile() { return path.join(productDir(), "product.json"); }
 function productLock() { return `${productFile()}.lock`; }
-type ProductReadOptions = { defaultMissingCategories?: boolean; read?: typeof query };
+type ProductReadOptions = { delta?: CheckoutDelta; paymentRead?: PaymentRead; defaultMissingCategories?: boolean; read?: typeof query; orderCheck?: CheckoutOrderCheck };
 
 async function saveData(data: ProductData) {
   await ensureDir(productDir());
@@ -81,6 +85,7 @@ export async function readStoredProduct(read: typeof query, databaseOnly = false
     : await vfsReadText(systemRoot(), productFile(), read);
   if (raw == null) throw new ProductSnapshotPrerequisite("PostgreSQL product.json required.");
   const data = parseSnapshot(raw);
+  if (quoteDeltaLab()) await overlayQuotes(read, data, raw);
   await hydrateOrmFromSql(data as unknown as Record<string, unknown>, { query: read });
   // databaseOnly exports may inspect a pre-cutover database without DDL.
   const { rows: [schema] } = await read<{ available: boolean }>(
@@ -151,11 +156,11 @@ export async function readSettingsSessionRows(tokenHash: string): Promise<Sessio
   });
 }
 
-export async function readProductAggregate({ defaultMissingCategories = true, read }: ProductReadOptions = {}) {
+export async function readProductAggregate({ defaultMissingCategories = true, read, delta, orderCheck }: ProductReadOptions = {}, trace?: PaymentReadTiming, probe?: QuoteProbe) {
   // A writer already owns the transaction and its single connection.
-  if (!persistenceEnabled()) return loadProductAggregate(defaultMissingCategories);
-  if (read) return loadProductAggregate(defaultMissingCategories, read, false);
-  return withProductSnapshot(reader => loadProductAggregate(defaultMissingCategories, reader, true));
+  if (!persistenceEnabled()) return loadProductAggregate(defaultMissingCategories, undefined, false, trace);
+  if (read) return loadProductAggregate(defaultMissingCategories, read, false, trace, delta, orderCheck, probe);
+  return withProductSnapshot(reader => loadProductAggregate(defaultMissingCategories, reader, true, trace, undefined, orderCheck));
 }
 
 async function hydrateStudentAccess(read: typeof query, data: ProductData, audit: boolean) {
@@ -173,7 +178,8 @@ async function hydrateStudentAccess(read: typeof query, data: ProductData, audit
   }
 }
 
-async function loadProductAggregate(defaultMissingCategories: boolean, read?: typeof query, audit = false) {
+async function loadProductAggregate(defaultMissingCategories: boolean, read?: typeof query, audit = false, trace?: PaymentReadTiming,
+  delta?: CheckoutDelta, orderCheck?: CheckoutOrderCheck, probe?: QuoteProbe) {
   let raw = "";
   try {
     if (read) raw = await vfsReadText(systemRoot(), productFile(), read);
@@ -183,6 +189,7 @@ async function loadProductAggregate(defaultMissingCategories: boolean, read?: ty
     // A missing file can coexist with committed rows or uncheckpointed revocations.
     // A new aggregate save must not replace either kind of state.
     if (read) {
+      if (quoteDeltaLab()) await pendingQuotes(read); // A pending log requires a live base revision.
       const existing = await read(`
         SELECT 1 FROM orm_rows WHERE table_name = ANY($1::text[]) OR table_name LIKE 'doc:%'
         UNION ALL ${authRows} LIMIT 1`, [PRODUCT_TABLES]);
@@ -192,7 +199,11 @@ async function loadProductAggregate(defaultMissingCategories: boolean, read?: ty
     if (read) await hydrateStudentAccess(read, fresh, audit);
     return fresh;
   }
+  trace?.mark("baseMs");
+  trace?.bytes(raw);
   const current = parseSnapshot(raw);
+  if (read && quoteDeltaLab()) await overlayQuotes(read, current, raw, probe);
+  trace?.mark("parseMs");
   if (!Array.isArray(current.plans)) throw new Error("Stored product snapshot is incomplete");
   if (!current.stripeEvents) current.stripeEvents = [];
   if (!current.verificationTokens) current.verificationTokens = [];
@@ -206,16 +217,21 @@ async function loadProductAggregate(defaultMissingCategories: boolean, read?: ty
   current.notificationTemplates ||= [];
   current.notificationBroadcasts ||= [];
   current.notificationLog ||= [];
+  const templates = delta && current.notificationTemplates.slice();
   ensureNotificationTemplatesInData(current);
+  if (delta && current.notificationTemplates.some((row, i) => row !== templates?.[i])) delta.reason = "templates";
   current.users.forEach((user) => { user.areasOfInterest ||= []; });
   current.courses.forEach((course) => {
     if (defaultMissingCategories) course.category ||= "European Humanities";
     course.thumbnailPath ??= null;
   });
   prepareStoredPlans(current, defaultMissingCategories);
+  trace?.mark("prepareMs");
   if (read) {
-    await hydrateOrmFromSql(current as unknown as Record<string, unknown>, { query: read });
+    await hydrateOrmFromSql(current as unknown as Record<string, unknown>, { query: read }, trace, orderCheck);
+    trace?.mark("hydrateMs");
     await hydrateStudentAccess(read, current, audit);
+    trace?.mark("accessMs");
   }
   return current;
 }
@@ -246,12 +262,30 @@ export function prepareStoredPlans(current: Pick<ProductData, "plans">, defaultM
   });
 }
 
-export async function ensureProductData(options?: ProductReadOptions) {
-  const current = await readProductAggregate(options);
-  await applyDataMigrations(current);
-  ensureNotificationTemplatesInData(current);
-  bindLegacyEntitlements(current);
-  return current;
+export async function ensureProductData(options?: ProductReadOptions, probe?: QuoteProbe) {
+  const trace = startPaymentRead(options?.paymentRead);
+  try {
+    const current = await readProductAggregate(options, trace, probe);
+    const delta = options?.delta;
+    const ledger = delta && current.dataMigrations?.length;
+    const catalogue = delta && current.catalogueMigrations?.length;
+    const migrations = await applyDataMigrations(current);
+    if (delta && (migrations.applied.length || migrations.changes.length || ledger !== current.dataMigrations?.length ||
+      catalogue !== current.catalogueMigrations?.length)) delta.reason = "migration";
+    trace?.mark("migrationMs");
+    const added = ensureNotificationTemplatesInData(current);
+    if (delta && delta.reason === "eligible" && (added.length || migrations.sql || migrations.objects)) delta.reason = "templates";
+    trace?.mark("templatesMs");
+    const legacy = delta && current.entitlements.filter(item => !item.subscriptionId);
+    bindLegacyEntitlements(current);
+    if (delta && legacy?.some(item => item.subscriptionId)) delta.reason = "legacy";
+    trace?.mark("bindingMs");
+    trace?.end(true);
+    return current;
+  } catch (error) {
+    trace?.end(false);
+    throw error;
+  }
 }
 
 export async function persistDataMigrations() {
@@ -277,7 +311,7 @@ async function acquireProductLock() {
   }
 }
 
-async function withProductFileLock<T>(write: () => Promise<T>): Promise<T> {
+export async function withProductFileLock<T>(write: () => Promise<T>): Promise<T> {
   // Only acquisition can retry. A mutator or a commit may fail with EEXIST too.
   const lock = await acquireProductLock();
   try {
@@ -297,19 +331,50 @@ export async function readProductData(options?: ProductReadOptions) {
 // aggregate. The query capability is valid only while the mutator runs.
 type ProductMutation<T> = (data: ProductData, read?: typeof query) => Promise<T> | T;
 
-export async function editProductData<T>(mutator: ProductMutation<T>, shouldSave?: (result: T) => boolean) {
-  return editData(mutator, shouldSave);
+export async function editProductData<T>(mutator: ProductMutation<T>, shouldSave?: (result: T) => boolean, step?: PaymentStep,
+  orderCheck?: CheckoutOrderCheck) {
+  return editData(mutator, shouldSave, step, undefined, orderCheck);
 }
 
-async function editData<T>(mutator: ProductMutation<T>, shouldSave?: (result: T) => boolean) {
+// Only the two synchronous Checkout mutations can request a reduced checkpoint.
+// They never receive the transaction's SQL capability.
+export function editCheckoutData<T>(step: "quote" | "attach", mutate: (data: ProductData, allow: () => void) => T,
+  orderCheck?: CheckoutOrderCheck) {
+  let allowed = false;
+  return editData(data => mutate(data, () => { allowed = true; }), undefined, step, () => allowed, orderCheck);
+}
+
+async function editData<T>(mutator: ProductMutation<T>, shouldSave?: (result: T) => boolean, step?: PaymentStep,
+  checkout?: () => boolean, orderCheck?: CheckoutOrderCheck) {
+  const timing = startPaymentWrite(step);
   const transaction = () => productTransaction(async read => {
-    const data = await ensureProductData({ read });
+    const paymentRead = step === "quote" || step === "reserve" || step === "attach" ? step : undefined;
+    const delta: CheckoutDelta | undefined = read && checkout ? {
+      reason: "eligible", checkMs: 0, skippedRows: 0, skippedBytes: 0, submittedRows: 0, submittedBytes: 0, batches: 0,
+    } : undefined;
+    const probe: QuoteProbe | undefined = read && step === "quote" && orderCheck && checkout && quoteDeltaLab() ? {} : undefined;
+    const data = await ensureProductData({ read, paymentRead, delta, orderCheck }, probe);
+    if (probe) probe.omitted = omittedFields(data);
+    await paymentLease.getStore()?.(read);
+    timing?.mark("aggregateReadMs");
     const result = await mutator(data, read);
-    return { data, result, changed: shouldSave?.(result) };
-  }, saveData);
+    timing?.mark("mutationMs");
+    if (delta && !checkout?.()) delta.reason = "scope";
+    if (delta && step === "attach" && orderCheck) delta.attachment = {
+      mode: "full", reason: delta.reason === "eligible" && orderCheck.persistence === "local" ? "coverage" : "scope",
+      eligibilityMs: orderCheck.eligibilityMs ?? 0,
+      orderCheckMs: 0, orderWriteMs: 0, otherOrderTouchMs: 0, payloadBytes: 0, touched: 0,
+    };
+    return { data, result, changed: shouldSave?.(result), delta, probe,
+      attachment: step === "attach" && delta?.reason === "eligible" ? orderCheck?.before : undefined };
+  }, saveData, timing);
   // PostgreSQL serialises across processes through its transaction advisory lock.
   // Only filesystem storage needs the local lock file and its local directory.
-  const operation = editQueue.then(() => persistenceEnabled() ? transaction() : withProductFileLock(transaction));
+  const operation = editQueue.then(() => {
+    timing?.mark("queueWaitMs");
+    return persistenceEnabled() ? transaction() : withProductFileLock(transaction);
+  });
   editQueue = operation.then(() => undefined, () => undefined);
+  if (timing) void operation.then(result => timing.end(true, result), () => timing.end(false));
   return operation;
 }

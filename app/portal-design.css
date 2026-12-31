@@ -421,6 +421,51 @@ dialog.cancellation-dialog::backdrop { background:rgb(15 23 42 / 45%); }
 dialog.subscription-confirmation { box-sizing:border-box; width:856px; max-width:calc(100vw - 32px); min-height:850px; max-height:calc(100dvh - 144px); margin:120px auto 24px; padding:40px 100px 32px; border:0; border-radius:20px; color:#15233a; background:#fff; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; font-family:Inter,Arial,sans-serif; }
 dialog.subscription-confirmation::backdrop { background:rgba(0,0,0,.4); }
 dialog.subscription-confirmation:focus { outline:0; }
+.policy-document.legal-page {
+  width:min(760px,calc(100% - 40px)); margin:0 auto; padding:32px 0 64px; display:block;
+  color:#16243b; font:400 15px/1.7 Inter,"Microsoft YaHei",Arial,sans-serif; overflow-wrap:anywhere;
+}
+.policy-document nav { display:flex; align-items:stretch; gap:clamp(12px,4vw,36px); border-bottom:1px solid #e0e7f1; }
+.policy-document nav :is(a,button) {
+  display:flex; align-items:center; justify-content:center; min-width:0; min-height:44px; margin:0 0 -1px;
+  padding:12px 0; border:0; border-bottom:2px solid transparent; background:none; color:#445573;
+  font:500 14px/1.4 Inter,Arial,sans-serif; text-align:center; text-decoration:none; cursor:pointer;
+}
+.policy-document nav :is(a,button):hover { color:#155dfc; }
+.policy-document nav [aria-current="page"] { font-weight:600; border-color:#155dfc; color:#155dfc; }
+.policy-document .policy-text { padding:28px 0 6px; }
+.policy-document .policy-text h1 { margin:0; font-size:clamp(26px,4vw,36px); line-height:1.24; color:#16243b; }
+.policy-document .policy-text .portal-lead { margin:10px 0 0; font-size:16px; line-height:1.65; }
+.policy-document .policy-text section { margin:24px 0 0; }
+.policy-document .policy-text h2 { margin:0 0 6px; font-size:18px; font-weight:600; line-height:1.45; }
+.policy-document .policy-text p { margin:0; color:#445573; line-height:1.7; }
+dialog.policy-dialog {
+  box-sizing:border-box; width:min(760px,calc(100vw - 24px)); max-width:none; max-height:calc(100dvh - 32px);
+  padding:0; margin:auto; background:white; border:0; border-radius:16px; overflow:hidden;
+  color:#16243b; font-family:Inter,"Microsoft YaHei",Arial,sans-serif; box-shadow:0 16px 64px #14243b30;
+}
+dialog.policy-dialog[open] { display:flex; flex-direction:column; }
+dialog.policy-dialog::backdrop { background:rgba(16,31,55,.45); }
+.policy-dialog > header { display:flex; align-items:center; flex-wrap:wrap; padding:12px 5%; gap:10px; border-bottom:1px solid #e0e7f1; }
+.policy-dialog > header strong { color:#155dfc; font-size:19px; }
+.policy-dialog > header button { color:#445573; border:0; background:none; cursor:pointer; }
+.policy-languages { display:flex; margin-left:auto; padding:3px; border:1px solid #e0e7f1; border-radius:30px; }
+.policy-languages button { padding:5px 12px; border-radius:24px; font:500 13px/20px Inter,Arial,sans-serif; }
+.policy-languages [aria-pressed="true"] { background:#eef4ff; color:#155dfc; font-weight:600; }
+.policy-dialog .policy-close { width:36px; height:36px; padding:0; font:26px/1 Arial,sans-serif; }
+.policy-dialog .policy-document { display:flex; flex-direction:column; min-height:0; width:100%; padding:8px 0 0; }
+.policy-dialog .policy-document nav { margin:0 6%; }
+.policy-dialog .policy-text { padding:26px 6% 32px; overflow:auto; overscroll-behavior:contain; }
+.policy-dialog .policy-text:focus-visible { outline:2px solid #155dfc; outline-offset:-2px; }
+@media(max-width:540px) {
+  .policy-dialog > header { padding:8px 10px; gap:4px; }
+  .policy-dialog > header strong { font-size:14px; }
+  .policy-dialog .policy-languages button { padding:7px 6px; font-size:12px; }
+  .policy-dialog .policy-close { width:30px; }
+  .policy-document nav { gap:6px; }
+  .policy-document nav :is(a,button) { font-size:13px; flex:1; }
+  .policy-document .policy-text .portal-lead,.policy-document .policy-text p { font-size:14px; }
+}
 .subscription-confirmation .confirmation-heading { display:block; margin:0 0 20px; text-align:center; }
 .subscription-confirmation .confirmation-heading h1 { margin:0; font-size:26px; line-height:35px; font-weight:700; }
 .subscription-confirmation .confirmation-heading p { margin:8px 0 0; color:#5e7391; font-size:14px; line-height:18px; }
@@ -455,20 +500,20 @@ dialog.subscription-confirmation .confirmation-checkbox input { position:absolut
 .subscription-confirmation button:focus-visible { outline:2px solid #155dfc; outline-offset:3px; }
 dialog.subscription-confirmation.upgrade-confirmation { min-height:870px; padding-bottom:25px; }
 .upgrade-confirmation .confirmation-heading { margin-bottom:24px; }
-.upgrade-summary { box-sizing:border-box; min-height:212px; margin-bottom:40px; padding:23px 31px; border:1px solid #c7d6ff; border-radius:12px; background:#f9fafb; }
+.upgrade-summary { box-sizing:border-box; min-height:212px; margin-bottom:18px; padding:23px 31px; border:1px solid #c7d6ff; border-radius:12px; background:#f9fafb; }
 .upgrade-plan-columns { display:grid; grid-template-columns:minmax(0,1fr) 40px minmax(0,1fr); gap:16px; align-items:start; }
 .upgrade-summary h2 { margin:0; color:#155dfc; font-size:14px; line-height:17px; font-weight:600; }
-.upgrade-source strong { display:block; margin-top:14px; color:#15233a; font-size:20px; line-height:24px; font-weight:600; }
-.upgrade-source > span { display:table; width:fit-content; max-width:100%; margin-top:4px; padding:4px 9px; border:1px solid #e5e7eb; border-radius:14px; background:#fff; color:#155dfc; font-size:13px; line-height:18px; font-weight:600; overflow-wrap:anywhere; }
+.upgrade-source { text-align:center; }
+.upgrade-source strong { display:block; margin-top:14px; color:#15233a; font-size:20px; line-height:24px; font-weight:600; overflow-wrap:anywhere; }
+.upgrade-source > span { display:block; margin-top:8px; color:#63738c; font-size:13px; line-height:18px; overflow-wrap:anywhere; }
 .upgrade-arrow { margin-top:37px; }
 .upgrade-target { padding-top:2px; text-align:center; }
-.upgrade-target strong { display:block; margin-top:21px; color:#155dfc; font-size:27px; line-height:36px; font-weight:600; }
+.upgrade-target strong { display:block; margin-top:8px; color:#155dfc; font-size:27px; line-height:36px; font-weight:600; }
 .upgrade-target p { margin:3px -20px 0; color:#64728b; font-size:12px; line-height:16px; }
 .upgrade-validity { margin-top:12px; text-align:center; }
 .upgrade-validity p { margin:2px 0 0; color:#5e7391; font-size:12px; line-height:15px; }
-.upgrade-validity p:first-of-type { opacity:.5; }
-.upgrade-validity p:last-child { margin-top:8px; }
-.upgrade-price { margin:0 0 22px; }
+.upgrade-validity p:last-child { margin-top:8px; color:#74839a; }
+.upgrade-price { margin:0 0 16px; }
 .upgrade-price h2 { margin:0 0 13px; color:#155dfc; font-size:16px; line-height:19px; font-weight:600; }
 .upgrade-price dl { margin:0; }
 .upgrade-price dl > div { position:relative; display:flex; justify-content:space-between; align-items:center; min-height:50px; gap:16px; padding:10px 0; overflow:hidden; }
@@ -479,9 +524,20 @@ dialog.subscription-confirmation.upgrade-confirmation { min-height:870px; paddin
 .upgrade-price dl > .upgrade-total { justify-content:flex-end; min-height:36px; padding:16px 0 0; gap:20px; }
 .upgrade-price .upgrade-total dt { color:#14243b; font-size:15px; line-height:20px; font-weight:600; }
 .upgrade-price .upgrade-total dd { color:#155dfc; font-size:12px; line-height:20px; font-weight:700; }
-dialog.upgrade-confirmation .subscription-consents label { color:rgba(51,71,99,.6); font-size:12px; line-height:19px; }
 .upgrade-renewal-note { box-sizing:border-box; margin:14px 0 0; padding:8px 16px; border-radius:8px; background:#eef3ff; color:#15233a; font-size:13px; line-height:16px; }
-.upgrade-confirmation .confirmation-actions { margin-top:26px; }
+.subscription-confirmation[data-plan] .confirmation-payment { min-height:210px; }
+dialog.subscription-confirmation[data-plan] .subscription-consents { gap:8px; }
+.subscription-confirmation[data-plan] .confirmation-plan { display:grid; align-content:center; }
+.subscription-confirmation[data-plan] .confirmation-plan-chip { margin:8px auto 14px; padding:0; border:0; background:none; color:#63738c; font-size:14px; font-weight:400; }
+.subscription-confirmation[data-plan] .confirmation-actions { margin-top:26px; }
+.upgrade-confirmation[data-plan] .confirmation-actions { margin-top:20px; }
+.subscription-confirmation[data-plan] .subscription-consents a { color:#155dfc; text-decoration:underline; text-underline-offset:2px; white-space:nowrap; }
+.subscription-confirmation[data-plan] .subscription-consents label { color:#63738c; font-size:13px; }
+@media(max-width:500px) {
+  .upgrade-summary .upgrade-plan-columns { grid-template-columns:1fr; justify-items:center; }
+  .upgrade-summary .upgrade-arrow { margin:0; transform:rotate(180deg); }
+  .upgrade-source strong,.upgrade-target strong { margin-top:5px; }
+}
 @media(max-height:1000px) { dialog.subscription-confirmation { min-height:0; margin:24px auto; max-height:calc(100dvh - 48px); } dialog.subscription-confirmation.upgrade-confirmation { min-height:0; } }
 @media(max-width:900px) { dialog.subscription-confirmation { padding-inline:48px; } .confirmation-payment-grid,.confirmation-renewal-grid { grid-template-columns:minmax(0,1fr) minmax(0,1fr); } }
 @media(max-width:600px) { dialog.subscription-confirmation { padding:40px 20px 24px; min-height:0; margin:16px auto; max-height:calc(100dvh - 32px); } .subscription-confirmation .confirmation-heading h1 { font-size:22px; line-height:30px; } .confirmation-plan { padding-inline:12px; } .confirmation-payment-grid,.confirmation-renewal-grid { grid-template-columns:minmax(0,1fr); gap:16px; } .subscription-confirmation .confirmation-actions { margin-top:28px; } .upgrade-summary { padding:20px 12px; } .upgrade-plan-columns { grid-template-columns:minmax(0,1fr) 40px minmax(0,1fr); gap:8px; } .upgrade-source > span { font-size:11px; padding-inline:6px; } .upgrade-target strong { font-size:20px; line-height:28px; } .upgrade-target p { margin-inline:0; } .upgrade-price dt { font-size:12px; } .upgrade-price dd { font-size:12px; } }

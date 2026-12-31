@@ -9,6 +9,7 @@ export async function register() {
     const { startAvatarUploadRecovery } = await import("./services/avatar");
     const { startHelpdeskBackgroundJobs } = await import("./modules/helpdesk/runtime");
     const { startUpgradeCancellationJobs } = await import("./services/stripeCreditUpgradePayment");
+    const { startPaymentReconciliation } = await import("./services/paymentReconciliation");
     const { startAssessmentWorker } = await import("./services/applicationAssessmentWorker");
     const { startNotificationScheduler, stopNotificationScheduler } = await import("./services/notifications/scheduler");
     const { startStudyGroupRescheduleWorker, studyGroupService } = await import("./modules/group-study/runtime");
@@ -24,6 +25,8 @@ export async function register() {
         const host = globalThis as typeof globalThis & { __lgUpgradeCancellationTimer?: ReturnType<typeof setInterval> };
         clearInterval(host.__lgUpgradeCancellationTimer);
       });
+      const stopReconciliation = startPaymentReconciliation();
+      if (stopReconciliation) onPortalStop(stopReconciliation);
       startAssessmentWorker();
       startNotificationScheduler();
       onPortalStop(stopNotificationScheduler);

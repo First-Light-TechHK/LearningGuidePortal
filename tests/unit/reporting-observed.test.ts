@@ -5,6 +5,7 @@ import { courseSummary, reportSelection, visitorSummary } from "@/modules/report
 import { courseNames } from "@/modules/reporting/courseNames";
 import { StudentProblem } from "@/contracts/student-management";
 import { recordedOrderSummary } from "@/modules/reporting/orders";
+import { hktDayKey } from "@/lib/hktDate";
 import { GET as orders } from "@/app/api/integration/reporting/orders/route";
 
 const now = new Date("2026-12-08T01:00:00Z");
@@ -159,6 +160,17 @@ test("incomplete periods show observations, confirmed zeros and gaps only to cov
   assert.equal(partial.coverageStatus, "partial");
   assert.equal(partial.totalViews, 0);
   assert.deepEqual(partial.daily.map(d => d.views), [null, null, null, null, 0, 0, 0]);
+});
+
+test("the order-hkt payment is reported on the same completed Hong Kong day used for filtering", () => {
+  const order = { id: "order-hkt", paymentMode: "stripe", amountMinor: 3900, status: "paid", currency: "usd",
+    paidAt: "2026-12-31T18:00:00Z" } as const;
+  assert.equal(recordedOrderSummary([order], 1, new Date("2027-01-01T15:59:59.999Z")).recordedOrders, 0);
+  const report = recordedOrderSummary([order], 1, new Date("2027-01-01T16:00:00Z"));
+  assert.equal(report.daily[0].date, "2027-01-01");
+  assert.equal(report.daily[0].date, hktDayKey(order.paidAt));
+  assert.equal(report.daily[0].recordedOrders, 1);
+  assert.equal(report.recordedAmountMinor, 3900);
 });
 
 test("paid order records use the Hong Kong payment day and never stand in for live receipts", () => {

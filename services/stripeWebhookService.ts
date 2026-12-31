@@ -9,6 +9,7 @@ import { reconcileStripeCheckout, reconcileStripeCheckoutAttempt } from "./strip
 import { reconcileStripeRefund } from "./stripeRefundPayment";
 import { closeUpgradesAfterSecondCategory } from "./orderPaymentService";
 import { webhookEnvironment, type CheckWebhookEnvironment, type WebhookTrace } from "./stripeWebhookEnvironment";
+import { rememberPaymentEvent } from "./paymentDiscovery";
 
 const identifier = (value: string | { id: string } | null | undefined) => typeof value === "string" ? value : value?.id;
 const iso = (value: number | null | undefined) => value ? new Date(value * 1000).toISOString() : undefined;
@@ -76,6 +77,16 @@ export async function processStripeWebhook(rawBody: string, signature: string, t
   const event = stripe.webhooks.constructEvent(rawBody, signature, secret);
   if (trace) Object.assign(trace, { eventId: event.id, eventType: event.type });
   if (process.env.STRIPE_SANDBOX === "1" && event.livemode) throw new Error("Live events are not allowed in this sandbox.");
+  try { return await dispatchVerifiedEvent(event, trace); }
+  catch (error) {
+    // Keep the retryable HTTP response even when a local recovery task could be persisted.
+    await rememberPaymentEvent(event);
+    throw error;
+  }
+}
+
+async function dispatchVerifiedEvent(event: Stripe.Event, trace?: WebhookTrace) {
+  const stripe = getStripe();
   // Reset Sandbox objects remain quarantined when old events are delivered after local cleanup.
   let localSnapshot;
   if (!event.livemode && process.env.APP_ENV === "DEV" && process.env.STORAGE_BACKEND === "local" && process.env.STRIPE_SANDBOX === "1") {
@@ -133,12 +144,39 @@ export async function processStripeWebhook(rawBody: string, signature: string, t
     const foreignSubscription = subscription.metadata.app === "learning_guide" ? await route.check(subscription) : await route.subscription(subscription);
     if (foreignSubscription) return foreignSubscription;
     if (subscription.metadata.app !== "learning_guide") return processLegacyPayment(event, invoice.status === "paid" ? subscriptionId : undefined);
+    if (invoice.status === "paid" && invoice.billing_reason !== "subscription_create" && invoice.billing_reason !== "subscription_cycle") {
+      throw new Error("Invoice payment unverified.");
+    }
+    let paymentIntentId = identifier(legacy.payment_intent);
+    if (!paymentIntentId && invoice.status === "paid") {
+      const payments = await stripe.invoicePayments.list({ invoice: invoice.id, status: "paid", limit: 2 });
+      const row = payments.data[0];
+      if (!payments.has_more && payments.data.length === 1 && row.status === "paid" && identifier(row.invoice) === invoice.id
+        && row.amount_paid === invoice.amount_paid && row.currency === invoice.currency) paymentIntentId = identifier(row.payment.payment_intent);
+    }
+    if (invoice.status === "paid" && invoice.billing_reason === "subscription_cycle"
+      && (!paymentIntentId || invoice.amount_paid <= 0 || invoice.collection_method === "send_invoice"
+        || invoice.amount_due != null && invoice.amount_due !== invoice.amount_paid)) throw new Error("Invoice payment unverified.");
     // An invoice can arrive before Checkout: reconcile the trusted Checkout first.
     const sessions = await stripe.checkout.sessions.list({ subscription: subscriptionId, limit: 1 });
     if (!sessions.data[0]) throw new Error("Checkout not available yet.");
     const foreignCheckout = await route.check(sessions.data[0]);
     if (foreignCheckout) return foreignCheckout;
     const session = sessions.data[0];
+    if (invoice.currency !== "usd" && invoice.status === "paid" && invoice.billing_reason === "subscription_create"
+      && !sessions.has_more && session.metadata?.orderId && session.payment_status === "paid" && paymentIntentId) {
+      const resolved = (await readProductData()).orders.find(order => order.id === session.metadata?.orderId);
+      const facts = resolved?.reconciliation;
+      if (resolved?.historicalResolution && facts?.paymentConfirmed && resolved.stripeCheckoutSessionId === session.id
+        && resolved.userId === session.metadata.userId && resolved.planId === session.metadata.planId
+        && resolved.quoteId === session.metadata.quoteId && identifier(session.subscription) === subscriptionId
+        && facts.actualSubscriptionId === subscriptionId && facts.actualCustomerId === identifier(subscription.customer)
+        && facts.actualCustomerId === identifier(invoice.customer) && facts.actualCustomerId === identifier(session.customer)
+        && facts.actualInvoiceId === invoice.id && identifier(session.invoice) === invoice.id
+        && facts.actualPaymentIntentId === paymentIntentId && facts.actualCurrency === invoice.currency
+        && session.currency === invoice.currency && facts.actualAmountMinor === invoice.amount_paid
+        && session.amount_total === invoice.amount_paid) return { duplicate: true };
+    }
     if (invoice.currency !== "usd" || identifier(session.subscription) !== subscriptionId
       || invoice.customer && identifier(invoice.customer) !== identifier(subscription.customer)) throw new Error("Invoice identity mismatch.");
     if (invoice.billing_reason === "subscription_create" && invoice.status === "paid" && session.metadata?.kind !== "trial_activation"
@@ -158,8 +196,6 @@ export async function processStripeWebhook(rawBody: string, signature: string, t
     if (!line || invoice.lines.has_more) throw new Error("Invoice period unavailable.");
     const invoicePrice = matches.length === 1 && subscription.items.data.length === 1 && !subscription.items.has_more && item.price.recurring
       ? { id: item.price.id, billingPeriod: readStripeBillingPeriod(item.price) } : undefined;
-    const paymentIntentId = identifier(legacy.payment_intent) || (invoice.status === "paid" ? (await stripe.invoicePayments.list({ invoice: invoice.id, status: "paid", limit: 10 })).data
-      .map(item => identifier(item.payment.payment_intent)).find(Boolean) : undefined);
     const result = await applyVerifiedStripeEvent({ id: event.id, type: event.type, action: "invoice", subscriptionId, invoiceId: invoice.id, invoicePrice,
       customerId: identifier(subscription.customer),
       amountMinor: invoice.amount_paid, amountDueMinor: invoice.amount_due, currency: invoice.currency, status: invoice.status || undefined, billingReason: invoice.billing_reason,

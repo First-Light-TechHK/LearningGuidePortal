@@ -97,6 +97,25 @@ async function main(): Promise<Record<string, unknown>> {
   await waitForGo();
 
   switch (MODE) {
+    case "payment-attach": {
+      const userId = required("LG_IO_USER"), orderId = required("LG_IO_ORDER");
+      const order = await store.getOrderForUser(userId, orderId);
+      if (!order) throw new Error("missing order");
+      const created = Math.floor(Date.now() / 1000);
+      try {
+        await store.attachStripeCheckoutSession(userId, orderId, required("LG_IO_SESSION"), { created, expires_at: created + 3600 }, order, order.kind, "local");
+        return { success: true };
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== "Checkout session conflict.") throw error;
+        return { success: false };
+      }
+    }
+    case "payment-claim": {
+      const { editPaymentQueue } = await import("../../../repositories/paymentQueueRepository");
+      const { claimPayment } = await import("../../../services/paymentReconciliation");
+      const task = await editPaymentQueue(claimPayment);
+      return { role: ROLE, claimed: task?.key, token: task?.lease?.token };
+    }
     case "payment-renewal-reminders": {
       Object.assign(process.env, { SMTP_HOST: "smtp.example.test", SMTP_USER: "offline@example.test", SMTP_PASS: "mock" });
       const { runRenewalReminderJob } = await import("../../../services/notifications/scheduler");
@@ -247,6 +266,15 @@ async function main(): Promise<Record<string, unknown>> {
         entitlementId: entitlement.id,
         validTo: entitlement.validTo
       };
+    }
+    case "payment-reserve-checkout": {
+      const { checkoutCreation } = await import("../../../services/checkoutRecovery");
+      const result = await store.createPreparedStripePurchaseOrder(required("LG_IO_USER"), required("LG_IO_QUOTE"),
+        "https://payment.example.test", "en-GB", undefined, (order, _plan, quote) => ({
+          creation: checkoutCreation(order, quote, { client_reference_id: order.id }, "learning-guide-checkout-" + order.id),
+          prepared: true,
+        }));
+      return { orderId: result.order.id, prepared: result.preparedRequest === true, marker: result.order.checkoutCreation };
     }
     case "payment-create-order": {
       const result = await store.createPendingDemoOrder(required("LG_IO_USER"), required("LG_IO_QUOTE"));

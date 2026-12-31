@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { resolveBuildCommit } from '../../scripts/write-build-identity.mjs';
 import { checkPortalBuildHealth } from '../../scripts/release/sandbox-promotion.mjs';
 const sha='a'.repeat(40);
@@ -25,7 +26,7 @@ test('generated artifact does not take its identity from runtime APP_VERSION', a
  const { spawnSync }=await import('node:child_process');
  const dir=mkdtempSync(join(tmpdir(),'lg-build-id-'));
  try {
-  const script=new URL('../../scripts/write-build-identity.mjs',import.meta.url).pathname;
+  const script=fileURLToPath(new URL('../../scripts/write-build-identity.mjs',import.meta.url));
   const env={...process.env,APP_VERSION:sha,BUILD_COMMIT:''};
   let run=spawnSync(process.execPath,[script],{cwd:dir,env,encoding:'utf8'});
   assert.equal(run.status,0,run.stderr);

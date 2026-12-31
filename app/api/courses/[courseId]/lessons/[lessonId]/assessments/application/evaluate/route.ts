@@ -4,6 +4,7 @@ import { requireAssessmentUser } from "@/app/api/courses/[courseId]/assessmentUs
 import { requestOriginMatches } from "@/services/adminHost";
 import { AssessmentError } from "@/contracts/lesson-assessment";
 import { submitApplicationAssessment } from "@/services/applicationAssessmentService";
+import { assessmentOwner } from "@/services/lessonAssessmentService";
 import { showAssessmentRequestReference } from "@/services/runtimeConfig";
 
 export async function POST(request: Request, context: { params: Promise<{ courseId: string; lessonId: string }> }) {
@@ -11,6 +12,7 @@ export async function POST(request: Request, context: { params: Promise<{ course
   try {
     if (!requestOriginMatches(request)) throw new AssessmentError("ASSESSMENT_FORBIDDEN", 403);
     const user = await requireAssessmentUser(request);
+    assessmentOwner(user.id, request.headers.get("x-assessment-owner"));
     let value: unknown;
     try { value = await request.json(); } catch { throw new AssessmentError("ASSESSMENT_INVALID"); }
     const { courseId, lessonId } = await context.params;

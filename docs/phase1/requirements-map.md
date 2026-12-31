@@ -1,5 +1,7 @@
 # Phase 1：七份 PRD 实施地图
 
+支付恢复 V1.3 见 [订单规则](domain-model.md) 和 [接口契约](api-contracts.md)。[Checkout 集成测试](../../tests/integration/stripe-payment.spec.ts) 覆盖复用、冲突、报价变化及支付回传。[补偿测试](../../tests/io/payment-recovery.test.ts) 覆盖漏单、断网、重试、分页及重复支付保护。[补缴](../../tests/io/grace-invoice-payment.test.ts) 和 [历史收款核验](../../tests/io/historical-payment.test.ts) 独立检查账户、账期、退款和币种证据。
+
 课时内个人导师与课件按页面学员隔离。切换登录后，旧页不得重置另一学员的历史、发送问题、撤销或更改反馈及课件状态。入口见 components/portal/TutorChat.tsx、app/api/ai-tutor、app/api/courseware，回归见 tests/unit/tutor-expected-user.test.ts 和 tutor-chat-mode-switch.test.ts。
 
 测验账号隔离覆盖课时完成弹框、理解总览和后台评分的页面请求。页面切号后不把旧答案写给当前用户，保留同一用户的续答、重放和结果读取。入口见 `components/portal/PersistedAssessmentDialog.tsx` 与 `app/api/courses/[courseId]/assessmentUser.ts`。回归见 `tests/unit/assessment-expected-user.test.ts` 及 `tests/unit/legacy-assessment-language-page.test.ts`。
@@ -7,6 +9,8 @@
 My Learning 逐条已读和改回未读由[通知服务](../../services/notifications/service.ts)处理。[通知行事务](../../repositories/notificationRows.ts)在同一事务保存状态和站内发送日志，未认证的行数据回退到原聚合。见[接口回归](../../tests/unit/notification-learner-api.test.ts)与[并发和持久化回归](../../tests/io/postgres/notification-read-rows.test.ts)。
 
 Portal 通知与账户状态恢复使用[产品快照命令](../../scripts/product-snapshot.ts)及[事务读回校验](../../repositories/productSnapshotBackup.ts)。覆盖已读状态、通知及发送日志的顺序与去重、待投递状态、已删除记录、拒绝覆盖及错误回滚。见[隔离数据库回归](../../tests/io/postgres/product-snapshot-backup.test.ts)和[操作手册](release-runbook.md#portal-产品逻辑快照)。
+
+Assessment 重进和 Tutor 恢复（2026-12-25）。`PersistedAssessmentDialog`、`assessmentSubmission` 和 `assessmentPolling` 负责提交确认、身份隔离、版本校验及冲突处理。仅实际修改进行中的答案才替换评估。Knowledge Test 在冲突后先回读。`applicationAssessmentWorker`、`applicationAssessmentService` 和 `lessonAssessmentRepository` 保持原题、原答案和已核实维度，在教学反馈完整后发布最终结果。`ApplicationTutor` 对账中断事件，`TutorChat` 在历史未确认时阻止发送。回归见 `tests/unit/` 下的 `assessment-reentry`、`assessment-polling`、`application-assessment-worker`、`application-tutor-recovery` 和 `tutor-chat-error` 测试。
 
 Study 课时导航由 `PreviewLessonView` 和 `ReadingNavigation` 实现。正式学习和公开预览的文本、视频模式均从首屏显示常驻顶栏，取代通用导航和面包屑。回归见 `reading-navigation-page.test.ts` 和 `lesson-tools-page.test.ts`。
 
@@ -16,7 +20,7 @@ My Learning 文本续读：有正式学习权限的文本课时重新打开时�
 
 Stripe 共享沙盒第二阶段覆盖购买及升级订阅、成功与失败续费、旧版主动退款、Webhook 环境日志和本地测试对象。回归入口包括 `tests/unit/stripe-webhook-environment.test.ts`、`tests/integration/stripe-payment.spec.ts` 和 `tests/io/postgres/` 下的支付及订单持久化测试。详见 [沙盒验证](stripe-sandbox.md)。
 
-Stripe 付款回跳（购买、升级）：订阅页只读取本人订单。已付款时优先使用订单快照和本地商品展示数据，待确认时转至订单页。`confirm=1` 只选择确认视图。前端并行观察本人单笔订单状态和受保护的主动核对，30 秒后保留手动核对。普通购买与补差价升级均复用本次服务端查询，保留独立的价格、折扣、归属与支付状态验证。实现见 `services/orderPaymentService.ts`、`stripeCheckoutPayment.ts`、`stripeCreditUpgradePayment.ts` 和 `stripeWebhookService.ts`。验证见 `subscription-order-routes.test.ts`、`pending-orders-page.test.ts`、`stripe-payment.spec.ts`、`payment-persistence.test.ts` 和[回跳验收](release-runbook.md#stripe-付款回跳验收)。
+Stripe 付款回跳（购买、升级）：订阅页只读取本人订单。已付款时优先使用订单快照和本地商品展示数据，待确认时停留在「我的订阅」，由 `PaymentReturnSync` 静默核实本人付款，30 秒后交由后台对账。普通购买与补差价升级均复用本次服务端查询，保留独立的价格、折扣、归属与支付状态验证。实现见 `services/orderPaymentService.ts`、`stripeCheckoutPayment.ts`、`stripeCreditUpgradePayment.ts` 和 `stripeWebhookService.ts`。验证见 `subscription-order-routes.test.ts`、`pending-orders-page.test.ts`、`stripe-payment.spec.ts`、`payment-persistence.test.ts` 和[回跳验收](release-runbook.md#stripe-付款回跳验收)。
 
 Payment Management 拆分同一 Stripe 测试账户下的 Webhook 归属。LOCAL、DEV、SIT、UAT、SANDBOX 对已验签且明确属于其他环境的通知返回 200，只有所属环境处理订单、订阅和权限。保留人工退款确认流程。验证见 [共享沙盒](stripe-sandbox.md#shared-sandbox-webhooks)。
 
@@ -64,7 +68,7 @@ Published exhibits (2026-12-13). Study and Exploration show the same localized d
 
 课程管理的应用测试以正式课程版本的题目、参考答案与选填准则为准。Portal 在首次提交时保存课时和实际内容语言，准备时单独固定 KS Release，旧记录继续沿用原来的 KS 匹配。仅误解卡编辑页管理关联，未关联时 Tutor 自动检索。正式报告保存后才开始辅导。跨版本、空 Release 和重放见 `tests/unit/application-assessment-worker.test.ts`。
 
-已发布的 Application Test 按版本、课时、授课语言、测试和题目 ID 取参考答案。逐题评分标准优先，其次继承测试默认值，无标准时沿用通用维度。每行根据结果和过程显示已掌握、部分掌握、需要加强或尚未体现。评估完成后 AI Tutor 依据原答证据选择首问。同步和分批路径分别见 `services/applicationAssessmentService.ts` 与 `services/applicationAssessmentWorker.ts`，展示见 `components/portal/ApplicationReport.tsx`，回归见 `tests/unit/application-assessment-worker.test.ts` 和 `tests/unit/application-multiple-questions.test.ts`。
+已发布的 Application Test 按版本、课时、授课语言、测试和题目 ID 取参考答案。新版逐题选填评分标准，非空时每行对应一个评估项，留空时 AI 依据本题与参考答案给出一项整体作答评价。旧快照保留原有继承和通用维度。旧单题转为 legacy 后，同一事件重试沿用原发布版本及原题目身份。每行根据结果和过程显示已掌握、部分掌握、需要加强或尚未体现。评估完成后 AI Tutor 依据原答证据选择首问。同步和分批路径分别见 `services/applicationAssessmentService.ts` 与 `services/applicationAssessmentWorker.ts`，展示见 `components/portal/ApplicationReport.tsx`，回归见 `tests/unit/application-assessment-worker.test.ts` 和 `tests/unit/application-multiple-questions.test.ts`。
 
 Application Test 提交后自动补评。原答和任务一起保存，离开页面后由 Portal 继续处理。先显示核实过的评估项和可折叠的参考答案，正式报告保存后才启动 AI tutor。任务停止时保留可用内容和评估编号。实现见 [任务执行器](../../services/applicationAssessmentWorker.ts)、[状态恢复](../../components/portal/PersistedAssessmentDialog.tsx) 与 [API contract](./api-contracts.md)。回归见 [任务测试](../../tests/unit/application-assessment-worker.test.ts) 和 [双语页面测试](../../tests/unit/application-assessment-page.test.ts)。
 
@@ -92,7 +96,9 @@ Silent text Lesson progress saves (2026-12-01): `PreviewProgress.tsx` records St
 
 Visitor and trial views honour the published text cutoff for the first public lesson. Each H1 creates a separate learning point. A point outside the cutoff retains its disabled outline entry. Older projections without excerpts keep the first-point rule and unnumbered legacy bodies keep their half-body preview.
 
-「我的订阅」显示订阅及其付款记录。购买冲突时的「查看订单」与未确认的 Checkout 回跳均使用 `portal/payment/orders`，旧账户订单链接也转至该页面。已确认付款的回跳直接展示「我的订阅」，页面不显示待处理订单、付款结果横幅或整页操作错误提示。主动付款、恢复续费或取消订阅失败时，错误在对应订阅卡片或取消弹窗内显示。覆盖见 `subscription-order-routes`、`subscription-records-page` 和 `pending-orders-page`。
+「我的订阅」不展示待支付入口、数量、订单卡片或关闭记录。支付处理中、已收款待开通、网络异常和需人工核实的付款均不新增提示。付款历史按实际 `paidAt` 展示，缺失时不以创建日期替代。关闭自动续费后，不渲染恢复按钮，保留原处理函数、翻译和订阅 API。覆盖见 `subscription-order-routes`、`subscription-records-page`、`order-recovery-page` 和 `stripe-payment.spec.ts`。
+
+运营列表以「支付状态 / Payment Status」统一展示九种业务状态。详情保留 Stripe 收款结果和同步记录。订单同步由 Portal 服务核验，后台只负责权限、查询和发起核对。续费、退款与权益恢复仍使用原账期和外部交易身份。
 
 Pending subscription orders (2026-11-24, Purchase / Order Management / Payment Management / Subscription Management): [rules and scenario matrix](domain-model.md#待支付订阅订单规则2026-11-24). `services/productStore.ts` classifies overlaps and reserves the order. `services/orderPaymentService.ts` verifies, resumes or closes owned provider payments. The quote/Checkout routes, `PurchasePanel` and `SubscriptionSelection` resume identical orders. `stripeWebhookService` closes safely cancellable upgrades after a second paid Category takes effect. `stripe-payment.spec.ts` covers the API and Stripe-fixture lifecycle. No SQL migration.
 
@@ -192,7 +198,7 @@ Video Mark complete always available (2026-11-03, latest owner revision): `Previ
 
 Preview isolation / unrestricted test entry / Result Review scrolling (2026-11-03, latest owner revision): free Course previews no longer write Study Events/Records or appear in My Learning. Purchase alone retains zero progress and first-point entry; Course detail's unstarted entitled action uses native Start learning / 开始学习. `lib/entitledStudyHistory.ts` and `productStore.studyHistoryFor` separate legacy events predating known Course access, recover mixed genuine learning without deleting historical events, and serve My Learning, Course detail, mode restoration and subsequent entitled writes. New authorised Study writes pin server-only accessContext; preview UI sends no progress requests and the validated preview API returns record:null. Full-access three-day Trial and genuine entitled learning retain their Study semantics. `lessonAssessmentService.ts` and `understandingOverview.ts` remove Study-completion and preceding-test prerequisites, so every available Course Lesson Knowledge/Application Test can be read/saved with current Entitlement. Publication, ownership, definition availability, expiry, write versions/idempotency and Application timing gates remain. `KnowledgeTestDialog` result lists, long read-only answers/references and detail body have visible native overflow scrollbars supporting wheel, keyboard and thumb dragging; result position/focus returns remain. Tests include preview-learning-isolation, knowledge-review-scroll-page, real Understanding API/browser, existing progress/mode/access regressions and `scripts/verify-preview-assessment-revision.ts`. This explicitly supersedes ML-FR-004 preview-card, preview-progress inheritance and sequential-test rules below. No SQL migration or destructive history reset; target smoke and full Figma acceptance remain pending.
 
-Pending Order visibility and recovery (2026-11-03, owner-approved follow-up to 2026-11-02): My Learning / Order Management / Payment Management / Subscription Management now expose account-owned Orders independently of successful Subscription grouping. Types/API: `contracts/order-management.ts`, `app/api/my-learning/orders/**`; application services: `services/orderPaymentService.ts`, `services/operatorOrderService.ts`; transactional review/cancellation/audit storage: `services/productStore.ts`. `PendingOrders.tsx` appears above existing My Subscription cards, with bilingual pending/processing/confirmed-but-synchronising/unavailable states, original-payment resume, cancel confirmation, active provider checks, closed history, bounded return-page polling and support links. Purchase/upgrade conflicts identify their blocking Order and link directly to it. `OrderManager` supports verified synchronization/cancellation and shows Invoice/review/deadline/actor evidence. Checkout expiration and upgrade Invoice voiding are separate, provider-verified/idempotent operations; concurrent payment wins, unknown/processing states retain reservations, current access/renewal dates remain authoritative. Known voided upgrades can be freshly quoted without treating unrelated unpaid Invoices as settled. Pending-update Webhooks complete delayed reconciliation. Tests: extended `tests/integration/stripe-payment.spec.ts`, `pending-orders-page.test.ts`, existing subscription/confirmation/purchase/backoffice/Order IO regressions, and `scripts/verify-order-management.ts` against an isolated production Next server. No DDL, new infrastructure, age-based cancellation, deletion of historical Orders or live-data migration. Existing subscription design foundation is retained; the new composed pending state has no supplied Figma frame and full Figma/target acceptance remains pending.
+Order recovery (V1.2): The learner resumes a purchase by selecting the same plan. Types/API: `contracts/order-management.ts`, `app/api/my-learning/orders/**`; application services: `services/orderPaymentService.ts`, `services/operatorOrderService.ts`; transactional review/cancellation/audit storage: `services/productStore.ts`. Legacy order links redirect to My Subscriptions. Only paid and refunded records appear in payment history. `OrderManager` supports verified synchronization/cancellation and shows Invoice/review/deadline/actor evidence. Checkout expiration and upgrade Invoice voiding are separate, provider-verified/idempotent operations; concurrent payment wins, unknown/processing states retain reservations, current access/renewal dates remain authoritative. Known voided upgrades can be freshly quoted without treating unrelated unpaid Invoices as settled. Pending-update Webhooks complete delayed reconciliation. Tests: extended `tests/integration/stripe-payment.spec.ts`, `pending-orders-page.test.ts`, existing subscription/confirmation/purchase/backoffice/Order IO regressions, and `scripts/verify-order-management.ts` against an isolated production Next server. No DDL, new infrastructure, age-based cancellation, deletion of historical Orders or live-data migration. Existing subscription design foundation is retained; visual and environment acceptance are tracked separately.
 
 Video Lesson sound-icon toggle (2026-11-03, user-requested): `components/portal/ControlledVideo.tsx` toggles native mute on sound-icon click/tap/Enter/Space, preserving the previous volume and restoring the last nonzero level after slider/wheel zero (100% fallback). Existing hover panel, 0–100 slider, wheel adjustment, dismissal and fullscreen remain; native en-GB/zh-CN Mute/Unmute labels and icons follow native media state. `tests/unit/video-volume-control.test.ts`, `video-controls.test.ts` and real-media `video-progress-real-page.test.ts` cover toggling, rapid clicks, zero recovery, touch/keyboard and independent seeking. This supersedes click-to-open-only sound-icon behavior below. Local presentation only; no service/API/schema/migration or access/Study rule change. Target smoke and full Figma acceptance remain pending.
 
@@ -807,15 +813,17 @@ Choose the authored video list for the current learning language. The outline ex
 
 ## Ask AI Tutor Feedback 联调
 
-Portal 的 TutorChat 在测试环境通过输入指令开启反馈入口，TutorFeedbackDialog 负责选择和预览问答范围。`/api/ai-tutor/feedback` 负责提交并返回 Backoffice 案例编号。
+Portal 普通 TutorChat 支持点选 1–10 轮问答，可以跨 Lecture 和 Socratic 跳选。底部表单收集一组原因和说明。`modules/tutor-feedback/service.ts` 只从本人会话读取选中问答及可用运行记录，`/api/ai-tutor/feedback` 返回 Backoffice 案例回执。Application Test 保留 TutorFeedbackDialog 原有范围选择。
 
 开启、关闭和不可用提示沿用 Ask AI Tutor 的 PortalDialog，支持中英文、关闭按钮和 Escape。`tutor-chat-error.test.ts` 覆盖三种提示。测试环境仍由服务端配置启用。
 
-`[feedback:on]` 和 `[feedback:off]` 按 Portal 用户持久化。默认关闭，重新登录或换浏览器会恢复该账号的偏好。开启后，支持反馈的 Tutor 回答在复制图标右侧显示可键盘操作的反馈图标。
+`[feedback:on]` 和 `[feedback:off]` 按 Portal 用户持久化。默认关闭，重新登录或换浏览器会恢复该账号的偏好。开启后，普通 Tutor 已保存的回答在头像左侧显示可键盘操作的选择框。
 
 ## Understanding / Assessment · Socratic
 
-ApplicationTestDialog 与 ApplicationTutor 使用 TutorConversation 的输入、消息和复制控件。services/applicationTutorService.ts 分离原答、报告和会话，services/ksTutorClient.ts 校验回包。tests/unit/application-assessment-api.test.ts 与 application-assessment-page.test.ts 覆盖持久化和界面。
+Application 评估服务异常后，`services/assessmentRecovery.ts` 结合已保存的评估、权限流程和同一课程发布版本的服务状态判断能否续评。`PersistedAssessmentDialog` 在原页面保留已核实的评分，按服务端冷却时间及可用状态启用重试。查看历史记录不会触发续评。只有主动重试才继续原任务，四项评分齐备时只补教学反馈。验证见 `tests/unit/assessment-provider-recovery.test.ts`、`tests/unit/assessment-reentry.test.ts` 和 `tests/unit/application-assessment-worker.test.ts`。
+
+ApplicationTestDialog 与 ApplicationTutor 使用 TutorConversation 的输入、消息、复制及反馈控件。services/applicationTutorService.ts 分离原答、报告和会话，services/ksTutorClient.ts 校验回包。tests/unit/application-assessment-api.test.ts 与 application-assessment-page.test.ts 覆盖持久化和界面。
 
 评后辅导未能核实已保存的回答时，`ApplicationTutor` 提供重试入口。`services/applicationTutorService.ts` 以原回答、原发送时间及上一轮状态重新判断，合并同一事件的并发重试，保留正式评分。个人 AI Tutor 的超时、中断及服务不可用提示见 `components/portal/tutorChatError.ts`，回归见 `tests/unit/tutor-chat-error.test.ts` 和 `tests/unit/ai-tutor-new-chat.test.ts`。
 
@@ -847,3 +855,9 @@ Registration and email verification. The service in `services/productStore.ts` a
 Group Study membership and seat leases. `modules/group-study/service.ts` checks access before joining. `repositories/studyGroupRepository.ts` rechecks the active group and course within the write transaction. Migration 037 protects older writers. `tests/io/postgres/study-group-join.test.ts` exercises a delayed heartbeat, a cancellation while checking access, a late insert or rejoin, and detection of missing or disabled guards.
 
 Notification inbox and read state. The optional Portal worker entry delegates ordinary GET inbox and bounded POST read requests to the existing learner handlers with their session, origin and owner checks. Analytics stays on Next to keep its request-rate limits intact. Tests in `tests/unit/portal-api-workers.test.ts` and `tests/io/postgres/notification-read-rows.test.ts` cover dispatch boundaries, status codes, locale, read-back and replay across entry paths.
+
+## 普通新购的 Stripe 订阅预览
+
+普通 Stripe 新购确认页展示 Stripe Price 的原始周期及 Invoice Preview 的预计日期。实现见 `services/stripeSubscriptionPreview.ts`、`services/subscriptionConfirmationDisplay.ts`。验证见 `tests/unit/stripe-subscription-preview.test.ts`、`tests/unit/subscription-confirmation-page.test.ts`、`tests/integration/stripe-payment.spec.ts`。
+
+订阅日期统一按香港时间（HKT，`Asia/Hong_Kong`）展示。确认页、套餐选择页、My Subscription 的有效期、升级、宽限期、取消提示及服务周期和 D-30、D-5 站内通知与邮件共用 `lib/hktDate.ts`。付款前使用预览，付款后使用已保存的正式周期。付款历史、Portal 内置订单管理与自有 HTML 收据也按 HKT 展示。付款日期缺失时不以创建日期代替。Stripe 托管收据保留原页面。BackOffice 订单列表及详情采用同一时区和日期格式。订单接口按香港自然日筛选，界面保留原有筛选控件。该规则仅影响展示和日期归属，保持 Stripe 时间戳、访问权益及提醒触发窗口不变。回归见 `tests/unit/hkt-date.test.ts`、订阅页面测试和 `tests/unit/notification-email-schedulers.test.ts`。

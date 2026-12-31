@@ -1,13 +1,48 @@
 import { PaymentError, type StripePriceSnapshot } from "@/contracts/payment";
 import Stripe from "stripe";
 import type { StripeSandboxEnvironment } from "@/contracts/product";
-import { optionalStripeSandboxEnvironment } from "./stripeSandboxEnvironment";
+import { assertStripeEnvironment, optionalStripeSandboxEnvironment } from "./stripeSandboxEnvironment";
 import { configuredStripePrice, validateStripePrice } from "./stripePrices";
 
 let stripe: Stripe | null = null;
 
-function sandboxCheckoutOptions(): Pick<Stripe.Checkout.SessionCreateParams, "managed_payments" | "adaptive_pricing"> {
-  return process.env.STRIPE_SANDBOX === "1" ? { managed_payments: { enabled: false }, adaptive_pricing: { enabled: false } } : {};
+export function isUsdCheckout(session: Stripe.Checkout.Session) {
+  // A legacy Session can show the default USD price before Stripe localises it.
+  return session.metadata?.checkoutCurrency === "usd" && session.currency === "usd"
+    && !session.adaptive_pricing?.enabled && !session.managed_payments?.enabled
+    && (!session.presentment_details || session.presentment_details.presentment_currency === "usd");
+}
+
+type BeforeCreate = (params: Stripe.Checkout.SessionCreateParams, idempotencyKey: string) => Promise<void | ((rejected: boolean) => Promise<void>)>;
+
+export async function createUsdCheckoutSession(params: Stripe.Checkout.SessionCreateParams, idempotencyKey: string, beforeCreate?: BeforeCreate) {
+  return sendUsdCheckout(usdRequest(params), idempotencyKey, beforeCreate);
+}
+
+function usdRequest(params: Stripe.Checkout.SessionCreateParams): Stripe.Checkout.SessionCreateParams {
+  return {
+    ...params,
+    // Manual currency options and Adaptive Pricing are independent.
+    currency: "usd",
+    adaptive_pricing: { enabled: false },
+    ...(process.env.STRIPE_SANDBOX === "1" && { managed_payments: { enabled: false } }),
+    metadata: { ...params.metadata, checkoutCurrency: "usd" },
+  };
+}
+
+async function sendUsdCheckout(request: Stripe.Checkout.SessionCreateParams, idempotencyKey: string, beforeCreate?: BeforeCreate) {
+  const failed = await beforeCreate?.(request, idempotencyKey);
+  try {
+    const session = await getStripe().checkout.sessions.create(request, { idempotencyKey });
+    if (!isUsdCheckout(session)) throw new PaymentError("payment_unavailable", 503);
+    return session;
+  } catch (error) {
+    const rejected = error instanceof Stripe.errors.StripeInvalidRequestError && error.statusCode === 400
+      && Boolean(error.requestId) && ["parameter_missing", "parameter_unknown", "parameter_invalid_integer",
+        "parameter_invalid_empty", "resource_missing"].includes(error.code || "");
+    if (failed) await failed(rejected);
+    throw error;
+  }
 }
 
 export function getStripe() {
@@ -42,20 +77,30 @@ export async function resolveStripePrice(planId: string, months: number, amountM
   return validateStripePrice(price, { months, amountMinor, currency, period: "catalogue" });
 }
 
-export async function getSubscriptionPaymentUrl(subscriptionId: string, customerId: string) {
+// The caller must bind the invoice to the local debt before this can expose a URL.
+export async function getSubscriptionPaymentUrl(subscriptionId: string, customerId: string,
+  verify: (subscription: Stripe.Subscription, invoice: Stripe.Invoice) => void) {
   const subscription = await getStripe().subscriptions.retrieve(subscriptionId, { expand: ["latest_invoice"] });
+  assertStripeEnvironment(subscription);
   const owner = typeof subscription.customer === "string" ? subscription.customer : subscription.customer.id;
-  if (owner !== customerId) throw new Error("The billing account does not match this subscription.");
+  if (subscription.id !== subscriptionId || owner !== customerId) throw new PaymentError("invalid_request");
   const invoice = typeof subscription.latest_invoice === "string"
     ? await getStripe().invoices.retrieve(subscription.latest_invoice)
     : subscription.latest_invoice;
-  if (!invoice || invoice.status !== "open" || !invoice.hosted_invoice_url) {
-    throw new Error("There is no unpaid invoice available for this subscription. Refresh the page to check its current status.");
+  if (!invoice || invoice.currency !== "usd" || typeof subscription.latest_invoice === "string" && invoice.id !== subscription.latest_invoice) {
+    throw new PaymentError("invalid_request");
+  }
+  assertStripeEnvironment(invoice);
+  verify(subscription, invoice);
+  if (invoice.status === "paid") return null;
+  if (invoice.status !== "open" || !invoice.hosted_invoice_url || !invoice.hosted_invoice_url.startsWith("https://invoice.stripe.com/")) {
+    throw new PaymentError("invalid_request");
   }
   return invoice.hosted_invoice_url;
 }
 
 export type SubscriptionCheckoutInput = {
+  beforeCreate?: BeforeCreate;
   stripeEnvironment?: StripeSandboxEnvironment;
   origin: string; locale: "en-GB" | "zh-CN"; userEmail: string | null;
   orderId: string; userId: string; quoteId: string; planId: string; courseId: string;
@@ -72,14 +117,13 @@ function checkoutEmail(value: string | null) {
   return email;
 }
 
-async function subscriptionCheckout(input: SubscriptionCheckoutInput, trial: boolean) {
+function subscriptionRequest(input: SubscriptionCheckoutInput, trial: boolean) {
   if (!input.price?.stripePriceId) throw new PaymentError("price_unavailable", 503);
   const scopeType = input.scopeType || (input.courseId === "*" ? "everything" : "course");
   const metadata = { app: "learning_guide", kind: trial ? "trial_activation" : "purchase", orderId: input.orderId, userId: input.userId, quoteId: input.quoteId, planId: input.planId, priceId: input.price.stripePriceId, courseId: input.courseId, scopeType, scopeId: input.scopeId || input.courseId,
     ...(input.stripeEnvironment && { environment: input.stripeEnvironment }) };
-  const started = performance.now();
-  const session = await getStripe().checkout.sessions.create({
-    mode: "subscription", ...sandboxCheckoutOptions(),
+  const request = usdRequest({
+    mode: "subscription",
     locale: input.locale === "zh-CN" ? "zh" : "en-GB",
     customer_email: checkoutEmail(input.userEmail), client_reference_id: input.orderId,
     line_items: [{ price: input.price.stripePriceId, quantity: 1 }], metadata,
@@ -87,13 +131,23 @@ async function subscriptionCheckout(input: SubscriptionCheckoutInput, trial: boo
     subscription_data: { metadata, ...(trial ? { trial_period_days: 3 } : {}) },
     success_url: input.origin + "/" + input.locale + "/account/my-learning/subscription?orderId=" + encodeURIComponent(input.orderId),
     cancel_url: input.origin + "/" + input.locale + "/portal/subscription/confirmation?quoteId=" + encodeURIComponent(input.quoteId),
-  }, { idempotencyKey: "learning-guide-checkout-" + input.orderId });
+  });
+  return { request, idempotencyKey: "learning-guide-checkout-" + input.orderId };
+}
+
+export const buildPurchaseRequest = (input: SubscriptionCheckoutInput) => subscriptionRequest(input, false);
+
+async function sendSubscriptionCheckout(prepared: ReturnType<typeof subscriptionRequest>, trial: boolean, beforeCreate?: BeforeCreate) {
+  const started = performance.now();
+  const session = await sendUsdCheckout(prepared.request, prepared.idempotencyKey, beforeCreate);
   console.info(JSON.stringify({ type: "payment.checkout_created", kind: trial ? "trial" : "purchase", durationMs: Math.round(performance.now() - started) }));
   if (!session.url) throw new PaymentError("payment_unavailable", 502);
-  return { id: session.id, url: session.url };
+  return session;
 }
-export const createHostedCheckout = (input: SubscriptionCheckoutInput) => subscriptionCheckout(input, false);
-export const createHostedTrialCheckout = (input: SubscriptionCheckoutInput) => subscriptionCheckout(input, true);
+export const sendPurchaseRequest = (prepared: ReturnType<typeof buildPurchaseRequest>, verify: BeforeCreate) =>
+  sendSubscriptionCheckout(prepared, false, verify);
+export const createHostedCheckout = async (input: SubscriptionCheckoutInput) => sendSubscriptionCheckout(subscriptionRequest(input, false), false, input.beforeCreate);
+export const createHostedTrialCheckout = async (input: SubscriptionCheckoutInput) => sendSubscriptionCheckout(subscriptionRequest(input, true), true, input.beforeCreate);
 
 export async function createHostedUpgradeCheckout(input: {
   stripeEnvironment?: StripeSandboxEnvironment;
@@ -113,15 +167,15 @@ export async function createHostedUpgradeCheckout(input: {
   const email = checkoutEmail(input.userEmail);
   const metadata = { app: "learning_guide", kind: "upgrade", orderId: input.orderId, userId: input.userId, quoteId: input.quoteId, planId: input.planId, sourceSubscriptionId: input.sourceSubscriptionId,
     ...(input.stripeEnvironment && { environment: input.stripeEnvironment }) };
-  const session = await getStripe().checkout.sessions.create({
-    mode: "payment", ...sandboxCheckoutOptions(),
+  const session = await createUsdCheckoutSession({
+    mode: "payment",
     customer_email: email,
     line_items: [{ quantity: 1, price:input.upgradePriceId }],
     metadata,
     payment_intent_data: { metadata, ...(email ? { receipt_email: email } : {}) },
     success_url: `${input.origin}/${input.locale}/account/my-learning/subscription?orderId=${encodeURIComponent(input.orderId)}`,
     cancel_url: `${input.origin}/${input.locale}/portal/subscription/confirmation?quoteId=${encodeURIComponent(input.quoteId)}`
-  }, { idempotencyKey: "learning-guide-upgrade-" + input.orderId });
+  }, "learning-guide-upgrade-" + input.orderId);
   if (!session.url) throw new Error("Stripe did not return a checkout URL.");
   return { id: session.id, url: session.url };
 }

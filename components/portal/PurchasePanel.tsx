@@ -8,10 +8,8 @@ import { formatPlanPrice } from "@/lib/planPricing";
 
 import { useEffect, useId, useRef, useState } from "react";
 import { getMessages } from "@/lib/i18n/messages";
-import { paymentErrorMessage } from "@/lib/i18n/paymentError";
 import { subscriptionPlanLabel } from "@/lib/subscriptionPlanLabel";
-import { subscriptionOrdersPath } from "@/lib/subscriptionOrdersPath";
-import Link from "next/link";
+import { usePaymentAction } from "./usePaymentAction";
 
 type Plan = { alreadySubscribed?: boolean; upgradeUnavailable?: boolean; available?: boolean; id: string; name: string; termMonths: 6 | 12; device: "pc" | "mobile"; amountMinor: number; currency: string; aiPoints?: number };
 
@@ -28,20 +26,9 @@ function PurchasePanelContent({ locale, courseId, plans, allowTrial = true, comp
   const blocked = !selected || !isSelectable(selected);
   const subscribed = plans.length > 0 && plans.every(plan => plan.alreadySubscribed);
   const messages = getMessages(locale);
-  const [error, setError] = useState("");
-  const [blockingOrderId, setBlockingOrderId] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [pendingAction, setPendingAction] = useState<"trial" | "purchase" | null>(null);
-  const submitting = useRef(false);
+  const { begin, pendingAction, busy, error } = usePaymentAction(locale);
   const initialPlanRead = useRef(false);
 
-  useEffect(() => {
-    const restore = (event: PageTransitionEvent) => {
-      if (event.persisted) { submitting.current = false; setBusy(false); setPendingAction(null); }
-    };
-    window.addEventListener("pageshow", restore);
-    return () => window.removeEventListener("pageshow", restore);
-  }, []);
 
   useEffect(() => {
     // The return URL seeds the first selection only. Refreshing server plans
@@ -51,56 +38,22 @@ function PurchasePanelContent({ locale, courseId, plans, allowTrial = true, comp
     setSelectedPlan(current => plans.find(plan => plan.id === planId && isSelectable(plan))?.id || plans.find(plan => plan.id === current && isSelectable(plan))?.id || plans.find(isSelectable)?.id || "");
   }, [plans]);
 
-  function signInForPlan() {
-    const target = new URL(window.location.href);
-    target.searchParams.set("planId", selectedPlan);
-    window.location.assign(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(target.pathname + target.search)}`);
+  function startTrial() {
+    if (!blocked) void begin({ kind: "trial", planId: selectedPlan });
   }
 
-  async function startTrial() {
-    if (blocked || submitting.current) return;
-    submitting.current = true; setPendingAction("trial"); setBusy(true); setError("");
-    try {
-      const response = await fetch("/api/subscription/quote", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ planId: selectedPlan, kind: "trial" }) });
-      const data = await response.json() as { error?: string; quote?: { id: string }; code?: string; blockingOrderId?: string };
-      setBlockingOrderId(data.blockingOrderId || null);
-      if (response.status === 401) { signInForPlan(); return; }
-      if (!response.ok) throw new Error(paymentErrorMessage(locale, data.code, data.error || messages.paymentErrors.payment_unavailable));
-      if (!data.quote) throw new Error("Trial quote was not created.");
-      window.location.assign(`/${locale}/portal/subscription/confirmation?quoteId=${encodeURIComponent(data.quote.id)}`);
-    } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Trial activation failed."); submitting.current = false; setPendingAction(null); setBusy(false); }
-  }
-
-  async function purchase() {
-    if (blocked || submitting.current) return;
-    submitting.current = true; setPendingAction("purchase"); setBusy(true); setError("");
-    try {
-      const quoteResponse = await fetch("/api/subscription/quote", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ planId: selectedPlan, kind: "purchase" }) });
-      const quoteData = await quoteResponse.json() as { quote?: { id: string }; resumePending?: boolean; error?: string; code?: string; blockingOrderId?: string };
-      setBlockingOrderId(quoteData.blockingOrderId || null);
-      if (quoteResponse.status === 401) { signInForPlan(); return; }
-      if (!quoteResponse.ok || !quoteData.quote) throw new Error(paymentErrorMessage(locale, quoteData.code, quoteData.error || messages.paymentErrors.payment_unavailable));
-      let destination = `/${locale}/portal/subscription/confirmation?quoteId=${encodeURIComponent(quoteData.quote.id)}`;
-      if (quoteData.resumePending) {
-        const response = await fetch("/api/purchase/checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ quoteId: quoteData.quote.id, locale, resumeOnly: true }) });
-        const result = await response.json() as { checkoutUrl?: string | null; code?: string; error?: string; blockingOrderId?: string };
-        setBlockingOrderId(result.blockingOrderId || null);
-        if (!response.ok) throw new Error(paymentErrorMessage(locale, result.code, result.error || messages.paymentErrors.payment_unavailable));
-        destination = result.checkoutUrl || destination;
-      }
-      window.location.assign(destination);
-    } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Checkout failed."); submitting.current = false; setPendingAction(null); setBusy(false); }
+  function purchase() {
+    if (!blocked) void begin({ kind: "purchase", planId: selectedPlan });
   }
 
   return (
     <div className="purchase-panel">
       {!compact ? <><h2>{copy.choosePlan}</h2>
       <div className="purchase-plans">
-        {plans.map((plan) => <label className={`purchase-plan ${selectedPlan === plan.id ? "selected" : ""}`} key={plan.id}><input type="radio" name={groupId} disabled={!isSelectable(plan)} checked={selectedPlan === plan.id} onChange={() => setSelectedPlan(plan.id)} /><span><strong>{subscriptionPlanLabel(plan.name, locale)}</strong>{plan.alreadySubscribed && <small>{messages.pricingDesign.alreadySubscribed}</small>}<small>{formatPlanPrice(locale, plan)}</small></span></label>)}
+        {plans.map((plan) => <label className={`purchase-plan ${selectedPlan === plan.id ? "selected" : ""}`} key={plan.id}><input type="radio" name={groupId} disabled={busy || !isSelectable(plan)} checked={selectedPlan === plan.id} onChange={() => setSelectedPlan(plan.id)} /><span><strong>{subscriptionPlanLabel(plan.name, locale)}</strong>{plan.alreadySubscribed && <small>{messages.pricingDesign.alreadySubscribed}</small>}<small>{formatPlanPrice(locale, plan)}</small></span></label>)}
       </div></> : null}
       {subscribed && <p role="status">{messages.pricingDesign.alreadySubscribed}</p>}
       {error ? <p className="portal-form-error" role="alert">{error}</p> : null}
-      {blockingOrderId && <p><Link href={subscriptionOrdersPath(locale, blockingOrderId)}>{messages.orderManagement.viewOrders}</Link></p>}
       <div className="purchase-actions">{allowTrial ? <PortalButton loading={pendingAction === "trial"} disabled={busy || blocked} onClick={startTrial}>{copy.startTrial}</PortalButton> : null}<PortalButton loading={pendingAction === "purchase"} disabled={busy || blocked} onClick={purchase} type="primary">{copy.buy}</PortalButton></div>
     </div>
   );

@@ -9,7 +9,7 @@ import { persistenceEnabled } from "@/services/persistence/config";
 import { ensureSchema, getPool, query } from "@/services/persistence/db";
 import { isManagedEnvironment } from "@/services/runtimeConfig";
 
-import type { EvaluationRow } from "@/services/ksTutorClient";
+import type { AssessmentStep, EvaluationRow } from "@/services/ksTutorClient";
 import type { ApplicationAssessmentRequest } from "@/contracts/application-assessment";
 
 export type AssessmentJob = {
@@ -17,16 +17,43 @@ export type AssessmentJob = {
   contentLanguage: string; discipline?: ApplicationAssessmentRequest["discipline"];
   dueAt: string; expiresAt: string; attempts: number; preparations: number;
   leaseId?: string; issues: string[]; accepted: EvaluationRow[]; reviewReason?: string;
+  recovery?: { retryAt?: string };
+  providerFailure?: {
+    category: NonNullable<AssessmentStep["failureCategory"]>;
+    policy: NonNullable<AssessmentStep["recoveryPolicy"]>;
+    scope?: string;
+    failedAt: number;
+    retryAt?: string;
+    resetAt?: number;
+  };
+  resume?: { eventId: string; expectedVersion: number; attempts: number; preparations: number };
 };
 export type JobRecord = SavedAssessment & { assessmentJob: AssessmentJob };
 export type InternalRecord = SavedAssessment & {
-  assessmentJob?: AssessmentJob;
+  // A terminal checkpoint has no dueAt. Even an older worker will skip it.
+  assessmentJob?: Omit<AssessmentJob, "dueAt"> & { dueAt?: string };
   teaching?: Record<string, unknown>;
 };
 export function publicAssessment(record:InternalRecord):SavedAssessment {
   const visible={...record};
+  const job = record.assessmentJob;
   delete visible.assessmentJob;
   delete visible.teaching;
+  if (record.evaluation?.progress) {
+    const evaluation = visible.evaluation = { ...record.evaluation };
+    delete evaluation.recovery;
+    delete evaluation.delayed;
+    if (evaluation.status === "failed" && job?.recovery && !job.resume && !job.dueAt && !job.leaseId &&
+        !job.providerFailure && Array.isArray(job.issues) && !job.issues.includes("provider_403")) {
+      evaluation.recovery = job.recovery.retryAt ? { retryAt: job.recovery.retryAt } : {};
+    }
+    if (evaluation.status === "pending") {
+      const now = Date.now();
+      const due = Date.parse(job?.dueAt ?? record.updatedAt);
+      const late = job?.leaseId ? now >= due : now >= due + APPLICATION_EVALUATION_LEASE_MS;
+      if (late || (job && now >= Date.parse(job.expiresAt))) evaluation.delayed = true;
+    }
+  }
   return visible;
 }
 
@@ -78,7 +105,8 @@ export async function listLessonAssessments(userId: string, courseId: string, sc
 export async function dueAssessments(now: string, limit = 6): Promise<JobRecord[]> {
   if (persistenceEnabled()) {
     const rows=await query<{record:JobRecord}>(`SELECT record FROM lesson_assessments
-      WHERE kind='application' AND record ? 'assessmentJob' AND record->'assessmentJob'->>'dueAt' <= $1
+      WHERE kind='application' AND record ? 'assessmentJob' AND record->'evaluation'->>'status'='pending'
+        AND record->'assessmentJob'->>'dueAt' <= $1
       ORDER BY record->'assessmentJob'->>'dueAt' LIMIT $2`, [now,limit]);
     return rows.rows.map(row=>row.record);
   }
@@ -95,7 +123,7 @@ export async function dueAssessments(now: string, limit = 6): Promise<JobRecord[
     if(!Array.isArray(records))continue;
     for(const {record} of records){
       const job=record.assessmentJob;
-      if(job && job.dueAt<=now && identity(job.userId,job.courseId)+".json"===name)result.push(record as JobRecord);
+      if(record.evaluation?.status==="pending" && job?.dueAt && job.dueAt<=now && identity(job.userId,job.courseId)+".json"===name)result.push(record as JobRecord);
       if(result.length>=limit)return result;
     }
   }
@@ -171,14 +199,8 @@ export async function saveLessonAssessment(userId: string, courseId: string, les
     } catch (error) { await client.query("ROLLBACK"); throw error; }
     finally { client.release(); }
   }
-  const file = localPath(userId, courseId), lock = file + ".lock";
-  await mkdir(path.dirname(file), { recursive: true });
-  const started = Date.now(); let handle;
-  while (!handle) {
-    try { handle = await open(lock, "wx"); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST" || Date.now() - started > 5000) throw error; await new Promise(resolve => setTimeout(resolve, 20)); }
-  }
-  try {
+  const file = localPath(userId, courseId);
+  return withAssessmentFileLock(file, async () => {
     const all = await localRead(file), index = all.findIndex(row => row.record.lessonId === lessonId && row.record.kind === kind && assessmentStorageId(row.record.lessonId, row.record.contentLanguage, row.record.applicationQuestionId) === storageLessonId);
     const duplicate = validate(all[index]); if (duplicate) return duplicate;
     if (newSubmission(record, all[index])) {
@@ -186,9 +208,25 @@ export async function saveLessonAssessment(userId: string, courseId: string, les
     }
     const stored = { record, lastEventId: clientEventId, payloadHash };
     if (index < 0) all.push(stored); else all[index] = stored;
-    const temporary = file + "." + randomUUID() + ".tmp";
-    try { await writeFile(temporary, JSON.stringify(all), { mode: 0o600 }); await rename(temporary, file); }
-    finally { await unlink(temporary).catch(() => undefined); }
+    await replaceAssessmentFile(file, JSON.stringify(all));
     return record;
-  } finally { await handle.close(); await unlink(lock); }
+  });
+}
+
+export async function withAssessmentFileLock<T>(file: string, operation: () => Promise<T>): Promise<T> {
+  const lock = file + ".lock";
+  await mkdir(path.dirname(file), { recursive: true });
+  const started = Date.now(); let handle;
+  while (!handle) {
+    try { handle = await open(lock, "wx"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST" || Date.now() - started > 5000) throw error; await new Promise(resolve => setTimeout(resolve, 20)); }
+  }
+  try { return await operation(); }
+  finally { await handle.close(); await unlink(lock); }
+}
+
+export async function replaceAssessmentFile(file: string, text: string) {
+  const temporary = file + "." + randomUUID() + ".tmp";
+  try { await writeFile(temporary, text, { mode: 0o600 }); await rename(temporary, file); }
+  finally { await unlink(temporary).catch(() => undefined); }
 }

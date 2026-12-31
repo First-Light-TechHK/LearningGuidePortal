@@ -16,8 +16,9 @@ import styles from "./application-test-dialog.module.css";
 import { ApplicationReport } from "./ApplicationReport";
 import { ApplicationTutor } from "./ApplicationTutor";
 
-export function ApplicationTestDialog({ ownerId, progressReport, tutorEndpoint, locale, learningLanguage, lessonNumber, lessonTitle, onBack, onDone, onNextLesson, onKnowledgeTest, knowledgeCompleted = false, entrySource = "lesson", initialAnswer = "", initialView = "answer", initialAttempt, onAttemptChange, onSubmitAnswer, onEvaluationComplete, saveMessage, saveFailed, onRetrySave, question, onEvaluateAnswer, initialResult, submissionState, onRevise, onCheckStatus, requestReference, draftConflict, evaluationFailureReason }: { question?: ApplicationQuestion; ownerId?: string; tutorEndpoint?: string;
+export function ApplicationTestDialog({ ownerId, courseId, lessonId, progressReport, reportNotice, onResume, resumeDisabled, resuming, tutorEndpoint, locale, learningLanguage, lessonNumber, lessonTitle, onBack, onDone, onNextLesson, onKnowledgeTest, knowledgeCompleted = false, entrySource = "lesson", initialAnswer = "", initialView = "answer", initialAttempt, onAttemptChange, onSubmitAnswer, onEvaluationComplete, saveMessage, saveFailed, onRetrySave, question, onEvaluateAnswer, initialResult, submissionState, onRevise, onCheckStatus, requestReference, draftConflict, evaluationFailureReason }: { question?: ApplicationQuestion; ownerId?: string; tutorEndpoint?: string; courseId?: string; lessonId?: string;
   progressReport?: AssessmentProgress & {evaluationId:string};
+  reportNotice?: string; onResume?: () => void; resumeDisabled?: boolean; resuming?: boolean;
   evaluationFailureReason?: AssessmentFailureReason;
   submissionState?: "pending" | "failed" | "unknown"; onRevise?: (answer: string) => void;
   onCheckStatus?: () => void;
@@ -65,9 +66,15 @@ export function ApplicationTestDialog({ ownerId, progressReport, tutorEndpoint, 
   }, [answer, locale, onEvaluationComplete]);
   useEffect(() => { title.current?.focus(); }, [phase]);
   useEffect(() => {
-    // A polled result can arrive one render before the local attempt switches to the result view.
-    if (!onEvaluateAnswer || (!progressReport && !initialResult && attempt.phase === "answer")) onAttemptChange?.(attempt);
-  }, [attempt, onAttemptChange, onEvaluateAnswer, initialResult, progressReport]);
+    // Only the non-persisted sample mirrors every phase. Restoring a record is never an edit.
+    if (!onEvaluateAnswer) onAttemptChange?.(attempt);
+  }, [attempt, onAttemptChange, onEvaluateAnswer]);
+  function editAnswer(value: string) {
+    const next = { ...attempt, answer: value };
+    setSubmitError("");
+    setAttempt(next);
+    if (onEvaluateAnswer) onAttemptChange?.(next);
+  }
   useEffect(() => {
     if (onEvaluateAnswer || phase !== "evaluating" || attempt.startedAt === null) return;
     const tick = () => {
@@ -136,7 +143,7 @@ export function ApplicationTestDialog({ ownerId, progressReport, tutorEndpoint, 
     {confirmation && <PortalDialog labelledBy="assessment-confirm-title" describedBy="assessment-confirm-text" onClose={()=>setConfirmation(null)}>
       <h2 id="assessment-confirm-title">{confirmation==="submit"?flow.confirmTitle:flow.clearTitle}</h2>
       <p id="assessment-confirm-text">{confirmation==="submit"?flow.confirmText:flow.clearText}</p>
-      <footer><button ref={cancelButton} type="button" onClick={()=>setConfirmation(null)}>{flow.cancel}</button><button type="button" onClick={()=>{const action=confirmation;setConfirmation(null);if (action === "submit") void submit(); else if (evaluationFailed) beginRevision(""); else { setSubmitError(""); setAttempt(current => ({ ...current, answer: "" })); }}}>{confirmation==="submit"?flow.confirm:flow.clearConfirm}</button></footer>
+      <footer><button ref={cancelButton} type="button" onClick={()=>setConfirmation(null)}>{flow.cancel}</button><button type="button" onClick={()=>{const action=confirmation;setConfirmation(null);if (action === "submit") void submit(); else if (evaluationFailed) beginRevision(""); else editAnswer("");}}>{confirmation==="submit"?flow.confirm:flow.clearConfirm}</button></footer>
     </PortalDialog>}
     <header className={styles.header}>
       <div className={styles.headerSide}><button type="button" className={styles.back} onClick={onBack}><Image src="/portal/application-test/back-v2.svg" width={18} height={18} alt=""/>{phase === "result" ? (fromOverview ? copy.back : copy.resultBack) : common.exit}</button></div>
@@ -156,7 +163,7 @@ export function ApplicationTestDialog({ ownerId, progressReport, tutorEndpoint, 
                 <div className={styles.strengths}><h4>{copy.strengths}</h4><p>{sample.strengths}</p></div>
                 <div className={styles.improvement}><h4>{copy.improvement}</h4><p>{sample.improvement}</p></div>
               </section>}
-              {progressReport ? <ApplicationReport progress={progressReport} answer={answer} locale={locale}/> : onEvaluateAnswer ? currentResult ? currentResult.feedback.dimensions?.length ?
+              {progressReport ? <ApplicationReport progress={progressReport} answer={answer} locale={locale} notice={reportNotice}/> : onEvaluateAnswer ? currentResult ? currentResult.feedback.dimensions?.length ?
                 <ApplicationReport evaluation={currentResult} locale={locale}/> : <section className={styles.feedback}>
                 <h3>{copy.feedback}</h3><strong>{assessmentCopy[normaliseApplicationResponseBand(currentResult.feedback.overallBand)]}</strong>
                 {currentResult.feedback.needsReview && <p role="status">{currentResult.feedback.reviewReason || assessmentCopy.needsReview}</p>}
@@ -164,11 +171,14 @@ export function ApplicationTestDialog({ ownerId, progressReport, tutorEndpoint, 
                 <div className={styles.improvement}><h4>{copy.improvement}</h4>{currentResult.feedback.areasToImprove.length ? currentResult.feedback.areasToImprove.map((text,index)=><AssessmentText key={index} text={text} locale={locale}/>) : <p>{assessmentCopy.noImprovements}</p>}</div>
               </section> : <p role="status">{assessmentCopy.legacy}</p> : question && <p role="status">{getMessages(locale).assessmentRecords.submitted}</p>}
               {!progressReport && !currentResult?.feedback.dimensions?.length && <section className={styles.response}><h3>{copy.yourAnswer}</h3><AssessmentText text={answer} locale={locale}/></section>}
-              {tutorEndpoint && chatId && <ApplicationTutor ownerId={ownerId} key={chatId} evaluationId={chatId} endpoint={tutorEndpoint} locale={locale}/>}
+              {tutorEndpoint && chatId && <ApplicationTutor ownerId={ownerId} courseId={courseId} lessonId={lessonId} key={chatId} evaluationId={chatId} endpoint={tutorEndpoint} locale={locale}/>}
               <section className={styles.reference}><details key={progressReport?.evaluationId??currentResult?.evaluationId} open={!onEvaluateAnswer || undefined}><summary>{common.reference}</summary>{onEvaluateAnswer ? reference?.status === "available" ? <AssessmentText text={reference.contentMarkdown} locale={locale}/> : <p>{progressReport && !reference && progressReport.stage!=="unavailable"?assessmentCopy.report.waiting:assessmentCopy.referenceUnavailable}</p> : sample.reference.map((paragraph,index)=><AssessmentText key={index} text={paragraph} locale={locale}/>)}</details></section>
             </div>
-            <footer className={styles.resultFooter}>{!fromOverview && <button type="button" className={styles.secondary} onClick={() => beginRevision(answer)}>{flow.revise}</button>}
-              {fromOverview ? <button type="button" className={styles.primary} onClick={() => beginRevision(answer)}>{copy.retake}</button> : !knowledgeCompleted && onKnowledgeTest ? <><button type="button" className={styles.secondary} onClick={next}>{onNextLesson ? copy.nextLesson : common.done}</button><button type="button" className={styles.primary} onClick={onKnowledgeTest}>{copy.tryKnowledge}</button></>
+            <footer className={styles.resultFooter}>
+              {progressReport && statusUnknown && <button type="button" className={styles.secondary} onClick={onCheckStatus}>{flow.checkStatus}</button>}
+              {progressReport && !statusUnknown && onResume && <button type="button" className={styles.secondary} disabled={resumeDisabled} onClick={onResume}>{flow.retryEvaluation}</button>}
+              {!fromOverview && <button type="button" className={styles.secondary} disabled={resuming || statusUnknown} onClick={() => beginRevision(answer)}>{flow.revise}</button>}
+              {fromOverview ? <button type="button" className={styles.primary} disabled={resuming || statusUnknown} onClick={() => beginRevision(answer)}>{copy.retake}</button> : !knowledgeCompleted && onKnowledgeTest ? <><button type="button" className={styles.secondary} onClick={next}>{onNextLesson ? copy.nextLesson : common.done}</button><button type="button" className={styles.primary} onClick={onKnowledgeTest}>{copy.tryKnowledge}</button></>
                 : <button type="button" className={styles.primary} onClick={next}>{onNextLesson ? copy.nextLesson : common.done}</button>}
             </footer>
           </> : <>
@@ -181,7 +191,7 @@ export function ApplicationTestDialog({ ownerId, progressReport, tutorEndpoint, 
               value={answer}
               maxLength={Math.max(APPLICATION_TEST_ANSWER_LIMIT, answer.length)}
               readOnly={busy || statusUnknown || evaluationFailed}
-              onChange={value => { setSubmitError(""); setAttempt(current => ({ ...current, answer: value })); }}
+              onChange={editAnswer}
               footer={<div className={styles.editorFooter}>
                 <span className={styles.characterCount}>{count}</span>
               </div>}

@@ -15,7 +15,7 @@ type Row = {
 };
 const support = "/account/my-learning/support/[id]";
 const settings = "/account/my-learning/settings";
-const pendingReview = ["/terms-of-service", "/portal/payment/checkout", "/portal/payment/success"];
+const pendingReview = ["/portal/payment/checkout", "/portal/payment/success"];
 const switchLabel = { "en-GB": "切换到简体中文", "zh-CN": "Switch to English" };
 
 async function isolate(context: BrowserContext, origin: string) {
@@ -156,16 +156,14 @@ async function verifyPage(page: Page, target: string, locale: Locale, f: Fixture
   const outside = foreignText(text.map(value => value.replace(/US\$\d+(?:\.\d{2})?/g, "")), locale, data);
   if (locale === "zh-CN" && pendingReview.includes(target)) {
     // Only the known mixed-language sentence may be pending review.
-    const terms = target === "/terms-of-service";
-    const sentence = terms ? messages.legal.termsBody[0] : messages.learning.paymentReady;
-    const term = terms ? "entitlement" : "My Learning";
+    const sentence = messages.learning.paymentReady;
+    const term = "My Learning";
     const orderData = target === "/portal/payment/checkout" ? ["USD 0.00", ...f.materials] : ["LG"];
     expect(foreignText(outside.filter(value => value !== sentence), locale, [...orderData, ...data])).toEqual([]);
     expect(foreignText([sentence], locale, [term])).toEqual([]);
     if (sentence.includes(term)) {
       expect(text).toContain(sentence);
-      row.reason = terms ? "Terms of Service contains entitlement. Legal copy needs review."
-        : "Local demo trial is paid. The payment confirmation still contains My Learning. Payment copy needs review.";
+      row.reason = "Local demo trial is paid. The payment confirmation still contains My Learning. Payment copy needs review.";
     }
   } else expect(outside).toEqual([]);
   row.checks++;

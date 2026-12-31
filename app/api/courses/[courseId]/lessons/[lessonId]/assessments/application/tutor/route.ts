@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { requireAssessmentUser } from "@/app/api/courses/[courseId]/assessmentUser";
 import { requestOriginMatches } from "@/services/adminHost";
 import { AssessmentError } from "@/contracts/lesson-assessment";
-import { applicationTutor } from "@/services/applicationTutorService";
+import { applicationTutor, readApplicationTutor } from "@/services/applicationTutorService";
 import { tutorStreamType } from "@/lib/applicationTutorStream";
 import { showAssessmentRequestReference } from "@/services/runtimeConfig";
 
@@ -37,7 +37,22 @@ function streamTutor(run: (emit: (delta: string) => void) => ReturnType<typeof a
   });
 }
 
-export async function POST(request: Request, context: { params: Promise<{ courseId: string; lessonId: string }> }) {
+type Context = { params: Promise<{ courseId: string; lessonId: string }> };
+
+export async function GET(request: Request, context: Context) {
+  const requestId = randomUUID(), headers = { "Cache-Control": "private, no-store", Vary: "Cookie" };
+  try {
+    const user = await requireAssessmentUser(request);
+    const { courseId, lessonId } = await context.params;
+    const snapshot = await readApplicationTutor(user.id, courseId, lessonId, new URL(request.url).searchParams);
+    return NextResponse.json({ ok: true, ...snapshot, requestId }, { headers });
+  } catch (error) {
+    const failure = error instanceof AssessmentError ? error : new AssessmentError("ASSESSMENT_UNAVAILABLE", 503);
+    return NextResponse.json({ ok: false, code: failure.code, requestId }, { status: failure.status, headers });
+  }
+}
+
+export async function POST(request: Request, context: Context) {
   const requestId = randomUUID(), headers = { "Cache-Control": "private, no-store", Vary: "Cookie, Accept" };
   try {
     if (!requestOriginMatches(request)) throw new AssessmentError("ASSESSMENT_FORBIDDEN", 403);

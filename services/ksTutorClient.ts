@@ -70,7 +70,7 @@ export async function askApplicationTutor(input: ApplicationAssessmentRequest & 
   uiLocale?: Locale;
   teaching?: Record<string, unknown>;
   assessment?: ApplicationAssessmentResult["feedback"];
-  dialogueVersion?: "socratic.v2";
+  dialogueVersion?: "socratic.v2"; coursewareContext?: string;
   message: string; state?: ApplicationTutorState; regenerate?: string; previousDifficulty?: string; seen: string[]; bindingId?: string;
 }, requestId: string, courseRef: TutorCourseRef, onDelta?: (delta: string) => void): Promise<ApplicationTutorReply> {
   const path = applicationPath(onDelta ? "/tutor/stream" : "/tutor", courseRef);
@@ -95,13 +95,13 @@ export async function askApplicationTutor(input: ApplicationAssessmentRequest & 
       throw new Error("INVALID_TUTOR_COMPLETION");
   } else if (!reply.state || (reply.status && reply.status !== "active")) throw new Error("MISSING_TUTOR_QUESTION");
   if (!reply.text.startsWith(prefix)) throw new Error("INVALID_TUTOR_STREAM");
-  if (reply.text.length > prefix.length) onDelta?.(reply.text.slice(prefix.length));
+  if (reply.text.length > prefix.length) onDelta?.(reply.text.slice(prefix.length).split("<courseware>")[0]);
   return reply;
 }
 
 type AssessmentProof = { scope: string; result: string[]; process: string[] };
 export type EvaluationRow = NonNullable<ApplicationAssessmentResult["feedback"]["dimensions"]>[number] & {key:string; proof?: AssessmentProof};
-function validAssessmentProof({ proof, result, process }: EvaluationRow) {
+export function validAssessmentProof({ proof, result, process }: EvaluationRow) {
   if (proof === undefined) return true;
   if (!proof || typeof proof.scope !== "string" || !/^[a-f0-9]{64}$/.test(proof.scope)) return false;
   return [proof.result, proof.process].every((refs, index) =>
@@ -118,7 +118,21 @@ function matchesRelease(input: ApplicationAssessmentRequest, actual: unknown) {
   return valid && (input.releaseId === undefined || actual === input.releaseId);
 }
 
+const providerPolicies = {
+  provider_region_unavailable: "after_service_recovery",
+  provider_budget: "after_service_recovery",
+  provider_auth: "after_service_recovery",
+  provider_forbidden: "after_service_recovery",
+  provider_policy: "never",
+  provider_other: "never",
+  provider_transient: "transient",
+  provider_rate_limit: "transient",
+} as const;
 export type AssessmentStep = {
+  failureCategory?: keyof typeof providerPolicies;
+  recoveryPolicy?: (typeof providerPolicies)[keyof typeof providerPolicies];
+  providerScope?: string;
+  providerSucceeded?: true;
   teaching?: Record<string, unknown>;
   evaluationId: string; releaseId: string | null; attemptId: string;
   dimensions?: {key: string; name: string}[]; accepted?: EvaluationRow[]; errors: string[];
@@ -131,10 +145,24 @@ export async function evaluateStep(input: ApplicationAssessmentRequest & {
 }, requestId: string, signal: AbortSignal, courseRef: TutorCourseRef) {
   const response = await applicationRequest(applicationPath("/step", courseRef),requestId,signal,input);
   const step = (await response.json()).data as AssessmentStep;
+  if (step?.evaluationId === input.evaluationId && step.attemptId === input.attemptId &&
+      input.releaseId !== undefined && step.releaseId !== undefined && step.releaseId !== input.releaseId)
+    throw new Error("PLAN_CHANGED");
   if (!step || step.evaluationId!==input.evaluationId || !matchesRelease(input, step.releaseId) || step.attemptId!==input.attemptId
     || !Array.isArray(step.errors) || step.errors.length>110 || step.errors.some(code=>typeof code!=="string" || !/^[a-zA-Z0-9._-]{1,80}$/.test(code))
     || (step.retryAfterMs!==undefined && (!Number.isFinite(step.retryAfterMs) || step.retryAfterMs<0))
     || (step.stop!==undefined && typeof step.stop!=="boolean")) throw new Error("INVALID_STEP");
+  // Old services omit the entire extension. Partial or contradictory decisions must
+  // never be interpreted as permission to replay an upstream refusal.
+  if ((step.providerScope !== undefined && (typeof step.providerScope !== "string" || !/^[a-f0-9]{64}$/.test(step.providerScope))) ||
+      (step.providerSucceeded !== undefined && (step.providerSucceeded !== true || !input.attempt || !step.dimensions || !step.providerScope || step.stop ||
+        step.errors.some(code => code.startsWith("provider_")) ||
+        (!step.feedback && (!Array.isArray(step.accepted) || step.accepted.length <= input.accepted.length)))) ||
+      (step.failureCategory !== undefined || step.recoveryPolicy !== undefined) &&
+        (!step.failureCategory || !Object.hasOwn(providerPolicies,step.failureCategory) ||
+          step.recoveryPolicy !== providerPolicies[step.failureCategory] || !!step.providerSucceeded ||
+          !step.errors.length || !!step.feedback || (!!step.stop !== (step.recoveryPolicy !== "transient"))))
+    throw new Error("INVALID_PROVIDER_DECISION");
   if (!step.dimensions && step.errors.length && !step.feedback && !step.accepted) return step;
   const keys = step.dimensions?.map(d=>d.key);
   if (!step.dimensions || !step.referenceAnswer || (input.courseVersionId && (!step.bindingId || step.referenceAnswer.status !== "available")) || step.accepted?.length===keys?.length && !step.feedback && !(input.teachingVersion==="teaching.v1" && !!step.bindingId && step.errors.includes("teaching_incomplete"))
@@ -152,6 +180,9 @@ export async function evaluateStep(input: ApplicationAssessmentRequest & {
       && row.proof.process.join(",")===prior.proof.process.join(",")))))) throw new Error("INVALID_STEP_HISTORY");
   if (step.feedback) {
     step.feedback=parseApplicationFeedback(step.feedback);
+    if (input.issues.includes("teaching_incomplete") && !step.feedback.needsReview &&
+        (step.teaching?.version !== "teaching.v1" || typeof step.teaching.scope !== "string" || !step.teaching.scope.trim()))
+      throw new Error("INVALID_FINAL_STEP");
     if (step.feedback.schemaVersion!=="application_feedback.v4" || step.errors.length || !step.feedback.dimensions || step.feedback.dimensions.length!==keys.length
       || step.feedback.dimensions.some((row,i)=>row.key!==keys[i]) || step.accepted.length!==keys.length)
       throw new Error("INVALID_FINAL_STEP");
@@ -527,7 +558,19 @@ export async function* streamTutorText(input: {
           }
           if (typeof event.delta === "string" && event.delta) yield event.delta;
           if (event.done === true) {
-            input.onComplete?.(event.runtime);
+            const runtime = event.runtime;
+            const trace = runtime?.trace;
+            if (runtime?.requestId && input.requestId && runtime.requestId !== input.requestId) {
+              delete runtime.requestId;
+            }
+            if (runtime && trace && (!personal || trace.version !== 1 || !input.requestId ||
+              runtime.requestId !== input.requestId || trace.run?.requestId !== input.requestId ||
+              trace.run.mode !== ksMode(input.mode) || (trace.run.releaseId ?? "") !== (runtime.releaseId ?? "") ||
+              !Array.isArray(trace.progress) || Buffer.byteLength(JSON.stringify(trace)) > 16 * 1024)) {
+              // An optional snapshot must never disrupt delivery or be linked to a different attempt.
+              delete runtime.trace;
+            }
+            input.onComplete?.(runtime);
             done = true;
             break;
           }
@@ -549,20 +592,27 @@ export async function* streamTutorText(input: {
 }
 
 async function readError(response: Response): Promise<{ code: string; message: string; retryAfterMs?: number }> {
+  const header = response.headers.get("Retry-After")?.trim() ?? "";
+  const headerMs = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+  const headerWait = Number.isFinite(headerMs) && headerMs > 0 ? headerMs : undefined;
   try {
     const payload = (await response.json()) as {
       code?: string;
       message?: string;
+      retryAfterMs?: number;
       error?: { code?: string; message?: string; details?: { retryAfterMs?: number } };
     };
-    const wait = payload.error?.details?.retryAfterMs ?? Number(response.headers.get("Retry-After")) * 1000;
+    const wait = payload.error?.details?.retryAfterMs ?? payload.retryAfterMs;
+    // Backoffice rounds the same delay up to whole seconds. A longer gateway delay takes precedence.
+    const bodyWait = typeof wait === "number" && Number.isFinite(wait) && wait > 0 ? Math.ceil(wait) : undefined;
     return {
-      ...(Number.isFinite(wait) && wait > 0 ? { retryAfterMs: Math.ceil(wait) } : {}),
+      retryAfterMs: bodyWait && (!headerWait || headerWait <= Math.ceil(bodyWait / 1000) * 1000) ? bodyWait : headerWait,
       code: payload.error?.code || payload.code || `KS_HTTP_${response.status}`,
       message: payload.error?.message || payload.message || `AI Tutor returned HTTP ${response.status}.`,
     };
   } catch {
     return {
+      retryAfterMs: headerWait,
       code: `KS_HTTP_${response.status}`,
       message: `AI Tutor returned HTTP ${response.status}.`,
     };

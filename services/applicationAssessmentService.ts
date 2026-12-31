@@ -1,10 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { APPLICATION_TEST_LEGACY_EVALUATION_LIMIT } from "@/contracts/application-test";
-import { APPLICATION_EVALUATION_LEASE_MS, AssessmentError, parseAssessmentWrite, type AssessmentFailureReason, type SavedAssessment } from "@/contracts/lesson-assessment";
-import { readApplicationAttempt, writeAssessment } from "./lessonAssessmentService";
-import { listLessonAssessments, publicAssessment, saveLessonAssessment, type InternalRecord, type JobRecord } from "@/repositories/lessonAssessmentRepository";
+import { APPLICATION_EVALUATION_LEASE_MS, AssessmentError, parseAssessmentResume, parseAssessmentWrite, type AssessmentFailureReason, type SavedAssessment } from "@/contracts/lesson-assessment";
+import { assessmentContext, assessmentVariant, readApplicationAttempt, readAssessment, writeAssessment, validateApplicationQuestion } from "./lessonAssessmentService";
+import { lessonSlots } from "@/lib/courseSyllabus";
+import { listLessonAssessments, publicAssessment, readTutorSession, saveLessonAssessment, type InternalRecord, type JobRecord } from "@/repositories/lessonAssessmentRepository";
 import { evaluateApplication, evaluateStep, KsTutorError, resolveApplicationRelease, tutorCourseRef } from "./ksTutorClient";
 import { getApplicationTestSample } from "./applicationTestSample";
+import { ASSESSMENT_BUDGET_MS, notifyAssessmentWorker, resumeAssessmentJob } from "./applicationAssessmentWorker";
+import { answerHash } from "./assessmentRecovery";
 
 const EVALUATION_REQUEST_MS = 70_000;
 type EvaluationStage = "resolve_release" | "bind_release" | "evaluate" | "save_result";
@@ -32,7 +35,54 @@ function assessmentFailureReason(stage: EvaluationStage, error: unknown): Assess
   return "serviceUnavailable";
 }
 
+async function resumeApplicationAssessment(userId: string, courseId: string, lessonId: string,
+  input: ReturnType<typeof parseAssessmentResume>, requestId: string) {
+  const { course } = await assessmentContext(userId, courseId);
+  const lesson = lessonSlots(course).find(item => item?.id === lessonId);
+  if (!lesson) throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
+  const variant = assessmentVariant(course, lesson, input.locale);
+  validateApplicationQuestion(variant.lesson, input.questionId);
+  const current = await readAssessment(userId, course.id, lessonId, "application", variant.effectiveLanguage, input.questionId);
+  if (current?.evaluation?.id !== input.evaluationId) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
+  const read = () => readTutorSession(userId, course.id, lessonId, current.contentLanguage, input.questionId);
+  const record = await read();
+  const evaluation = record?.evaluation;
+  const job = record?.assessmentJob;
+  if (!record || !job || job.userId !== userId || job.courseId !== course.id ||
+      record.lessonId !== lessonId || record.kind !== "application" || record.attempt.kind !== "application" ||
+      evaluation?.id !== input.evaluationId || evaluation.eventId === input.clientEventId || !evaluation.locale ||
+      !evaluation.questionParagraphs?.length || evaluation.requestHash !== answerHash(record.attempt.answer, evaluation.locale) ||
+      record.submissions?.find(item => item.id === evaluation.id)?.answer !== record.attempt.answer)
+    throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
+  const source = evaluation.courseSource;
+  const ref = tutorCourseRef(course);
+  if (job.contentLanguage !== variant.effectiveLanguage ||
+      (source && (ref.source !== "commerce" || source.courseId !== ref.key || source.lessonId !== lessonId ||
+        source.contentLanguage !== job.contentLanguage || (source.applicationQuestionId ?? "legacy") !== (input.questionId ?? "legacy"))))
+    throw new AssessmentError("ASSESSMENT_SOURCE_CHANGED", 409);
+  const replayed = (saved?: InternalRecord) => saved?.evaluation?.id === input.evaluationId &&
+    saved.assessmentJob?.resume?.eventId === input.clientEventId &&
+    saved.assessmentJob.resume.expectedVersion === input.expectedVersion;
+  if (replayed(record)) return publicAssessment(record);
+  if (record.version !== input.expectedVersion) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
+  const next = await resumeAssessmentJob(record, input.clientEventId, requestId);
+  const hash = createHash("sha256").update(JSON.stringify(["resume", evaluation.id, record.version])).digest("hex");
+  try {
+    const saved = await saveLessonAssessment(userId, course.id, lessonId, "application", record.version, input.clientEventId, hash, next);
+    // A concurrent replay can return the original writer's job.
+    if ((saved as InternalRecord).assessmentJob?.requestId === requestId) notifyAssessmentWorker("resumed");
+    console.info(JSON.stringify({ event: "assessment_resumed", requestId, evaluationId: evaluation.id, priorAttempts: job.attempts }));
+    return publicAssessment(saved);
+  } catch (error) {
+    const latest = await read();
+    if (latest && replayed(latest)) return publicAssessment(latest);
+    throw error;
+  }
+}
+
 export async function submitApplicationAssessment(userId: string, courseId: string, lessonId: string, value: unknown, requestId = randomUUID()) {
+  if (value && typeof value === "object" && "action" in value)
+    return resumeApplicationAssessment(userId, courseId, lessonId, parseAssessmentResume(value as Record<string, unknown>), requestId);
   const input = parseAssessmentWrite(value);
   if (input.attempt.kind !== "application" || input.attempt.phase !== "answer" || !input.attempt.answer.trim()) throw new AssessmentError("ASSESSMENT_INVALID");
   const locale = (value as { locale?: unknown }).locale;
@@ -40,7 +90,7 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   const startedAt = Date.now();
   const { course, lesson, questionId, selectedQuestion, effectiveLanguage, contentLanguage, data: existing } =
     await readApplicationAttempt(userId, courseId, lessonId, locale, (value as { questionId?: unknown }).questionId, "submit");
-  const requestHash = createHash("sha256").update(JSON.stringify([input.attempt.answer, effectiveLanguage])).digest("hex");
+  const requestHash = answerHash(input.attempt.answer, effectiveLanguage);
   const deferred = (value as {background?:unknown}).background === true;
   const previous = existing?.evaluation?.eventId === input.clientEventId ? existing.evaluation : undefined;
   const evaluationId = previous?.id ?? randomUUID();
@@ -51,9 +101,8 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   };
   if (previous && existing) {
     if (previous.requestHash !== requestHash || existing?.attempt.kind !== "application" || existing.attempt.answer !== input.attempt.answer) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
-    // Redelivery of a failed submission returns its saved state. Its current
-    // version lets a caller explicitly request a retry of the same evaluation.
-    if (previous.progress && (previous.status !== "failed" || !deferred || input.expectedVersion !== existing.version))
+    // A replay always returns saved progress. Only an explicit resume may retry a failed job.
+    if (previous.progress)
       return existing;
     if (previous.status === "done") {
       trace("assessment_replayed", { status: "done" });
@@ -78,8 +127,10 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
     courseSource = { courseId: course.adminCourseId, courseVersionId: course.adminPublishedVersionId,
       lessonId, assessmentId: "default", contentLanguage: language, discipline, ...(questionId ? { applicationQuestionId: questionId } : {}) };
   }
+  // A retry can straddle conversion of the unnamed first question to "legacy".
+  // Keep the original source ID on the request to the pinned course version.
   if (courseSource && (courseRef.source !== "commerce" || courseSource.courseId !== courseRef.key || courseSource.lessonId !== lessonId ||
-      courseSource.applicationQuestionId !== questionId))
+      (courseSource.applicationQuestionId ?? "legacy") !== (questionId ?? "legacy")))
     throw new AssessmentError("ASSESSMENT_SOURCE_CHANGED", 409);
   const resolveRelease = () => resolveApplicationRelease(course.slug, requestId, AbortSignal.any([signal, AbortSignal.timeout(5_000)]), courseRef);
   let releaseId = previous?.releaseId;
@@ -133,10 +184,11 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
       assessmentJob:{userId,courseId:course.id,requestId,dueAt:timestamp,
         contentLanguage:courseSource?.contentLanguage ?? language,
         discipline:courseSource ? courseSource.discipline : discipline,
-        expiresAt:new Date(Date.now()+6*60_000).toISOString(),attempts:0,preparations:0,accepted:[],issues:[]},
+        expiresAt:new Date(Date.now()+ASSESSMENT_BUDGET_MS).toISOString(),attempts:0,preparations:0,accepted:[],issues:[]},
     };
     try {
       const saved=await save(input.expectedVersion,job);
+      if ((saved as InternalRecord).assessmentJob?.requestId === requestId) notifyAssessmentWorker("queued");
       trace("assessment_queued",{status:"pending",recovered:!!previous});
       return publicAssessment(saved);
     } catch(error) {

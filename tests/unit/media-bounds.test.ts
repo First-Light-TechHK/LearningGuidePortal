@@ -77,7 +77,8 @@ test("large exhibit sets do not outrank primary media or expose failed signature
   const sign = async (src: string) => {
     order.push(src); active++; peak = Math.max(peak, active);
     try {
-      await new Promise(resolve => setTimeout(resolve, 5));
+      // Overlap the signers without depending on Windows timer granularity for 40 batches.
+      await new Promise<void>(resolve => setImmediate(resolve));
       if (src === "private-thumb-1") throw Error("unavailable");
       return "signed:" + src;
     } finally { active--; }
@@ -86,13 +87,35 @@ test("large exhibit sets do not outrank primary media or expose failed signature
     nodes: Array.from({ length: 80 }, (_, n) => ({ id: String(n), url: "image-" + n, thumbnail: "private-thumb-" + n })) }];
   const result = await signCourseMediaReferences(contents as never, undefined, sign);
   assert.equal(order[0], "primary");
-  assert.ok(peak <= 4);
+  assert.equal(peak, 4);
+  assert.equal(order.length, 161);
+  assert.equal(result[0].nodes.length, 80);
   assert.equal(result[0].url, "signed:primary");
   assert.equal(result[0].nodes[1].thumbnail, undefined);
   assert.equal(result[0].nodes[79].thumbnail, "signed:private-thumb-79");
   assert.equal(result[0].nodes[79].url, "signed:image-79");
   assert.ok(!JSON.stringify(result).includes('"private-thumb-1"'));
   assert.equal(mediaWorkCounts().queued, 0);
+});
+
+test("a stalled optional signer cannot hold the primary media or leak its unsigned URL", async () => {
+  let release!: (url: string) => void;
+  const stalled = new Promise<string>(resolve => { release = resolve; });
+  const keepAlive = setTimeout(() => release("signed:late"), 2000);
+  try {
+    const media = await prepareCourseMediaReferences(
+      [{ id: "lesson", type: "video", url: "primary", nodes: [{ id: "n", url: "hidden" }] }] as never,
+      undefined, async src => src === "primary" ? "signed:primary" : stalled,
+    );
+    assert.equal(media.initial[0].url, "signed:primary");
+    assert.deepEqual(media.initial[0].nodes, []);
+    const enriched = await media.enriched;
+    assert.equal(enriched[0].url, "signed:primary");
+    assert.deepEqual(enriched[0].nodes, []);
+  } finally {
+    release("signed:late");
+    clearTimeout(keepAlive);
+  }
 });
 
 test("failed primary media is never returned unsigned", async t => {

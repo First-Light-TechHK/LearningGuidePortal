@@ -5,11 +5,19 @@ import { createHash } from "node:crypto";
 import { AssessmentError, parseAssessmentWrite, type AssessmentKind, type AssessmentStatus, type AssessmentSummary, type SavedAssessment } from "@/contracts/lesson-assessment";
 import { lessonForLanguage } from "@/lib/adminCourseAdapter";
 import { readAssessmentCourseAccess, type ProductCourse, type ProductLesson } from "@/services/productStore";
-import { listLessonAssessments, saveLessonAssessment } from "@/repositories/lessonAssessmentRepository";
+import { listLessonAssessments, publicAssessment, readTutorSession, saveLessonAssessment } from "@/repositories/lessonAssessmentRepository";
 import { getKnowledgeTestSamples } from "@/lib/knowledgeTestSamples";
 import { reviewKnowledgeResponses } from "@/lib/knowledgeTest";
 import { lessonAssessmentAvailability } from "@/lib/lessonResources";
 import { lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
+import { assessmentRecovery } from "./assessmentRecovery";
+
+// Bind a mounted editor to its original learner without storing account or session credentials.
+export function assessmentOwner(userId: string, expected: string | null) {
+  const owner = createHash("sha256").update("assessment:" + userId).digest("hex");
+  if (expected !== null && expected !== owner) throw new AssessmentError("ASSESSMENT_UNAUTHORISED", 401);
+  return owner;
+}
 
 export async function assessmentContext(userId: string, courseId: string) {
   const access = await readAssessmentCourseAccess(courseId, userId);
@@ -96,8 +104,7 @@ export async function readApplicationAttempt(userId: string, courseId: string, l
 }
 
 export async function readAssessment(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, locale?: string, questionId?: string) {
-  const { course } = await assessmentContext(userId, courseId);
-  return (await selectAssessment(userId, course, lessonId, kind, locale, questionId)).data;
+  return (await readAssessmentBundle(userId, courseId, lessonId, kind, locale, questionId)).data;
 }
 
 // The worker also increments version on claims and retries. Only publish a
@@ -105,7 +112,8 @@ export async function readAssessment(userId: string, courseId: string, lessonId:
 export async function readApplicationStatus(userId: string, courseId: string, lessonId: string, locale: string | undefined, params: URLSearchParams, questionId?: string): Promise<AssessmentStatus> {
   const id = params.get("evaluationId");
   if (!id || id.length > 100) throw new AssessmentError("ASSESSMENT_INVALID");
-  const record = await readAssessment(userId, courseId, lessonId, "application", locale, questionId);
+  const { course } = await assessmentContext(userId, courseId);
+  const { data: record } = await selectAssessment(userId, course, lessonId, "application", locale, questionId);
   const evaluation = record?.evaluation;
   if (!record || !evaluation || evaluation.id !== id) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
   const result: AssessmentStatus = { evaluationId: id, status: evaluation.status, version: record.version };
@@ -114,7 +122,9 @@ export async function readApplicationStatus(userId: string, courseId: string, le
   const { dimensions, rows, referenceAnswer, bindingId, stage } = progress;
   const progressToken = createHash("sha256").update(JSON.stringify([dimensions, rows, referenceAnswer, bindingId])).digest("hex");
   const unchanged = params.get("knownVersion") === String(record.version) || params.get("progressToken") === progressToken;
-  return { ...result, stage, progressToken, ...(!unchanged && { progress: { dimensions, rows, referenceAnswer, bindingId, stage } }) };
+  return { ...result, stage, progressToken, ...(evaluation.delayed && { delayed: true }),
+    ...(evaluation.teachingPending && { teachingPending: true }),
+    ...(!unchanged && { progress: { dimensions, rows, referenceAnswer, bindingId, stage } }) };
 }
 
 export function validateApplicationQuestion(lesson: ProductLesson, questionId?: string) {
@@ -125,7 +135,21 @@ export function validateApplicationQuestion(lesson: ProductLesson, questionId?: 
 }
 export async function readAssessmentBundle(userId: string, courseId: string, lessonId: string, kind: AssessmentKind, locale?: string, questionId?: string) {
   const { course } = await assessmentContext(userId, courseId);
-  const { lesson, data, effectiveLanguage } = await selectAssessment(userId, course, lessonId, kind, locale, questionId);
+  const { lesson, contentLanguage, data: initial, effectiveLanguage } = await selectAssessment(userId, course, lessonId, kind, locale, questionId);
+  let data = initial;
+  // Recheck only the requested failed attempt. Keep the overview and status poll cheap.
+  if (kind === "application" && data?.evaluation?.status === "failed" && data.evaluation.progress) {
+    const stored = await readTutorSession(userId, course.id, lessonId, contentLanguage, questionId);
+    data = stored ? publicAssessment(stored) : null;
+    if (stored && data?.evaluation?.status === "failed") {
+      delete data.evaluation.recovery;
+      if (stored.assessmentJob?.userId === userId && stored.assessmentJob.courseId === course.id &&
+          stored.assessmentJob.contentLanguage === effectiveLanguage) {
+        const recovery = await assessmentRecovery(stored);
+        if (recovery) data.evaluation.recovery = recovery;
+      }
+    }
+  }
   const definition = lesson.assessments;
   const result = {
     data,

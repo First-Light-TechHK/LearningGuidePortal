@@ -8,9 +8,9 @@ import { createClientEventId } from "@/lib/clientEventId";
 import { tutorAnswerPreview } from "@/lib/tutorAnswer";
 import { TutorMessage, TutorComposer } from "./TutorConversation";
 import { getMessages } from "@/lib/i18n/messages";
-import { MessageSquarePlus } from "lucide-react";
 import { TutorRequestError, tutorErrorMessage } from "./tutorChatError";
-import { TutorFeedbackDialog, feedbackCopy } from "./TutorFeedbackDialog";
+import { feedbackCopy } from "./TutorFeedbackDialog";
+import { useTutorTurnFeedback } from "./TutorTurnFeedback";
 import { feedbackCommand } from "@/modules/tutor-feedback/feedback";
 import { CoursewarePlayer, type CoursewareWrites } from "./CoursewarePlayer";
 import type { CoursewareCard, CoursewareQuestion, CoursewareState, CoursewareSuggestion, TutorCoursewareEvent } from "@/contracts/courseware";
@@ -18,6 +18,25 @@ import type { CoursewareCard, CoursewareQuestion, CoursewareState, CoursewareSug
 type TutorMode = "lecture" | "socratic";
 type Message = { id?: string; role: "user" | "assistant"; content: string; createdAt?: string; courseware?: CoursewareCard; coursewareSuggestion?: CoursewareSuggestion; retryEventId?: string; pendingRetry?: { eventId: string; mode: TutorMode; courseware?: CoursewareQuestion | null; answerId?: string } };
 type History = { id: string; mode?: TutorMode; messages: Message[]; coursewareStates?: Record<string, CoursewareState> };
+
+async function loadTutorHistory(url: string, signal: AbortSignal, ownerId?: string) {
+  for (let attempt = 0; ; attempt++) {
+    let response: Response | undefined;
+    try {
+      response = await fetch(url, { cache: "no-store", headers: expectedUserHeaders(ownerId), signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]) });
+      if (!response.ok) throw new Error("TUTOR_HISTORY_UNAVAILABLE");
+      const data = await response.json() as { ok?: boolean; conversation: History; welcome?: string };
+      if (data.ok === false || typeof data.conversation?.id !== "string" || !data.conversation.id ||
+        !Array.isArray(data.conversation.messages) || !data.conversation.messages.every(message =>
+          (message?.role === "assistant" || message?.role === "user") && typeof message.content === "string"))
+        throw new Error("TUTOR_HISTORY_INVALID");
+      return data;
+    } catch (error) {
+      if (signal.aborted || attempt || (response && response.status >= 400 && response.status < 500) ||
+        response?.headers.has("Retry-After")) throw error;
+    }
+  }
+}
 
 type Copy = {
   tutor: string;
@@ -53,6 +72,8 @@ function TutorSession({ cardWrites, ownerId, locale, learningLanguage, courseId,
   const coursewareCopy = getMessages(locale).courseware;
   const [mode, setMode] = useState<TutorMode>("lecture");
   const [loadingHistory, setLoadingHistory] = useState(true);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const [historyRetry, setHistoryRetry] = useState(0);
   const modeSelection = useRef(0);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
@@ -63,7 +84,6 @@ function TutorSession({ cardWrites, ownerId, locale, learningLanguage, courseId,
   const [resetting, setResetting] = useState(false);
   const [feedbackEnabled, setFeedbackEnabled] = useState(false);
   const [feedbackNotice, setFeedbackNotice] = useState("");
-  const [feedbackTarget, setFeedbackTarget] = useState<{ id: string; messages: Message[] } | null>(null);
   const feedbackText = feedbackCopy[locale];
   const notice = error || feedbackNotice;
   const closeNotice = () => error ? setError("") : setFeedbackNotice("");
@@ -85,14 +105,20 @@ function TutorSession({ cardWrites, ownerId, locale, learningLanguage, courseId,
   const [selectedExperiment, setSelectedExperiment] = useState("");
   const [appliedSuggestion, setAppliedSuggestion] = useState<CoursewareSuggestion>();
   const selectedCard = messages.find((item) => item.courseware?.instanceId === selectedExperiment)?.courseware;
+  const feedback = useTutorTurnFeedback({
+    ownerId, courseId, lessonId, locale, conversationId, messages, textareaRef, enabled: feedbackEnabled,
+    blocked: busy || resetting || loadingHistory || historyFailed, reload: () => setHistoryRetry(value => value + 1),
+  });
 
 
+  useEffect(() => { setInput(""); }, [courseId, lessonId, locale]);
   useEffect(() => {
     const generation = ++generationRef.current;
     const selectedBeforeLoad = modeSelection.current;
     const history = new AbortController();
     initialHistoryRef.current = history;
     setLoadingHistory(true);
+    setHistoryFailed(false);
     setBusy(false);
     setResetting(false);
     setError("");
@@ -103,24 +129,25 @@ function TutorSession({ cardWrites, ownerId, locale, learningLanguage, courseId,
     setAppliedSuggestion(undefined);
     setConversationId("");
     setWelcome("");
-    void fetch(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&locale=${requestLanguage}`, { headers: expectedUserHeaders(ownerId), signal: history.signal })
-      .then(async (response) => {
-        if (!response.ok) return null;
-        return await response.json() as { conversation?: History; welcome?: string };
-      })
+    void loadTutorHistory(`/api/ai-tutor?courseId=${encodeURIComponent(courseId)}&lessonId=${encodeURIComponent(lessonId)}&mode=${mode}&locale=${requestLanguage}`, history.signal, ownerId)
       .then((data) => {
-        if (!history.signal.aborted && generationRef.current === generation && data) {
-          setConversationId(data.conversation?.id || "");
-          const storedMode = data.conversation?.mode;
+        if (!history.signal.aborted && generationRef.current === generation) {
+          setConversationId(data.conversation.id);
+          const storedMode = data.conversation.mode;
           if (modeSelection.current === selectedBeforeLoad && (storedMode === "lecture" || storedMode === "socratic")) {
             setMode(storedMode);
           }
-          snapshots.current = data.conversation?.coursewareStates ?? {};
-          setMessages(data.conversation?.messages || []);
+          snapshots.current = data.conversation.coursewareStates ?? {};
+          setMessages(data.conversation.messages);
           setWelcome(typeof data.welcome === "string" ? data.welcome : "");
         }
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (!history.signal.aborted && generationRef.current === generation) {
+          setHistoryFailed(true);
+          setError(actions.tutorErrors.historyError);
+        }
+      })
       .finally(() => {
         if (initialHistoryRef.current === history) {
           initialHistoryRef.current = null;
@@ -138,7 +165,7 @@ function TutorSession({ cardWrites, ownerId, locale, learningLanguage, courseId,
     };
     // 2026-10-27：mode 不再作为依赖 —— 切换 Lecture / Socratic 只影响后续请求的提示词注入，
     // 不重置当前聊天会话（对话已按 course+lesson 共享，不再按 mode 隔离）。
-  }, [ownerId, courseId, lessonId, locale, requestLanguage]);
+  }, [ownerId, courseId, lessonId, locale, requestLanguage, historyRetry, actions.tutorErrors.historyError]);
 
   useEffect(() => {
     const node = listRef.current;
@@ -158,7 +185,8 @@ function TutorSession({ cardWrites, ownerId, locale, learningLanguage, courseId,
   }, [ownerId]);
 
   async function sendMessage(message: string, retry?: Message) {
-    if (!message.trim() || busy || initialHistoryRef.current || requestRef.current || resetRef.current) return;
+    if (!message.trim() || feedback.active || busy || historyFailed || initialHistoryRef.current || requestRef.current || resetRef.current) return;
+    feedback.hideReceipt();
     const pendingRetry = retry?.pendingRetry;
     const eventId = pendingRetry?.eventId ?? retry?.retryEventId ?? createClientEventId();
     const requestMode = pendingRetry?.mode ?? mode;
@@ -284,7 +312,7 @@ function TutorSession({ cardWrites, ownerId, locale, learningLanguage, courseId,
 
   function send(event: FormEvent) {
     event.preventDefault();
-    if (resetRef.current) return;
+    if (feedback.active || resetRef.current || historyFailed || loadingHistory) return;
     const command = feedbackCommand(input);
     if (!command) { void sendMessage(input.trim()); return; }
     const sequence = ++feedbackCommandRef.current;
@@ -304,13 +332,14 @@ function TutorSession({ cardWrites, ownerId, locale, learningLanguage, courseId,
   }
 
   async function undo(message: Message) {
-    if (resetRef.current || requestRef.current) return;
+    if (feedback.active || resetRef.current || requestRef.current) return;
     if (message.pendingRetry) {
       setMessages(messages.filter((item) => item !== message));
       setInput(message.content);
       return;
     }
     if (!window.confirm(actions.tutorUndoConfirm)) return;
+    feedback.hideReceipt();
     const generation = generationRef.current;
     const controller = new AbortController();
     requestRef.current = controller;
@@ -339,7 +368,7 @@ function TutorSession({ cardWrites, ownerId, locale, learningLanguage, courseId,
 
   /** New chat：等待服务端开启空对话后再清空界面，避免误删重置期间发出的消息。 */
   async function newChat() {
-    if (resetRef.current) return;
+    if (feedback.active || resetRef.current) return;
     const controller = new AbortController();
     resetRef.current = controller;
     const generation = ++generationRef.current;
@@ -361,15 +390,18 @@ function TutorSession({ cardWrites, ownerId, locale, learningLanguage, courseId,
       const { conversationId: nextId } = await response.json() as { conversationId?: string };
       if (generationRef.current !== generation) return;
       if (!nextId) throw new Error();
+      setHistoryFailed(false);
       setConversationId(nextId);
       setInput("");
       setMessages([]);
       snapshots.current = {};
       setSelectedExperiment("");
       setAppliedSuggestion(undefined);
-      setFeedbackTarget(null);
     } catch {
-      if (generationRef.current === generation) setError(actions.tutorActionFailed);
+      if (generationRef.current === generation) {
+        if (!conversationId) setHistoryFailed(true);
+        setError(actions.tutorActionFailed);
+      }
     } finally {
       if (resetRef.current === controller) {
         resetRef.current = null;
@@ -378,6 +410,9 @@ function TutorSession({ cardWrites, ownerId, locale, learningLanguage, courseId,
     }
   }
 
+  const retryHistory = historyFailed && <button type="button" disabled={resetting} onClick={() => setHistoryRetry(value => value + 1)}>
+    {getMessages(locale).assessmentRecords.retry}
+  </button>;
   return <>
     <header className="tutor-panel-heading">
       <div className="tutor-heading-main">
@@ -385,20 +420,22 @@ function TutorSession({ cardWrites, ownerId, locale, learningLanguage, courseId,
         <h2 id="tutor-panel-title">{copy.tutor}</h2>
       </div>
       <div className="mode-switch" role="group" aria-label={copy.tutor}>
-        <button className={mode === "lecture" ? "selected" : ""} onClick={() => { modeSelection.current++; setMode("lecture"); }} type="button" disabled={busy || resetting}>{copy.lecture}</button>
-        <button className={mode === "socratic" ? "selected" : ""} onClick={() => { modeSelection.current++; setMode("socratic"); }} type="button" disabled={busy || resetting}>{copy.socratic}</button>
+        <button className={mode === "lecture" ? "selected" : ""} onClick={() => { modeSelection.current++; setMode("lecture"); }} type="button" disabled={busy || resetting || feedback.active}>{copy.lecture}</button>
+        <button className={mode === "socratic" ? "selected" : ""} onClick={() => { modeSelection.current++; setMode("socratic"); }} type="button" disabled={busy || resetting || feedback.active}>{copy.socratic}</button>
       </div>
-      <button type="button" className="tutor-new-chat" onClick={() => void newChat()} disabled={resetting}>
+      <button type="button" className="tutor-new-chat" onClick={() => void newChat()} disabled={resetting || feedback.active}>
         <span className="tutor-new-chat-plus" aria-hidden="true">+</span>{copy.newChat}
       </button>
       {onClose ? <button type="button" className="tutor-close" aria-label={copy.closeTutor} onClick={onClose}>{CloseIcon()}</button> : null}
     </header>
+    {feedback.hint}
     <div className="tutor-messages" ref={listRef}>
       {welcome && <TutorMessage role="assistant" locale={locale} courseId={courseId} content={welcome} createdAt={openedAt} you={copy.you}/>}
       {messages.map((message, index) => <TutorMessage key={message.id ?? `${index}-${message.role}`}
         locale={locale} courseId={courseId} role={message.role} content={message.content} createdAt={message.createdAt}
         busy={busy} you={copy.you} copyText={copyText}
-        disabled={resetting || index !== messages.findLastIndex(item => item.role === "user")}
+        disabled={resetting || feedback.active || index !== messages.findLastIndex(item => item.role === "user")}
+        {...feedback.rowProps(index)}
         onRetry={() => void sendMessage(message.content, message)} onUndo={() => void undo(message)}
         extraActions={<>
           {message.coursewareSuggestion && messages.some((row) => row.courseware?.instanceId === message.coursewareSuggestion?.instanceId) &&
@@ -407,12 +444,6 @@ function TutorSession({ cardWrites, ownerId, locale, learningLanguage, courseId,
               setSelectedExperiment(suggestion.instanceId);
               setAppliedSuggestion({ ...suggestion });
             }}>{coursewareCopy.apply}</button>}
-          {message.role === "assistant" && <>
-            {feedbackEnabled && message.id && message.content && !busy &&
-              <button type="button" className="tutor-feedback-action" aria-label={feedbackText.open} title={feedbackText.open} onClick={() => setFeedbackTarget({ id: message.id!, messages })}>
-                <MessageSquarePlus size={15} aria-hidden="true" />
-              </button>}
-          </>}
         </>}>
         {message.courseware && <CoursewarePlayer writes={writes} ownerId={ownerId}
           locale={locale} courseId={courseId} lessonId={lessonId}
@@ -427,17 +458,18 @@ function TutorSession({ cardWrites, ownerId, locale, learningLanguage, courseId,
           }}
         />}
       </TutorMessage>)}
-      {!messages.length && !welcome ? <p className="tutor-empty">{copy.askTutor}</p> : null}
+      {historyFailed && !notice && retryHistory}
+      {!loadingHistory && !historyFailed && !messages.length && !welcome ? <p className="tutor-empty">{copy.askTutor}</p> : null}
     </div>
-    <TutorComposer textareaRef={textareaRef} input={input} onChange={setInput} disabled={resetting}
-      busy={loadingHistory || busy} onSubmit={send} placeholder={copy.askTutorPlaceholder} send={copy.send}>
+    {feedback.receipt}
+    {feedback.active ? feedback.form : <TutorComposer textareaRef={textareaRef} input={input} onChange={setInput} disabled={resetting}
+      busy={loadingHistory || historyFailed || busy} onSubmit={send} placeholder={copy.askTutorPlaceholder} send={copy.send}>
       {selectedCard && <p className="tutor-courseware-focus">{coursewareCopy.asking} {selectedCard.reference.manifest.title} <button type="button" onClick={() => setSelectedExperiment("none")}>{coursewareCopy.clear}</button></p>}
-    </TutorComposer>
-    {feedbackTarget && <TutorFeedbackDialog ownerId={ownerId} locale={locale} courseId={courseId} lessonId={lessonId} conversationId={conversationId}
-      messages={feedbackTarget.messages} endId={feedbackTarget.id} onClose={() => setFeedbackTarget(null)} />}
+    </TutorComposer>}
     {notice ? <PortalDialog labelledBy="tutor-notice-title" describedBy="tutor-notice-message" onClose={closeNotice}>
       <h2 id="tutor-notice-title">{error ? actions.tutorErrorTitle : feedbackText.noticeTitle}</h2>
       <p id="tutor-notice-message" role={error ? "alert" : "status"}>{notice}</p>
+      {retryHistory}
       <button type="button" onClick={closeNotice}>{actions.tutorErrorClose}</button>
     </PortalDialog> : null}
   </>;

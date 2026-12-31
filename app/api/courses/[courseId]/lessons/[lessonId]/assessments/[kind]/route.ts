@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { AssessmentError } from "@/contracts/lesson-assessment";
 import { requireAssessmentUser } from "@/app/api/courses/[courseId]/assessmentUser";
-import { readApplicationStatus, readAssessmentBundle, writeAssessment } from "@/services/lessonAssessmentService";
+import { assessmentOwner, readApplicationStatus, readAssessmentBundle, writeAssessment } from "@/services/lessonAssessmentService";
 type Context = { params: Promise<{ courseId: string; lessonId: string; kind: string }> };
 async function respond(request: Request, context: Context, write: boolean) {
-  const requestId = randomUUID(), headers = { "Cache-Control": "private, no-store", Vary: "Cookie" };
+  const requestId = randomUUID(), headers = new Headers({ "Cache-Control": "private, no-store", Vary: "Cookie" });
   try {
     const user = await requireAssessmentUser(request);
+    headers.set("x-assessment-owner", assessmentOwner(user.id, request.headers.get("x-assessment-owner")));
     const { courseId, lessonId, kind } = await context.params;
     if (kind !== "knowledge" && kind !== "application") throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
     let input: unknown;

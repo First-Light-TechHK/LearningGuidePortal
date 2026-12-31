@@ -74,8 +74,9 @@ test("subscription and historical orders use the authenticated account and the r
       currency: "usd", paymentMode: "stripe", stripeSubscriptionId: "fixture-grace", stripeInvoiceId: "fixture-internal-invoice",
     };
     const pending: ProductOrder = { ...order, id: "pending", quoteId: "fixture-pending", status: "pending" };
-    data.orders = [order, { ...order, id: "a-refunded", quoteId: "fixture-a", status: "refunded" },
-      { ...order, id: "other-paid", userId: "b", quoteId: "fixture-b" }, pending];
+    const other = { ...order, id: "other-paid", userId: "b", quoteId: "fixture-b",
+      createdAt: "2025-06-30T16:00:00.000Z", paidAt: "2025-12-31T18:00:00.000Z" };
+    data.orders = [order, { ...order, id: "a-refunded", quoteId: "fixture-a", status: "refunded" }, other, pending];
     await admin.query("BEGIN");
     try {
       const complete = await persistProductSnapshot(data, admin);
@@ -141,6 +142,18 @@ test("subscription and historical orders use the authenticated account and the r
       assert.equal((await page("from=2026-01-02")).total, 0);
       assert.equal((await fetchOrders("page=0")).status, 400);
       assert.equal((await fetchOrders("", "invalid")).status, 401);
+      assert.deepEqual(await revision(), before);
+    });
+
+    await t.test("persisted UTC order timestamps are filtered by Hong Kong day without rewriting rows", async () => {
+      const query = "search=b%40example.test";
+      for (const filter of ["version=2&from=2025-07-01&to=2025-07-01", "from=2026-01-01&to=2026-01-01",
+        "version=2&dateBasis=paid&from=2026-01-01", "version=1&dateBasis=attempt&from=2026-01-01"]) {
+        const result = await page(query + "&" + filter);
+        assert.deepEqual(result.items.map(row => [row.id, row.paymentDate]), [[other.id, other.paidAt]]);
+      }
+      assert.equal((await page(query + "&version=2&dateBasis=created&to=2025-06-30")).total, 0);
+      assert.equal((await page(query + "&to=2025-12-31")).total, 0);
       assert.deepEqual(await revision(), before);
     });
 

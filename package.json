@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "node --dns-result-order=ipv4first node_modules/next/dist/bin/next dev",
+    "dev": "node --dns-result-order=ipv4first node_modules/next/dist/bin/next dev --port 3014",
     "build": "node scripts/write-build-identity.mjs --build",
     "start": "node scripts/start-with-data-migrations.cjs",
     "typecheck": "tsc --noEmit",

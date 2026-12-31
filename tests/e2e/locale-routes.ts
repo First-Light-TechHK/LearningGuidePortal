@@ -15,7 +15,8 @@ export function other(locale: Locale) {
 
 export const redirects: Record<string, string> = {
   "/account/my-learning/help": "/help",
-  "/account/my-learning/subscription/orders": "/portal/payment/orders",
+  "/account/my-learning/subscription/orders": "/account/my-learning/subscription",
+  "/portal/payment/orders": "/account/my-learning/subscription",
   "/courses": "/portal/courses",
   "/courses/[slug]": "/portal/courses/[slug]",
   "/courses/[slug]/public-lesson": "/portal/courses/[slug]/public-lesson",
@@ -72,7 +73,6 @@ export function landmarks(locale: Locale): Record<string, string[]> {
     "/portal/forgot-password": [m.auth.forgotPassword, m.auth.resetSend],
     "/portal/password-reset-sent": [m.auth.resetCheckTitle, m.auth.resetCheckDescription],
     "/portal/payment/checkout": [m.learning.checkoutTitle, m.learning.localPayment, m.learning.trialNoCharge, m.learning.paymentReady],
-    "/portal/payment/orders": [m.orderManagement.title],
     "/portal/payment/success": [m.learning.purchaseComplete, m.learning.paymentReady],
     "/portal/reset-password": [m.auth.resetInvalid, m.auth.resetInvalidDescription],
     "/portal/sign-in": [m.auth.emailEntryTitle, m.auth.emailEntryDescription],
@@ -82,6 +82,7 @@ export function landmarks(locale: Locale): Record<string, string[]> {
     "/portal/verify-email": [m.auth.verifyEmail, m.auth.verifyInvalid],
     "/privacy-policy": [m.legal.privacyTitle],
     "/subscription": [m.pricingDesign.heading, m.pricingDesign.sixMonths],
-    "/terms-of-service": [m.legal.termsTitle, m.legal.termsBody[0]],
+    "/subscription-terms": [m.legal.subscriptionTitle, m.legal.subscriptionBody[0].text],
+    "/terms-of-service": [m.legal.termsTitle, m.legal.termsBody[0].text],
   };
 }

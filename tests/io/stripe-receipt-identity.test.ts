@@ -38,15 +38,48 @@ test('receipt resolution verifies original payment references even for identical
   });
 });
 
+test('an outstanding invoice payment link requires a verified USD invoice', async t => {
+  const previous = process.env.STRIPE_SECRET_KEY;
+  process.env.STRIPE_SECRET_KEY = 'sk_test_invoice_fixture';
+  t.after(() => { if (previous === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = previous; });
+  const { getSubscriptionPaymentUrl } = await import('../../services/stripeClient');
+  const invoice = { id: 'in_owned', currency: 'usd' as string | undefined, status: 'open', hosted_invoice_url: 'https://invoice.stripe.com/i/fixture' };
+  t.mock.method(getStripe().subscriptions, 'retrieve', async () => ({ id: 'sub_test', customer: 'cus_test', latest_invoice: invoice }));
+  const read = (id = 'sub_test', customer = 'cus_test') => getSubscriptionPaymentUrl(id, customer, (_source, current) => {
+    if (current.id !== 'in_owned') throw new Error('unrelated invoice');
+  });
+  assert.equal(await read(), invoice.hosted_invoice_url);
+  await assert.rejects(read('sub_other'), /invalid_request/);
+  await assert.rejects(read('sub_test', 'cus_other'), /invalid_request/);
+  invoice.id = 'other';
+  await assert.rejects(read(), /unrelated invoice/);
+  invoice.id = 'in_owned';
+  invoice.status = 'paid';
+  assert.equal(await read(), null);
+  invoice.status = 'open';
+  for (const currency of ['cny', 'eur', undefined]) {
+    invoice.currency = currency;
+    await assert.rejects(read(), /invalid_request/);
+  }
+  invoice.currency = 'usd';
+  invoice.hosted_invoice_url = 'https://invoice.stripe.com.example.test/i/foreign';
+  await assert.rejects(read(), /invalid_request/);
+});
+
 test('one-time upgrade requests its receipt for the account email and lets Checkout collect missing addresses', async (t) => {
   const { createHostedUpgradeCheckout } = await import('../../services/stripeClient');
   const stripe = getStripeForCheckout();
-  const calls = t.mock.method(stripe.checkout.sessions, 'create', async () => ({ id: 'cs_test', url: 'https://checkout.stripe.com/test' }));
+  const calls = t.mock.method(stripe.checkout.sessions, 'create', async (params: import('stripe').Stripe.Checkout.SessionCreateParams) =>
+    ({ id: 'cs_test', url: 'https://checkout.stripe.com/test', currency: params.currency, metadata: params.metadata }));
   const input = { upgradePriceId: 'price_test', origin: 'https://example.test', locale: 'en-GB' as const, userEmail: 'learner@example.test', orderId: 'order_test', userId: 'user_test', quoteId: 'quote_test', planId: 'plan_test', sourceSubscriptionId: 'sub_test', planName: 'Paid upgrade', amountMinor: 1500, currency: 'usd' };
   await createHostedUpgradeCheckout(input);
   await createHostedUpgradeCheckout({ ...input, userEmail: null });
   await createHostedUpgradeCheckout({ ...input, userEmail: 'wechat-123@local.invalid' });
   const [first, second, legacy] = calls.mock.calls.map(call => call.arguments[0] as import('stripe').Stripe.Checkout.SessionCreateParams);
+  for (const params of [first, second, legacy]) {
+    assert.equal(params.currency, 'usd');
+    assert.deepEqual(params.adaptive_pricing, { enabled: false });
+  }
   assert.equal(first.payment_intent_data?.receipt_email, input.userEmail);
   assert.equal(first.payment_intent_data?.metadata?.orderId, input.orderId);
   assert.equal(second.payment_intent_data?.receipt_email, undefined);
@@ -69,7 +102,8 @@ test('subscription Checkout supplies the billing email or lets Stripe collect it
     else process.env.STRIPE_SECRET_KEY = previous;
   });
   const { createHostedCheckout, createHostedTrialCheckout } = await import('../../services/stripeClient');
-  const calls = t.mock.method(getStripe().checkout.sessions, 'create', async () => ({ id: 'cs_test', url: 'https://checkout.stripe.com/test' }));
+  const calls = t.mock.method(getStripe().checkout.sessions, 'create', async (params: import('stripe').Stripe.Checkout.SessionCreateParams) =>
+    ({ id: 'cs_test', url: 'https://checkout.stripe.com/test', currency: params.currency, metadata: params.metadata }));
   const input = {
     origin: 'https://example.test', locale: 'en-GB' as const,
     orderId: 'order_test', userId: 'user_test', quoteId: 'quote_test', planId: 'plan_test', courseId: 'course_test',
@@ -81,6 +115,8 @@ test('subscription Checkout supplies the billing email or lets Stripe collect it
       await checkout({ ...input, userEmail });
       const params = calls.mock.calls.at(-1)!.arguments[0] as import('stripe').Stripe.Checkout.SessionCreateParams;
       assert.equal(params.mode, 'subscription');
+      assert.equal(params.currency, 'usd');
+      assert.deepEqual(params.adaptive_pricing, { enabled: false });
       assert.equal(params.customer_email, userEmail === 'learner@example.test' ? userEmail : undefined);
       assert.equal(params.payment_intent_data, undefined);
       assert.equal(params.subscription_data?.metadata?.userId, input.userId);

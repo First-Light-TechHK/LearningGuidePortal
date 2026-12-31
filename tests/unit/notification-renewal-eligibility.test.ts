@@ -7,7 +7,7 @@ import { verifiedUser } from "./helpers/my-learning";
 
 const cwd = process.cwd(), original = process.env;
 const templateId = "SUB_RENEWAL_SUCCESS";
-let root: string, userId: string;
+let root: string;
 let store: typeof import("../../services/productStore");
 let email: typeof import("../../services/notifications/email");
 
@@ -19,7 +19,6 @@ before(async () => {
   store = await import("../../services/productStore");
   email = await import("../../services/notifications/email");
   const notifications = await import("../../services/notifications/service");
-  userId = (await verifiedUser(store, "renewal-notices@example.test")).id;
   assert.ok((await notifications.updateTemplate({ id: templateId, operator: "qa", emailEnabled: true })).ok);
 });
 
@@ -35,6 +34,8 @@ for (const source of ["verified", "legacy"] as const) {
   for (const scenario of ["older", "expired", "replaced", "current", ...(source === "verified" ? ["cancelled"] : [])]) {
     test(source + " renewal notifications require applied, unexpired access: " + scenario, async () => {
       const ref = source + "-" + scenario;
+      // Paid periods for the same plan overlap across scenarios. Keep each learner independent.
+      const userId = (await verifiedUser(store, `renewal-${ref}@example.test`)).id;
       const subscriptionId = "subscription-" + ref, invoiceId = "invoice-" + ref;
       const validTo = day(scenario === "expired" ? -30 : 30);
       const periodStart = day(-60), periodEnd = day(scenario === "expired" ? -1 : scenario === "older" ? 5 : 90);
@@ -54,6 +55,9 @@ for (const source of ["verified", "legacy"] as const) {
       await apply();
       const data = await store.readProductData();
       assert.equal(data.orders.filter(order => order.stripeInvoiceId === invoiceId).length, 1);
+      if (scenario === "current") {
+        assert.equal(data.subscriptions.find(row => row.id === ref)?.validTo, periodEnd);
+      }
       const notices = data.notifications.filter(item => item.templateId === templateId && item.eventKey?.startsWith(ref + ":"));
       const sent: string[] = [];
       const dispatch = () => email.dispatchPendingNotificationEmails({ appUrl: "https://learning.test",

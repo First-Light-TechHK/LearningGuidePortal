@@ -24,6 +24,7 @@ test("home policy links remain usable on small screens and sign-in preserves saf
     cookies: "cookie-policy",
     privacy: "privacy-policy",
     terms: "terms-of-service",
+    subscription: "subscription-terms",
     signIn: "portal/sign-in",
   };
   const bundle = await build({
@@ -107,6 +108,18 @@ test("home policy links remain usable on small screens and sign-in preserves saf
           await article.getByRole("heading", { level: 1, name: title, exact: true }).waitFor();
           assert.equal(await article.locator(".portal-lead").textContent(), intro);
           assert.equal(await article.locator(".portal-lead").isVisible(), true);
+          if (route !== routes.cookies) {
+            const link = article.getByRole("link", { name: legal.subscriptionTitle, exact: true });
+            assert.equal(await link.getAttribute("href"), `/${locale}/subscription-terms`);
+            await link.click();
+            await page.waitForURL(`https://home.test/${locale}/subscription-terms`);
+            assert.equal(await article.locator("h1").innerText(), legal.subscriptionTitle);
+            assert.deepEqual(await article.locator("section p").allTextContents(), legal.subscriptionBody.map(section => section.text));
+            assert.equal(await article.locator('[aria-current="page"]').textContent(), legal.subscriptionTitle);
+            assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+            await page.goBack();
+            await page.waitForURL(`https://home.test${href}`);
+          }
           await page.goBack();
           await page.waitForURL(`https://home.test${source}`);
           await header.waitFor();

@@ -275,6 +275,18 @@ test("streamTutorText 解析被任意切分的 SSE 帧并拼接纯文本", async
   assert.deepEqual(requestBody.history, [{ role: "user", content: "Earlier" }]);
 });
 
+test("a mismatched optional runtime never attaches another request's log to the answer", async () => {
+  const runtime = { requestId: "old", socraticTrace: "signed", trace: { version: 1,
+    run: { requestId: "old", mode: "SOCRATIC" }, progress: [] } };
+  globalThis.fetch = async () => sseResponse(['data: {"delta":"answer"}\n\n', `data: ${JSON.stringify({ done: true, runtime })}\n\n`], 10);
+  let completed: unknown;
+  assert.equal(await collect(streamTutorText({
+    externalCourseId: "c", requestId: "new", message: "q", mode: "socratic", locale: "en-GB", history: [],
+    onComplete: metadata => { completed = metadata; },
+  })), "answer");
+  assert.deepEqual(completed, { socraticTrace: "signed" });
+});
+
 test("streamTutorText forwards the same twenty history entries as Backoffice, including the source trace", async () => {
   let forwarded: unknown;
   globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {

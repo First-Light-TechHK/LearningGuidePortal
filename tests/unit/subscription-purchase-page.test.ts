@@ -22,13 +22,33 @@ test("owned categories and course terms cannot be selected or submitted in eithe
   try {
     for (const locale of ["en-GB", "zh-CN"] as const) {
       const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
-      let quoteRequests = 0;
+      let quoteRequests = 0, previewUnavailable = false;
+      await page.route("**/*", route => route.abort());
+      let conflict = false, offline = false, confirming = false, changed = false;
+      let accountSwitched = false, upgradeRequests = 0;
       const quotedPlans: string[] = [];
       await page.route("http://subscription.test/**", route => {
         if (new URL(route.request().url()).pathname === "/api/subscription/quote") {
           quoteRequests++;
+          if (previewUnavailable) return route.fulfill({ status: 503, json: { code: "payment_unavailable" } });
           quotedPlans.push(route.request().postDataJSON().planId);
+          if (changed) {
+            const body = route.request().postDataJSON();
+            if (body.kind === "purchase") return route.fulfill({ status: 409, json: { code: "subscription_changed", subscriptionId: "category-owned" } });
+            assert.deepEqual(body, { kind: "upgrade", subscriptionId: "category-owned" });
+            if (++upgradeRequests === 1) return route.fulfill({ status: 503, json: { code: "payment_unavailable" } });
+            return route.fulfill({ json: { quote: { id: "reprice", amountMinor: 6000, currency: "usd",
+              expiresAt: new Date(Date.now() + 60000).toISOString() }, resumePending: true } });
+          }
+          if (offline) return route.abort("internetdisconnected");
+          if (confirming) return route.fulfill({ json: { quote: { id: "quote-return" }, resumePending: true } });
+          if (conflict) return route.fulfill({ status: 409, json: { code: "payment_pending", blockingOrderId: "order-blocked", error: "You have an unfinished order. View order" } });
           return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ ok: false, code: "already_subscribed", error: "server language differs" }) });
+        }
+        if (new URL(route.request().url()).pathname === "/api/purchase/checkout") {
+          assert.deepEqual(route.request().postDataJSON(), { quoteId: "quote-return", locale, resumeOnly: true });
+          if (accountSwitched) return route.fulfill({ status: 409, json: { code: "subscription_changed" } });
+          return route.fulfill({ status: 409, json: { code: "payment_pending", blockingOrderId: "owned", checkSubscription: true } });
         }
         return route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' });
       });
@@ -96,19 +116,77 @@ test("owned categories and course terms cannot be selected or submitted in eithe
         await page.getByRole("alert").waitFor();
         assert.equal(quotedPlans.at(-1), `everything-pc-${term}`);
       }
-      // Resumed checkout errors can arrive in the account language while the page uses another locale.
+      const copy = getMessages(locale);
+      // Account language must not leak into the page when a resumed checkout stays blocked.
       const accountError = getMessages(locale === "en-GB" ? "zh-CN" : "en-GB").paymentErrors.payment_pending;
+      const pendingRequests: unknown[] = [];
       await page.route("http://subscription.test/api/subscription/quote", route => route.fulfill({
         json: { ok: true, quote: { id: "quote-pending" }, resumePending: true },
       }), { times: 1 });
-      await page.route("http://subscription.test/api/purchase/checkout", route => route.fulfill({
-        status: 409, json: { ok: false, code: "payment_pending", error: accountError, blockingOrderId: "order-pending" },
-      }), { times: 1 });
+      await page.route("http://subscription.test/api/purchase/checkout", route => {
+        pendingRequests.push(route.request().postDataJSON());
+        return route.fulfill({
+          status: 409, json: { ok: false, code: "payment_pending", error: accountError, blockingOrderId: "order-pending" },
+        });
+      }, { times: 4 });
       await categoryCard.locator(".purchase-actions button").click();
       await categoryCard.getByRole("alert").waitFor();
-      const viewOrder = categoryCard.getByRole("link", { name: getMessages(locale).orderManagement.viewOrders, exact: true });
-      assert.equal(await viewOrder.getAttribute("href"), `/${locale}/portal/payment/orders?orderId=order-pending`);
-      assert.equal(await categoryCard.getByRole("alert").textContent(), getMessages(locale).paymentErrors.payment_pending);
+      assert.deepEqual(pendingRequests, [
+        { quoteId: "quote-pending", locale, resumeOnly: true },
+        ...Array.from({ length: 3 }, () => ({ quoteId: "quote-pending", locale, resumeOnly: true, recovery: true, blockingOrderId: "order-pending" })),
+      ]);
+      assert.equal(await categoryCard.getByRole("alert").textContent(), copy.paymentErrors.payment_unavailable);
+      assert.equal(await categoryCard.getByRole("link", { name: /^(View order|查看订单)$/i }).count(), 0);
+      assert.equal(await categoryCard.locator('a[href*="/payment/orders"],a[href*="/subscription/orders"]').count(), 0);
+
+      conflict = true;
+      await page.evaluate(p => (window as unknown as { mount: (p: unknown) => void }).mount(p), { ...directProps, key: "conflict", allowTrial: true });
+      offline = true;
+      const subscribe = page.getByRole("button", { name: copy.pricingDesign.subscribe, exact: true });
+      await subscribe.click();
+      await page.getByText(copy.paymentErrors.payment_unavailable, { exact: true }).waitFor();
+      assert.equal(await subscribe.isEnabled(), true);
+      offline = false;
+      previewUnavailable = true;
+      const beforeOutage = quoteRequests;
+      await Promise.all([page.waitForResponse(r => r.status() === 503), subscribe.click()]);
+      await page.waitForSelector(".purchase-actions button:enabled");
+      assert.equal(quoteRequests, beforeOutage + 4);
+      assert.equal(await page.getByRole("alert").textContent(), copy.paymentErrors.payment_unavailable);
+      previewUnavailable = false;
+      for (const name of [copy.learning.startTrial, copy.pricingDesign.subscribe]) {
+        const before: number = quoteRequests;
+        const [response] = await Promise.all([
+          page.waitForResponse(r => r.url().endsWith("/api/subscription/quote")),
+          page.getByRole("button", { name, exact: true }).click(),
+        ]);
+        assert.equal(response.status(), 409);
+        assert.equal(await page.getByRole("button", { name, exact: true }).isDisabled(), true);
+        await page.waitForSelector(".purchase-actions button:enabled");
+        assert.equal(await page.getByRole("alert").textContent(), copy.paymentErrors.payment_unavailable);
+        assert.doesNotMatch(await page.locator("body").innerText(), /unfinished order|view order|待支付订单/i);
+        assert.equal(quoteRequests, before + 4);
+        assert.equal(await page.locator('a[href*="/payment/orders"],a[href*="/subscription/orders"]').count(), 0);
+      }
+      confirming = true;
+      await subscribe.click();
+      await page.waitForURL(`http://subscription.test/${locale}/account/my-learning/subscription?orderId=owned`);
+      changed = true;
+      await page.addScriptTag({ content: bundle.outputFiles[0].text });
+      await page.evaluate(p => (window as unknown as { mount: (p: unknown) => void }).mount(p), directProps);
+      const beforeChange = quoteRequests;
+      await subscribe.click();
+      await page.waitForURL(`http://subscription.test/${locale}/portal/subscription/confirmation?quoteId=reprice`);
+      assert.equal(quoteRequests, beforeChange + 3);
+      assert.equal(upgradeRequests, 2);
+      changed = false;
+      accountSwitched = true;
+      await page.addScriptTag({ content: bundle.outputFiles[0].text });
+      await page.evaluate(p => (window as unknown as { mount: (p: unknown) => void }).mount(p), directProps);
+      const beforeSwitch = quoteRequests;
+      await subscribe.click();
+      await page.waitForURL(`http://subscription.test/${locale}/subscription`);
+      assert.equal(quoteRequests, beforeSwitch + 1, "never reprice a missing quote for the new account");
       await page.close();
     }
   } finally { await browser.close(); }
