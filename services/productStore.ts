@@ -6,9 +6,9 @@ import type { Locale, ProductToken, ProductUser, ProductLesson, ProductCourse, P
 import { lessonPreviewLimit, previewVideoAllowed } from "@/lib/lessonVideoSegments";
 import { lessonBookmarkInput, LessonBookmarkError, sameLessonBookmarkPosition, type LessonBookmarkSnapshot, type LessonBookmarkInput, type LessonBookmark } from "@/contracts/lesson-bookmark";
 import { courseBookmarkView, lessonBookmarkSnapshot, lessonEffectiveBookmarks, localizedStudyPosition, resolveBookmarkLp, studyBookmarkSlots } from "./lessonBookmarkPolicy";
-import { PaymentError, type VerifiedStripeEvent, type PlanPurchaseAvailability } from "@/contracts/payment";
+import { PaymentError, SubscriptionChanged, type VerifiedStripeEvent, type PlanPurchaseAvailability } from "@/contracts/payment";
 import { BackofficeOrderProblem } from "@/contracts/backoffice-orders";
-import type { PaymentReview, OrderAction } from "@/contracts/order-management";
+import { paymentProtected, type PaymentReview, type OrderAction } from "@/contracts/order-management";
 import { courseStudyDurationSeconds, entitledStudyHistory } from "@/lib/entitledStudyHistory";
 import { parseEducationalBackground, ProfileError, type ProfileUpdateRequest } from "@/contracts/profile";
 import { isCountryRegionCode } from "@/lib/settingsCountries";
@@ -32,6 +32,7 @@ import { resolveLegacyUpgradeSourcePrice } from "./stripeUpgradeSource";
 import { isBusinessEmail, normaliseEmail } from "@/lib/emailValidation";
 import { configuredStripePrice, matchingPriceSnapshots, sameBillingPeriod } from "./stripePrices";
 import { readSubscriptionPrice, resolveSubscriptionPrice } from "./stripePriceService";
+import { previewSubscriptionPurchase } from "./stripeSubscriptionPreview";
 import { isDeepStrictEqual } from "node:util";
 import {
   assertBindingDocuments, bindingRequest, bindingConfirmation, bindingDelivery, bindingPending, hasIndependentEmailBindingHistory,
@@ -73,7 +74,7 @@ import { withCourseExpiry } from "@/repositories/coursePageRows";
 import { readPortalContent } from "@/repositories/portalContentRepository";
 import { readCourseView, readIndexedCourseView, readStoreCourseGrants } from "@/repositories/courseLearnerRows";
 import { subscriptionDisplayState } from "@/services/subscriptionRecords";
-import { readIndexedPlans, readDeliveredLearningView, readLearningView, readLessonView, readSubscriptionView, readOrderView, type LearningView, type SubscriptionView, readProfile, type BookmarkView } from "@/repositories/learnerReads";
+import { readCheckoutView, readPurchaseEligibility, type CheckoutView, readIndexedPlans, readDeliveredLearningView, readLearningView, readLessonView, readSubscriptionView, readOrderView, type LearningView, type SubscriptionView, readProfile, type BookmarkView } from "@/repositories/learnerReads";
 import { readReminderNotices } from "@/repositories/notificationRows";
 import { withdrawFromSnapshot, withdrawReminderRows } from "@/repositories/groupWithdrawal";
 import { isStudyGroupReminderRow, isStudyGroupRescheduleRow, reminderPolicy,
@@ -85,7 +86,7 @@ import { readAccountByEmail, readAccountById } from "@/repositories/accountRows"
 import { retireMailboxProofs } from "@/repositories/mailboxProofRows";
 import { changeVerification, checkRegistrationDocuments, insertRegistration, type InitialAccess, registrationState, verificationOwner, type VerificationRead, type VerificationView } from "@/repositories/registrationRows";
 import { persistenceEnabled } from "./persistence/config";
-import { editProductData as editData, ensureProductData, readProductAggregate } from "@/repositories/productRepository";
+import { editCheckoutData, editProductData as editData, ensureProductData, readProductAggregate } from "@/repositories/productRepository";
 import { scopedValue, sameScope } from "@/modules/subscription-management/legacyEntitlements";
 import { id, addMonths, hashToken } from "./productIdentity";
 
@@ -142,7 +143,7 @@ function matchesCategory(course: AccessCourse, categoryId?: string | null) {
   return !course.categoryUnmapped && Boolean(categoryId && categoryId === course.category);
 }
 
-function planCoversCourse(plan: ProductPlan, course: ProductCourse) {
+function planCoversCourse(plan: ProductPlan, course: Pick<ProductCourse, "id" | "category">) {
   const scope = planScope(plan);
   if (scope.scope === "everything") return true;
   if (scope.scope === "category") return scope.scopeId === course.category;
@@ -162,7 +163,7 @@ export function learningGrantCoversCourse(entitlement: Pick<ProductEntitlement, 
     : entitlementCoversCourse(entitlement, course);
 }
 
-function entitlementForPlan(userId: string, plan: ProductPlan, source: ProductEntitlement["source"], validTo: string, subscriptionId: string, sourceOrderId?: string): ProductEntitlement {
+export function entitlementForPlan(userId: string, plan: ProductPlan, source: ProductEntitlement["source"], validTo: string, subscriptionId: string, sourceOrderId?: string): ProductEntitlement {
   const scope = planScope(plan);
   return { id: id("entitlement"), subscriptionId, sourceOrderId, userId, courseId: plan.courseId, state: "active", source, validTo, scope: scope.scope, scopeId: scope.scopeId, device: plan.device };
 }
@@ -191,7 +192,7 @@ function inheritedStripeEnvironment(source: ProductOrder | ProductSubscription, 
   return { stripeEnvironment: environment };
 }
 
-function subscriptionForPlan(userId: string, plan: ProductPlan, source: ProductSubscription["source"], validFrom: string, validTo: string, extra: Partial<ProductSubscription> = {}): ProductSubscription {
+export function subscriptionForPlan(userId: string, plan: ProductPlan, source: ProductSubscription["source"], validFrom: string, validTo: string, extra: Partial<ProductSubscription> = {}): ProductSubscription {
   const scope = planScope(plan);
   return { id: id("subscription"), userId, planId: plan.id, courseId: plan.courseId, state: "active", source, validFrom, validTo, cancelAtPeriodEnd: false, scope: scope.scope, scopeId: scope.scopeId, device: plan.device, ...extra };
 }
@@ -204,7 +205,7 @@ function entitlementMatchesSubscription(entitlement: ProductEntitlement, subscri
   return entitlement.subscriptionId === subscription.id && entitlement.userId === subscription.userId && entitlement.source === subscription.source && sameScope(entitlement, subscription);
 }
 
-function alreadySubscribedToPlan(data: ProductData, userId: string, plan: ProductPlan) {
+function alreadySubscribedToPlan(data: Omit<CheckoutView, "orders">, userId: string, plan: ProductPlan) {
   const target = planScope(plan);
   return data.subscriptions.some(subscription => {
     if (subscription.userId !== userId || subscription.source !== "purchase" || !["active", "cancel_at_period_end", "grace"].includes(subscription.state)) return false;
@@ -224,18 +225,29 @@ function alreadySubscribedToPlan(data: ProductData, userId: string, plan: Produc
   });
 }
 
-function assertPlanPurchaseAllowed(data: ProductData, userId: string, plan: ProductPlan) {
+function assertPlanPurchaseAllowed(data: Omit<CheckoutView, "orders">, userId: string, plan: ProductPlan) {
   if (alreadySubscribedToPlan(data, userId, plan)) throw new PaymentError("already_subscribed");
-  if (planScope(plan).scope === "everything" && subscriptionCoverage(data.subscriptions, data.plans, userId).categoryIds.length >= 2) throw new PaymentError("upgrade_unavailable");
+  if (planScope(plan).scope !== "everything") return;
+  const coverage = subscriptionCoverage(data.subscriptions, data.plans, userId);
+  if (coverage.categoryIds.length >= 2) throw new PaymentError("upgrade_unavailable");
+  if (paymentMode() === "stripe" && plan.device === "pc" && coverage.categoryIds.length === 1) {
+    const category = buildSubscriptionSelection(data.subscriptions, data.plans, userId).categorySubscription;
+    if (!category?.canUpgrade) throw new PaymentError("upgrade_unavailable");
+    throw new SubscriptionChanged(category.id);
+  }
 }
 
-function pendingStripeCheckoutConflicts(data: ProductData, userId: string, plan: ProductPlan, quoteId: string) {
+function pendingStripeCheckoutConflicts(data: CheckoutView, userId: string, plan: ProductPlan, quoteId: string, recovery?: { id: string; since: string }) {
   const target = planScope(plan);
   return data.orders.filter(order => {
-    if (order.userId !== userId || order.status !== "pending" || order.paymentMode !== "stripe"
-      || order.kind === "trial_activation" || order.quoteId === quoteId) return false;
+    if (order.userId !== userId || order.paymentMode !== "stripe"
+      || order.quoteId === quoteId) return false;
+    // For recovery, the blocker may have settled since the quote was issued.
+    if (recovery && order.id !== recovery.id) return false;
+    if (order.status !== "pending" && !(order.reconciliation?.paymentConfirmed && order.reconciliation.state === "review" && order.status !== "refunded")
+      && !(recovery && Date.parse(order.paidAt || order.closedAt || "") >= Date.parse(recovery.since))) return false;
     const other = order.planSnapshot || data.plans.find(item => item.id === order.planId);
-    if (!other) return true;
+    if (!other) return !recovery;
     const scope = planScope(other);
     if (scope.scope !== "course" && target.scope !== "course"
       && (order.kind === "upgrade" || target.scope === "everything" || scope.scope === "everything")) return true;
@@ -256,8 +268,15 @@ export function matchesStripeCheckoutQuote(order: ProductOrder, quote: ProductQu
     && isDeepStrictEqual(order.upgradeCredit, quote.upgradeCredit) && isDeepStrictEqual(order.upgradeProration, quote.upgradeProration);
 }
 
-export async function listStripeCheckoutConflicts(userId: string, quote: ProductQuote, plan: ProductPlan) {
-  const data = await ensureProductData();
+export async function listStripeCheckoutConflicts(userId: string, quote: ProductQuote, plan: ProductPlan, fresh = false) {
+  if (fresh && quote.kind === "purchase" && !quote.replacesQuoteId) {
+    const view = await readCheckoutView(userId, "conflicts");
+    if (view) {
+      assertPlanPurchaseAllowed(view, userId, plan);
+      return pendingStripeCheckoutConflicts(view, userId, plan, quote.id);
+    }
+  }
+  const data = await ensureProductData({ paymentRead: "conflicts" });
   if (quote.kind === "upgrade") upgradeCalculation(data, userId, quote.sourceSubscriptionId || "");
   else assertPlanPurchaseAllowed(data, userId, plan);
   return pendingStripeCheckoutConflicts(data, userId, plan, quote.id);
@@ -277,8 +296,8 @@ export async function stripeCategoryOwner(subscriptionId: string) {
   return scope === "category" ? subscription.userId : undefined;
 }
 
-function canResumeQuotedCheckout(data: ProductData, quote: ProductQuote, plan: ProductPlan) {
-  const conflicts = pendingStripeCheckoutConflicts(data, quote.userId, plan, quote.id);
+function canResumeQuotedCheckout(data: ProductData, quote: ProductQuote, plan: ProductPlan,
+  conflicts = pendingStripeCheckoutConflicts(data, quote.userId, plan, quote.id)) {
   return conflicts.length === 1 && Boolean(conflicts[0].stripeCheckoutSessionId) && matchesStripeCheckoutQuote(conflicts[0], quote);
 }
 
@@ -1997,11 +2016,31 @@ export async function activateTrial(userId: string, courseId: string) {
 }
 
 export async function createQuote(userId: string, planId: string, kind: "purchase" | "trial" = "purchase") {
-  const current = await ensureProductData();
+  const view = kind === "purchase" && paymentMode() === "stripe" ? await readPurchaseEligibility(userId) : undefined;
+  const current = view ?? await ensureProductData({ paymentRead: "eligibility" });
   const candidate = current.plans.find(item => item.id === planId);
   if (candidate) assertPlanPurchaseAllowed(current, userId, candidate);
-  const price = paymentMode() === "stripe" ? await resolveSubscriptionPrice(planId) : undefined;
-  return editData((data) => {
+  const resolved = paymentMode() === "stripe" ? await readSubscriptionPrice(planId) : undefined;
+  const price = resolved?.snapshot;
+  let preview: ProductQuote["stripeSubscriptionPreview"];
+  if (resolved && kind === "purchase") {
+    try {
+      preview = await previewSubscriptionPurchase(resolved.snapshot, resolved.price.livemode);
+    } catch (error) {
+      // No write on failure. Only resume the original matching, already submitted Checkout.
+      if (!(error instanceof PaymentError) || !candidate) throw error;
+      const data = await ensureProductData({ paymentRead: "conflicts" });
+      const conflicts = pendingStripeCheckoutConflicts(data, userId, candidate, "");
+      const pending = conflicts.length === 1 ? conflicts[0] : undefined;
+      if (!pending?.stripeCheckoutSessionId || pending.status !== "pending" || pending.planId !== planId ||
+          !pending.price || !matchingPriceSnapshots(pending.price, resolved.snapshot) ||
+          pending.amountMinor !== resolved.snapshot.amountMinor || pending.currency !== resolved.snapshot.currency) throw error;
+      const original = data.quotes.find(q => q.id === pending.quoteId && q.userId === userId);
+      if (!original || !matchesStripeCheckoutQuote(pending, original)) throw error;
+      return { quote: original, plan: original.planSnapshot ?? candidate, resumePending: true };
+    }
+  }
+  return editCheckoutData("quote", (data, allow) => {
     const plan = data.plans.find((item) => item.id === planId);
     if (!plan) throw new Error("Plan not found.");
     if (price) { plan.amountMinor = price.amountMinor; plan.currency = price.currency; }
@@ -2011,9 +2050,14 @@ export async function createQuote(userId: string, planId: string, kind: "purchas
     assertPlanPurchaseAllowed(data, userId, plan);
     const offer = withPlanAiPoints(data.plans).find(item => item.id === planId)!;
     const quote: ProductQuote = { price, planSnapshot: { ...offer }, id: id("quote"), userId, planId, amountMinor: kind === "trial" ? 0 : plan.amountMinor, currency: plan.currency, kind, expiresAt, createdAt };
+    if (preview) quote.stripeSubscriptionPreview = preview;
     data.quotes.unshift(quote);
-    return { quote, plan: offer, resumePending: kind === "purchase" && Boolean(price) && canResumeQuotedCheckout(data, quote, offer) };
-  });
+    const purchase = kind === "purchase" && Boolean(price);
+    const conflicts = purchase ? pendingStripeCheckoutConflicts(data, userId, offer, quote.id) : [];
+    if (purchase && !conflicts.length && data.plans.filter(item => item.id === planId).length === 1 &&
+      !data.quotes.some((item, i) => i > 0 && item.id === quote.id)) allow();
+    return { quote, plan: offer, resumePending: purchase && canResumeQuotedCheckout(data, quote, offer, conflicts) };
+  }, kind === "purchase" && price ? {} : undefined);
 }
 
 function upgradeCalculation(data: ProductData, userId: string, subscriptionId: string, allowCanceledRenewal = false) {
@@ -2122,9 +2166,24 @@ export async function createUpgradeQuote(userId: string, subscriptionId: string)
   });
 }
 
-export async function getQuoteForUser(userId: string, quoteId: string) {
-  const data = await ensureProductData();
-  const quote = data.quotes.find((item) => item.id === quoteId && item.userId === userId);
+function checkoutQuote(data: ProductData, userId: string, quoteId: string, replacedOrderId?: string) {
+  const replacement = data.quotes.find(item => item.userId === userId && item.replacesQuoteId === quoteId);
+  if (replacement) return replacement;
+  const quote = data.quotes.find(item => item.id === quoteId && item.userId === userId);
+  if (!quote || !replacedOrderId) return quote;
+  const old = data.orders.find(order => order.id === replacedOrderId && order.userId === userId && order.quoteId === quote.id);
+  if (!old || old.status !== "canceled" || old.paymentMode !== "stripe" || old.lastStripeStatus !== "expired") return quote;
+  // A quote is unique per order. Preserve the confirmed terms and deadline, and link retries under the write lock.
+  const next = { ...quote, id: id("quote"), replacesQuoteId: quote.id };
+  data.quotes.unshift(next);
+  return next;
+}
+
+export async function getQuoteForUser(userId: string, quoteId: string, recoveryId?: string, submitting = false, verify = false) {
+  const data = await ensureProductData({ paymentRead: submitting ? "submission" : verify ? "verify" : undefined,
+    orderCheck: verify || (submitting && paymentMode() === "stripe") ? { quoteId, userId } : undefined });
+  const quote = checkoutQuote(data, userId, quoteId);
+  if (!quote && submitting) throw new SubscriptionChanged();
   if (!quote) return null;
   const stripeOrder = data.orders.find(order => order.userId === userId && order.quoteId === quote.id && order.paymentMode === "stripe");
   const resumable = stripeOrder && ["pending", "paid"].includes(stripeOrder.status)
@@ -2134,7 +2193,14 @@ export async function getQuoteForUser(userId: string, quoteId: string) {
   const source = quote.kind === "upgrade" ? data.subscriptions.find(item => item.id === quote.sourceSubscriptionId && item.userId === userId) : undefined;
   const sourcePlan = source ? withPlanAiPoints(data.plans).find(item => item.id === source.planId) : undefined;
   const upgradeOrder = quote.upgradeProration || quote.upgradeCredit ? stripeOrder : undefined;
-  return plan ? { quote, plan, sourceSubscription: source, sourcePlan, upgradeOrder, purchaseOrder: quote.kind === "purchase" ? stripeOrder : undefined } : null;
+  if (!plan) return null;
+  const trialOrder = quote.kind === "trial" ? stripeOrder || (recoveryId ? data.orders.find(item =>
+    item.userId === userId && item.paymentMode === "stripe" && item.kind === "trial_activation" && item.status === "pending"
+    && item.id === recoveryId && item.planId === quote.planId && item.price && quote.price && matchingPriceSnapshots(item.price, quote.price)) : undefined) : undefined;
+  const blocker = recoveryId && quote.kind !== "trial" && !quote.upgradeProration
+    ? pendingStripeCheckoutConflicts(data, userId, plan, quote.id, { id: recoveryId, since: quote.createdAt })[0] : undefined;
+  return { quote, plan, demo: paymentMode() === "demo", sourceSubscription: source, sourcePlan, upgradeOrder, purchaseOrder: quote.kind === "purchase" ? stripeOrder : undefined,
+    trialOrder, blocker };
 }
 
 export async function completeDemoCheckout(userId: string, quoteId: string) {
@@ -2289,12 +2355,23 @@ export async function completeStripeUpgradeOrder(userId: string, orderId: string
   });
 }
 
+function linkReplacedOrders(data: ProductData, quote: ProductQuote, order: ProductOrder) {
+  for (const old of data.orders) {
+    const replacement = old.closureIntent?.replacementQuoteId;
+    if (old.userId === order.userId && old.status === "canceled" && !old.replacementOrderId
+      && replacement && (replacement === quote.id || replacement === quote.replacesQuoteId)) old.replacementOrderId = order.id;
+  }
+}
+
 function pendingTrialOrder(data: ProductData, userId: string, plan: ProductPlan, paymentMode: "demo" | "stripe", suppliedQuote?: ProductQuote) {
   if (!plan.trialEligible || plan.device !== "pc") throw new Error("This plan does not include a trial.");
   const course = learnerCourses(data.courses).find((item) => item.status === "published" && planCoversCourse(plan, item));
   if (!course) throw new Error("Course is not available.");
   const existing = data.orders.find((item) => item.userId === userId && item.planId === plan.id && item.paymentMode === paymentMode && item.kind === "trial_activation" && ["pending", "paid"].includes(item.status));
   if (existing) return { order: existing, plan };
+  if (paymentMode === "stripe" && pendingStripeCheckoutConflicts(data, userId, plan, suppliedQuote?.id || "").length) {
+    throw new PaymentError("payment_pending", 409);
+  }
   if (data.courses.some((item) => item.status === "published" && planCoversCourse(plan, item) && activeEntitlement(data, userId, item.id))) throw new PaymentError("already_subscribed");
   if (data.subscriptions.some((item) => item.userId === userId && item.planId === plan.id && item.source === "trial")) throw new Error("The three-day trial has already been used for this plan.");
   const createdAt = now();
@@ -2302,6 +2379,8 @@ function pendingTrialOrder(data: ProductData, userId: string, plan: ProductPlan,
   if (quote.kind !== "trial") throw new Error("This quote is not a trial quote.");
   if (!suppliedQuote) data.quotes.unshift(quote);
   const order: ProductOrder = { id: id("order"), userId, planId: plan.id, quoteId: quote.id, amountMinor: 0, currency: plan.currency, status: "pending", paymentMode, kind: "trial_activation", price: quote.price, planSnapshot: quote.planSnapshot, stripeCheckoutSessionId: null, stripeSubscriptionId: null, stripePaymentIntentId: null, createdAt };
+  if (paymentMode === "stripe") order.checkoutStage = "reserved";
+  if (paymentMode === "stripe") linkReplacedOrders(data, quote, order);
   data.orders.unshift(order);
   return { order, plan };
 }
@@ -2351,9 +2430,45 @@ export async function updateDemoOrderStatus(userId: string, orderId: string, sta
   });
 }
 
-export async function createPendingStripeOrder(userId: string, quoteId: string) {
+export async function createPendingStripeOrder(userId: string, quoteId: string, replacedOrderId?: string) {
+  return reserveStripePurchase(userId, quoteId, replacedOrderId);
+}
+
+export async function createPreparedStripePurchaseOrder<T = never>(userId: string, quoteId: string, origin: string, locale: Locale,
+  replacedOrderId?: string, prepareRequest?: (order: ProductOrder, plan: ProductPlan, quote: ProductQuote) =>
+    { creation: NonNullable<ProductOrder["checkoutCreation"]>; prepared: T }) {
+  let prepared = false;
+  let preparedRequest: T | undefined;
+  let failure: { error: unknown } | undefined;
+  const pending = await reserveStripePurchase(userId, quoteId, replacedOrderId, (data, order, plan, quote) => {
+    // Preparation used to run after the reservation committed. A rejected preparation
+    // must still leave the pending order available to a later recovery attempt.
+    try {
+      const staged = prepareCheckoutInData(data, { ...order }, userId, origin, locale);
+      Object.assign(order, staged);
+      prepared = true;
+      // Synchronous only. A failed build keeps the prepared pending order, without
+      // asserting an attempt. The request itself never enters the product snapshot.
+      if (prepareRequest) {
+        const { creation, prepared: request } = prepareRequest(order, plan, quote);
+        order.checkoutCreation = creation;
+        order.checkoutStage = "started";
+        preparedRequest = request;
+      }
+    } catch (error) {
+      failure = { error };
+    }
+  });
+  if (failure) throw failure.error;
+  if (prepared) return { ...pending, preparedRequest };
+  const order = await prepareStripeCheckout(userId, pending.order.id, origin, locale);
+  return { order, plan: pending.plan, preparedRequest: undefined };
+}
+
+function reserveStripePurchase(userId: string, quoteId: string, replacedOrderId?: string,
+  prepareNew?: (data: ProductData, order: ProductOrder, plan: ProductPlan, quote: ProductQuote) => void) {
   return editData((data) => {
-    const quote = data.quotes.find((item) => item.id === quoteId && item.userId === userId);
+    const quote = checkoutQuote(data, userId, quoteId, replacedOrderId);
     if (!quote || new Date(quote.expiresAt) <= new Date()) throw new Error("This quote has expired. Please calculate the price again.");
     if (quote.kind !== "purchase") throw new Error("This quote must use its matching checkout flow.");
     const plan = quote.planSnapshot || data.plans.find((item) => item.id === quote.planId);
@@ -2365,14 +2480,19 @@ export async function createPendingStripeOrder(userId: string, quoteId: string) 
     if (pending) throw new PaymentError("payment_pending", 409, undefined, pending.id);
     if (!quote.price) throw new PaymentError("quote_expired");
     const order: ProductOrder = { id: id("order"), userId, planId: plan.id, quoteId: quote.id, amountMinor: quote.amountMinor, currency: quote.currency, status: "pending", paymentMode: "stripe", kind: "purchase", price: quote.price, planSnapshot: quote.planSnapshot, stripeCheckoutSessionId: null, stripeSubscriptionId: null, stripePaymentIntentId: null, createdAt: now() };
+    order.checkoutStage = "reserved";
+    linkReplacedOrders(data, quote, order);
     data.orders.unshift(order);
+    if (prepareNew && !replacedOrderId && !quote.replacesQuoteId && !data.orders.some(item => item.replacementOrderId === order.id)) {
+      prepareNew(data, order, plan, quote);
+    }
     return { order, plan };
-  });
+  }, undefined, "reserve", { quoteId, userId });
 }
 
-export async function createPendingStripeUpgradeOrderFromQuote(userId: string, quoteId: string) {
+export async function createPendingStripeUpgradeOrderFromQuote(userId: string, quoteId: string, replacedOrderId?: string) {
   return editData((data) => {
-    const quote = data.quotes.find((item) => item.id === quoteId && item.userId === userId);
+    const quote = checkoutQuote(data, userId, quoteId, replacedOrderId);
     if (!quote || quote.kind !== "upgrade") throw new PaymentError("quote_expired");
     const plan = quote.planSnapshot || data.plans.find((item) => item.id === quote.planId);
     if (!plan) throw new Error("Plan not found.");
@@ -2386,6 +2506,8 @@ export async function createPendingStripeUpgradeOrderFromQuote(userId: string, q
         || item.kind === "purchase" && ["category", "everything"].includes((item.planSnapshot || data.plans.find(plan => plan.id === item.planId))?.scope || "")));
     if ((quote.upgradeProration || quote.upgradeCredit) && blocking) throw new PaymentError("upgrade_in_progress", 409, undefined, blocking.id);
     const order: ProductOrder = { id: id("order"), userId, planId: plan.id, quoteId: quote.id, amountMinor: quote.amountMinor, currency: quote.currency, status: "pending", paymentMode: "stripe", kind: "upgrade", price: quote.price, upgradePrice: quote.upgradePrice, upgradeProration: quote.upgradeProration, upgradeCredit: quote.upgradeCredit, planSnapshot: quote.planSnapshot, sourceSubscriptionId: quote.sourceSubscriptionId || null, creditMinor: quote.creditMinor || 0, stripeCheckoutSessionId: null, stripeSubscriptionId: quote.upgradeProration?.subscriptionId || null, stripePaymentIntentId: null, createdAt: now() };
+    if (quote.upgradeCredit) order.checkoutStage = "reserved";
+    linkReplacedOrders(data, quote, order);
     data.orders.unshift(order);
     return { order, plan };
   });
@@ -2401,8 +2523,10 @@ export async function createPendingStripeTrialOrder(userId: string, planId: stri
 
 export async function createPendingStripeTrialOrderFromQuote(userId: string, quoteId: string) {
   return editData((data) => {
-    const quote = data.quotes.find((item) => item.id === quoteId && item.userId === userId);
+    const previous = data.orders.find(item => item.userId === userId && item.quoteId === quoteId && item.paymentMode === "stripe");
+    const quote = checkoutQuote(data, userId, quoteId, previous?.id);
     if (!quote || quote.kind !== "trial" || new Date(quote.expiresAt) <= new Date()) throw new Error("This trial quote has expired. Please calculate the price again.");
+    if (data.orders.some(item => item.quoteId === quote.id && !["pending", "paid"].includes(item.status))) throw new PaymentError("quote_expired");
     const plan = quote.planSnapshot || data.plans.find((item) => item.id === quote.planId);
     if (!plan) throw new Error("Plan not found.");
     return pendingTrialOrder(data, userId, plan, "stripe", quote);
@@ -2633,37 +2757,110 @@ export async function markStripeSubscriptionGrace(subscriptionId: string, amount
   });
 }
 
+/** Re-check identity, payment facts and eligibility after network reads. */
+export async function authorizeCheckoutAction(order: ProductOrder, intent?: NonNullable<ProductOrder["closureIntent"]>) {
+  function authorize(data: ProductData) {
+    const current = data.orders.find(item => item.id === order.id && item.userId === order.userId);
+    if (!current || current.status !== "pending" || current.paymentMode !== "stripe"
+      || current.stripeCheckoutSessionId !== order.stripeCheckoutSessionId || current.stripeInvoiceId !== order.stripeInvoiceId
+      || paymentProtected(current)) return false;
+    if (!intent) {
+      if (current.closureIntent) return false;
+      const plan = current.planSnapshot || data.plans.find(item => item.id === current.planId);
+      if (!plan) return false;
+      if (current.kind === "upgrade") upgradeCalculation(data, current.userId, current.sourceSubscriptionId || "", Boolean(current.upgradeProration));
+      else assertPlanPurchaseAllowed(data, current.userId, plan);
+      return true;
+    }
+    if (intent.replacementQuoteId) {
+      const quote = data.quotes.find(item => item.id === intent.replacementQuoteId && item.userId === current.userId);
+      const plan = quote?.planSnapshot || data.plans.find(item => item.id === quote?.planId);
+      if (!quote || !plan || !(Date.parse(quote.expiresAt) > Date.now())) {
+        // The provider is still open but the replacement offer is no longer valid.
+        if (current.closureIntent?.requestedAt === intent.requestedAt) delete current.closureIntent;
+        return false;
+      }
+      if (quote.kind === "upgrade") upgradeCalculation(data, current.userId, quote.sourceSubscriptionId || "");
+      else assertPlanPurchaseAllowed(data, current.userId, plan);
+    }
+    if (current.closureIntent && current.closureIntent.actorId === intent.actorId
+      && current.closureIntent.reason === intent.reason && current.closureIntent.replacementQuoteId === intent.replacementQuoteId) return true;
+    if (current.closureIntent && current.closureIntent.requestedAt !== intent.requestedAt
+      && current.closureIntent.requestedAt !== order.closureIntent?.requestedAt) return false;
+    current.closureIntent = intent;
+    return true;
+  }
+  return intent ? editData(authorize) : authorize(await ensureProductData());
+}
+
 export async function prepareStripeCheckout(userId: string, orderId: string, origin: string, locale: Locale) {
   return editData(data => {
     const order = data.orders.find(item => item.id === orderId && item.userId === userId);
-    if (!order || !["pending", "paid"].includes(order.status)) throw new PaymentError("quote_expired");
-    if (!order.price) throw new PaymentError("quote_expired");
-    if (order.status === "pending" && (order.kind || "purchase") === "purchase") {
-      const plan = order.planSnapshot || data.plans.find(item => item.id === order.planId);
-      if (!plan) throw new PaymentError("invalid_request");
-      assertPlanPurchaseAllowed(data, userId, plan);
-    }
-    if (order.status === "pending" && order.kind === "upgrade") upgradeCalculation(data, userId, order.sourceSubscriptionId || "", Boolean(order.upgradeProration));
-    const environment = stripeSandboxEnvironment();
-    if (order.stripeEnvironment && order.stripeEnvironment !== environment) throw new PaymentError("payment_unavailable", 503);
-    // Older attempts must resend exactly the original parameters under the same Stripe idempotency key.
-    if (environment && order.status === "pending" && !order.checkoutOrigin && !order.stripeCheckoutSessionId && order.kind !== "trial_activation") {
-      order.stripeEnvironment = environment;
-    }
-    order.checkoutOrigin ||= origin;
-    order.checkoutLocale ||= locale;
-    return order;
-  });
+    if (!order) throw new PaymentError("quote_expired");
+    return prepareCheckoutInData(data, order, userId, origin, locale);
+  }, undefined, "prepare");
 }
 
-export async function attachStripeCheckoutSession(userId: string, orderId: string, sessionId: string) {
-  return editData((data) => {
+function prepareCheckoutInData(data: ProductData, order: ProductOrder, userId: string, origin: string, locale: Locale) {
+  if (!["pending", "paid"].includes(order.status)) throw new PaymentError("quote_expired");
+  if (!order.price) throw new PaymentError("quote_expired");
+  if (order.status === "pending" && (paymentProtected(order)
+    || order.closureIntent && !order.stripeCheckoutSessionId)) throw new PaymentError("payment_pending", 409, undefined, order.id);
+  if (order.status === "pending" && (order.kind || "purchase") === "purchase") {
+    const plan = order.planSnapshot || data.plans.find(item => item.id === order.planId);
+    if (!plan) throw new PaymentError("invalid_request");
+    assertPlanPurchaseAllowed(data, userId, plan);
+  }
+  if (order.status === "pending" && order.kind === "upgrade") upgradeCalculation(data, userId, order.sourceSubscriptionId || "", Boolean(order.upgradeProration));
+  const environment = stripeSandboxEnvironment();
+  if (order.stripeEnvironment && order.stripeEnvironment !== environment) throw new PaymentError("payment_unavailable", 503);
+  // Older attempts must resend exactly the original parameters under the same Stripe idempotency key.
+  if (environment && order.status === "pending" && !order.checkoutOrigin && !order.stripeCheckoutSessionId && order.kind !== "trial_activation") {
+    order.stripeEnvironment = environment;
+  }
+  order.checkoutOrigin ||= origin;
+  order.checkoutLocale ||= locale;
+  if (order.checkoutStage === "reserved") order.checkoutStage = "prepared";
+  return order;
+}
+
+function firstPurchaseAttachment(data: ProductData, order: ProductOrder, initial: ProductOrder) {
+  const creation = order.checkoutCreation;
+  return order.id === initial.id && order.userId === initial.userId && order.quoteId === initial.quoteId &&
+    order.planId === initial.planId && order.kind === "purchase" && order.paymentMode === "stripe" &&
+    order.status === "pending" && order.checkoutStage === "started" && creation?.state === "started" &&
+    isDeepStrictEqual(creation, initial.checkoutCreation) && !order.stripeCheckoutSessionId &&
+    !order.closureIntent && !order.paymentReview && !order.reconciliation && !order.checkoutPaymentAttempt &&
+    !order.paidAt && !order.closedAt && !order.stripeSubscriptionId && !order.stripeInvoiceId &&
+    !order.stripePaymentIntentId && !paymentProtected(order) && !order.replacementOrderId &&
+    !data.orders.some(item => item.replacementOrderId === order.id) &&
+    data.orders.filter(item => item.id === order.id).length === 1 &&
+    data.quotes.filter(q => q.id === order.quoteId || q.replacesQuoteId === order.quoteId).length === 1 &&
+    data.quotes.some(q => q.id === order.quoteId && q.userId === order.userId && q.kind === "purchase" &&
+      q.planId === order.planId && !q.replacesQuoteId && Date.parse(q.expiresAt) > Date.now());
+}
+
+// Keep the measured batch strategy for application callers. Only the
+// persistence comparisons explicitly request the candidate order writer.
+export async function attachStripeCheckoutSession(userId: string, orderId: string, sessionId: string,
+  timing?: { created: number; expires_at: number }, initial?: ProductOrder,
+  kind: ProductOrder["kind"] = initial?.kind ?? "purchase", persistence: "batch" | "local" = "batch") {
+  return editCheckoutData("attach", (data, allow) => {
     const order = data.orders.find((item) => item.id === orderId && item.userId === userId);
     if (!order) throw new Error("Order not found.");
     if (order.stripeCheckoutSessionId && order.stripeCheckoutSessionId !== sessionId) throw new Error("Checkout session conflict.");
+    if (data.orders.some(item => item.id !== orderId && item.stripeCheckoutSessionId === sessionId)) throw new Error("Checkout session conflict.");
+    if (initial && sessionId && timing && timing.created > 0 && timing.expires_at > timing.created &&
+      firstPurchaseAttachment(data, order, initial)) allow();
     order.stripeCheckoutSessionId = sessionId;
+    if (order.checkoutCreation || order.checkoutStage) order.checkoutStage = "attached";
+    if (order.checkoutCreation) order.checkoutCreation.state = "attached";
+    if (timing && timing.created > 0 && timing.expires_at > timing.created) {
+      order.checkoutCreatedAt = new Date(timing.created * 1000).toISOString();
+      order.checkoutExpiresAt = new Date(timing.expires_at * 1000).toISOString();
+    }
     return order;
-  });
+  }, kind === "purchase" ? { orderId, persistence } : undefined);
 }
 
 function grantPurchaseAccess(data: ProductData, userId: string, plan: ProductPlan, amountMinor: number, quoteId: string, stripeCheckoutSessionId?: string, stripeSubscriptionId?: string, stripeCustomerId?: string, stripePaymentIntentId?: string, paidAt?: string) {
@@ -2814,7 +3011,9 @@ export async function prepareSubscriptionChange(userId: string, input: Subscript
     if (data.orders.some(({ refundOperation: task }) => task?.subscriptionId === subscription.id && task.stopRenewal
       && !task.completedAt && (input.action === "resume" || Date.parse(task.leaseUntil) > Date.now()))) throw new SubscriptionManagementError("change_pending", 409);
     if (subscription.state === "expired" || Date.parse(subscription.validTo) <= Date.now()) throw new SubscriptionManagementError("expired");
-    if (input.action === "resume" && !["active", "cancel_at_period_end", ...(subscription.source === "trial" ? ["trial_canceled"] : [])].includes(subscription.state)) throw new SubscriptionManagementError("resume_unavailable");
+    if (input.action === "resume" && (data.orders.some(item => item.historicalResolution && item.userId === userId &&
+      subscription.stripeSubscriptionId && item.stripeSubscriptionId === subscription.stripeSubscriptionId)
+      || !["active", "cancel_at_period_end", ...(subscription.source === "trial" ? ["trial_canceled"] : [])].includes(subscription.state))) throw new SubscriptionManagementError("resume_unavailable");
     const previous = subscription.renewalChange;
     if (previous && !previous.completed) {
       if (previous.action !== input.action) throw new SubscriptionManagementError("change_pending", 409);
@@ -3184,8 +3383,19 @@ export async function recordOrderPaymentReview(userId: string, orderId: string, 
     const order = data.orders.find(item => item.id === orderId && item.userId === userId);
     if (!order) return null;
     // A concurrent Webhook's terminal result always wins over an in-flight query.
-    if (order.status === "pending") order.paymentReview = review;
-    if (order.status === "canceled" && action === "cancel" && closureRequested && !order.cancellation) order.cancellation = { actorId, actorRole, createdAt: review.checkedAt };
+    // A delayed open/unavailable response cannot erase an earlier paid discrepancy.
+    if (order.status === "pending" && !order.paymentReview?.paidMismatch) {
+      order.paymentReview = review;
+      if (review.expiresAt && order.stripeCheckoutSessionId) order.checkoutExpiresAt ||= review.expiresAt;
+    }
+    if (order.status === "canceled") {
+      const intent = order.closureIntent;
+      if ((action === "cancel" && closureRequested || intent) && !order.cancellation) {
+        order.cancellation = { actorId: intent?.actorId || actorId, actorRole: intent?.actorRole || actorRole, createdAt: review.checkedAt };
+      }
+      order.closedAt ||= review.checkedAt;
+      order.closureReason ||= intent?.reason || (order.cancellation ? "customer_canceled" : "checkout_expired");
+    }
     order.lastSyncedAt = review.checkedAt;
     if (review.providerStatus && (order.status === "pending" || order.status === "paid" && ["paid", "complete"].includes(review.providerStatus)
       || order.status === "canceled" && ["expired", "void"].includes(review.providerStatus) || order.status === "failed" && ["failed", "uncollectible"].includes(review.providerStatus))) order.lastStripeStatus = review.providerStatus;
@@ -3199,7 +3409,7 @@ export async function recordOrderPaymentReview(userId: string, orderId: string, 
       reason: review.reason || (cancellationFailed ? order.status === "paid" ? "payment_already_completed" : "payment_still_open" : null), providerReference: order.stripeInvoiceId || order.stripeCheckoutSessionId || null,
     });
     return order;
-  });
+  }, undefined, "review");
 }
 
 export function addOrderActivity(data: ProductData, input: Omit<ProductOrderActivity, "id" | "createdAt">) {
@@ -3491,6 +3701,33 @@ async function editExistingChat<T>(key: ChatKey, change: (current: ProductConver
     const current = key.id && findConversation(data, key);
     return current ? change(current) : null;
   });
+}
+
+export async function resolveTutorSend(userId: string, courseId: string, lessonId: string, mode: "lecture" | "socratic",
+  conversationId?: string, eventId?: string): Promise<{ conversation: ProductConversation; initialConversationHash?: string } | null> {
+  const key = { userId, courseId, lessonId };
+  const row = await readConversationRow(key);
+  // A legacy store may have more than one matching conversation.
+  const data = row === undefined ? await ensureProductData() : undefined;
+  const current = data ? findConversation(data, key) : row;
+  const match = conversationId && current?.id !== conversationId
+    ? data && findConversation(data, { ...key, id: conversationId })
+    : current;
+  if (match) return { conversation: match };
+  if (!current) {
+    // GET 不落库。仅把临时 ID 的摘要绑定到首轮操作，正式会话 ID 仍由服务端生成。
+    return {
+      conversation: emptyTutorConversation(userId, courseId, lessonId, mode),
+      initialConversationHash: conversationId && eventId ? hashToken(conversationId) : undefined,
+    };
+  }
+  // 旧 ID 只能重放原操作，不能追加到另一会话或 New Chat 预留的空会话。
+  const last = current.messages.at(-1);
+  if (conversationId && eventId && last?.role === "assistant" && last.operation?.id === eventId &&
+      last.operation.initialConversationHash === hashToken(conversationId)) {
+    return { conversation: current };
+  }
+  return null;
 }
 
 function emptyTutorConversation(userId: string, courseId: string, lessonId: string | undefined, mode: "lecture" | "socratic"): ProductConversation {
@@ -3853,8 +4090,13 @@ export async function setCourseStatus(courseId: string, status: ProductCourse["s
 function reconcileStripeInvoiceInData(data: ProductData, event: VerifiedStripeEvent, subscription: ProductSubscription, sendNotifications = true) {
   if (!event.invoiceId) throw new Error("Subscription cannot be reconciled yet.");
   const invoiceOrder = stripeInvoiceOrder(data, subscription, event.invoiceId);
+  if (event.status === "paid" && (!invoiceOrder || invoiceOrder.status === "failed")) {
+    if (data.orders.some(item => item.stripeSubscriptionId === subscription.stripeSubscriptionId && item.refundOperation && !item.refundOperation.completedAt)) throw new Error("Refund in progress.");
+  }
   const price = subscriptionPriceSnapshot(data, subscription);
   const freeTrial = subscription.source === "trial" && event.billingReason === "subscription_create" && event.amountMinor === 0;
+  if (event.status === "paid" && event.billingReason === "subscription_cycle" && price?.billingPeriod
+    && (event.amountMinor !== price.amountMinor || event.currency !== price.currency)) throw new Error("Invoice amount mismatch.");
   if (price?.billingPeriod && !freeTrial && (!invoiceOrder || invoiceOrder.status === "failed")) {
     if (!event.customerId || event.customerId !== subscription.stripeCustomerId) throw new Error("Invoice customer mismatch.");
     if (!event.invoicePrice || event.invoicePrice.id !== price.stripePriceId || !sameBillingPeriod(event.invoicePrice.billingPeriod, price.billingPeriod)
@@ -3889,6 +4131,7 @@ function reconcileStripeInvoiceInData(data: ProductData, event: VerifiedStripeEv
         && event.subscriptionStatus === "active" && Date.parse(event.periodEnd) > Date.now();
       if (!initial && price?.billingPeriod) paid.price ??= price;
       if (paid.status === "failed") {
+        settledOrder(paid);
         paid.status = "paid";
         paid.stripePaymentIntentId = null;
         paid.lastStripeStatus = "paid";
@@ -3903,7 +4146,30 @@ function reconcileStripeInvoiceInData(data: ProductData, event: VerifiedStripeEv
       if (!initial && !invoiceOrder) data.orders.unshift(paid);
       // Historical refunds leave later periods intact. A terminated subscription must never reopen.
       const refundedPeriod = subscription.terminatedByRefundOrderId || stripePeriodWasRefunded(data, event.subscriptionId, event.periodStart, event.periodEnd);
-      const accessApplied = !refundedPeriod && paid.status !== "refunded" && !subscription.supersededBy && (settlingGrace || new Date(event.periodEnd) >= new Date(subscription.validTo)) && !["canceled", "unpaid", "incomplete_expired", "paused"].includes(event.subscriptionStatus || "");
+      const duplicatePeriod = event.billingReason === "subscription_cycle" && data.orders.some(item =>
+        item.stripeSubscriptionId === subscription.stripeSubscriptionId && item.status === "paid" && item.stripeInvoiceId !== event.invoiceId
+        && item.servicePeriodStart === event.periodStart && item.servicePeriodEnd === event.periodEnd);
+      const overlaps = event.billingReason !== "subscription_cycle" ? [] : data.orders.filter(item => {
+        if (item.userId !== paid.userId || item.status !== "paid" || item.paymentMode !== "stripe" ||
+          !item.stripeSubscriptionId || item.stripeSubscriptionId === event.subscriptionId || item.kind === "trial_activation"
+          || !(Date.parse(item.servicePeriodStart || "") < Date.parse(event.periodEnd!)
+            && Date.parse(item.servicePeriodEnd || "") > Date.parse(event.periodStart!))) return false;
+        const other = item.planSnapshot || data.plans.find(product => product.id === item.planId);
+        if (!other || plan.device !== other.device) return false;
+        if (item.sourceSubscriptionId === subscription.id && Date.parse(event.periodStart!) < Date.parse(item.servicePeriodStart!)) return false;
+        if (data.subscriptions.some(s => s.stripeSubscriptionId === item.stripeSubscriptionId && s.supersededBy === subscription.id)) return false;
+        return plan.scope === "everything" || other.scope === "everything" || plan.id === other.id
+          || (plan.scope === other.scope && Boolean(plan.scopeId) && plan.scopeId === other.scopeId);
+      });
+      if (duplicatePeriod || overlaps.length) {
+        paid.exceptionCode = "status_mismatch";
+        paid.reconciliation = { state: "review", checkedAt: now(), paymentConfirmed: true, retryCount: 0, errorCode: "duplicate_payment",
+          relatedOrderIds: overlaps.map(item => item.id) };
+      }
+      const accessApplied = !overlaps.length && (!duplicatePeriod || settlingGrace) && !refundedPeriod && paid.status !== "refunded" && !subscription.supersededBy
+        && (settlingGrace || new Date(event.periodEnd) >= new Date(subscription.validTo))
+        && !["canceled", "unpaid", "incomplete_expired", "paused"].includes(event.subscriptionStatus || "")
+        && !data.entitlements.some(item => item.subscriptionId === subscription.id && item.state === "revoked");
       if (accessApplied) {
         subscription.validFrom = event.periodStart;
         subscription.validTo = event.periodEnd;
@@ -3993,11 +4259,21 @@ export function simulateLocalRenewalInData(data: ProductData, subscription: Prod
   return order;
 }
 
+function settledOrder(order: ProductOrder) {
+  delete order.closureIntent;
+  delete order.paymentReview;
+  delete order.reconciliation;
+}
+
 // All state changes and the event marker are saved together. An exception saves neither.
 export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
   return editData(data => {
     if (data.stripeEvents.some(item => item.id === event.id)) return { duplicate: true };
     const order = event.orderId ? data.orders.find(item => item.id === event.orderId && item.paymentMode === "stripe") : undefined;
+    if (order && (event.action === "credit_upgrade" || event.action === "checkout" || event.action === "upgrade_invoice" && event.status === "paid")) {
+      if (order.status === "canceled" || order.status === "failed" || order.refundOperation) throw new Error("Closed checkout payment requires review.");
+      if (order.status === "pending") settledOrder(order);
+    }
     let subscription = data.subscriptions.find(item => item.stripeSubscriptionId === event.subscriptionId && item.state !== "expired")
       || data.subscriptions.find(item => item.stripeSubscriptionId === event.subscriptionId);
     if (event.action === "refund") {
@@ -4084,6 +4360,8 @@ export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
           fulfilUpgrade(data, order.userId, order, plan);
           subscription = data.subscriptions.find(item => item.stripeSubscriptionId === event.subscriptionId && item.state !== "expired");
         } else {
+          if (alreadySubscribedToPlan(data, order.userId, plan) || (plan.scope === "everything" && plan.device === "pc"
+            && subscriptionCoverage(data.subscriptions, data.plans, order.userId).categoryIds.length)) throw new Error("Duplicate checkout payment.");
           order.status = "paid";
           subscription = subscriptionForPlan(order.userId, plan, event.trial ? "trial" : "purchase", event.periodStart, event.periodEnd, { ...(event.trial ? {} : inheritedStripeEnvironment(order)), stripeSubscriptionId: event.subscriptionId, stripeCustomerId: event.customerId });
           data.subscriptions.unshift(subscription);
@@ -4135,6 +4413,8 @@ export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
           throw new Error("Checkout attempt changed during verification.");
         }
         order.status = event.status === "expired" ? "canceled" : "failed";
+        order.closedAt = event.attemptedAt || now();
+        order.closureReason = event.status === "expired" ? order.closureIntent?.reason || "checkout_expired" : "payment_failed";
         order.lastStripeStatus = event.status;
         order.lastSyncedAt = event.attemptedAt || now();
         if (event.status === "failed") {
@@ -4169,6 +4449,64 @@ export async function applyVerifiedStripeEvent(event: VerifiedStripeEvent) {
     }
     data.stripeEvents.push({ id: event.id, type: event.type, processedAt: now() });
     return { duplicate: false };
+  }, undefined, event.action === "checkout"
+    ? event.type === "order.checkout.retrieved" ? "checkoutCheck" : "checkoutEvent"
+    : event.action === "invoice" ? "invoice" : "otherEvent");
+}
+
+// Called only after the provider's invoice, charge, subscription and price have been checked.
+// A second read under the product lock protects against intervening refunds and upgrades.
+export async function repairPaidPeriod(orderId: string, proof: VerifiedStripeEvent) {
+  return editData(data => {
+    const order = data.orders.find(item => item.id === orderId && item.paymentMode === "stripe");
+    const { subscriptionId, customerId, periodStart, periodEnd, invoiceId } = proof;
+    if (order?.historicalResolution || order?.reconciliation?.errorCode === "duplicate_payment") throw new Error("Duplicate payment requires review.");
+    if (!order || order.status !== "paid" || !subscriptionId || !invoiceId || !customerId || !periodStart || !periodEnd
+      || (order.stripeSubscriptionId ? order.stripeSubscriptionId !== subscriptionId
+        : proof.billingReason !== "subscription_create" || proof.orderId !== order.id)
+      || order.stripeInvoiceId && order.stripeInvoiceId !== invoiceId
+      || order.servicePeriodStart && order.servicePeriodStart !== periodStart || order.servicePeriodEnd && order.servicePeriodEnd !== periodEnd
+      || order.amountMinor !== proof.amountMinor || order.currency !== proof.currency || !proof.paymentIntentId
+      || order.stripePaymentIntentId && order.stripePaymentIntentId !== proof.paymentIntentId
+      || !order.price || order.price.stripePriceId !== proof.invoicePrice?.id
+      || data.orders.some(item => item.id !== order.id && (item.stripeInvoiceId === invoiceId || item.stripePaymentIntentId === proof.paymentIntentId))
+      || data.orders.some(item => item.stripeSubscriptionId === subscriptionId && item.refundOperation && !item.refundOperation.completedAt)
+      || stripePeriodWasRefunded(data, subscriptionId, periodStart, periodEnd)) throw new Error("Payment recovery binding mismatch.");
+    const plan = order.planSnapshot || data.plans.find(item => item.id === order.planId);
+    const bindings = data.subscriptions.filter(item => item.stripeSubscriptionId === subscriptionId);
+    let local = bindings[0];
+    if (!plan || bindings.length > 1 || local && (local.userId !== order.userId || local.stripeCustomerId !== customerId
+      || local.planId !== order.planId || local.source !== "purchase")) throw new Error("Subscription identity mismatch.");
+    order.stripeSubscriptionId = subscriptionId;
+    order.stripeInvoiceId = invoiceId;
+    order.stripePaymentIntentId = proof.paymentIntentId;
+    order.paidAt ??= proof.paidAt;
+    order.servicePeriodStart = periodStart;
+    order.servicePeriodEnd = periodEnd;
+    if (Date.parse(periodEnd) <= Date.now() || local?.terminatedByRefundOrderId || local?.supersededBy
+      || local && Date.parse(local.validTo) > Date.parse(periodEnd)) return;
+    if (proof.subscriptionStatus !== "active" || Date.parse(periodStart) > Date.now()
+      || local && !["active", "cancel_at_period_end"].includes(local.state)
+      || data.orders.some(item => item.stripeSubscriptionId === subscriptionId && item.id !== order.id
+        && item.status === "paid" && Date.parse(item.servicePeriodEnd || "") >= Date.parse(periodEnd))) throw new Error("Access cannot be restored.");
+    const grants = data.entitlements.filter(item => item.sourceOrderId === order.id || local && item.subscriptionId === local.id);
+    const grant = grants[0];
+    if (grants.length > 1 || grant && (grant.userId !== order.userId || grant.source !== "purchase" || grant.state === "revoked"
+      || grant.sourceOrderId && grant.sourceOrderId !== order.id || local && grant.subscriptionId !== local.id
+      || !sameScope(grant, plan) || Date.parse(grant.validTo) > Date.parse(periodEnd))) throw new Error("Access cannot be restored.");
+    if (!local) {
+      if (alreadySubscribedToPlan(data, order.userId, plan) || grant?.subscriptionId && data.subscriptions.some(item => item.id === grant.subscriptionId)
+        || data.orders.some(item => item.status === "paid" && item.upgradeCredit?.sourceStripeSubscriptionId === subscriptionId)) throw new Error("Duplicate checkout payment.");
+      local = subscriptionForPlan(order.userId, plan, "purchase", periodStart, periodEnd, {
+        ...inheritedStripeEnvironment(order), stripeSubscriptionId: subscriptionId, stripeCustomerId: customerId,
+        cancelAtPeriodEnd: Boolean(proof.cancelAtPeriodEnd), state: proof.cancelAtPeriodEnd ? "cancel_at_period_end" : "active",
+      });
+      data.subscriptions.unshift(local);
+    }
+    local.validFrom = periodStart;
+    local.validTo = periodEnd;
+    if (!grant) data.entitlements.push(entitlementForPlan(order.userId, plan, "purchase", periodEnd, local.id, order.id));
+    else Object.assign(grant, { state: "active", sourceOrderId: order.id, subscriptionId: local.id, validTo: periodEnd });
   });
 }
 

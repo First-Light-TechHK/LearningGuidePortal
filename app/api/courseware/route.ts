@@ -25,10 +25,10 @@ export async function GET(request: Request) {
     const instanceId = query.get("instanceId");
     const reference = instanceId
       ? (await getOwnedCoursewareCard(user.id, course.id, lessonId, query.get("conversationId") ?? "", instanceId))?.reference
-      : (await publishedCourseware(course.slug, lessonId, request.signal)).find((item) => item.id === query.get("referenceId") && item.releaseId === query.get("releaseId"));
+      : (await publishedCourseware(course.slug, lessonId, request.signal, course)).find((item) => item.id === query.get("referenceId") && item.releaseId === query.get("releaseId"));
     if (!reference) return unavailable(404);
     if (instanceId) {
-      const availability = await coursewareAvailability(course.slug, lessonId, reference, request.signal);
+      const availability = await coursewareAvailability(course.slug, lessonId, reference, request.signal, course);
       if (availability.status !== 200) return unavailable(availability.status, availability.code);
     }
     const url = coursewareFrameUrl(user.id, course.id, lessonId, reference);
@@ -64,7 +64,7 @@ export async function PUT(request: Request) {
   if (!validated) return unavailable(404);
   // A tab may have remained open across withdrawal. Do not hold a database
   // transaction while checking the original published reference.
-  const availability = await coursewareAvailability(course.slug, lessonId, card.reference, request.signal);
+  const availability = await coursewareAvailability(course.slug, lessonId, card.reference, request.signal, course);
   if (availability.status !== 200) return unavailable(availability.status, availability.code);
   const token = learnerSessionToken(request);
   if (!token) return unavailable(401);

@@ -50,7 +50,7 @@ test("application evaluation uses real persistence, enforces access, replays, re
     const route=await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/application/evaluate/route");
     const records=await import("../../services/lessonAssessmentService");
     const {submitApplicationAssessment}=await import("../../services/applicationAssessmentService");
-    const {applicationTutor}=await import("../../services/applicationTutorService");
+    const {applicationTutor, assessmentFeedbackTurns}=await import("../../services/applicationTutorService");
     const user=await verifiedUser(store,"assessment@example.test");
     const courseId="modeling-life",lessonId="modeling-life-lesson-1";
     const context={params:Promise.resolve({courseId,lessonId})};
@@ -65,6 +65,10 @@ test("application evaluation uses real persistence, enforces access, replays, re
     let lookupError: "missing-route" | "missing-course" | undefined;
     const releaseRequests: string[]=[];
     const evaluations: { releaseId: string; question: string; requestId: string | null }[]=[];
+    let tutorRequests=0;
+    let signalSend!:()=>void, releaseSend!:()=>void;
+    const sending=new Promise<void>(resolve=>{signalSend=resolve;});
+    const held=new Promise<void>(resolve=>{releaseSend=resolve;});
     const fetchMock = t.mock.method(globalThis,"fetch",async (url: unknown,init: RequestInit)=>{
       const endpoint = new URL(String(url));
       const headers=new Headers(init.headers);
@@ -84,6 +88,9 @@ test("application evaluation uses real persistence, enforces access, replays, re
         return Response.json({data:{releaseId:liveRelease}});
       }
       if(endpoint.pathname.endsWith("/application-assessment/tutor/stream")){
+        tutorRequests++;
+        signalSend();
+        await held;
         const pending=JSON.parse(String(init.body)).state;
         assert.equal(pending.depth,"medium");
         assert.equal(pending.followUpId,"private-qa");
@@ -97,12 +104,20 @@ test("application evaluation uses real persistence, enforces access, replays, re
         }}),{headers:{"Content-Type":"application/x-ndjson"}});
       }
       if(endpoint.pathname.endsWith("/application-assessment/tutor")){
+        tutorRequests++;
         const body=JSON.parse(String(init.body));
         assert.equal(body.uiLocale,"en-GB");
         assert.equal(body.userId,user.id);
         assert.equal(body.releaseId,"existing-live");
         assert.equal(body.assessment.overallBand,"developing");
         if (!body.state || body.state.session) assert.equal(body.dialogueVersion,"socratic.v2");
+        if(body.message==="My provisional conclusion."){
+          assert.deepEqual(body.seen,[]);
+          return Response.json({data:{status:"active",text:"What evidence supports your conclusion?",
+            state:{...body.state,guidanceVersion:1,prompted:false,firstAttempt:body.message,
+              observation:{key:body.state.key,kind:"clarification",quote:body.message},
+              progress:[{...body.state.progress[0],verified:true}]}}});
+        }
         if(body.message==="I constructed a model."){
           assert.equal(body.state.retryable,undefined);
           assert.equal(body.state.prompted,false);
@@ -148,15 +163,39 @@ test("application evaluation uses real persistence, enforces access, replays, re
     assert.equal(saved.attempt.answer,value.attempt.answer);assert.equal(saved.evaluation.result.feedback.overallBand,"developing");
     const chat=(action:string,version:number,message="",eventId=randomUUID())=>applicationTutor(user.id,courseId,lessonId,
       {evaluationId:firstResult.evaluation.id,locale:"en-GB",action,version,message,eventId},randomUUID());
-    const initial=await chat("start",0);
+    const tutorRoute=await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/application/tutor/route");
+    const restoreChat=(eventId:string)=>tutorRoute.GET(jsonRequest("GET",
+      `http://localhost/api/tutor?locale=en-GB&evaluationId=${firstResult.evaluation.id}&eventId=${eventId}`),context);
+    assert.equal((await (await restoreChat(randomUUID())).json()).data,null);
+    assert.equal(tutorRequests,0,"reading an absent session must not generate an opening");
+    const [initial,secondTab]=await Promise.all([chat("start",0),chat("start",0)]);
+    assert.deepEqual(secondTab,initial);
+    assert.equal(tutorRequests,1,"two tabs coalesce the opening");
     assert.equal(initial.version,1);
     assert.ok(!JSON.stringify(initial).includes("private-card"));
+    // V1.2 neutral evidence requests persist without consuming assistance.
+    const repository=await import("../../repositories/lessonAssessmentRepository");
+    const key=JSON.stringify(["application-tutor",lessonId,firstResult.evaluation.id]);
+    const neutral=await chat("send",initial.version,"My provisional conclusion.");
+    assert.deepEqual(await chat("start",0),neutral);
+    const stored=await repository.readTutorSession(user.id,courseId,key);
+    const persisted=(stored as unknown as {tutorSession:{seen:string[];turns:{state:{prompted:boolean;progress:{verified:boolean}[]}}[]}}).tutorSession;
+    assert.deepEqual(persisted.seen,[]);
+    assert.equal(persisted.turns[1].state.prompted,false);
+    assert.equal(persisted.turns[1].state.progress[0].verified,true);
+    const reset=await chat("undo",neutral.version);
+    assert.deepEqual(reset.turns,initial.turns);
+    const beforeHint=tutorRequests;
     const event=randomUUID();
-    const tutorRoute=await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/application/tutor/route");
     const sendStream=(eventId:string)=>tutorRoute.POST(jsonRequest("POST","http://localhost/api/tutor",
-      {evaluationId:firstResult.evaluation.id,locale:"en-GB",action:"send",version:1,message:"hint",eventId},
+      {evaluationId:firstResult.evaluation.id,locale:"en-GB",action:"send",version:reset.version,message:"hint",eventId},
       {Accept:"application/x-ndjson"}),context);
-    const stream=await sendStream(event);
+    const firstStream=sendStream(event);
+    await Promise.race([sending,firstStream.then(()=>assert.fail("send should still be running"))]);
+    const restoredDuringSend=restoreChat(event);
+    const duplicateStream=sendStream(event);
+    releaseSend();
+    const stream=await firstStream;
     assert.match(stream.headers.get("Content-Type")??"",/application\/x-ndjson/);
     const wire=await stream.text();
     assert.doesNotMatch(wire,/private-card|private-progress|private-qa/);
@@ -164,18 +203,26 @@ test("application evaluation uses real persistence, enforces access, replays, re
     assert.deepEqual(frames.slice(0,-1),[{delta:"核对符号。\n\n"},{delta:"How do you represent a loss?"}]);
     assert.equal(frames.at(-1).done,true);
     const hint=frames.at(-1).data;
+    const snapshot=await (await restoredDuringSend).json();
+    assert.equal(snapshot.recorded,true);
+    assert.deepEqual(snapshot.data,hint);
+    assert.doesNotMatch(JSON.stringify(snapshot),/private-card|private-progress|private-qa/);
+    assert.equal((await (await restoreChat(randomUUID())).json()).recorded,false);
+    assert.deepEqual(JSON.parse((await (await duplicateStream).text()).trim().split("\n").at(-1)!).data,hint);
+    assert.equal(tutorRequests,beforeHint+1,"interrupted send recovery and duplicate delivery do not ask the model again");
     assert.equal(hint.turns.length,2);
     assert.equal(hint.turns[1].text,frames[0].delta+frames[1].delta);
     assert.equal((await sendStream(randomUUID())).status,409);
-    assert.deepEqual(await chat("send",1,"hint",event),hint);
+    assert.deepEqual(await chat("send",reset.version,"hint",event),hint);
     assert.deepEqual(await chat("start",0),hint);
     await assert.rejects(chat("send",1,"stale"),{status:409});
-    const regenerated=await chat("regenerate",2);
+    const regenerated=await chat("regenerate",hint.version);
     assert.equal(regenerated.turns.length,2);
     assert.equal(regenerated.turns[1].text,"Try checking the sign.");
-    assert.deepEqual((await chat("undo",3)).turns,initial.turns);
-    const repository=await import("../../repositories/lessonAssessmentRepository");
-    const key=JSON.stringify(["application-tutor",lessonId,firstResult.evaluation.id]);
+    assert.deepEqual((await chat("undo",regenerated.version)).turns,initial.turns);
+    const afterUndo=await (await restoreChat(event)).json();
+    assert.equal(afterUndo.recorded,true,"an undone event must not be sent again");
+    assert.deepEqual(afterUndo.data.turns,JSON.parse(JSON.stringify(initial.turns)));
     const old=await repository.readTutorSession(user.id,courseId,key);
     assert.ok(old);
     assert.deepEqual((old as unknown as {tutorSession:{seen:string[]}}).tutorSession.seen,["private-card"]);
@@ -208,6 +255,14 @@ test("application evaluation uses real persistence, enforces access, replays, re
     const more=await chat("send",done.version,"another exercise");
     assert.equal(more.finished,true);
     assert.equal(more.turns.at(-1)?.text,"What follows?");
+    const owned=await assessmentFeedbackTurns(user.id,courseId,lessonId,firstResult.evaluation.id);
+    assert.equal(owned?.at(-1)?.content,"What follows?");
+    assert.equal(owned?.[0].content,value.attempt.answer);
+    assert.equal(await assessmentFeedbackTurns("another-learner",courseId,lessonId,firstResult.evaluation.id),undefined);
+    await assert.rejects(applicationTutor(user.id,courseId,lessonId,{
+      evaluationId:firstResult.evaluation.id,locale:"en-GB",action:"send",version:more.version,message:"What about this?",eventId:randomUUID(),
+      courseware:{instanceId:"forged",referenceId:"unknown",state:{}},
+    },randomUUID()),{code:"ASSESSMENT_INVALID"});
     assert.doesNotMatch(JSON.stringify(more),/private-card|private-progress|private-qa/);
     assert.deepEqual(await records.readAssessment(user.id,courseId,lessonId,"application","en-GB"),firstResult);
     const completedSession=await repository.readTutorSession(user.id,courseId,key);
@@ -234,6 +289,7 @@ test("application evaluation uses real persistence, enforces access, replays, re
     await assert.rejects(records.writeAssessment(user.id,courseId,lessonId,"application",{...value,expectedVersion:saved.version,attempt:{...value.attempt,phase:"submitted"}}),{code:"ASSESSMENT_INVALID"});
     const draft={...value,clientEventId:randomUUID(),expectedVersion:saved.version,attempt:{...value.attempt,answer:"Retake"}};
     saved=await records.writeAssessment(user.id,courseId,lessonId,"application",draft);
+    assert.equal((await restoreChat(event)).status,409,"a replaced evaluation cannot restore its old tutor");
     assert.equal(saved.latestResult?.band,"developing");
     assert.equal(saved.submissions?.[0].answer,value.attempt.answer);assert.ok(saved.submissions?.[0].result,"autosaving a revision preserves submitted feedback");
     fail=true;
@@ -424,3 +480,111 @@ test("application evaluation uses real persistence, enforces access, replays, re
     clearCookies();assert.equal((await post()).status,401);
   } finally {t.mock.restoreAll();await restore();}
 });
+
+for (const schemaVersion of ["application_feedback.v2", "application_feedback.v3", "application_feedback.v4"] as const) {
+  test(`V1.4 W08 X06 persists help by goal without rewriting ${schemaVersion} or its submission`, async t => {
+    const { restore } = await isolate("lg-application-tutor-history-");
+    try {
+      process.env.KS_TUTOR_BASE_URL = "https://ks.example.test";
+      process.env.KS_TUTOR_API_KEY = "test-key";
+      const store = await import("../../services/productStore");
+      const repository = await import("../../repositories/lessonAssessmentRepository");
+      const { applicationTutor, publicTutor } = await import("../../services/applicationTutorService");
+      const { parseApplicationFeedback } = await import("../../contracts/application-assessment");
+      const user = await verifiedUser(store, "tutor-history@example.test");
+      const { quote } = await store.createQuote(user.id, "science-pc-6");
+      await store.completeDemoCheckout(user.id, quote.id);
+      const course = "modeling-life", lesson = "modeling-life-lesson-1";
+      const evaluationId = randomUUID(), event = randomUUID(), releaseId = "saved-release";
+      const key = JSON.stringify(["application-tutor", lesson, evaluationId]);
+      const answer = "The outcome depends on the starting population.";
+      const now = new Date().toISOString();
+      const feedback = parseApplicationFeedback({
+        schemaVersion, overallBand: "developing", needsReview: false, reviewReason: null,
+        whatYouDidWell: ["Identified a condition."], areasToImprove: ["Explain the effect."],
+        ...(schemaVersion !== "application_feedback.v2" && { dimensions: [{
+          name: "Reasoning", evidence: answer, reason: "Missing a link.", result: "partial", process: "partial",
+          ...(schemaVersion === "application_feedback.v4" && { key: "reasoning" }),
+        }] }),
+        ...(schemaVersion === "application_feedback.v4" && { diagnosis: "Show the effect of the initial condition." }),
+      });
+      const result = {
+        evaluationId, feedback, status: "evaluated" as const, yourAnswer: answer, releaseId,
+        referenceAnswer: { status: "unavailable" as const, contentMarkdown: null, sourceTitle: null },
+      };
+      const record = await repository.saveLessonAssessment(user.id, course, lesson, "application", 0, event, "history", {
+        lessonId: lesson, kind: "application", version: 1, completedAt: now, updatedAt: now,
+        attempt: { kind: "application", answer, phase: "submitted" },
+        evaluation: { id: evaluationId, eventId: event, releaseId, status: "done", startedAt: now,
+          requestHash: "history", locale: "en-GB", questionParagraphs: ["What determines the outcome?"], result },
+        latestResult: { completedAt: now, score: null, band: feedback.overallBand },
+        submissions: [{ id: evaluationId, submittedAt: now, answer, result }],
+      });
+      const original = structuredClone(record);
+      const opening = {
+        session: { version: 2 }, guidanceVersion: 1, key: "task", prompted: false,
+        question: "Which population do you mean?", completed: [], returns: [],
+      };
+      const clue = "Which group is described by the initial condition?";
+      const revised = "Look at the initial condition. Which group is it about?";
+      const helped = { ...opening, prompted: true, hint: clue, firstAttempt: "I am stuck." };
+      const next = { ...opening, key: "reasoning", question: "How could you test your prediction?",
+        completed: [{ key: "task", outcome: "explained" }] };
+      const explanation = "The starting population refers to the group before the change.";
+      const replies = [
+        { text: opening.question, state: opening },
+        { text: clue, state: helped },
+        { text: revised, state: { ...helped, hint: revised } },
+        { text: explanation + "\n\n" + next.question, state: next },
+        { text: "Please retry.", state: { ...next, retryable: true } },
+        { text: "What evidence would make you change your mind?", state: next },
+      ];
+      const requests: { state?: unknown; seen: string[]; message: string }[] = [];
+      t.mock.method(globalThis, "fetch", async (url: unknown, init: RequestInit) => {
+        assert.match(new URL(String(url)).pathname, /\/application-assessment\/tutor$/);
+        const body = JSON.parse(String(init.body));
+        assert.deepEqual(body.assessment, feedback);
+        assert.equal(body.answer, answer);
+        assert.equal(body.releaseId, releaseId);
+        assert.equal(body.dialogueVersion, "socratic.v2");
+        const reply = replies[requests.length];
+        assert.ok(reply);
+        requests.push(body);
+        return Response.json({ data: { ...reply, status: "active" } });
+      });
+      const send = (action: string, version: number, message = "", eventId = randomUUID()) =>
+        applicationTutor(user.id, course, lesson, { evaluationId, action, message, version, eventId, locale: "en-GB" }, randomUUID());
+      const check = async (visible: Awaited<ReturnType<typeof send>>, expected: unknown, seen: string[]) => {
+        const saved = await repository.readTutorSession(user.id, course, key) as Parameters<typeof publicTutor>[0];
+        assert.deepEqual(saved.tutorSession.seen, seen);
+        assert.deepEqual(saved.tutorSession.turns.at(-1)?.state, expected);
+        assert.deepEqual(publicTutor(saved), visible);
+        assert.deepEqual(await send("start", 0), visible);
+        assert.deepEqual(await repository.readTutorSession(user.id, course, lesson), original);
+        assert.deepEqual(await repository.listLessonAssessments(user.id, course), [original]);
+      };
+      const initial = await send("start", 0);
+      await check(initial, opening, []);
+      const hint = await send("send", initial.version, helped.firstAttempt);
+      await check(hint, helped, ["task"]);
+      const alternate = await send("regenerate", hint.version);
+      await check(alternate, { ...helped, hint: revised }, ["task"]);
+      const explained = await send("send", alternate.version, "I still need help.");
+      assert.deepEqual(requests.at(-1)?.state, { ...helped, hint: revised });
+      await check(explained, next, ["task"]);
+      const failed = await send("send", explained.version, "I would compare the results.");
+      await check(failed, { ...next, retryable: true }, ["task"]);
+      const retry = randomUUID();
+      const recovered = await send("retry", failed.version, "", retry);
+      assert.deepEqual(await send("retry", failed.version, "", retry), recovered);
+      assert.equal(requests.at(-1)?.message, failed.turns.at(-1)?.message);
+      assert.deepEqual(requests.at(-1)?.state, next);
+      await check(recovered, next, ["task"]);
+      await check(await send("undo", recovered.version), next, ["task"]);
+      assert.deepEqual(requests.map(request => request.seen), [[], [], ["task"], ["task"], ["task"], ["task"]]);
+    } finally {
+      t.mock.restoreAll();
+      await restore();
+    }
+  });
+}

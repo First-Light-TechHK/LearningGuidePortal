@@ -218,7 +218,7 @@ test("paid, trial and upgrade Checkout omit absent email and retain user identit
   const captured: Array<Record<string, unknown>> = [];
   sessions.create = (async (params: Record<string, unknown>) => {
     captured.push(params);
-    return { id: "cs_test", url: "https://checkout.example.test" };
+    return { id: "cs_test", url: "https://checkout.example.test", currency: params.currency, metadata: params.metadata };
   }) as typeof sessions.create;
   try {
     const input = { origin: "https://login.example.test", locale: "en-GB" as const, userEmail: null, price: { stripePriceId: "price_test", lookupKey: "test", amountMinor: 100, currency: "usd" as const, termMonths: 6 as const },
@@ -229,6 +229,8 @@ test("paid, trial and upgrade Checkout omit absent email and retain user identit
     await stripe.createHostedUpgradeCheckout({ ...input, sourceSubscriptionId: "source-subscription", upgradePriceId: "price_upgrade_test" });
     for (const params of captured) {
       expect(params.customer_email).toBeUndefined();
+      expect(params.currency).toBe("usd");
+      expect(params.adaptive_pricing).toEqual({ enabled: false });
       expect(params.metadata).toMatchObject({ userId: "wechat-user" });
     }
     expect(captured).toHaveLength(3);

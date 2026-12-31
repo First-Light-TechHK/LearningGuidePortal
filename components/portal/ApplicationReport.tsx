@@ -5,7 +5,8 @@ import { getMessages } from "@/lib/i18n/messages";
 import { AssessmentText } from "./AssessmentAnswerInput";
 import styles from "./application-test-dialog.module.css";
 
-export function ApplicationReport({ evaluation, progress, answer, locale }: {
+export function ApplicationReport({ evaluation, progress, answer, locale, notice }: {
+  notice?: string;
   evaluation?: ApplicationAssessmentResult; progress?: AssessmentProgress & {evaluationId:string}; answer?:string; locale: Locale;
 }) {
   const feedback=evaluation?.feedback;
@@ -32,7 +33,7 @@ export function ApplicationReport({ evaluation, progress, answer, locale }: {
     feedback?.overallBand === "strong" && !feedback.needsReview ? labels.mastered : labels.gap;
   return <section className={styles.report} aria-label={labels.title}>
     <h3>{labels.title}</h3>
-    {progress && <p role="status">{progress.stage==="unavailable"?labels.delayed:labels[progress.stage]}</p>}
+    {progress && <p role="status">{notice ?? (progress.stage==="unavailable"?labels.delayed:labels[progress.stage])}</p>}
     {progress?.stage==="unavailable" && <p className={styles.requestReference}>{labels.evaluationId} <code>{progress.evaluationId}</code></p>}
     {dimensions.length>0 && <table aria-label={labels.title}>
       <thead><tr><th scope="col">{labels.dimension}</th><th scope="col">{labels.outcome}</th><th scope="col">{labels.basis}</th></tr></thead>

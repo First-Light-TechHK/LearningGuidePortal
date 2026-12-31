@@ -6,6 +6,7 @@ import { saveUserRow } from "./profileRows";
 import { providerIdentitiesForOwners, transferProviderIdentity } from "./socialIdentityRows";
 import { retireMailboxProofRows } from "./mailboxProofRows";
 import { productRowTransaction, exclusiveProductTransaction, validRowKey } from "./productRowTransaction";
+import { pendingQuotes, quoteDeltaLab } from "./quoteDeltaRepository";
 import { requiredMigrations, rowCoverage } from "./rowCoverage";
 import { needsLegacySessionRegion, readSessionRows } from "./sessionRead";
 import { appendSessionRow, revokeUserSessions } from "./sessionWrite";
@@ -182,6 +183,7 @@ export async function bindingDelivery(digest: string, acknowledge: (token: Bindi
 }
 
 async function sourceHistory(client: PoolClient, userId: string) {
+  if (quoteDeltaLab() && (await pendingQuotes((sql, args) => client.query(sql, args))).quotes.some(q => q.userId === userId)) return true;
   const { rows: [state] } = await client.query<{ found: boolean }>(
     `WITH snapshot AS MATERIALIZED (
       SELECT doc.* FROM app_files f

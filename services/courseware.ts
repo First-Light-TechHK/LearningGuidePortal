@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { coursewareFilePath, coursewareState, parseCoursewareReference, type CoursewareQuestion, type CoursewareReference } from "@/contracts/courseware";
+import type { ProductCourse } from "@/contracts/product";
 import { getConversation, readEnrolledCourseAccess, type ProductConversation } from "@/services/productStore";
 
 function settings() {
@@ -16,20 +17,30 @@ function encodePath(value: string) {
   return value.split("/").map(encodeURIComponent).join("/");
 }
 
-async function backoffice(path: string, signal?: AbortSignal) {
+// Callers pass the server's authorised course projection, never an audience from the browser.
+type EnrolledCourse = Pick<ProductCourse, "slug" | "origin" | "adminHidden" | "adminCourseId">;
+
+async function backoffice(path: string, signal?: AbortSignal, course?: EnrolledCourse) {
   const config = settings();
   if (!config) return null;
+  const headers: Record<string, string> = {};
+  if (config.apiKey) headers["X-API-Key"] = config.apiKey;
+  if (course?.adminHidden) {
+    if (!config.apiKey || course.origin !== "admin" || !course.adminCourseId ||
+        path.split("/", 1)[0] !== encodeURIComponent(course.slug)) return null;
+    headers["X-Enrolled-Course-Id"] = course.adminCourseId;
+  }
   const timeout = AbortSignal.timeout(3000);
   return fetch(`${config.origin}/api/portal/v1/courseware/${path}`, {
-    headers: config.apiKey ? { "X-API-Key": config.apiKey } : undefined,
+    headers,
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     cache: "no-store",
     redirect: "error",
   });
 }
 
-export async function publishedCourseware(slug: string, lesson: string, signal?: AbortSignal) {
-  const response = await backoffice(`${encodeURIComponent(slug)}/${encodeURIComponent(lesson)}`, signal);
+export async function publishedCourseware(slug: string, lesson: string, signal?: AbortSignal, course?: EnrolledCourse) {
+  const response = await backoffice(`${encodeURIComponent(slug)}/${encodeURIComponent(lesson)}`, signal, course);
   if (!response) return [];
   if (!response.ok) throw new Error("Unable to load published courseware.");
   const value = await response.json() as { success?: boolean; data?: unknown } | null;
@@ -41,9 +52,9 @@ export async function publishedCourseware(slug: string, lesson: string, signal?:
   return references;
 }
 
-export async function coursewareAvailability(slug: string, lesson: string, reference: CoursewareReference, signal?: AbortSignal) {
+export async function coursewareAvailability(slug: string, lesson: string, reference: CoursewareReference, signal?: AbortSignal, course?: EnrolledCourse) {
   const path = [slug, lesson, reference.releaseId, reference.id].map(encodeURIComponent).join("/");
-  const response = await backoffice(`${path}/availability`, signal).catch(() => null);
+  const response = await backoffice(`${path}/availability`, signal, course).catch(() => null);
   if (!response) return { status: 503 };
   if (response.ok) return { status: 200 };
   if (response.status === 410) {
@@ -149,5 +160,6 @@ export async function loadCoursewareFile(token: string, path: string, signal?: A
   return backoffice(
     [access.course.slug, ticket.lessonId, ticket.releaseId, ticket.referenceId].map(encodeURIComponent).join("/") + "/files/" + encodePath(path),
     signal,
+    access.course,
   );
 }

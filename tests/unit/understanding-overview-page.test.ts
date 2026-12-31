@@ -58,6 +58,7 @@ test('Understanding reads real API records, saves/resumes both tests, retries fa
         const evaluationMatch=url.pathname.match(/^\/api\/courses\/([^/]+)\/lessons\/([^/]+)\/assessments\/application\/evaluate$/);
         if(evaluationMatch)response=await evaluationRoute.POST(request,{params:Promise.resolve({courseId:decodeURIComponent(evaluationMatch[1]),lessonId:decodeURIComponent(evaluationMatch[2])})});
         else if(url.pathname.endsWith('/application/tutor'))response=await tutorRoute.POST(request,{params:Promise.resolve({courseId:COURSE_ID,lessonId:PREVIEW_LP})});
+        else if(url.pathname==='/api/ai-tutor/feedback')response=Response.json({enabled:false});
         else if(match){
           if(req.method==='GET'&&holdNextRead){holdNextRead=false;await new Promise<void>(resolve=>{releaseRead=resolve;});}
           if(req.method==='GET'&&failNextRead){failNextRead=false;response=Response.json({ok:false},{status:503});}

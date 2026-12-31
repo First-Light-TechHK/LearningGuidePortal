@@ -23,6 +23,12 @@ test("persisted application evaluates, retries, renders five regions and restore
       if(!url.pathname.startsWith("/api/"))return route.fulfill({contentType:"text/html",body:'<!doctype html><div id="root"></div>'});
       if(url.pathname.endsWith("/knowledge")&&knowledgeUnavailable)return route.abort();
       if(url.pathname.endsWith("/knowledge"))return route.fulfill({json:{ok:true,data:null}});
+      if (route.request().method() === "GET" && url.pathname.endsWith("/tutor")) {
+        assert.equal(url.searchParams.get("eventId"), tutorEventIds[1]);
+        return route.fulfill({ json: { ok: true, recorded: false, data: {
+          version: 1, finished: false, turns: [{ message: "", text: "What was your first step?" }],
+        } } });
+      }
       if(route.request().method()==="GET")return route.fulfill({json:{ok:true,data:record,definition:{knowledge:[],application:{id:"question",paragraphs:["Question"],reference:["MUST NOT DISPLAY PORTAL REFERENCE"]}}}});
       const body=route.request().postDataJSON();
       if(url.pathname.endsWith("/tutor")) {

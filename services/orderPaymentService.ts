@@ -1,32 +1,40 @@
 import type Stripe from "stripe";
-import { OrderManagementError, type ManagedOrder, type OrderAction, type OrderActionResult, type PaymentReview } from "@/contracts/order-management";
+import { OrderManagementError, paymentFeedback, paymentProtected, type ManagedOrder, type OrderAction, type OrderActionResult, type PaymentReview } from "@/contracts/order-management";
 import { PaymentError } from "@/contracts/payment";
-import { getStripe } from "./stripeClient";
+import { getStripe, isUsdCheckout } from "./stripeClient";
+import { recoverCheckout } from "./checkoutRecovery";
+import { IdentityMismatch, PaidAmountMismatch, validateCheckout } from "./checkoutIdentity";
 import { readOrderStatus } from "@/repositories/learnerReads";
-import { validateCreditCheckoutIdentity } from "./stripeCreditUpgradePayment";
-import { reconcileRetrievedCheckout, reconcileStripeCheckout, retrieveCheckoutForFulfilment } from "./stripeCheckoutPayment";
+import { reconcileRetrievedCheckout, retrieveCheckoutForFulfilment } from "./stripeCheckoutPayment";
 import { reconcileStripeUpgradeInvoice, validateInvoice } from "./stripeUpgradePayment";
-import { getOrderForUser, listOrdersForUser, recordOrderPaymentReview, updateDemoOrderStatus, attachStripeUpgradeInvoice,
-  listPendingUpgradesAfterSecondCategory, listStripeCheckoutConflicts, matchesStripeCheckoutQuote,
+import { applyVerifiedStripeEvent, getOrderForUser, listOrdersForUser, recordOrderPaymentReview, updateDemoOrderStatus, attachStripeUpgradeInvoice,
+  authorizeCheckoutAction, listPendingUpgradesAfterSecondCategory, listStripeCheckoutConflicts, matchesStripeCheckoutQuote,
   type ProductOrder, type ProductPlan, type ProductQuote } from "./productStore";
 
 type OwnedOrder = ProductOrder & { plan: ProductPlan | null };
 const identity = (value: string | { id: string } | null | undefined) => typeof value === "string" ? value : value?.id;
 const deadline = (seconds: number | null | undefined) => seconds && Number.isFinite(seconds) ? new Date(seconds * 1000).toISOString() : null;
-class IdentityMismatch extends Error {}
 
 export function projectManagedOrder(order: OwnedOrder): ManagedOrder {
   const review = order.paymentReview;
-  const state = order.status === "pending" ? review?.state || "unverified"
-    : order.status === "canceled" && !order.cancellation && order.lastStripeStatus === "expired" ? "expired" : order.status;
-  const actionable = order.status === "pending" && state === "awaiting_payment"
-    && (!review?.expiresAt || Date.parse(review.expiresAt) > Date.now());
-  return { id: order.id, name: order.price?.productName || order.plan?.name || order.planId,
+  const sync = order.reconciliation;
+  const pending = order.status === "pending";
+  const deadlines = [order.checkoutExpiresAt, review?.expiresAt].filter((value): value is string => Boolean(value));
+  const expiresAt = pending ? deadlines.sort()[0] || null : null;
+  const pendingState = sync?.paymentConfirmed ? "synchronising" : sync?.state === "review" ? "unavailable" : review?.state || "unverified";
+  const state = order.status === "pending" ? pendingState
+    : order.status === "canceled" && !order.cancellation && !order.closureIntent && order.lastStripeStatus === "expired" ? "expired" : order.status;
+  const actionable = pending && state === "awaiting_payment" && !paymentProtected(order)
+    && (!expiresAt || Date.parse(expiresAt) > Date.now());
+  return { id: order.id, feedback: paymentFeedback(order), name: order.price?.productName || order.plan?.name || order.planId,
     kind: order.kind || "purchase", status: order.status, state, amountMinor: order.amountMinor, currency: order.currency,
     termMonths: order.price?.termMonths || order.plan?.termMonths || null, createdAt: order.createdAt,
-    expiresAt: order.status === "pending" ? review?.expiresAt || null : null, checkedAt: review?.checkedAt || order.lastSyncedAt || null,
+    expiresAt, checkedAt: review?.checkedAt || order.lastSyncedAt || null,
     reason: order.status === "pending" ? review?.reason || null : null,
-    canResume: actionable, canCancel: actionable };
+    ...(pending && sync?.paymentConfirmed && { paymentConfirmed: true }),
+    ...(pending && sync?.state === "retry" && sync.nextRetryAt && { recoveryScheduled: true }),
+    ...(actionable && order.checkoutPaymentAttempt?.state === "failed" && order.checkoutPaymentAttempt.canRetry && { paymentDeclined: true }),
+    canResume: actionable && !review?.checkoutCurrencyUnconfirmed && !order.closureIntent, canCancel: actionable };
 }
 
 export async function listManagedOrders(userId: string) {
@@ -77,24 +85,15 @@ function hostedUrl(value: string | null | undefined, kind: "checkout" | "invoice
   return value;
 }
 
-function validateCheckout(order: OwnedOrder, session: Stripe.Checkout.Session) {
-  if (order.upgradeCredit) return validateCreditCheckoutIdentity(order, session);
-  const metadata = session.metadata;
-  if (session.id !== order.stripeCheckoutSessionId || metadata?.app !== "learning_guide"
-    || metadata.orderId !== order.id || metadata.userId !== order.userId || metadata.planId !== order.planId || metadata.quoteId !== order.quoteId
-    || session.currency !== order.currency || session.amount_total !== order.amountMinor
-    || session.mode !== (order.kind === "upgrade" ? "payment" : "subscription")) throw new IdentityMismatch();
-  const price = order.kind === "upgrade" ? order.upgradePrice : order.price;
-  const lines = session.line_items;
-  if (!price || !lines || lines.has_more || lines.data.length !== 1 || lines.data[0].quantity !== 1 || lines.data[0].price?.id !== price.stripePriceId) throw new IdentityMismatch();
-}
-
-async function invoiceProcessing(invoiceId: string) {
+export async function invoiceProcessing(invoiceId: string) {
   const stripe = getStripe();
   const payments = await stripe.invoicePayments.list({ invoice: invoiceId, limit: 10 });
   if (payments.has_more) throw new IdentityMismatch();
+  if (payments.data.some(row => row.status === "paid")) return true;
+  if (payments.data.some(row => row.status !== "canceled" && !identity(row.payment.payment_intent))) throw new IdentityMismatch();
   const intents = payments.data.filter(payment => payment.status !== "canceled").map(payment => identity(payment.payment.payment_intent)).filter((id): id is string => Boolean(id));
   const states = await Promise.all(intents.map(id => stripe.paymentIntents.retrieve(id)));
+  if (states.some((payment, index) => payment.id !== intents[index])) throw new IdentityMismatch();
   return states.some(payment => ["processing", "succeeded", "requires_capture"].includes(payment.status));
 }
 
@@ -111,20 +110,58 @@ async function checkoutProcessing(session: Stripe.Checkout.Session) {
 
 /** These actions always operate on the account-owned provider identity, never a Quote or client price. */
 export async function manageOrderPayment(userId: string, orderId: string, action: OrderAction,
-  options?: { locale?: "en-GB" | "zh-CN"; actor?: { id: string; role: "operator" }; resumeOnly?: boolean }): Promise<OrderActionResult> {
+  options?: { locale?: "en-GB" | "zh-CN"; actor?: { id: string; role: "operator" }; resumeOnly?: boolean; replaceUnlocked?: boolean;
+    closureReason?: NonNullable<ProductOrder["closureIntent"]>["reason"]; replacementQuoteId?: string; recoverClosure?: boolean }): Promise<OrderActionResult> {
   const actor = options?.actor;
   let order = await getOrderForUser(userId, orderId);
   if (!order) throw new OrderManagementError("not_found", 404);
   if (order.status !== "pending") return { order: projectManagedOrder(order) };
-  if (order.kind === "upgrade" && action !== "cancel" && (await listPendingUpgradesAfterSecondCategory(userId)).some(item => item.id === orderId)) {
+  // Never let a stale provider read dismiss confirmed payment evidence or
+  // resolve a manual review through a learner's resume/cancel action.
+  if (order.paymentReview?.paidMismatch || order.reconciliation?.paymentConfirmed || order.reconciliation?.state === "review") {
+    return { order: projectManagedOrder(order) };
+  }
+  const previousIntent = options?.recoverClosure ? order.closureIntent : undefined;
+  if (previousIntent) action = "cancel";
+  let closureReason = options?.closureReason;
+  if (order.checkoutPaymentAttempt?.state === "processing" && order.status === "pending"
+    && order.stripeCheckoutSessionId && order.checkoutPaymentAttempt.paymentIntentId) {
+    try { order = await refreshProcessingAttempt(order); }
+    catch (error) {
+      // No action can be authorised on a failed lookup. Still reconcile a payment
+      // which won the race with the earlier attempt.
+      if (!(error instanceof IdentityMismatch || error instanceof PaidAmountMismatch)) {
+        await recordOrderPaymentReview(userId, orderId, { state: "unavailable", reason: "provider_unavailable",
+          checkedAt: new Date().toISOString(), expiresAt: null, providerStatus: null }, "check");
+        return { order: projectManagedOrder(await getOrderForUser(userId, orderId) ?? order) };
+      }
+      action = "check";
+    }
+    if (order.status !== "pending") return { order: projectManagedOrder(order) };
+  }
+  if (paymentProtected(order)) action = "check";
+  else if (order.kind === "upgrade" && action !== "cancel" && (await listPendingUpgradesAfterSecondCategory(userId)).some(item => item.id === orderId)) {
     if (options?.resumeOnly) return { order: { ...projectManagedOrder(order), canResume: false, canCancel: false } };
+    closureReason = "upgrade_no_longer_eligible";
     action = "cancel";
   }
+  const actorId = previousIntent?.actorId || actor?.id || userId;
+  const actorRole = previousIntent?.actorRole || (actor ? "operator" : "learner");
+  const requestClosure = (current: ProductOrder) => authorizeCheckoutAction(current, previousIntent || {
+    actorId, actorRole, requestedAt: new Date().toISOString(), replacementQuoteId: options?.replacementQuoteId,
+    reason: closureReason || (options?.replacementQuoteId ? "replaced_by_new_order" : "customer_canceled"),
+  });
   const review: PaymentReview = { state: "unavailable", checkedAt: new Date().toISOString(), expiresAt: null, providerStatus: null, reason: null };
   let checkoutUrl: string | undefined;
   let closureRequested = false;
   let categoryBuyerId: string | undefined;
   try {
+    if (order.paymentMode === "stripe" && !order.upgradeProration && !order.stripeCheckoutSessionId && order.checkoutCreation) {
+      await recoverCheckout(order);
+      order = await getOrderForUser(userId, orderId);
+      if (!order) throw new OrderManagementError("not_found", 404);
+      if (order.status !== "pending") return { order: projectManagedOrder(order) };
+    }
     if (order.paymentMode === "demo") {
       if (action === "cancel") { closureRequested = true; await updateDemoOrderStatus(userId, orderId, "canceled", "customer_canceled"); }
       review.state = "awaiting_payment";
@@ -143,6 +180,7 @@ export async function manageOrderPayment(userId: string, orderId: string, action
           validateInvoice(candidate, snapshot);
           await attachStripeUpgradeInvoice(userId, orderId, candidate.id);
           invoiceId = candidate.id;
+          order.stripeInvoiceId = invoiceId;
         }
       }
       if (!invoiceId) { review.reason = "missing_payment"; }
@@ -156,13 +194,13 @@ export async function manageOrderPayment(userId: string, orderId: string, action
           const processing = await invoiceProcessing(invoice.id);
           review.state = processing ? "processing" : "awaiting_payment";
           review.expiresAt = deadline(subscription.pending_update.expires_at);
-          if (!processing && action === "cancel") {
+          if (!processing && action === "cancel" && await requestClosure(order)) {
             closureRequested = true;
             try { await stripe.invoices.voidInvoice(invoice.id, {}, { idempotencyKey: `learning-guide-order-cancel-${order.id}` }); }
             catch { /* A concurrent payment may have won; retrieve before deciding. */ }
             invoice = await stripe.invoices.retrieve(invoice.id);
             if (invoice.status === "open" && await invoiceProcessing(invoice.id)) review.state = "processing";
-          } else if (!processing && action === "resume") checkoutUrl = hostedUrl(invoice.hosted_invoice_url, "invoice");
+          } else if (!processing && action === "resume" && await authorizeCheckoutAction(order)) checkoutUrl = hostedUrl(invoice.hosted_invoice_url, "invoice");
         } else review.state = invoice.status === "paid" ? "synchronising" : "processing";
         review.providerStatus = invoice.status;
         try {
@@ -180,9 +218,13 @@ export async function manageOrderPayment(userId: string, orderId: string, action
       validateCheckout(order, session);
       review.providerStatus = session.status;
       review.expiresAt = deadline(session.expires_at);
-      if (session.status === "open" && session.payment_status === "unpaid" && !await checkoutProcessing(session)) {
+      const openForTrial = order.kind === "trial_activation" && order.amountMinor === 0 && session.payment_status === "no_payment_required";
+      if (session.status === "open" && (session.payment_status === "unpaid" || openForTrial) && !await checkoutProcessing(session)) {
         review.state = "awaiting_payment";
-        if (action === "cancel") {
+        if (!isUsdCheckout(session)) review.checkoutCurrencyUnconfirmed = true;
+        // Only a confirmed purchase can retire a verified unpaid Session with no usable payment link.
+        if (action === "resume" && options?.replaceUnlocked && !options.resumeOnly && (review.checkoutCurrencyUnconfirmed || !session.url && order.kind !== "trial_activation")) action = "cancel";
+        if (action === "cancel" && await requestClosure(order)) {
           closureRequested = true;
           try { await stripe.checkout.sessions.expire(session.id, {}, { idempotencyKey: `learning-guide-order-cancel-${order.id}` }); }
           catch { /* A concurrent completion/expiration is reconciled below. */ }
@@ -192,27 +234,41 @@ export async function manageOrderPayment(userId: string, orderId: string, action
           if (session.status !== "open" || session.payment_status !== "unpaid") review.state = session.status === "complete" && session.payment_status !== "unpaid" ? "synchronising" : "processing";
           // Re-read a processing intent if completion started while cancellation was in flight.
           if (session.status === "open" && await checkoutProcessing(session)) review.state = "processing";
-        } else if (action === "resume") checkoutUrl = hostedUrl(session.url, "checkout");
+        } else if (action === "resume" && !review.checkoutCurrencyUnconfirmed && session.url) hostedUrl(session.url, "checkout");
       } else review.state = session.status === "complete" && session.payment_status !== "unpaid" ? "synchronising" : "processing";
       try {
-        const event = { id: `order-review:${order.id}:${session.id}:${session.status}:${session.payment_status}`, type: "order.checkout.retrieved" };
         // A still-open Session can change while checking a payment attempt or cancelling.
-        const result = fulfilmentCheck && session.status === "complete" && session.payment_status === "paid"
-          ? await reconcileRetrievedCheckout(event, session)
-          : await reconcileStripeCheckout(event, session.id);
+        if (session.status !== "expired" && !(fulfilmentCheck && session.status === "complete" && session.payment_status === "paid")) {
+          session = await retrieveCheckoutForFulfilment(session.id);
+          validateCheckout(order, session);
+        }
+        if (session.status === "expired" && (session.payment_status === "paid" || await checkoutProcessing(session))) throw new IdentityMismatch();
+        if (session.status === "open" && review.state === "awaiting_payment") {
+          if (!isUsdCheckout(session)) review.checkoutCurrencyUnconfirmed = true;
+          if (session.payment_status !== "unpaid" && !(openForTrial && session.payment_status === "no_payment_required")
+            || await checkoutProcessing(session)) review.state = "processing";
+          else if (action === "resume" && !review.checkoutCurrencyUnconfirmed && session.url && await authorizeCheckoutAction(order)) {
+            checkoutUrl = hostedUrl(session.url, "checkout");
+          }
+        }
+        review.providerStatus = session.status;
+        const event = { id: `order-review:${order.id}:${session.id}:${session.status}:${session.payment_status}`, type: "order.checkout.retrieved" };
+        const result = await reconcileRetrievedCheckout(event, session);
         if ("categoryBuyerId" in result && typeof result.categoryBuyerId === "string") categoryBuyerId = result.categoryBuyerId;
-      } catch {
-        if (session.status !== "complete" || session.payment_status === "unpaid") throw new IdentityMismatch();
+      } catch (error) {
+        if (error instanceof PaidAmountMismatch) throw error;
+        if (session.status !== "complete" || session.payment_status === "unpaid") throw error;
         review.state = "synchronising"; review.reason = "fulfilment_pending";
       }
     } else { review.reason = "missing_payment"; }
   } catch (error) {
     review.state = "unavailable";
+    if (error instanceof PaidAmountMismatch) review.paidMismatch = true;
     review.reason = error instanceof IdentityMismatch ? "identity_mismatch" : "provider_unavailable";
     checkoutUrl = undefined;
   }
   review.checkedAt = new Date().toISOString();
-  await recordOrderPaymentReview(userId, orderId, review, action, actor?.id || userId, actor ? "operator" : "learner", closureRequested);
+  await recordOrderPaymentReview(userId, orderId, review, action, actorId, actorRole, closureRequested);
   order = await getOrderForUser(userId, orderId);
   if (!order) throw new OrderManagementError("not_found", 404);
   if (categoryBuyerId) await closeUpgradesAfterSecondCategory(categoryBuyerId);
@@ -222,8 +278,31 @@ export async function manageOrderPayment(userId: string, orderId: string, action
 
 export async function closeUpgradesAfterSecondCategory(userId: string) {
   const results = await Promise.all((await listPendingUpgradesAfterSecondCategory(userId))
-    .map(order => manageOrderPayment(userId, order.id, "cancel")));
+    .map(order => manageOrderPayment(userId, order.id, "cancel", { closureReason: "upgrade_no_longer_eligible" })));
   return results.every(({ order }) => order.status !== "pending");
+}
+
+async function refreshProcessingAttempt(order: OwnedOrder) {
+  const attempt = order.checkoutPaymentAttempt!;
+  const stripe = getStripe(), intentId = attempt.paymentIntentId!;
+  const session = await stripe.checkout.sessions.retrieve(order.stripeCheckoutSessionId!, { expand: ["line_items"] });
+  if (session.status !== "open" || session.payment_status !== "unpaid" || !isUsdCheckout(session)) return order;
+  validateCheckout(order, session);
+  const bound = identity(session.payment_intent);
+  if (bound && bound !== intentId) return order;
+  if (!bound) {
+    const links = await stripe.checkout.sessions.list({ payment_intent: intentId, limit: 2 });
+    if (links.has_more || links.data.length !== 1 || links.data[0].id !== session.id) return order;
+  }
+  const intent = await stripe.paymentIntents.retrieve(intentId);
+  if (intent.id !== intentId || intent.currency !== order.currency || intent.amount !== order.amountMinor ||
+    intent.livemode !== session.livemode || !["requires_payment_method", "requires_action"].includes(intent.status)) return order;
+  // Compare the previous event in the write transaction so a newer attempt always wins.
+  await applyVerifiedStripeEvent({ id: "recheck:" + attempt.eventId, type: "order.attempt.retrieved",
+    action: "checkout_attempt", sessionId: session.id, orderId: order.id, previousCheckoutAttemptId: attempt.eventId,
+    checkoutAttempt: { state: "failed", attemptedAt: attempt.attemptedAt, paymentIntentId: intentId, canRetry: true,
+      ...(intent.status === "requires_payment_method" && { failureReason: "payment_failed" as const }) } });
+  return await getOrderForUser(order.userId, order.id) ?? order;
 }
 
 function closedUnpaid(order: ManagedOrder) {
@@ -232,48 +311,57 @@ function closedUnpaid(order: ManagedOrder) {
 
 /** Resolve owned conflicts using Stripe before the store reserves a new order. */
 export async function resolvePendingStripePayment(userId: string, quote: ProductQuote, plan: ProductPlan,
-  ownOrder: ProductOrder | undefined, locale: "en-GB" | "zh-CN", resumeOnly = false) {
+  ownOrder: ProductOrder | undefined, locale: "en-GB" | "zh-CN", resumeOnly = false, fresh = false) {
   const paidResult = (order: ProductOrder) => ({ order, checkoutUrl: `/${locale}/account/my-learning/subscription?orderId=${encodeURIComponent(order.id)}` });
   if (ownOrder?.status === "paid") return paidResult(ownOrder);
-  const conflicts = await listStripeCheckoutConflicts(userId, quote, plan);
-  const blockingError = (id: string) => new PaymentError(quote.kind === "upgrade" ? "upgrade_in_progress" : "payment_pending", 409, undefined, id);
+  const conflicts = await listStripeCheckoutConflicts(userId, quote, plan, fresh && !resumeOnly && !ownOrder);
+  const blockingError = (id: string, current?: ManagedOrder) => new PaymentError(
+    quote.kind === "upgrade" ? "upgrade_in_progress" : "payment_pending", 409, undefined, id,
+    current?.feedback === "review" || current?.state === "processing" || current?.state === "synchronising",
+  );
   if (ownOrder && ownOrder.status !== "pending") throw new PaymentError("quote_expired");
   const pending = ownOrder ? [ownOrder, ...conflicts] : conflicts;
   const matching = pending.find(order => matchesStripeCheckoutQuote(order, quote));
   const superseded = pending.filter(order => order.id !== matching?.id);
-  if (resumeOnly && (!matching?.stripeCheckoutSessionId || superseded.length)) return null;
+  if (resumeOnly && (!(matching?.stripeCheckoutSessionId || matching?.checkoutCreation) || superseded.length)) return null;
 
   const open = [];
   for (const order of superseded) {
     const checked = (await manageOrderPayment(userId, order.id, "check")).order;
     if (closedUnpaid(checked)) continue;
     if (checked.status === "paid" || checked.status === "refunded") throw new PaymentError("quote_expired", 409, undefined, order.id);
-    if (checked.state !== "awaiting_payment") throw blockingError(order.id);
+    if (checked.state !== "awaiting_payment" || !checked.canCancel) throw blockingError(order.id, checked);
     open.push(order);
   }
 
   let resume: Awaited<ReturnType<typeof manageOrderPayment>> | undefined;
-  if (matching?.stripeCheckoutSessionId) {
-    resume = await manageOrderPayment(userId, matching.id, "resume", { locale, resumeOnly });
+  if (matching?.stripeCheckoutSessionId || matching?.checkoutCreation && (resumeOnly || matching.id !== ownOrder?.id)) {
+    resume = await manageOrderPayment(userId, matching.id, "resume", { locale, resumeOnly,
+      replaceUnlocked: !resumeOnly && Date.parse(quote.expiresAt) > Date.now(), replacementQuoteId: quote.id });
     if (resume.order.status === "paid") {
       const paid = await getOrderForUser(userId, matching.id);
       if (paid) return paidResult(paid);
     }
-    if (!resume.checkoutUrl && !closedUnpaid(resume.order)) throw blockingError(matching.id);
-    if (!resume.checkoutUrl && matching.id === ownOrder?.id) throw new PaymentError("quote_expired");
+    if (resumeOnly && !resume.checkoutUrl && resume.order.state === "awaiting_payment") return null;
+    if (!resume.checkoutUrl && matching.id === ownOrder?.id && !(Date.parse(quote.expiresAt) > Date.now())
+      && (closedUnpaid(resume.order) || resume.order.state === "awaiting_payment")) throw new PaymentError("quote_expired");
+    if (!resume.checkoutUrl && !closedUnpaid(resume.order)) throw blockingError(matching.id, resume.order);
+    if (!resume.checkoutUrl && matching.id === ownOrder?.id && (resumeOnly || resume.order.state !== "canceled")) throw new PaymentError("quote_expired");
   } else if (matching && matching.id !== ownOrder?.id) {
     throw blockingError(matching.id);
   }
 
   for (const order of open) {
-    const closed = (await manageOrderPayment(userId, order.id, "cancel")).order;
+    const closed = (await manageOrderPayment(userId, order.id, "cancel", {
+      replacementQuoteId: quote.id, closureReason: order.planId === quote.planId ? "price_changed" : "replaced_by_new_order",
+    })).order;
     if (closed.status === "paid" || closed.status === "refunded") throw new PaymentError("quote_expired", 409, undefined, order.id);
-    if (!closedUnpaid(closed)) throw blockingError(order.id);
+    if (!closedUnpaid(closed)) throw blockingError(order.id, closed);
   }
   if (resume?.checkoutUrl && matching) {
     const order = await getOrderForUser(userId, matching.id);
     if (order?.status === "paid") return paidResult(order);
-    if (order?.status === "pending") return { order, checkoutUrl: resume.checkoutUrl };
+    if (order?.status === "pending" && projectManagedOrder(order).canResume && await authorizeCheckoutAction(order)) return { order, checkoutUrl: resume.checkoutUrl };
     throw new PaymentError("quote_expired");
   }
   return null;

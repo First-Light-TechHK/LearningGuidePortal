@@ -44,7 +44,7 @@ test("maps every AI Tutor failure to a fixed line, by code first and then by sta
 test("every line exists in both languages and carries no raw API text", () => {
   for (const locale of ["en-GB", "zh-CN"] as const) {
     const lines = getMessages(locale).learning.tutorErrors;
-    assert.deepEqual(Object.keys(lines).sort(), ["busy", "changed", "generic", "interrupted", "network", "noAccess", "notFound", "offline", "rateLimited", "signIn", "timeout", "tooLong", "unavailable"]);
+    assert.deepEqual(Object.keys(lines).sort(), ["busy", "changed", "generic", "historyError", "interrupted", "network", "noAccess", "notFound", "offline", "rateLimited", "signIn", "timeout", "tooLong", "unavailable"]);
     for (const line of Object.values(lines)) {
       assert.ok(line.trim().length > 0);
       assert.doesNotMatch(line, /[{}"]|AI_TUTOR_|KS_TUTOR_/);
@@ -72,6 +72,7 @@ test("the chat shows localised Tutor errors and feedback notices in the same dis
   let conversationId = "c1";
   let holdReset: ((response: ServerResponse) => void) | undefined;
   let holdHistory: ((send: () => void) => void) | undefined;
+  let holdReply: ((response: ServerResponse) => void) | undefined;
   const submissions: { message: string; action?: string; lastUserAt?: string; conversationId?: string }[] = [];
   const server = createServer((request, response) => {
     const url = new URL(request.url || "/", "http://127.0.0.1");
@@ -109,6 +110,12 @@ test("the chat shows localised Tutor errors and feedback notices in the same dis
       request.on("end", () => {
         const submission = JSON.parse(data) as typeof submissions[number];
         submissions.push(submission);
+        if (holdReply) {
+          response.writeHead(200, { "Content-Type": "application/x-ndjson" });
+          response.write(JSON.stringify({ delta: "Partial preview" }) + "\n");
+          holdReply(response);
+          return;
+        }
         if (responseStatus !== 200) {
           response.writeHead(responseStatus, { "Content-Type": "application/json" });
           response.end(JSON.stringify({ ok: false, code: errorCodes[responseStatus], error: "Internal error details" }));
@@ -146,7 +153,7 @@ test("the chat shows localised Tutor errors and feedback notices in the same dis
         import { flushSync } from 'react-dom';
         import { TutorChat } from './components/portal/TutorChat';
         const root = createRoot(document.getElementById('root'));
-        window.mount = (props) => { flushSync(() => { root.render(React.createElement(TutorChat, props)); }); };
+        window.mount = (props) => { flushSync(() => { root.render(props ? React.createElement(TutorChat, props) : null); }); };
       `,
       resolveDir: PROJECT_ROOT,
       loader: "tsx",
@@ -159,6 +166,28 @@ test("the chat shows localised Tutor errors and feedback notices in the same dis
   try {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    for (const locale of ["en-GB", "zh-CN"] as const) {
+      const page = await browser.newPage();
+      const labels = getMessages(locale);
+      let reads = 0;
+      await page.route("**/api/ai-tutor?**", async route => {
+        reads++;
+        if (reads < 3) return route.fulfill({ status: 503, json: { error: "Internal error details" } });
+        return route.continue();
+      });
+      await page.goto(origin);
+      await page.evaluate(props => (window as unknown as { mount(value: unknown): void }).mount(props),
+        { locale, courseId: "course", lessonId: "lesson", copy });
+      await page.getByText(labels.learning.tutorErrors.historyError, { exact: true }).waitFor({ timeout: 5000 });
+      assert.equal(reads, 2, "only one automatic retry");
+      assert.equal(await page.locator(".tutor-empty").count(), 0);
+      assert.equal(await page.locator(".tutor-composer button").isDisabled(), true);
+      await page.getByRole("button", { name: labels.assessmentRecords.retry, exact: true }).click();
+      await page.getByText("Earlier answer", { exact: true }).waitFor({ timeout: 3000 });
+      assert.equal(reads, 3);
+      assert.equal(submissions.length, 0);
+      await page.close();
+    }
     for (const locale of ["en-GB", "zh-CN"] as const) for (const status of [502, 503, 504, 409]) {
       responseStatus = status;
       const page = await browser.newPage();
@@ -185,7 +214,7 @@ test("the chat shows localised Tutor errors and feedback notices in the same dis
           ? ["反馈功能暂不可用。", "当前账号已开启反馈。", "当前账号已关闭反馈。"]
           : ["Feedback is currently unavailable.", "Feedback is on for your account.", "Feedback is off for your account."];
         const composer = page.locator(".tutor-composer textarea");
-        const feedbackAction = page.getByRole("button", { name: locale === "zh-CN" ? "反馈此回答" : "Give feedback" });
+        const feedbackAction = page.getByRole("checkbox", { name: locale === "zh-CN" ? "反馈此回答" : "Give feedback" });
         assert.equal(await feedbackAction.count(), 0);
         for (const [index, command] of ["[feedback:on]", "[feedback:on]", "[feedback:off]"].entries()) {
           feedbackAvailable = index === 1;
@@ -203,13 +232,16 @@ test("the chat shows localised Tutor errors and feedback notices in the same dis
           if (index === 1) {
             await feedbackAction.waitFor();
             assert.equal(await feedbackAction.innerText(), "");
-            assert.ok(await feedbackAction.evaluate(button => {
-              const copyControl = button.previousElementSibling?.querySelector("summary");
-              return Boolean(button.querySelector("svg") && copyControl && copyControl.getBoundingClientRect().right <= button.getBoundingClientRect().left);
+            assert.ok(await feedbackAction.evaluate(check => {
+              const avatar = check.nextElementSibling;
+              const copyControl = check.closest(".tutor-message-row")?.querySelector("summary");
+              return Boolean(copyControl && avatar?.classList.contains("tutor-avatar-ai") && check.getBoundingClientRect().right <= avatar.getBoundingClientRect().left);
             }));
             await feedbackAction.click();
-            const form = page.getByRole("dialog", { name: locale === "zh-CN" ? "反馈这段对话" : "Give feedback on this conversation" });
-            await form.getByRole("button", { name: getMessages(locale).learning.tutorErrorClose }).click();
+            const form = page.locator(".tutor-turn-feedback");
+            assert.equal(await feedbackAction.isChecked(), true);
+            await form.getByRole("button", { name: locale === "zh-CN" ? "取消反馈" : "Cancel feedback" }).click();
+            assert.equal(await feedbackAction.isChecked(), false);
             await page.reload();
             await mount();
             await feedbackAction.waitFor();
@@ -342,6 +374,30 @@ test("the chat shows localised Tutor errors and feedback notices in the same dis
     await fresh.getByText("Answer to Only the new question", { exact: true }).waitFor();
     assert.equal(await fresh.getByText("Original answer", { exact: true }).count(), 0);
     assert.equal(submissions.at(-1)?.conversationId, conversationId);
+    const interrupted = new Promise<ServerResponse>(resolve => { holdReply = resolve; });
+    await fresh.locator(".tutor-composer textarea").fill("Question in flight");
+    await fresh.getByRole("button", { name: copy.send, exact: true }).click();
+    const partial = await interrupted;
+    await fresh.getByText("Partial preview", { exact: true }).waitFor();
+    const mount = (props: unknown) => fresh.evaluate(value => (window as unknown as { mount(props: unknown): void }).mount(value), props);
+    await mount(null);
+    holdReply = undefined;
+    partial.end();
+    await mount({ locale: "en-GB", courseId: "course", lessonId: "lesson", copy });
+    await fresh.getByText("Answer to Only the new question", { exact: true }).waitFor();
+    assert.equal(await fresh.getByText("Question in flight", { exact: true }).count(), 0);
+    assert.equal(await fresh.getByText("Partial preview", { exact: true }).count(), 0);
+    await fresh.locator(".tutor-composer textarea").fill("Previous lesson draft");
+    let blockedReads = 0;
+    await fresh.route("**/api/ai-tutor?**", route => {
+      blockedReads++;
+      return route.fulfill({ status: 403, json: { error: "denied" } });
+    });
+    await mount({ locale: "zh-CN", courseId: "course", lessonId: "other", copy });
+    await fresh.getByText(getMessages("zh-CN").learning.tutorErrors.historyError, { exact: true }).waitFor();
+    assert.equal(blockedReads, 1, "access failures are not retried");
+    assert.equal(await fresh.locator(".tutor-composer textarea").inputValue(), "");
+    assert.equal(await fresh.getByText("Answer to Only the new question", { exact: true }).count(), 0);
     await fresh.close();
   } finally {
     await browser.close();

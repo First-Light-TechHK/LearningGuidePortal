@@ -11,9 +11,17 @@ import { getMessages } from "../../lib/i18n/messages";
 
 test("Subscription products start collapsed, expand independently, preserve billing errors and work in both locales", async () => {
   const bundle = await build({
-    stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {PortalHeader} from './components/portal/PortalHeader';import {SubscriptionManager} from './components/portal/SubscriptionManager';import {AccountNav} from './components/portal/AccountNav';import {getMessages} from './lib/i18n/messages';import styles from './components/portal/subscription-records.module.css';const root=createRoot(document.getElementById('root'));window.mount=props=>root.render(<main className="portal-page portal-account-page subscription-design-page"><PortalHeader locale={props.locale} signedIn active="my-learning" displayName="M"/><AccountNav locale={props.locale} copy={getMessages(props.locale).account}/><section className="portal-section portal-section-first"><h1>{getMessages(props.locale).account.subscription}</h1><p className="subscription-page-intro">{getMessages(props.locale).subscriptionDesign.intro}</p><SubscriptionManager key={props.key} {...props} copy={getMessages(props.locale).learning}/></section><footer className="portal-footer" dangerouslySetInnerHTML={{__html:props.footer}}/></main>);`, resolveDir: process.cwd(), loader: "tsx" },
+    stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {PortalHeader} from './components/portal/PortalHeader';import {SubscriptionManager} from './components/portal/SubscriptionManager';import {SubscriptionManager as EnabledManager} from 'enabled-manager';import {SubscriptionHeading} from './components/portal/SubscriptionHeading';import {AccountNav} from './components/portal/AccountNav';import {getMessages} from './lib/i18n/messages';import styles from './components/portal/subscription-records.module.css';const root=createRoot(document.getElementById('root'));window.mount=props=>{const Manager=props.enableResume?EnabledManager:SubscriptionManager;root.render(<main className="portal-page portal-account-page subscription-design-page"><PortalHeader locale={props.locale} signedIn active="my-learning" displayName="M"/><AccountNav locale={props.locale} copy={getMessages(props.locale).account}/><section className="portal-section portal-section-first"><SubscriptionHeading locale={props.locale}/><Manager key={props.key} {...props} copy={getMessages(props.locale).learning}/></section><footer className="portal-footer" dangerouslySetInnerHTML={{__html:props.footer}}/></main>);}`, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, outfile: "subscription.js", platform: "browser", external: ["/portal/*"], jsx: "automatic", loader: { ".css": "local-css" }, define: { "process.env.NODE_ENV": '"production"' },
     plugins: [{ name: "next", setup(builder) {
+      // Isolated fixture for the retained code path. The source file and production flag stay untouched.
+      builder.onResolve({ filter: /^enabled-manager$/ }, () => ({ path: path.resolve("components/portal/SubscriptionManager.tsx"), namespace: "enabled" }));
+      builder.onLoad({ filter: /.*/, namespace: "enabled" }, async args => {
+        const source = await readFile(args.path, "utf8");
+        const flag = "const SHOW_AUTO_RENEWAL_RESUME = false;";
+        assert.equal(source.split(flag).length, 2);
+        return { resolveDir: path.dirname(args.path), loader: "tsx", contents: source.replace(flag, "const SHOW_AUTO_RENEWAL_RESUME = true;") };
+      });
       builder.onResolve({ filter: /^next\/(image|link|navigation)$/ }, args => ({ path: args.path, namespace: "mock" }));
       builder.onLoad({ filter: /.*/, namespace: "mock" }, args => ({ resolveDir: process.cwd(), contents: args.path === "next/navigation" ? `export function usePathname(){return location.pathname};const __router={push(){},replace(){},refresh(){},back(){},prefetch(){}};export function useRouter(){return __router};export const useSearchParams=()=>new URLSearchParams(location.search);` : args.path === "next/link" ? `import React from 'react';export default function Link({prefetch,...props}){return <a {...props}/ >}` : `import React from 'react';export default function Image({unoptimized,...props}){return <img {...props}/ >}`, loader: "tsx" }));
     } }],
@@ -27,14 +35,15 @@ test("Subscription products start collapsed, expand independently, preserve bill
   } }] });
   const filename = path.resolve(output, "footer.cjs"); await writeFile(filename, footerBundle.outputFiles[0].text);
   const Footer = createRequire(import.meta.url)(filename).PortalFooter;
-  const make = (id: string, name: string, state = "active", validTo = "2026-11-15") => ({ id, scope: name === "Everything" ? "everything" : "category", scopeId: name, device: "pc", source: "purchase", state, validFrom: "2026-05-16", validTo, graceEndsAt: state === "grace" ? "2026-10-18" : undefined, stripeSubscriptionId: "stripe-" + id, stripeCustomerId: "customer", plan: { id: "plan-" + id, name, scope: name === "Everything" ? "everything" : "category", scopeId: name } });
-  const chinese = make("chinese", "Chinese Humanities", "grace"), science = make("science", "Science"), european = make("european", "European Humanities", "cancel_at_period_end", "2026-10-31"), expired = make("expired", "Everything", "expired", "2026-06-30");
+  const make = (id: string, name: string, state = "active", validTo = "2026-11-15") => ({ id, scope: name === "Everything" ? "everything" : "category", scopeId: name, device: "pc", source: "purchase", state, validFrom: "2026-05-16", validTo, graceEndsAt: state === "grace" ? "2026-10-18T16:00:00Z" : undefined, stripeSubscriptionId: "stripe-" + id, stripeCustomerId: "customer", plan: { id: "plan-" + id, name, scope: name === "Everything" ? "everything" : "category", scopeId: name } });
+  const chinese = make("chinese", "Chinese Humanities", "grace"), science = make("science", "Science", "active", "2027-04-13T18:00:00Z"), european = make("european", "European Humanities", "cancel_at_period_end", "2026-10-31"), expired = make("expired", "Everything", "expired", "2026-06-30");
   const order = (sub: ReturnType<typeof make>, id: string, status = "paid", createdAt = "2026-05-17") => ({ id, stripeSubscriptionId: sub.stripeSubscriptionId, status, amountMinor: 3900, currency: "usd", paymentMode: "stripe", stripeInvoiceId: status === "paid" ? "invoice-" + id : null, createdAt, servicePeriodStart: status === "paid" ? "2026-05-16" : null, servicePeriodEnd: status === "paid" ? sub.validTo : null, plan: sub.plan });
-  const currentOrders = [order(science, "science-paid"), order(science, "science-failed", "failed", "2026-05-16"), { ...order(science, "science-old", "paid", "2025-11-16"), servicePeriodStart: "2025-11-16", servicePeriodEnd: "2026-05-15" }, order(chinese, "chinese-paid"), order(european, "european-paid"), order(expired, "expired-paid")];
+  const currentOrders = [{ ...order(science, "science-paid"), paidAt: "2026-05-18T18:00:00Z", servicePeriodStart: "2026-05-18T18:00:00Z" }, order(science, "science-failed", "failed", "2026-05-16"), { ...order(science, "science-old", "paid", "2025-11-16"), servicePeriodStart: "2025-11-16", servicePeriodEnd: "2026-05-15" }, order(chinese, "chinese-paid"), order(european, "european-paid"), order(expired, "expired-paid")];
   try { for (const locale of ["en-GB", "zh-CN"] as const) {
-    const copy = getMessages(locale), page = await browser.newPage({ viewport: { width: 1440, height: 1563 } });
+    const copy = getMessages(locale), page = await browser.newPage({ timezoneId: "Europe/London", viewport: { width: 1440, height: 1563 } });
     await page.clock.setFixedTime(new Date("2026-10-13T00:00:00Z"));
-    const requests: any[] = []; let reject = true;
+    const requests: any[] = []; let reject = true, renewalQueries = 0;
+    await page.route("**/*", route => route.abort());
     await page.route("http://subscription.test/**", async route => {
       const pathname = new URL(route.request().url()).pathname;
       if (pathname === "/api/subscription") {
@@ -42,7 +51,11 @@ test("Subscription products start collapsed, expand independently, preserve bill
         const body = route.request().postDataJSON();
         return route.fulfill({ status: reject ? 503 : 200, json: reject ? { code: "provider_unavailable" } : { subscription: { ...science, state: body.action === "resume" ? "active" : "cancel_at_period_end" } } });
       }
-      if (pathname === "/api/subscription/portal") return route.fulfill({ status: 503, json: { error: "Fixture billing failure" } });
+      if (pathname === "/api/subscription/portal") {
+        renewalQueries++;
+        assert.deepEqual(route.request().postDataJSON(), { action: "pay", subscriptionId: "chinese", locale });
+        return route.fulfill({ status: 503, json: { error: "Fixture billing failure" } });
+      }
       if (pathname.startsWith("/portal/")) return route.fulfill({ body: await readFile(path.join("public", pathname)), contentType: pathname.endsWith("svg") ? "image/svg+xml" : "image/png" });
       return route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' });
     });
@@ -64,7 +77,13 @@ test("Subscription products start collapsed, expand independently, preserve bill
     };
     await mount("categories", [chinese, science, european, expired], currentOrders);
     await card("science").waitFor();
+    const validUntil = locale === "en-GB" ? "14 Apr 2027" : "2027年4月14日";
+    assert.equal(await card("science").locator('[data-state="active"] > span').textContent(), validUntil);
+    assert.equal(await card("chinese").locator('[data-state="grace"] > span').textContent(), locale === "en-GB" ? "19 Oct 2026" : "2026年10月19日");
     await checkIntroSpacing();
+    assert.equal(await page.locator('a[href*="/payment/orders"],a[href*="/subscription/orders"]').count(), 0);
+    assert.equal(await card("european").getByText(copy.subscriptionDesign.turnOnRenewal).count(), 0);
+    assert.equal(await card("european").locator('[data-state="cancel_at_period_end"] > div').count(), 0);
     await page.locator(".account-menu-trigger").click();
     assert.equal(await page.locator(".account-menu-identity strong").innerText(), "M");
     assert.equal(await page.locator(".account-menu-identity div span").count(), 0);
@@ -84,6 +103,13 @@ test("Subscription products start collapsed, expand independently, preserve bill
     });
     assert.equal(await history.getAttribute("aria-hidden"),"false");
     await history.evaluate(element=>element.getAnimations().forEach(animation=>animation.finish()));
+    const dates = await history.locator("tbody tr td:first-child").allTextContents();
+    const period = await history.locator("tbody tr td:nth-child(4)").allTextContents();
+    assert.ok(period.includes((locale === "en-GB" ? "19 May 2026" : "2026年5月19日") + " – " + validUntil));
+    assert.ok(dates.includes(locale === "en-GB" ? "19 May 2026" : "2026年5月19日"));
+    assert.ok(!dates.includes(locale === "en-GB" ? "18 May 2026" : "2026年5月18日"));
+    assert.ok(dates.includes(copy.orderManagement.notRecorded));
+    assert.ok(!dates.includes(locale === "en-GB" ? "17 May 2026" : "2026年5月17日"));
     const expandedHeight=await history.evaluate(element=>element.getBoundingClientRect().height);
     assert.ok(expandedHeight>0);
     await historyToggle.click();
@@ -127,13 +153,16 @@ test("Subscription products start collapsed, expand independently, preserve bill
 
     await card("chinese").getByRole("button", { name: copy.learning.payNow , exact: true }).click();
     const billingError = card("chinese").getByRole("alert");
-    await billingError.waitFor(); assert.equal(await billingError.textContent(), "Fixture billing failure");
+    await billingError.waitFor();
+    assert.equal(renewalQueries, 4);
+    assert.equal(await billingError.textContent(), copy.subscriptionDesign.billingFailed);
+    assert.doesNotMatch(await billingError.innerText(), /Fixture billing failure/);
     assert.equal(await page.getByRole("alert").count(), 1);
     const cancel = card("science").getByRole("button", { name: copy.subscriptionDesign.cancelRenewal, exact: true });
     await cancel.click(); const dialog = page.getByRole("dialog"); await dialog.waitFor();
     assert.equal(await dialog.locator("strong").textContent(), locale === "zh-CN" ? "分类 • 科学" : "Category • Science");
     assert.equal(await dialog.getByRole("button").count(), 3);
-    assert.ok((await dialog.textContent())?.includes("15 Nov 2026") || locale === "zh-CN");
+    assert.ok((await dialog.locator("#cancel-access-note").textContent())?.includes(validUntil));
     await dialog.getByRole("button", { name: copy.cancelDesign.keep, exact: true }).click();
     await dialog.waitFor({ state: "detached" }); assert.equal(requests.length, 0);
     await cancel.click(); await dialog.waitFor();
@@ -165,17 +194,10 @@ test("Subscription products start collapsed, expand independently, preserve bill
     assert.equal(await card("science").getByText(copy.subscriptionDesign.renewalCanceled, { exact: true }).count(), 1);
     assert.equal(await card("science").getByRole("button", { name: copy.subscriptionDesign.cancelRenewal }).count(), 0);
     const resume = card("science").getByRole("button", { name: copy.subscriptionDesign.turnOnRenewal, exact: true });
-    reject = true;
-    await resume.click();
-    const renewalError = card("science").getByRole("alert");
-    await renewalError.waitFor();
-    assert.equal(await renewalError.textContent(), copy.subscriptionErrors.provider_unavailable);
-    assert.equal(await page.getByRole("alert").count(), 1);
-    reject = false;
-    await resume.click();
-    await card("science").getByRole("button", { name: copy.subscriptionDesign.cancelRenewal, exact: true }).waitFor();
-    assert.equal(await page.getByRole("alert").count(), 0);
-    assert.equal(requests.at(-1).action, "resume");
+    assert.equal(await resume.count(), 0);
+    assert.equal(await card("science").locator('[data-state="cancel_at_period_end"] > div').count(), 0);
+    assert.equal(await card("science").getByText(copy.subscriptionDesign.turnOnRenewal, { exact: true }).count(), 0);
+    assert.equal(requests.length, 2);
     for (const width of [390, 320]) { await page.setViewportSize({ width, height: 844 }); await checkIntroSpacing(); assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false); await page.screenshot({ path: `${output}/${locale}-current-v4-${width}.png`, fullPage: true }); }
     await page.emulateMedia({reducedMotion:"reduce"});
     await historyToggle.click();
@@ -214,7 +236,7 @@ test("Subscription products start collapsed, expand independently, preserve bill
     await card("everything").locator('img[src="/test-product.png"]').waitFor();
     await mount("pending-upgrade", [science], [{ ...order(science, "pending-upgrade", "pending"), kind: "upgrade", quoteId: "quote-pending", upgradeProration: { subscriptionId: science.stripeSubscriptionId } }]);
     await card("science").getByRole("button", { name: copy.subscriptionDesign.cancelRenewal, exact: true }).waitFor();
-    assert.equal(await page.getByRole("link", { name: copy.orderManagement.viewOrders }).count(), 0);
+    assert.equal(await page.locator('a[href*="/payment/orders"],a[href*="/subscription/orders"]').count(), 0);
     assert.equal(await card("science").locator(`a[href="/${locale}/subscription?upgradeFrom=science"]`).count(), 1);
     await card("science").getByRole("button", { name: copy.subscriptionDesign.paymentHistory }).click();
     assert.equal(await card("science").getByText(copy.subscriptionDesign.noHistory).isVisible(), true);
@@ -235,8 +257,39 @@ test("Subscription products start collapsed, expand independently, preserve bill
         return wrapper.scrollWidth > wrapper.clientWidth + 1 || Array.from(element.querySelectorAll("th,td")).some(cell => cell.scrollWidth > cell.clientWidth + 1);
       }), false, `${locale} ${width}px: long amounts, statuses, dates and upgrade notes fit`);
     }
+    await page.clock.setFixedTime(new Date("2027-01-02T00:00:00Z"));
+    const paidAt = "2026-12-31T18:00:00Z";
+    const sameOrder = { ...make("science", "Science", "active", "2027-06-30T18:00:00Z"), validFrom: paidAt };
+    await mount("hkt-boundary", [sameOrder], [{ ...order(sameOrder, "order-hkt", "paid", "2026-12-31T17:55:00Z"), paidAt, servicePeriodStart: paidAt }]);
+    await historyToggle.click();
+    const start = locale === "en-GB" ? "1 Jan 2027" : "2027年1月1日";
+    const end = locale === "en-GB" ? "1 Jul 2027" : "2027年7月1日";
+    assert.equal(await history.locator("tbody tr td:first-child").textContent(), start);
+    assert.equal(await history.locator("tbody tr td:nth-child(4)").textContent(), start + " – " + end);
+    await history.evaluate(element=>element.getAnimations().forEach(animation=>animation.finish()));
+    await page.screenshot({ path: `${output}/${locale}-order-hkt.png`, fullPage: true });
+    await page.clock.setFixedTime(new Date("2026-10-13T00:00:00Z"));
     await mount("empty", [], []); await page.locator('a.portal-button[href$="/subscription"]').waitFor();
     assert.equal(await page.locator('[data-subscription-id]').count(), 0);
+    const off = { ...science, state: "cancel_at_period_end" };
+    await mount("after-sign-in", [off], currentOrders);
+    await card("science").getByText(copy.subscriptionDesign.renewalCanceled, { exact: true }).waitFor();
+    assert.equal(await resume.count(), 0);
+    await mount("after-refresh", [off, chinese], currentOrders);
+    await card("chinese").getByRole("button", { name: copy.learning.payNow, exact: true }).waitFor();
+    assert.equal(await resume.count(), 0);
+    await page.evaluate(props => (window as any).mount(props), { key: "enabled", enableResume: true, locale, footer, initialSubscriptions: [off], initialOrders: currentOrders });
+    reject = true;
+    await resume.click();
+    const renewalError = card("science").getByRole("alert");
+    await renewalError.waitFor();
+    assert.equal(await renewalError.textContent(), copy.subscriptionErrors.provider_unavailable);
+    assert.equal(await page.getByRole("alert").count(), 1);
+    reject = false;
+    await resume.click();
+    await card("science").getByRole("button", { name: copy.subscriptionDesign.cancelRenewal, exact: true }).waitFor();
+    assert.equal(await page.getByRole("alert").count(), 0);
+    assert.equal(requests.at(-1).action, "resume");
     await page.close();
   } } finally { await browser.close(); delete (globalThis as any).subscriptionFooter; }
 });

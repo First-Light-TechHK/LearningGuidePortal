@@ -15,23 +15,37 @@ function formatTime(value: string | undefined, locale: Locale) {
 }
 
 export function TutorMessage({ locale, courseId, role, content, createdAt, busy, you, copyText, onRetry, onUndo,
-  disabled, children, extraActions, retryLabel, undoLabel }: {
+  disabled, children, extraActions, retryLabel, undoLabel, picked, selection }: {
   locale: Locale; courseId?: string; role: "assistant" | "user"; content: string; createdAt?: string;
   busy?: boolean; you: string; copyText?: (text: string) => void;
   onRetry?: () => void; onUndo?: () => void; disabled?: boolean; children?: ReactNode;
   extraActions?: ReactNode; retryLabel?: string; undoLabel?: string;
+  picked?: boolean;
+  selection?: { label: string; disabled: boolean; toggle: () => void };
 }) {
   const actions = getMessages(locale).learning;
   const assistant = role === "assistant";
   const retry = retryLabel ?? actions.tutorRetry;
   const undo = undoLabel ?? actions.tutorUndo;
-  return <div className={`tutor-message-row ${role}`}>
+  return <div className={`tutor-message-row ${role}${picked ? " tutor-picked" : ""}`}>
     <div className="tutor-message-line">
       <div className="tutor-message-bubble-wrap">
+        {selection && <input type="checkbox" className="tutor-turn-check" aria-label={selection.label}
+          checked={!!picked} disabled={selection.disabled} onChange={event => {
+            const input = event.currentTarget;
+            selection.toggle();
+            if (input.checked) requestAnimationFrame(() => input.scrollIntoView({ block: "nearest" }));
+          }} />}
         <span className={`tutor-avatar ${assistant ? "tutor-avatar-ai" : "tutor-avatar-user"}`} aria-hidden="true">
           {assistant ? "AI" : Array.from(you)[0]}
         </span>
-        <div className={`tutor-message ${role}`}>{content ? <TutorAnswer text={content} courseId={courseId} sourcesLabel={actions.tutorSources} locale={locale}/> : (busy ? <p>...</p> : null)}</div>
+        <div className={`tutor-message ${role}`} onClick={selection && !selection.disabled ? event => {
+          if ((event.target as Element).closest("a, button, input, select, textarea, summary, [role=button]")) return;
+          if (window.getSelection()?.type === "Range") return;
+          const check = event.currentTarget.parentElement?.querySelector<HTMLInputElement>(".tutor-turn-check");
+          check?.focus({ preventScroll: true });
+          check?.click();
+        } : undefined}>{content ? <TutorAnswer text={content} courseId={courseId} sourcesLabel={actions.tutorSources} locale={locale}/> : (busy ? <p>...</p> : null)}</div>
         {createdAt && <time className="tutor-message-time" dateTime={createdAt}>{formatTime(createdAt, locale)}</time>}
       </div>
     </div>

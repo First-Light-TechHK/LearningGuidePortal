@@ -6,6 +6,7 @@ import {
   deleteConversation,
   getConversation,
   readEnrolledCourseAccess,
+  resolveTutorSend,
   resetTutorConversation,
   saveTutorReplyIfUnchanged,
   trimLastTutorTurn,
@@ -152,7 +153,13 @@ async function sendTutorRequest(
     const lessonId = body.lessonId || course.sections[0]?.lessons[0]?.id;
     if (!lessonId) return jsonError("Lesson not found.", 404);
     const requestedMode = body.mode === "socratic" || body.mode === "lecture" ? body.mode : undefined;
-    const conversation = await getConversation(user.id, body.conversationId, course.id, lessonId, requestedMode ?? "lecture");
+    if (body.eventId !== undefined && (typeof body.eventId !== "string" || !/^[a-f0-9-]{36}$/i.test(body.eventId))) {
+      return jsonError("Invalid event.", 400);
+    }
+    if (body.conversationId != null && typeof body.conversationId !== "string") return jsonError("Invalid conversation.", 400);
+    const target = await resolveTutorSend(user.id, course.id, lessonId, requestedMode ?? "lecture", body.conversationId, body.eventId);
+    if (!target) return jsonError("Conversation changed.", 409, "AI_TUTOR_CONVERSATION_CHANGED");
+    const { conversation, initialConversationHash } = target;
     const lastUser = conversation.messages.findLastIndex((item) => item.role === "user");
     if (body.action === "retry" && (conversation.id !== body.conversationId || lastUser < 0 || conversation.messages[lastUser].createdAt !== body.lastUserAt)) {
       return jsonError("Conversation changed.", 409, "AI_TUTOR_CONVERSATION_CHANGED");
@@ -184,26 +191,29 @@ async function sendTutorRequest(
     const previousTurn = body.action === "retry" ? conversation.messages[lastUser] : undefined;
     // Keep the old turn until the replacement has streamed successfully.
     const history = previousTurn ? conversation.messages.slice(0, lastUser) : conversation.messages;
+    // Number before the 40-message retention window is applied. Legacy histories
+    // without a known starting point must not be renumbered from a truncated list.
+    const priorNumber = history.at(-1)?.turnNumber;
+    const turnNumber = previousReply?.turnNumber ?? (history.length === 0 ? 1 : priorNumber ? priorNumber + 1 : undefined);
     const structured = request.headers.get("Accept") === "application/x-ndjson";
     const refs = structured && body.lessonId === lessonId
-      ? await publishedCourseware(course.slug, lessonId, request.signal).catch(() => [])
+      ? await publishedCourseware(course.slug, lessonId, request.signal, course).catch(() => [])
       : [];
     const candidates = refs.filter((item) => item.recommend).slice(0, 8);
     const question = body.action === "retry" ? previousTurn?.coursewareQuestion
       : structured && body.lessonId === lessonId ? validatedCoursewareQuestion(body.courseware, refs, conversation) : null;
     const coursewareContext = structured ? tutorCoursewareContext(candidates, question ?? null) : undefined;
 
-    if (body.eventId !== undefined && (typeof body.eventId !== "string" || !/^[a-f0-9-]{36}$/i.test(body.eventId))) {
-      return jsonError("Invalid event.", 400);
-    }
-    const operation = body.eventId ? { id: body.eventId, hash: createHash("sha256")
-      .update(JSON.stringify([mode, message, locale, body.action, body.lastUserAt, question])).digest("hex") } : undefined;
+    const operation = body.eventId ? { id: body.eventId, initialConversationHash, hash: createHash("sha256")
+      .update(JSON.stringify([mode, message, locale, body.action, body.lastUserAt, body.courseware])).digest("hex") } : undefined;
     const replay = operation && conversation.messages.find(item => item.operation?.id === operation.id);
     if (replay && operation) {
       if (replay.operation?.hash !== operation.hash || replay !== conversation.messages.at(-1) || lastUser < 0) {
         return jsonError("Conversation changed.", 409, "AI_TUTOR_CONVERSATION_CHANGED");
       }
       const chunks: TutorCoursewareEvent[] = [{ delta: replay.content }];
+      if (replay.courseware) chunks.push({ courseware: replay.courseware });
+      if (replay.coursewareSuggestion) chunks.push({ coursewareSuggestion: replay.coursewareSuggestion });
       chunks.push({ done: true, userCreatedAt: conversation.messages[lastUser].createdAt });
       return new Response(structured ? chunks.map(chunk => JSON.stringify(chunk) + "\n").join("") : replay.content, {
         headers: replyHeaders(replay.id!),
@@ -276,7 +286,7 @@ async function sendTutorRequest(
           const messages: ProductConversation["messages"] = [
             ...history,
             userMessage,
-            { id: answerId, ...(operation && { operation }), mode, runtime, role: "assistant", content: answer, createdAt: new Date().toISOString(), ...(courseware ? { courseware } : {}), ...(coursewareSuggestion ? { coursewareSuggestion } : {}) },
+            { id: answerId, turnNumber, ...(operation && { operation }), mode, runtime, role: "assistant", content: answer, createdAt: new Date().toISOString(), ...(courseware ? { courseware } : {}), ...(coursewareSuggestion ? { coursewareSuggestion } : {}) },
           ];
           const saved = await saveTutorReplyIfUnchanged({ ...conversation, mode, messages }, conversation.messages, conversation.messages.length > 0, signal);
           if (!saved) throw new Error("AI Tutor conversation changed.");

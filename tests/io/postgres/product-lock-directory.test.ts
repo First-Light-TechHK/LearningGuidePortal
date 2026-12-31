@@ -8,6 +8,77 @@ import { Client } from 'pg';
 import { ensureOrmRuntime, hydrateOrmFromSql, ORM_RUNTIME_DDL, persistProductSnapshot } from '../../../services/ormRuntime';
 import { postgresSsl } from '../../../services/persistence/db';
 
+test('a mixed snapshot preserves independent positions, non-product rows and billing updates', {
+  skip: !process.env.NOTIFICATION_QA_DATABASE_URL,
+}, async () => {
+  const url = process.env.NOTIFICATION_QA_DATABASE_URL!;
+  const db = new Client({ connectionString: url, ssl: postgresSsl(url) });
+  await db.connect();
+  try {
+    const schema = 'mixed_' + randomUUID().replaceAll('-', '');
+    await db.query('BEGIN');
+    await db.query('CREATE SCHEMA ' + schema);
+    await db.query('SET LOCAL search_path TO ' + schema);
+    await db.query(ORM_RUNTIME_DDL);
+    await db.query("INSERT INTO orm_rows(table_name,id,payload,updated_at) VALUES ('extension','extra','{}',now()),('quotes','old','{}',now())");
+    const snapshot = {
+      courses: Array.from({length:999}, (_,i) => ({id:'c'+i})),
+      users: [{id:'u1'}, {id:'u2'}, {id:'u1',name:'winner'}],
+      orders: [{id:'paid'}], subscriptions: [{id:'s'}], quotes: [],
+      dataMigrations: Array.from({length:1001}, (_,i) => 'migration'+i),
+      catalogueMigrations: ['migration0'],
+    };
+    const read = async () => (await db.query("SELECT table_name,id,payload,study_position::text AS pos,ctid::text AS tuple FROM orm_rows WHERE table_name IN ('users','orders','subscriptions','extension','quotes') ORDER BY table_name,id")).rows;
+    await persistProductSnapshot(snapshot, db);
+    const before = await read();
+    assert.deepEqual(before.map(r => [r.table_name,r.id,r.pos]), [
+      ['extension','extra',null], ['orders','paid','1'], ['subscriptions','s','1'], ['users','u1','2'], ['users','u2','1'],
+    ]);
+    assert.equal(before[3].payload.name,'winner');
+    await persistProductSnapshot(snapshot, db);
+    const after = await read();
+    assert.equal(after[3].tuple,before[3].tuple);
+    assert.notEqual(after[1].tuple,before[1].tuple);
+    assert.notEqual(after[2].tuple,before[2].tuple);
+    assert.equal((await db.query('SELECT COUNT(*)::int AS n FROM data_migrations')).rows[0].n,1001);
+  } finally {
+    try { await db.query('ROLLBACK'); } finally { await db.end(); }
+  }
+});
+
+test('a mixed checkpoint consumes saved study order but backfills only missing grant positions', {
+  skip: !process.env.NOTIFICATION_QA_DATABASE_URL,
+}, async () => {
+  const url = process.env.NOTIFICATION_QA_DATABASE_URL;
+  assert.ok(url);
+  const db = new Client({ connectionString: url, ssl: postgresSsl(url) });
+  await db.connect();
+  try {
+    const schema = 'mixed_order_' + randomUUID().replaceAll('-', '');
+    await db.query('BEGIN');
+    await db.query('CREATE SCHEMA ' + schema);
+    await db.query('SET LOCAL search_path TO ' + schema);
+    await db.query(ORM_RUNTIME_DDL);
+    await db.query('CREATE TABLE app_files(path text, storage text, content text)');
+    await db.query(await readFile('db/migrations/073_study_order.sql', 'utf8'));
+    await db.query(`INSERT INTO orm_rows(table_name,id,payload)
+      SELECT name, id, jsonb_build_object('id',id)
+      FROM (VALUES ('studyRecords','z'),('studyRecords','a'),('entitlements','g')) x(name,id)`);
+    await db.query("INSERT INTO study_order_batches(start_at,ids) VALUES (0,ARRAY['z'])");
+    const snapshot = { studyRecords: [], entitlements: [] };
+    await hydrateOrmFromSql(snapshot, db);
+    assert.deepEqual(snapshot.studyRecords, [{ id: 'z' }, { id: 'a' }]);
+    assert.deepEqual(snapshot.entitlements, [{ id: 'g' }]);
+    await persistProductSnapshot(snapshot, db);
+    assert.deepEqual((await db.query('SELECT saved_study_order() AS ids')).rows[0].ids, []);
+    const { rows } = await db.query(`SELECT id, study_position::text AS pos FROM orm_rows
+      WHERE table_name IN ('studyRecords', 'entitlements') ORDER BY id`);
+    assert.deepEqual(rows, [{ id: 'a', pos: null }, { id: 'g', pos: '1' }, { id: 'z', pos: null }]);
+  } finally {
+    try { await db.query('ROLLBACK'); } finally { await db.end(); }
+  }
+});
+
 // Run only against an explicitly supplied disposable database.
 test('PostgreSQL product writes do not require a local lock directory', {skip: !process.env.NOTIFICATION_QA_DATABASE_URL}, async () => {
   const original = process.cwd();

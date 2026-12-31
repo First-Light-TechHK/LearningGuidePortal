@@ -14,11 +14,19 @@ Numbered text points carry the published preview boundary per point through prev
 
 ## 待支付订阅订单规则（2026-11-24）
 
+### 支付恢复与币种核验（V1.3）
+
+普通 Checkout 复用原始到期时间，Stripe 默认为 24 小时。升级 Checkout 在原订阅账期结束前预留 10 分钟，剩余不足 40 分钟时不再创建。是否可支付以核实后的 Stripe 状态为准。原订阅已过本地有效期时，仍需核实续费和未结账单。相同产品已收款或处于扣款中时禁止再次下单。
+
+订单的 `checkoutStage` 区分预留、准备、已发起、已关联、明确拒绝与结果未知。只有新流程中确认从未发出的预留或首次请求被明确拒绝时，才允许提前释放。网络超时保留原幂等键和请求摘要。后台分页查找丢失的 Checkout，未查完、证据冲突或已确认付款时不得按未付款关闭。
+
+报价保持原始 USD。实际金额、币种、收款时间和可核实的 Stripe 引用记录在 `reconciliation`。已确认的重复支付不得通过重试补发权益。历史外币支付须核实原 Price 币种选项、同一客户、账单、实收、续费及账期，且确认没有重叠权益。按原账期开通或核实已有全额退款，决议保存在 `historicalResolution`。这两个操作均不向 Stripe 发起资金变更。
+
 适用于同一账户的 Stripe 订阅购买和 Category → Everything 升级。免费试用的 Stripe 支付方式设置沿用独立的试用规则，DEV Demo 模拟付款也沿用原流程。
 
 | 已有待支付订单 | 用户操作或支付事件 | 系统处理 |
 |---|---|---|
-| 分类 A | 购买分类 B | 保留两笔订单，均可在独立订单页处理。 |
+| 分类 A | 购买分类 B | 两个分类互不覆盖，后台分别处理。 |
 | 分类 A，6 个月 | 再买分类 A，6 个月，价格相同 | Stripe 确认原支付页可继续时直接复用，保留原订单号。 |
 | 分类 A，6 个月 | 改买 12 个月，或同套餐有新价格 | 确认旧单关闭后，按已确认的新报价创建订单。 |
 | 一笔或多笔分类订单 | 购买 Everything | 核验所有重叠单，确认旧单关闭后再创建 Everything 订单。 |
@@ -27,9 +35,12 @@ Numbered text points carry the published preview boundary per point through prev
 | 升级 | 第二个分类付款生效 | 对旧升级单发起 Stripe 核验。可关闭时关闭，处理中或支付状态尚未确认时保留并同步。再次升级时使用当前资格和价格。现有规则下，同时拥有两个有效付费分类没有 Everything 升级资格。 |
 | 已含优惠券的升级 | Stripe Checkout 到期且未付款后再次升级 | 旧单进入过期历史。新报价复核源订阅和优惠券后，新订单自动应用仍有效且符合条件的抵扣。 |
 
-- 浏览报价只计算当前价格和是否有可复用候选。用户确认付款后才会关闭有冲突的旧单。15 分钟报价有效期和 Stripe Checkout 的有效期独立计算。Stripe 仍允许付款时，可从原订单继续付款。关闭网页不会取消订单。
+- 学员付款历史仅展示已支付及已退款记录。未付款订单保留在后台。只有重新确认购买并核实旧会话未付款且已关闭后才可替换缺失链接的 Checkout。普通购买、试用和抵扣升级经确认后按 USD 创建 Checkout，关闭 Adaptive Pricing。仅复用身份、价格、币种锁定和支付状态均已核实的会话。无法确认归属、已收取外币或仍在处理的交易禁止自动替换。
+- 确认购买后，服务端可以关闭归属已核实且未付款的冲突会话。同一报价需要替换旧单时，事务内分配新报价 ID 并保存 `replacesQuoteId`，原有效期和价格不变。重复提交使用同一替代报价。关闭网页不会取消订单。
+- 原报价到期不延长或缩短 Checkout，服务端记录 Stripe `expires_at`。创建前保存幂等键和请求摘要，重试只核对同一购买意图。关单意图与结果分开保存，部分关闭后不自动新购。
+- `payment-recovery-<环境>-<模式>.json` 在本地独立保存，托管环境使用 `app_files` 事务行。任务、租约、扫描范围和分页位置共同提交。网络查询不占用订单事务，写入前复查租约和退款。缺失的订阅及权益只按可信的原始付款和账期恢复。异常不自动退款。
 - Stripe 验证订单归属、原 Checkout 或历史升级 Invoice、金额和价格后，才会复用或尝试关单。多个重叠订单先全部核验。任何一笔处理中、无法确定状态或关单未确认时，保留该订单，并阻止创建新单。若核验发现已经付款，先同步原订单，使这次替换停止，再由用户重新报价。
-- Checkout 过期与明确取消分别保留在历史记录里。服务端在创建新订单时再次检查待支付冲突，避免多标签或多进程同时落下重叠订单。原订单 Checkout 仍用原订单号作 Stripe 幂等键。
+- Checkout 过期与明确取消分别保留在后台历史记录里。服务端在创建新订单时再次检查待支付冲突，避免多标签或多进程同时落下重叠订单。原订单 Checkout 仍用原订单号作 Stripe 幂等键。
 - 升级抵扣仍由后端校验并自动应用。6 个月抵扣 US$39，12 个月抵扣 US$78，仅首张账单生效，续费按 Everything 原价。普通订阅仍按套餐价格结算。
 
 Persistent Course learning mode (2026-11-19): the existing per-Course, per-context User preference and formal Study selectedMode represent the last explicit selection. The formal selectedMode recovers known choices where older automatic bookmark writes changed the User preference. Checkpoints continue recording actual mode and position without changing the chosen preference. Existing values and both mode bookmarks are retained. No migration is required.
@@ -184,6 +195,10 @@ Helpdesk tickets (migration `017_helpdesk_tickets.sql`, Portal is the single wri
 
 ## 3. 状态规则
 
+Application 评分继续使用 `lesson_assessments.record`。仅同一个 evaluationId、同一份提交及其绑定可恢复。可恢复失败保留私有 `assessmentJob`，去除到期调度和租约，记录冷却时间。人工恢复写入一次性事件、原版本和已用次数，使用现有末轮补全协议。成功后保留必要回执，清除补全证据。公开投影去掉任务、私有证据及教学上下文。旧失败记录缺少可信检查点时不恢复。更换答案使前一版本写入失效，已完成的历史结果保留。无需迁移或回填。
+
+自动准备最多 3 次，自动评分最多 4 次，总预算 6 分钟。人工恢复最多再准备一次和评分一次，有独立截止时间。预占后中断也计入次数。提交配额只统计新评估。教学反馈可能影响最终档位，四个维度显示齐全时仍可能处于 pending。只有完整成功才发布正式结果、启用对应 Tutor。
+
 Historical fixed upgrade compatibility (superseded for new payments by Stripe proration above): retain existing upgradePrice snapshots and callbacks for already-issued one-time Checkout sessions. Do not create new fixed $60/$120 upgrade payments or require their Price configuration for native upgrades.
 
 Knowledge-point progress revision: `ProductStudyRecord` adds optional `currentMode` and `knowledgePositions` (video/text → `{ lessonId, contentId }`); `ProductStudyEvent` adds optional `learningMode` and `contentId`. Identities, not client percentages or ordinal numbers, are persisted in existing JSONB/aggregate payloads. No relational DDL/backfill; historical lesson-only records remain readable until point-aware navigation. Server derives ordinal/denominator from active course content each time, excluding other modes and inactive content. Per-mode current positions can move backwards and cannot grant access. Course percentage reaching 100 is a position indicator, independent of an explicit complete-Lesson event or a video's >=98% completion prompt.
@@ -262,6 +277,10 @@ Reading metadata and course exhibit cards are user-requested samples generated f
 
 ## Real Understanding participation records (supersedes session-only assessment samples)
 
+Application evaluation recovery keeps the original submission, verified rows and private proof in the assessment record. A manual reservation retains the previous attempt counters until dispatch. A worker may release an undispatched reservation if the service becomes unavailable again. It cannot refund an expired lease where dispatch is uncertain.
+
+The latest provider observation uses the existing app_files storage or its local file equivalent. The key covers environment, course, course version and release. Each observation contains only a scope digest, time and availability. A success uses request start time and a refusal uses receipt time. A matching later success may reopen an eligible older failure. Historical provider_403 records require a valid checkpoint and a newer successful observation. There is no migration or bulk replay.
+
 lesson_assessments (015_lesson_assessments.sql) stores one current attempt per (user_id, course_id, lesson_id, kind), where kind is knowledge/application. version is a positive optimistic revision; last_event_id is a unique UUID retry key and payload_hash detects changed retry payloads. record JSONB stores bounded actual answers, self-ratings, current question/phase, server completion/updated timestamps. It does not store or accept an AI score. User identity is always derived from Session. Study, Order, Payment, Subscription and Entitlement records are independent. Snapshot/ORM product writes cannot overwrite assessment rows. Explicit local development uses an atomically replaced per-user/course file with an exclusive cross-process lock; managed environments fail closed without persistence. No historical UI sample progress/score is backfilled.
 
 Knowledge progress is explicitly rated cards / the existing six sample cards; its score is self-assessment only. Application progress is 0/1 until a nonblank answer is submitted and then 1/1; submitted is not AI evaluated. A lesson's participation is complete only with both Knowledge complete and Application submitted. Course progress counts those lessons against actual current lessons. Study explicit completion unlocks that lesson's test entry, not the displayed Study cursor/100% alone. Saved records remain owned by the same user, and current Entitlement remains required for reads/writes.
@@ -301,3 +320,7 @@ The worker claims a generation with an expiring lease, releases the database tra
 订阅类的 `enabled` 和 `locked` 保持原义。`SUB_RENEWAL_SUCCESS` 与 `SUB_UPGRADE_SUCCESS` 各有一个独立的 `emailEnabled`，初始为 `false`。英文和中文使用同一事件开关，文案分开保存。只对事件入库时允许的成功邮件保存变量和当时的中英文邮件文案。领取和实际发送时再次核对开关，按学员的当前语言取出原文案。缺少该快照的历史成功消息不补发。开关发生变化时取消该模板尚未发出的待办，重新开启不追补历史。邮件服务已接收的邮件无法撤回。站内信不受邮件开关影响，Stripe 收据按原规则运行。
 
 成功通知依赖本次账期已经生效且尚未结束。仅补记历史发票、已由新订阅替代、退款或已停止服务的事件，不能单凭发票状态生成续费成功通知。通知判断复用已有权益处理结果，不改订单和权益的写入条件。
+
+## 普通新购的 Stripe 订阅预览
+
+普通 Stripe 新购的 `ProductQuote.stripeSubscriptionPreview` 仅供确认页预览。它与同一报价的 Price、USD 金额绑定，开始时间取订阅明细 `period.start`，结束及预计续费日期共用 `period.end`，按 UTC 展示。正式订阅和权益仅使用验证后的实际账单周期。旧报价、试用、升级和 Demo 允许缺少该字段。

@@ -103,20 +103,55 @@ test("product snapshot upserts live rows and deletes ids that left the aggregate
       return { rows: [] };
     },
   });
-  assert.equal(sql.some((item) => item.text.includes("DELETE FROM orm_rows") && item.values[0] === "courses"), true);
-  assert.equal(sql.some((item) => item.text.includes("INSERT INTO orm_rows") && item.values[0] === "courses" && Array.isArray(item.values[1]) && item.values[1].includes("stoicism")), true);
+  const deletes = sql.filter(item => item.text.includes("DELETE FROM orm_rows") && item.values.includes("courses"));
+  assert.equal(deletes.length, 1);
+  assert.deepEqual(deletes[0].values[deletes[0].values.indexOf("courses") + 1], ["stoicism"]);
+  const batch = sql.find(item => item.text.includes("INSERT INTO orm_rows") && Array.isArray(item.values[0]) && item.values[0].includes("courses"));
+  assert.ok(batch);
+  assert.deepEqual(batch.values[0], ["courses", "users"]);
+  assert.deepEqual(batch.values[1], ["stoicism", "user-keep"]);
+  assert.deepEqual(batch.values[3], [1, 1]);
   assert.equal(sql.some((item) => item.text.includes("INSERT INTO orm_rows") && item.values[0] === "doc:portalContent"), true);
-  assert.equal(sql.some((item) => item.values[0] === "users" && Array.isArray(item.values[1]) && item.values[1].includes("user-keep")), true);
-  assert.equal(sql.some((item) => item.text.includes("INSERT INTO data_migrations") && item.values[0] === "001_add_stoicism"), true);
+  assert.deepEqual(sql.filter(item => item.text.includes("INSERT INTO data_migrations")).map(item => item.values[0]), [["001_add_stoicism"]]);
+});
+
+test("Checkout compares locked raw JSON and positions before omitting a complete unchanged collection", async () => {
+  const course = { id: "c", title: 'a, b: "quoted" \\ title' };
+  const stable = { table_name: "courses", id: "c", original: JSON.stringify(course).replace(',"title"', ', "title"'), study_position: "1" };
+  for (const [current, saved, expected] of [
+    [[course], [stable], 1],
+    [[course], [], 0],
+    [[course], [{ ...stable, study_position: "2" }], 0],
+    [[course, course], [stable], 0],
+    [[course], [{ ...stable, id: "other" }], 0],
+    [[{ id: "c", n: 9007199254740992 }], [{ ...stable, original: '{"id":"c","n":9007199254740993}' }], 0],
+    [[{ ...course, title: "new" }], [stable], 0],
+  ] as const) {
+    const sent: string[] = [];
+    const delta = { reason: "eligible" as const, checkMs: 0, skippedRows: 0, skippedBytes: 0, submittedRows: 0, submittedBytes: 0, batches: 0 };
+    await persistProductSnapshot({ courses: current, users: [{ id: "u" }], orders: [{ id: "o" }] }, {
+      query: async (sql, args = []) => {
+        if (sql.includes("FOR UPDATE")) return { rows: [...saved] };
+        if (sql.includes("FROM unnest($1::text[],") && Array.isArray(args[0])) sent.push(...args[0]);
+        return { rows: [] };
+      },
+    }, delta);
+    assert.equal(delta.skippedRows, expected);
+    assert.equal(sent.includes("courses"), !expected);
+    assert.ok(sent.includes("orders") && sent.includes("users"));
+    assert.equal(delta.submittedRows, sent.length);
+  }
 });
 
 test("large snapshots batch row writes while retaining all identifiers and payloads", async () => {
   const calls: Array<{text:string;values:unknown[]}> = [];
   const rows = Array.from({length: 2501}, (_,i) => ({id:`u${i}`,value:i}));
   await persistProductSnapshot({users:rows}, {query:async(text,values=[])=>{calls.push({text,values});return {rows:[]};}});
-  const writes = calls.filter(call => call.text.includes('INSERT INTO orm_rows') && call.values[0] === 'users');
+  const writes = calls.filter(call => call.text.includes('INSERT INTO orm_rows') && Array.isArray(call.values[0]) && call.values[0].includes('users'));
   assert.ok(writes.length <= 3, `expected bounded batches, got ${writes.length}`);
   assert.equal(writes.flatMap(call => call.values[1] as string[]).length, rows.length);
+  assert.deepEqual(writes.flatMap(call => call.values[1] as string[]), rows.map(row => row.id));
+  assert.deepEqual(writes.flatMap(call => call.values[3] as number[]), rows.map((_, i) => i + 1));
   const payloads = writes.flatMap(call => call.values[2] as string[]).map(value=>JSON.parse(value));
   assert.deepEqual(payloads,rows);
 });

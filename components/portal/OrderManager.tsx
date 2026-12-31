@@ -4,6 +4,7 @@ import { App, Alert, Button, Card, Descriptions, Drawer, Empty, Form, Input, Pag
 import type { TableProps } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { formatPlanPrice } from "@/lib/planPricing";
+import { formatOrderDateTime } from "@/lib/hktDate";
 import { getMessages } from "@/lib/i18n/messages";
 import { subscriptionPlanLabel } from "@/lib/subscriptionPlanLabel";
 import { getCourseManagementMessages } from "@/lib/i18n/courseManagementMessages";
@@ -26,6 +27,7 @@ export function OrderManager({ copy, locale = "en-GB", manualStripeRefunds = fal
   const { modal } = App.useApp();
   const getContainer = useBackofficePopupContainer();
   const common = getCourseManagementMessages(locale);
+  const orderTime = (value?: string | null) => formatOrderDateTime(locale, value) ?? common.none;
 
   function parameters() {
     const params = new URLSearchParams();
@@ -77,18 +79,18 @@ export function OrderManager({ copy, locale = "en-GB", manualStripeRefunds = fal
     <Descriptions column={1} size="small" items={[
       { key: "student", label: copy.student, children: order.userEmail },
       { key: "amount", label: copy.amount, children: formatPlanPrice(locale, order) },
-      { key: "created", label: copy.orderDate, children: new Date(order.createdAt).toLocaleString(locale) },
+      { key: "created", label: copy.orderDate, children: orderTime(order.createdAt) },
       { key: "checkout", label: copy.checkoutSession, children: order.stripeCheckoutSessionId || common.none },
       { key: "invoice", label: getMessages(locale).orderManagement.invoice, children: order.stripeInvoiceId || common.none },
       { key: "intent", label: copy.paymentIntent, children: order.stripePaymentIntentId || common.none },
       { key: "stripe", label: copy.latestStripeStatus, children: order.lastStripeStatus || common.none },
-      { key: "synced", label: copy.lastSynced, children: order.lastSyncedAt ? new Date(order.lastSyncedAt).toLocaleString(locale) : common.none },
+      { key: "synced", label: copy.lastSynced, children: orderTime(order.lastSyncedAt) },
       { key: "review", label: getMessages(locale).orderManagement.check, children: order.paymentReview ? getMessages(locale).orderManagement.states[order.paymentReview.state] : common.none },
-      { key: "deadline", label: getMessages(locale).orderManagement.deadline, children: order.paymentReview?.expiresAt ? new Date(order.paymentReview.expiresAt).toLocaleString(locale) : common.none },
+      { key: "deadline", label: getMessages(locale).orderManagement.deadline, children: orderTime(order.paymentReview?.expiresAt) },
     ]}/>
     {order.failureReason && <Alert type="error" title={activityLabel(order.failureReason, orderText.reasons)} showIcon/>}
     {actions(order)}
-    <div><h3>{copy.activity}</h3>{order.activities?.length ? <ul>{order.activities.map((item, index) => <li key={`${item.createdAt}-${index}`}><strong>{activityLabel(item.action, orderText.activityActions)}</strong> · {activityLabel(item.result, orderText.activityResults)}{item.actorRole ? ` · ${orderText.actors[item.actorRole]}` : ""} · {new Date(item.createdAt).toLocaleString(locale)}{item.reason ? ` · ${activityLabel(item.reason, orderText.reasons)}` : ""}</li>)}</ul> : <p>{copy.noActivity}</p>}</div>
+    <div><h3>{copy.activity}</h3>{order.activities?.length ? <ul>{order.activities.map((item, index) => <li key={`${item.createdAt}-${index}`}><strong>{activityLabel(item.action, orderText.activityActions)}</strong> · {activityLabel(item.result, orderText.activityResults)}{item.actorRole ? ` · ${orderText.actors[item.actorRole]}` : ""} · {orderTime(item.createdAt)}{item.reason ? ` · ${activityLabel(item.reason, orderText.reasons)}` : ""}</li>)}</ul> : <p>{copy.noActivity}</p>}</div>
   </div>;
   const columns: TableProps<Order>["columns"] = [
     { title: getMessages(locale).learning.plan, key: "plan", render: (_, order) => subscriptionPlanLabel(order.plan?.name || order.id, locale) },
@@ -96,7 +98,7 @@ export function OrderManager({ copy, locale = "en-GB", manualStripeRefunds = fal
     { title: copy.amount, key: "amount", render: (_, order) => formatPlanPrice(locale, order) },
     { title: copy.status, key: "status", render: (_, order) => state(order) },
     { title: copy.paymentMode, key: "mode", render: (_, order) => order.paymentMode === "demo" ? copy.demo : copy.stripe },
-    { title: copy.orderDate, key: "created", render: (_, order) => new Date(order.createdAt).toLocaleString(locale) },
+    { title: copy.orderDate, key: "created", render: (_, order) => orderTime(order.createdAt) },
   ];
   const filters = (suffix: string) => <Form layout="vertical" className="bo-filters" onFinish={() => { void load().then(ok => { if (ok) setFiltersOpen(false); }); }}>
     <Form.Item label={copy.search} htmlFor={`order-search-${suffix}`}><Input id={`order-search-${suffix}`} value={search} onChange={event => setSearch(event.target.value)} placeholder={copy.searchPlaceholder}/></Form.Item>

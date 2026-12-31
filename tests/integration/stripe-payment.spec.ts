@@ -1,14 +1,18 @@
 import { expect, test } from "playwright/test";
+import { purchasePreview } from "../helpers/purchasePreview";
 import "./helpers/preload-native-modules";
 import Stripe from "stripe";
 import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
 import { createRequire } from "node:module";
+import { channel } from "node:diagnostics_channel";
+import { createHash } from "node:crypto";
 import { build, stop } from "esbuild";
 import { paymentFailure } from "../../services/paymentHttp";
 import { subscriptionPrices } from "../../contracts/payment";
 import * as productStore from "../../services/productStore";
+import { checkoutCreationHook, verifyReservedPurchase } from "../../services/checkoutRecovery";
 import * as paymentService from "../../services/paymentService";
 import * as stripePriceService from "../../services/stripePriceService";
 import { getStripe } from "../../services/stripeClient";
@@ -66,14 +70,18 @@ test.beforeAll(async () => {
   stripe.prices.retrieve = (async (id: string) => [...catalog.values()].find(item => item.id === id)) as typeof stripe.prices.retrieve;
   stripe.checkout.sessions.create = (async (input: Stripe.Checkout.SessionCreateParams, options?: Stripe.RequestOptions) => {
     const checkoutOrigin = test.info().title.startsWith("DEV checkout") ? "http://127.0.0.1:3011" : "https://payment.example.test";
-    expect(input.success_url).toBe(`${checkoutOrigin}/en-GB/account/my-learning/subscription?orderId=${encodeURIComponent(String(input.metadata?.orderId))}`);
+    const locale = input.locale === "zh" ? "zh-CN" : "en-GB";
+    expect(input.success_url).toBe(`${checkoutOrigin}/${locale}/account/my-learning/subscription?orderId=${encodeURIComponent(String(input.metadata?.orderId))}`);
     requests.push({ input, options });
     const id = "cs_" + options?.idempotencyKey;
     const line = [...catalog.values()].find(price => price.id === input.line_items?.[0].price);
     const coupon = input.discounts?.[0]?.coupon;
     const discount = coupon === "coupon39" ? 3900 : coupon === "coupon78" ? 7800 : 0;
     const amount = input.metadata?.kind === "trial_activation" ? 0 : line?.unit_amount ?? 0;
-    if (!sessions.has(id)) sessions.set(id, { id, url: "https://checkout.stripe.com/" + id, status: "open", payment_status: "unpaid", mode: input.mode, metadata: input.metadata, currency: "usd",
+    const currency = input.currency ?? (line?.currency_options?.cny ? "cny" : line?.currency);
+    const created = Math.floor(Date.now() / 1000);
+    if (!sessions.has(id)) sessions.set(id, { id, url: "https://checkout.stripe.com/" + id, status: "open", payment_status: "unpaid", mode: input.mode, metadata: input.metadata, currency, adaptive_pricing: input.adaptive_pricing,
+      created, expires_at: created + 86400, client_reference_id: input.client_reference_id,
       customer: input.customer, amount_subtotal: amount, amount_total: amount - discount, total_details: { amount_discount: discount, amount_tax: 0, amount_shipping: 0 },
       discounts: coupon ? [{ coupon, promotion_code: null }] : [], line_items: { has_more: false, data: [{ quantity: 1, price: line }] }
     } as unknown as Stripe.Checkout.Session);
@@ -85,9 +93,23 @@ test.beforeAll(async () => {
     if (session.status !== "open") throw new Error("Session is no longer open.");
     session.status = "expired"; return session;
   }) as typeof stripe.checkout.sessions.expire;
-  stripe.checkout.sessions.list = (async (input: { subscription: string }) => ({ data: [...sessions.values()].filter(item => (typeof item.subscription === "string" ? item.subscription : item.subscription?.id) === input.subscription).slice(0, 1) })) as typeof stripe.checkout.sessions.list;
+  stripe.checkout.sessions.list = (async (input: Stripe.Checkout.SessionListParams) => {
+    if (input.subscription) return { data: [...sessions.values()].filter(item =>
+      (typeof item.subscription === "string" ? item.subscription : item.subscription?.id) === input.subscription).slice(0, 1), has_more: false };
+    const range = input.created;
+    if (typeof range !== "object" || !range.gte || !range.lte) throw new Error("Expected bounded lookup");
+    const candidates = [...sessions.values()].filter(item => item.created >= range.gte! && item.created <= range.lte!);
+    const start = input.starting_after ? candidates.findIndex(item => item.id === input.starting_after) + 1 : 0;
+    const end = start + (input.limit || 10);
+    return { data: candidates.slice(start, end), has_more: end < candidates.length };
+  }) as typeof stripe.checkout.sessions.list;
   stripe.subscriptions.retrieve = (async (id: string) => subscriptions.get(id)) as typeof stripe.subscriptions.retrieve;
   stripe.invoices.createPreview = (async (input: Stripe.InvoiceCreatePreviewParams) => {
+    if (!input.subscription) {
+      const price = [...catalog.values()].find(p => p.id === input.subscription_details?.items?.[0].price);
+      if (!price?.unit_amount) throw new Error("Unknown purchase price");
+      return purchasePreview(price.id, price.unit_amount);
+    }
     previews.push(input);
     const sub = subscriptions.get(input.subscription!)!, item = sub.items.data[0], start = input.subscription_details!.proration_date!;
     return { id: "upcoming", currency: "usd", amount_due: upgradePreviewAmount, total: upgradePreviewAmount, lines: { has_more: false, data: [-1200, upgradePreviewAmount + 1200].map(amount => ({ amount, parent: { subscription_item_details: { proration: true, subscription_item: item.id } }, period: { start, end: item.current_period_end } })) } };
@@ -125,7 +147,13 @@ test.beforeAll(async () => {
     if (subscriptionId) subscriptions.get(subscriptionId)!.pending_update = null;
     return invoice;
   }) as typeof stripe.invoices.voidInvoice;
-  stripe.invoicePayments.list = (async () => ({ data: [] })) as unknown as typeof stripe.invoicePayments.list;
+  stripe.invoicePayments.list = (async ({ invoice: id }: { invoice: string }) => {
+    const invoice = invoices.get(id);
+    return { has_more: false, data: invoice?.status === "paid" && invoice.billing_reason === "subscription_cycle" ? [{
+      id: "ip_" + id, invoice: id, status: "paid", currency: invoice.currency, amount_paid: invoice.amount_paid,
+      payment: { type: "payment_intent", payment_intent: "pi_" + id },
+    }] : [] };
+  }) as unknown as typeof stripe.invoicePayments.list;
 });
 
 test.afterAll(async () => {
@@ -185,6 +213,8 @@ test("T03 T09 T10 T31: the Stripe Price alone selects a 31-day term despite a mi
     expect(quote.planSnapshot?.aiPoints).toBe(500);
     const start = Date.parse("2028-01-31T06:00:00Z") / 1000;
     const end = Date.parse("2028-03-02T06:00:00Z") / 1000;
+    expect(quote.stripeSubscriptionPreview?.periodEnd).toBe(1807574400);
+    expect(quote.stripeSubscriptionPreview?.periodEnd).not.toBe(end);
     const { session } = paidSession(order, false, { start, end });
     expect((await send("checkout.session.completed", "evt_leap", session.id)).status).toBe(200);
     const data = await store.readProductData();
@@ -331,10 +361,26 @@ test("signed old-subscription cancellation preserves the replacement purchase", 
     data.entitlements.filter(item => item.subscriptionId === subscription.id).forEach(item => { item.state = "expired"; item.validTo = subscription.validTo; });
   });
   const { quote } = await store.createQuote(first.buyer.id, first.order.planId);
-  const replacement = await payment.startPayment(first.buyer, { quoteId: quote.id, consents: consent }, request());
+  const attempts = requests.length;
+  Object.assign(old.subscription.latest_invoice as Stripe.Invoice, {
+    customer:old.subscription.customer, billing_reason:"subscription_create", livemode:false,
+    parent:{subscription_details:{subscription:old.subscription.id,metadata:old.subscription.metadata}},
+  });
+  await expect(payment.startPayment(first.buyer, { quoteId: quote.id, consents: consent }, request()))
+    .rejects.toMatchObject({code:"payment_pending"});
+  expect(requests).toHaveLength(attempts);
+  // Only the cancellation event was delayed. The subscription itself must
+  // already be closed and have no other collectible invoice before replacing it.
+  old.subscription.status = "canceled";
+  const previous = stripe.invoices.list;
+  Object.assign(stripe.invoices, {list: async (input: Stripe.InvoiceListParams) => {
+    expect(input).toMatchObject({subscription:old.subscription.id, status:"open"});
+    return { data:[], has_more:false };
+  }});
+  const start = () => payment.startPayment(first.buyer, { quoteId: quote.id, consents: consent }, request());
+  const replacement = await start().finally(() => { stripe.invoices.list = previous; });
   const next = paidSession(replacement.order);
   expect((await send("checkout.session.completed", "evt_repurchase_new", next.session.id)).status).toBe(200);
-  old.subscription.status = "canceled";
   expect((await send("customer.subscription.deleted", "evt_repurchase_old_deleted", old.subscription.id)).status).toBe(200);
   expect((await send("customer.subscription.deleted", "evt_repurchase_old_deleted", old.subscription.id)).status).toBe(200);
   expect((await store.checkEntitlement(first.buyer.id, "epicureanism")).allowed).toBe(true);
@@ -473,6 +519,7 @@ test("T32 T46 T47 T55-T57 T59-T66 T68-T70: signed payments drive HKT reminders a
     } finally { process.env[chineseKey] = chinese; }
   }
   const long = await purchase(31, "long"), short = await purchase(6, "short"), daily = await purchase(1, "daily");
+  const threeDays = await purchase(3, "three-days");
   const off = await purchase(31, "disabled"), offShort = await purchase(6, "paused");
   async function toggle(entry: typeof off, cancel: boolean) {
     entry.subscription.cancel_at_period_end = cancel;
@@ -509,7 +556,7 @@ test("T32 T46 T47 T55-T57 T59-T66 T68-T70: signed payments drive HKT reminders a
   const reminders = (id: string) => stored.notifications.filter(n => n.userId === id && n.templateId?.startsWith("SUB_RENEWAL_REMINDER")).map(n => n.templateId).sort();
   expect(reminders(long.buyer.id)).toEqual(["SUB_RENEWAL_REMINDER", "SUB_RENEWAL_REMINDER_D30", "SUB_RENEWAL_REMINDER_D30"]);
   expect(reminders(short.buyer.id)).toEqual(["SUB_RENEWAL_REMINDER"]);
-  for (const excluded of [off, offShort, daily]) expect(reminders(excluded.buyer.id)).toEqual([]);
+  for (const excluded of [off, offShort, daily, threeDays]) expect(reminders(excluded.buyer.id)).toEqual([]);
   expect(deliveries.sort()).toEqual([long.email, long.email, long.email, short.email]);
 });
 
@@ -555,6 +602,157 @@ test("T09 T12 T16 T30: a price_ lookup key is usable only after a definitive mis
   }
 });
 
+test("a multi-currency Price stays USD for both locales, regardless of location or browser currency", async () => {
+  const plan = "science-pc-6", original = catalog.get(plan)!;
+  const option = (unit_amount: number): Stripe.Price.CurrencyOptions => ({
+    unit_amount, unit_amount_decimal: null, custom_unit_amount: null, tax_behavior: "inclusive",
+  });
+  catalog.set(plan, { ...original, currency_options: { cny: option(26000), usd: option(3900) } });
+  try {
+    for (const [country, locale, currency] of [["CN", "zh-CN", "cny"], ["HK", "en-GB", "hkd"], ["GB", "zh-CN", "gbp"], ["US", "en-GB", "usd"], ["SG", "en-GB", "sgd"]] as const) {
+      const buyer = await user();
+      const { quote } = await store.createQuote(buyer.id, plan);
+      const req = request();
+      req.headers.set("cloudfront-viewer-country", country);
+      const body = { quoteId: quote.id, locale, consents: consent, currency, amountMinor: 26000 };
+      const { order } = await payment.startPayment(buyer, body, req);
+      expect(requests.at(-1)!.input).toMatchObject({ currency: "usd", adaptive_pricing: { enabled: false },
+        success_url: `https://payment.example.test/${locale}/account/my-learning/subscription?orderId=${order.id}`,
+        locale: locale === "zh-CN" ? "zh" : "en-GB", metadata: { checkoutCurrency: "usd" } });
+      expect(order).toMatchObject({ currency: "usd", amountMinor: 3900 });
+      const { session } = paidSession(order);
+      expect(session).toMatchObject({ currency: "usd", amount_total: 3900 });
+      expect((await send("checkout.session.completed", "evt_usd_" + country, session.id)).status).toBe(200);
+      expect(await store.getOrderForUser(buyer.id, order.id)).toMatchObject({ status: "paid", currency: "usd", amountMinor: 3900 });
+      expect((await store.getLearningOverview(buyer.id)).entitlements).toHaveLength(1);
+    }
+  } finally { catalog.set(plan, original); }
+});
+
+test("only a confirmed purchase replaces an unlocked Checkout, including a retry of its original quote", async () => {
+  const { buyer, order, quote } = await checkout();
+  const session = sessions.get(order.stripeCheckoutSessionId!)!;
+  delete session.metadata!.checkoutCurrency;
+  const before = requests.length;
+  const review = await orderPayments.manageOrderPayment(buyer.id, order.id, "resume");
+  expect(review.checkoutUrl).toBeUndefined();
+  expect(review.order).toMatchObject({ canResume: false, canCancel: true });
+  expect(await payment.resumePendingPayment(buyer, { quoteId: quote.id }, request())).toEqual({ checkoutUrl: null });
+  await expect(payment.startPayment(buyer, { quoteId: quote.id }, request())).rejects.toMatchObject({ code: "consent_required" });
+  expect(requests).toHaveLength(before);
+  expect(session.status).toBe("open");
+  const retry = () => payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request());
+  const next = await retry();
+  expect(next.order.id).not.toBe(order.id);
+  expect(session.status).toBe("expired");
+  expect(await store.getOrderForUser(buyer.id, order.id)).toMatchObject({ status: "canceled" });
+  expect((await retry()).checkoutUrl).toBe(next.checkoutUrl);
+  expect(requests).toHaveLength(before + 1);
+  expect(requests.at(-1)!.input.metadata?.checkoutCurrency).toBe("usd");
+});
+
+test("B3: a verified unpaid legacy foreign-currency line is retired before a fresh USD purchase", async () => {
+  const { buyer, order } = await checkout("science-pc-6");
+  const session = sessions.get(order.stripeCheckoutSessionId!)!;
+  await store.editProductData(data => { delete data.orders.find(item => item.id === order.id)!.checkoutCreation; });
+  delete session.metadata!.checkoutCurrency;
+  Object.assign(session, { currency: "cny", amount_total: 26000 });
+  Object.assign(session.line_items!.data[0], { currency: "cny", amount_total: 26000 });
+  const { quote } = await store.createQuote(buyer.id, "science-pc-6");
+  expect(await payment.resumePendingPayment(buyer, { quoteId: quote.id }, request())).toEqual({ checkoutUrl: null });
+  expect(session.status).toBe("open");
+  const next = await payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request());
+  expect(session.status).toBe("expired");
+  expect(next.order.id).not.toBe(order.id);
+  expect(next.order).toMatchObject({ amountMinor: 3900, currency: "usd" });
+});
+
+test("trial retries reuse a verified USD Checkout, leave CNY alone and replace unlocked USD once", async () => {
+  const { buyer, order, quote, checkoutUrl } = await checkout("everything-pc-6", true);
+  const session = sessions.get(order.stripeCheckoutSessionId!)!;
+  const retry = () => payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request(), true);
+  const before = requests.length;
+  expect((await retry()).checkoutUrl).toBe(checkoutUrl);
+  session.currency = "cny";
+  await expect(retry()).rejects.toMatchObject({ code: "payment_pending" });
+  expect(session.status).toBe("open");
+  expect(requests).toHaveLength(before);
+  session.currency = "usd";
+  delete session.metadata!.checkoutCurrency;
+  const replacement = await retry();
+  expect(session.status).toBe("expired");
+  expect(replacement.checkoutUrl).not.toBe(checkoutUrl);
+  expect((await retry()).checkoutUrl).toBe(replacement.checkoutUrl);
+  expect(requests).toHaveLength(before + 1);
+});
+
+test("a fresh quote cannot replace a foreign, localised or processing Checkout or one that will not close", async () => {
+  const { buyer, order } = await checkout("science-pc-6");
+  const session = sessions.get(order.stripeCheckoutSessionId!)!;
+  delete session.metadata!.checkoutCurrency;
+  const { quote } = await store.createQuote(buyer.id, "science-pc-6");
+  const before = requests.length;
+  const retry = () => payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request());
+  const blocked = async () => {
+    await expect(retry()).rejects.toMatchObject({ code: "payment_pending" });
+    expect(session.status).toBe("open");
+    expect(requests).toHaveLength(before);
+  };
+  session.metadata!.userId = "different";
+  await blocked();
+  session.metadata!.userId = buyer.id;
+  session.metadata!.environment = "UAT";
+  await blocked();
+  session.metadata!.environment = "LOCAL";
+  session.presentment_details = { presentment_currency: "cny", presentment_amount: 12345 };
+  await blocked();
+  delete session.presentment_details;
+  session.payment_intent = { status: "processing" } as Stripe.PaymentIntent;
+  await blocked();
+  session.status = "expired";
+  await expect(retry()).rejects.toMatchObject({ code: "payment_pending" });
+  expect((await store.getOrderForUser(buyer.id, order.id))?.status).toBe("pending");
+  expect(requests).toHaveLength(before);
+  session.status = "open";
+  session.payment_intent = null;
+  const expire = stripe.checkout.sessions.expire;
+  try {
+    stripe.checkout.sessions.expire = async () => { throw new Error("timeout"); };
+    await blocked();
+  } finally { stripe.checkout.sessions.expire = expire; }
+  const replacement = await retry();
+  expect(session.status).toBe("expired");
+  expect(replacement.order.id).not.toBe(order.id);
+  expect(requests).toHaveLength(before + 1);
+});
+
+test("payment winning the automatic USD replacement race fulfils the original order only", async () => {
+  const { buyer, order, quote } = await checkout("science-pc-6");
+  const session = sessions.get(order.stripeCheckoutSessionId!)!;
+  delete session.metadata!.checkoutCurrency;
+  const before = requests.length, expire = stripe.checkout.sessions.expire;
+  try {
+    stripe.checkout.sessions.expire = async () => {
+      paidSession(order);
+      throw new Error("already completed");
+    };
+    const result = await payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request());
+    expect(result.order).toMatchObject({ id: order.id, status: "paid" });
+    expect(requests).toHaveLength(before);
+    expect((await store.getLearningOverview(buyer.id)).entitlements.filter(item => item.state === "active")).toHaveLength(1);
+  } finally { stripe.checkout.sessions.expire = expire; }
+});
+
+test("trial can recover after expiry was already committed before the original quote is retried", async () => {
+  const { buyer, order, quote } = await checkout("everything-pc-6", true);
+  sessions.get(order.stripeCheckoutSessionId!)!.status = "expired";
+  expect((await orderPayments.manageOrderPayment(buyer.id, order.id, "check")).order.status).toBe("canceled");
+  const retry = () => payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request(), true);
+  const next = await retry();
+  expect(next.order.quoteId).not.toBe(quote.id);
+  expect((await retry()).order.id).toBe(next.order.id);
+});
+
 test("all eight lookup keys produce the correct subscription period and server price", async () => {
   for (const mapping of subscriptionPrices) {
     const result = await checkout(mapping.id);
@@ -567,6 +765,7 @@ test("all eight lookup keys produce the correct subscription period and server p
     expect(call.input.line_items).toEqual([{ price: "price_" + mapping.id, quantity: 1 }]);
     expect(call.input.customer_email).toBeUndefined();
     expect(call.input.managed_payments).toEqual({ enabled: false });
+    expect(call.input).toMatchObject({ currency: "usd", adaptive_pricing: { enabled: false } });
     expect(call.options?.idempotencyKey).toContain(result.order.id);
     const { session, start, end } = paidSession(result.order);
     expect((await send("checkout.session.completed", `evt_term_${mapping.id}`, session.id)).status).toBe(200);
@@ -625,7 +824,7 @@ test("wrong yearly interval, inactive, metered and missing prices fail closed", 
   await expect(prices.resolveSubscriptionPrice("untrusted-client-price")).rejects.toMatchObject({ code: "price_unavailable" });
 });
 
-test("retry after a pre-marker Checkout request preserves the original Stripe parameters", async () => {
+test("retry after a pre-marker Checkout request preserves the original key and environment metadata", async () => {
   const buyer = await user();
   const { quote } = await store.createQuote(buyer.id, "science-pc-6");
   const { order } = await store.createPendingStripeOrder(buyer.id, quote.id);
@@ -639,6 +838,314 @@ test("retry after a pre-marker Checkout request preserves the original Stripe pa
   expect(call.options?.idempotencyKey).toBe("learning-guide-checkout-" + order.id);
   expect(call.input.metadata).not.toHaveProperty("environment");
   expect(call.input.subscription_data?.metadata).not.toHaveProperty("environment");
+  expect(call.input.currency).toBe("usd");
+});
+
+test("an old in-flight request cannot bypass USD or change keys on an idempotency conflict", async () => {
+  const buyer = await user();
+  const { quote } = await store.createQuote(buyer.id, "science-pc-6");
+  const { order } = await store.createPendingStripeOrder(buyer.id, quote.id);
+  await store.prepareStripeCheckout(buyer.id, order.id, "https://payment.example.test", "en-GB");
+  const create = stripe.checkout.sessions.create;
+  const keys: Array<string | undefined> = [];
+  stripe.checkout.sessions.create = (async (input: Stripe.Checkout.SessionCreateParams, options?: Stripe.RequestOptions) => {
+    keys.push(options?.idempotencyKey);
+    expect(input.currency).toBe("usd");
+    throw new Error("Stripe idempotency conflict");
+  }) as typeof create;
+  try {
+    for (const locale of ["en-GB", "zh-CN"] as const) {
+      await expect(payment.startPayment(buyer, { quoteId: quote.id, locale, consents: consent }, request())).rejects.toThrow("Stripe idempotency conflict");
+    }
+  } finally { stripe.checkout.sessions.create = create; }
+  expect(keys).toEqual(Array(2).fill("learning-guide-checkout-" + order.id));
+  expect(await store.getOrderForUser(buyer.id, order.id)).toMatchObject({ status: "pending", stripeCheckoutSessionId: null });
+  expect((await store.listOrdersForUser(buyer.id))).toHaveLength(1);
+});
+
+test("N03–05: lost create response reattaches the sole matching Checkout, keeping the original deadline and request", async () => {
+  const buyer = await user();
+  const { quote } = await store.createQuote(buyer.id, "science-pc-6");
+  const create = stripe.checkout.sessions.create;
+  stripe.checkout.sessions.create = (async (...args: Parameters<typeof create>) => {
+    await create(...args);
+    throw new Error("Connection reset after creation");
+  }) as typeof create;
+  try {
+    await expect(payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request())).rejects.toThrow("Connection reset");
+  } finally { stripe.checkout.sessions.create = create; }
+  const [pending] = await store.listOrdersForUser(buyer.id);
+  expect(pending).toMatchObject({ status: "pending", stripeCheckoutSessionId: null,
+    checkoutCreation: { state: "started", requestDigest: expect.stringMatching(/^[0-9a-f]{64}$/), idempotencyKey: requests.at(-1)!.options!.idempotencyKey } });
+  const session = sessions.get("cs_" + pending.checkoutCreation!.idempotencyKey)!;
+  const count = requests.length;
+  const second = { ...session, id: session.id + "_duplicate" };
+  sessions.set(second.id, second);
+  try {
+    const uncertain = await orderPayments.manageOrderPayment(buyer.id, pending.id, "check");
+    expect(uncertain.order).toMatchObject({ status: "pending", canResume: false, canCancel: false });
+    expect((await store.getOrderForUser(buyer.id, pending.id))?.stripeCheckoutSessionId).toBeNull();
+  } finally { sessions.delete(second.id); }
+  const verified = await orderPayments.manageOrderPayment(buyer.id, pending.id, "check");
+  expect(verified.order).toMatchObject({ status: "pending", canResume: true, expiresAt: new Date(session.expires_at * 1000).toISOString() });
+  expect(await store.getOrderForUser(buyer.id, pending.id)).toMatchObject({ stripeCheckoutSessionId: session.id,
+    checkoutCreation: { state: "attached" }, checkoutCreatedAt: new Date(session.created * 1000).toISOString(),
+    checkoutExpiresAt: new Date(session.expires_at * 1000).toISOString() });
+  expect((await payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request())).checkoutUrl).toBe(session.url);
+  expect(requests).toHaveLength(count);
+});
+
+test("N04: a retry cannot change the request digest or replay after the idempotency window", async () => {
+  const buyer = await user();
+  const { quote } = await store.createQuote(buyer.id, "science-pc-6");
+  const create = stripe.checkout.sessions.create;
+  const start = (email: string) => payment.startPayment({ ...buyer, email }, { quoteId: quote.id, consents: consent }, request());
+  let attempts = 0;
+  stripe.checkout.sessions.create = (async () => { attempts++; throw new Error("Connection refused"); }) as typeof create;
+  try {
+    await expect(start("buyer@example.test")).rejects.toThrow("Connection refused");
+    await expect(start("changed@example.test")).rejects.toMatchObject({ code: "payment_pending" });
+    await store.editProductData(data => {
+      const pending = data.orders.find(item => item.userId === buyer.id)!;
+      pending.checkoutCreation!.startedAt = new Date(Date.now() - 25 * 3600000).toISOString();
+    });
+    await expect(start("buyer@example.test")).rejects.toMatchObject({ code: "payment_pending" });
+    expect(attempts).toBe(1);
+    const [pending] = await store.listOrdersForUser(buyer.id);
+    const list = stripe.checkout.sessions.list;
+    try {
+      stripe.checkout.sessions.list = (async () => { throw new Error("Provider unavailable"); }) as unknown as typeof list;
+      const uncertain = await orderPayments.manageOrderPayment(buyer.id, pending.id, "check");
+      expect(uncertain.order).toMatchObject({ status: "pending", canCancel: false, canResume: false });
+    } finally { stripe.checkout.sessions.list = list; }
+    const verified = await orderPayments.manageOrderPayment(buyer.id, pending.id, "check");
+    expect(verified.order).toMatchObject({ status: "canceled", state: "expired" });
+  } finally { stripe.checkout.sessions.create = create; }
+});
+
+test("N17: a stale open Checkout never permits resuming or canceling an order under payment review", async () => {
+  const { order, buyer } = await checkout();
+  const session = sessions.get(order.stripeCheckoutSessionId!)!;
+  const [initial] = await orderPayments.listManagedOrders(buyer.id);
+  expect(order).not.toHaveProperty("checkoutCreation");
+  expect(initial).not.toHaveProperty("checkoutCreation");
+  expect(initial.expiresAt).toBe(new Date(session.expires_at * 1000).toISOString());
+  await orderPayments.manageOrderPayment(buyer.id, order.id, "check");
+  await store.editProductData(data => {
+    data.orders.find(item => item.id === order.id)!.reconciliation = {
+      state: "review", paymentConfirmed: true, actualCurrency: "cny", actualAmountMinor: 26000,
+      checkedAt: new Date().toISOString(), retryCount: 0,
+    };
+  });
+  for (const action of ["resume", "cancel"] as const) {
+    const outcome = await orderPayments.manageOrderPayment(buyer.id, order.id, action);
+    expect(outcome.order).toMatchObject({ status: "pending", paymentConfirmed: true, canResume: false, canCancel: false });
+    expect(outcome.checkoutUrl).toBeUndefined();
+    expect(session.status).toBe("open");
+  }
+});
+
+test("N12 and N30: pending recovery blocks stale actions until a fresh check confirms a retryable decline", async () => {
+  const { order, buyer } = await checkout("science-pc-6");
+  const session = sessions.get(order.stripeCheckoutSessionId!)!;
+  const checkedAt = new Date().toISOString();
+  for (const state of ["retry", "syncing"] as const) {
+    await store.editProductData(data => {
+      const current = data.orders.find(item => item.id === order.id)!;
+      current.paymentReview = { state: "unavailable", reason: "provider_unavailable", checkedAt, providerStatus: null, expiresAt: null };
+      current.reconciliation = { state, checkedAt, retryCount: 1, nextRetryAt: new Date(Date.now() + 60000).toISOString() };
+    });
+    const [stale] = await orderPayments.listManagedOrders(buyer.id);
+    expect(stale).toMatchObject({ status: "pending", canResume: false, canCancel: false });
+    expect(Boolean(stale.recoveryScheduled)).toBe(state === "retry");
+    await expect(store.prepareStripeCheckout(buyer.id, order.id, "https://payment.example.test", "en-GB"))
+      .rejects.toMatchObject({ code: "payment_pending", blockingOrderId: order.id });
+    const rejected = await orderPayments.manageOrderPayment(buyer.id, order.id, "cancel");
+    expect(rejected.checkoutUrl).toBeUndefined();
+    expect(session.status).toBe("open");
+  }
+  await store.editProductData(data => {
+    const current = data.orders.find(item => item.id === order.id)!;
+    current.checkoutPaymentAttempt = { eventId: "evt_retryable", state: "failed", attemptedAt: checkedAt, canRetry: true, failureReason: "card_declined" };
+  });
+  const resumed = await orderPayments.manageOrderPayment(buyer.id, order.id, "resume");
+  expect(resumed.order).toMatchObject({ paymentDeclined: true, status: "pending", canResume: true });
+  expect(resumed.checkoutUrl).toBe(session.url);
+});
+
+test("a new purchase prepares once, persists recovery before create, and attaches the verified Session", async () => {
+  const bus = channel("learningguide.payment.write");
+  const steps: string[] = [];
+  const receive = (value: unknown) => { steps.push((value as { step: string }).step); };
+  const { create, retrieve } = stripe.checkout.sessions;
+  let reads = 0;
+  stripe.checkout.sessions.retrieve = (async (...args: Parameters<typeof retrieve>) => {
+    reads++;
+    return retrieve(...args);
+  }) as typeof retrieve;
+  stripe.checkout.sessions.create = (async (...args: Parameters<typeof create>) => {
+    const [input, options] = args;
+    if (!input) throw new Error("Missing Checkout request");
+    const current = await store.getOrderForUser(String(input.metadata!.userId), String(input.metadata!.orderId));
+    expect(current?.status).toBe("pending");
+    expect(current?.stripeCheckoutSessionId).toBeNull();
+    expect(current?.checkoutCreation).toEqual({ state: "started", startedAt: expect.any(String),
+      requestDigest: createHash("sha256").update(JSON.stringify(input)).digest("hex"),
+      idempotencyKey: options!.idempotencyKey });
+    expect(steps).toEqual(["quote", "reserve"]);
+    return create(...args);
+  }) as typeof create;
+  bus.subscribe(receive);
+  try {
+    const result = await checkout("science-pc-6");
+    expect(steps).toEqual(["quote", "reserve", "attach"]);
+    expect(reads).toBe(0);
+    expect(result.order).not.toHaveProperty("checkoutCreation");
+    const saved = await store.getOrderForUser(result.buyer.id, result.order.id);
+    expect(saved?.checkoutCreation?.state).toBe("attached");
+    expect(saved?.stripeCheckoutSessionId).toBe(result.order.stripeCheckoutSessionId);
+    expect(saved?.checkoutOrigin).toBe("https://payment.example.test");
+  } finally {
+    bus.unsubscribe(receive);
+    Object.assign(stripe.checkout.sessions, { create, retrieve });
+  }
+});
+
+test("new purchase retrieves missing lines, and an uncertain retry retrieves even expanded lines", async () => {
+  const { create, retrieve } = stripe.checkout.sessions;
+  let reads = 0;
+  stripe.checkout.sessions.retrieve = (async (...args: Parameters<typeof retrieve>) => {
+    reads++;
+    return retrieve(...args);
+  }) as typeof retrieve;
+  try {
+    stripe.checkout.sessions.create = (async (...args: Parameters<typeof create>) =>
+      ({ ...await create(...args), line_items: undefined })) as typeof create;
+    await checkout("science-pc-6");
+    expect(reads).toBe(1);
+    const buyer = await user();
+    const { quote } = await store.createQuote(buyer.id, "science-pc-6");
+    const pay = () => payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request());
+    stripe.checkout.sessions.create = (async () => { throw new Error("offline timeout"); }) as typeof create;
+    await expect(pay()).rejects.toThrow("offline timeout");
+    stripe.checkout.sessions.create = create;
+    await pay();
+    expect(reads).toBe(2);
+  } finally { Object.assign(stripe.checkout.sessions, { create, retrieve }); }
+});
+
+test("failed synchronous request build keeps a recoverable order without a misleading attempt", async () => {
+  const buyer = await user();
+  const { quote } = await store.createQuote(buyer.id, "science-pc-6");
+  const before = requests.length;
+  await expect(store.createPreparedStripePurchaseOrder(buyer.id, quote.id, "https://payment.example.test", "en-GB",
+    undefined, () => { throw new Error("request build failed"); })).rejects.toThrow("request build failed");
+  const { purchaseOrder } = (await store.getQuoteForUser(buyer.id, quote.id))!;
+  expect(purchaseOrder).toMatchObject({ status: "pending", checkoutLocale: "en-GB" });
+  expect(purchaseOrder?.checkoutCreation).toBeUndefined();
+  expect(requests).toHaveLength(before);
+  const result = await payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request());
+  expect(result.order.id).toBe(purchaseOrder!.id);
+});
+
+test("pre-send verification rejects cancellation, review, expiry, marker loss and a racing attachment", async () => {
+  const { create } = stripe.checkout.sessions;
+  const buyer = await user();
+  const { quote } = await store.createQuote(buyer.id, "science-pc-6");
+  let captured!: Parameters<typeof create>;
+  stripe.checkout.sessions.create = (async (...args: Parameters<typeof create>) => {
+    captured = args;
+    throw new Error("hold before provider");
+  }) as typeof create;
+  try {
+    await expect(payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request())).rejects.toThrow("hold before provider");
+  } finally { stripe.checkout.sessions.create = create; }
+  const original = (await store.getQuoteForUser(buyer.id, quote.id))!.purchaseOrder!;
+  const check = () => verifyReservedPurchase(original, captured[0]!, captured[1]!.idempotencyKey!);
+  await check();
+  for (const patch of [
+    { status: "canceled" }, { closureIntent: { reason: "learner_cancel" } },
+    { reconciliation: { state: "review" } }, { checkoutCreation: undefined },
+    { checkoutCreation: { ...original.checkoutCreation, requestDigest: "other" } },
+    { checkoutCreation: { ...original.checkoutCreation, state: "attached" }, stripeCheckoutSessionId: "cs_other" },
+  ]) {
+    await store.editProductData(data => {
+      Object.assign(data.orders.find(x => x.id === original.id)!, { closureIntent: undefined, reconciliation: undefined }, original, patch);
+    });
+    await expect(check()).rejects.toMatchObject(patch.status || patch.closureIntent || patch.reconciliation
+      ? { code: "quote_expired" } : { code: "payment_pending", blockingOrderId: original.id });
+  }
+  await store.editProductData(data => {
+    Object.assign(data.orders.find(x => x.id === original.id)!, original);
+    data.quotes.find(x => x.id === quote.id)!.expiresAt = "2000-01-01T00:00:00Z";
+  });
+  await expect(check()).rejects.toMatchObject({ code: "quote_expired" });
+});
+
+test("a late open response cannot undo recovery and cancellation of the same purchase", async () => {
+  const buyer = await user();
+  const { quote } = await store.createQuote(buyer.id, "science-pc-6");
+  const { create } = stripe.checkout.sessions;
+  const before = requests.length;
+  let orderId = "";
+  stripe.checkout.sessions.create = (async (...args: Parameters<typeof create>) => {
+    const session = await create(...args);
+    const late = structuredClone(session);
+    orderId = String(session.metadata!.orderId);
+    const canceled = await orderPayments.manageOrderPayment(buyer.id, orderId, "cancel");
+    expect(canceled.order.status).toBe("canceled");
+    expect(late.status).toBe("open");
+    return late;
+  }) as typeof create;
+  try {
+    await expect(payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request()))
+      .rejects.toMatchObject({ code: "payment_pending", status: 409 });
+  } finally { stripe.checkout.sessions.create = create; }
+  const saved = await store.getOrderForUser(buyer.id, orderId);
+  expect(saved?.status).toBe("canceled");
+  expect(sessions.get(saved!.stripeCheckoutSessionId!)?.status).toBe("expired");
+  expect(requests).toHaveLength(before + 1);
+});
+
+test("a rejected preparation leaves its original pending order recoverable", async () => {
+  const buyer = await user();
+  const { quote } = await store.createQuote(buyer.id, "science-pc-6");
+  const originalEnv = process.env.APP_ENV;
+  try {
+    process.env.APP_ENV = "INVALID";
+    await expect(store.createPreparedStripePurchaseOrder(buyer.id, quote.id, "https://payment.example.test", "en-GB"))
+      .rejects.toThrow("Stripe sandbox environment unavailable.");
+  } finally {
+    if (originalEnv === undefined) delete process.env.APP_ENV;
+    else process.env.APP_ENV = originalEnv;
+  }
+  const [order] = (await store.readProductData()).orders.filter(item => item.quoteId === quote.id);
+  expect(order.status).toBe("pending");
+  expect(order.checkoutOrigin).toBeUndefined();
+  expect(order.checkoutCreation).toBeUndefined();
+  const retried = await payment.startPayment(buyer, { quoteId: quote.id, consents: consent }, request());
+  expect(retried.order.id).toBe(order.id);
+  expect((await store.readProductData()).orders.filter(item => item.quoteId === quote.id)).toHaveLength(1);
+});
+
+test("a concurrent purchase that loses the attach race reports the same pending order", async () => {
+  const { order } = await checkout("science-pc-6");
+  const { input, options } = requests.at(-1)!;
+  const before = requests.length;
+  // The second request prepared its order before the winner attached the Session.
+  const late = checkoutCreationHook({ ...order, stripeCheckoutSessionId: null });
+  const key = options!.idempotencyKey!;
+  await expect(late(input, key)).rejects.toMatchObject({
+    code: "payment_pending", status: 409, blockingOrderId: order.id,
+  });
+  await expect(late(input, key + "-different")).rejects.toMatchObject({ code: "quote_expired" });
+  await expect(late({ ...input, locale: "de" }, key)).rejects.toMatchObject({ code: "quote_expired" });
+  await store.editProductData(data => {
+    data.quotes.find(item => item.id === order.quoteId)!.expiresAt = "2000-01-01T00:00:00Z";
+  });
+  await expect(late(input, key)).rejects.toMatchObject({ code: "quote_expired" });
+  expect(requests).toHaveLength(before);
+  expect((await store.getOrderForUser(order.userId, order.id))?.stripeCheckoutSessionId).toBe(order.stripeCheckoutSessionId);
 });
 
 test("duplicate clicks reuse one Checkout and quotes cannot be used by another account", async () => {
@@ -900,6 +1407,22 @@ test("purchase invoice skips only a fully matched Checkout and still records pay
   } finally { stripe.checkout.sessions.retrieve = retrieve; }
 });
 
+test("CNY 260 against a USD 39 order is rejected on both signed events without granting access", async () => {
+  const { buyer, order } = await checkout("science-pc-6");
+  const { session, subscription } = paidSession(order);
+  Object.assign(session, { currency: "cny", amount_total: 26000 });
+  const invoice = { id: "in_cny", parent: { subscription_details: { subscription: subscription.id } }, currency: "cny",
+    amount_paid: 26000, status: "paid", billing_reason: "subscription_create" } as Stripe.Invoice;
+  invoices.set(invoice.id, invoice);
+  for (const [type, id] of [["invoice.paid", invoice.id], ["checkout.session.completed", session.id]]) {
+    const response = await send(type, "evt_cny_" + type, id);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ code: "invalid_request" });
+  }
+  expect(await store.getOrderForUser(buyer.id, order.id)).toMatchObject({ status: "pending", currency: "usd", amountMinor: 3900 });
+  expect((await store.getLearningOverview(buyer.id)).entitlements).toHaveLength(0);
+});
+
 test("invoice before checkout, renewals and cancellation reconcile using current Stripe state", async () => {
   const result = await checkout();
   const { session, subscription, start, end } = paidSession(result.order);
@@ -912,6 +1435,16 @@ test("invoice before checkout, renewals and cancellation reconcile using current
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions).toHaveLength(1);
   const renewed = { ...invoice, id: "in_renew", billing_reason: "subscription_cycle", lines: { ...invoice.lines, data: [{ ...invoice.lines.data[0], period: { start: end, end: end + 180 * 86400 } }] } } as Stripe.Invoice;
   invoices.set(renewed.id, renewed);
+  const invoicePayments = stripe.invoicePayments.list;
+  const manual = { ...renewed, id: "in_manual_settlement", billing_reason: "manual" } as Stripe.Invoice;
+  invoices.set(manual.id, manual);
+  expect((await send("invoice.paid", "evt_manual_settlement", manual.id)).status).toBe(500);
+  expect((await store.readProductData()).orders.some(item => item.stripeInvoiceId === manual.id)).toBe(false);
+  try {
+    stripe.invoicePayments.list = (async () => ({ data: [], has_more: false })) as unknown as typeof invoicePayments;
+    expect((await send("invoice.paid", "evt_renew_without_payment", renewed.id)).status).toBe(500);
+    expect((await store.readProductData()).orders.some(o => o.stripeInvoiceId === renewed.id)).toBe(false);
+  } finally { stripe.invoicePayments.list = invoicePayments; }
   expect((await send("invoice.paid", "evt_renew", renewed.id)).status).toBe(200);
   expect((await store.readProductData()).orders.find(o => o.stripeInvoiceId === renewed.id)).toMatchObject({ stripeEnvironment: "LOCAL" });
   const next = { ...renewed, id: "in_renew_next", lines: { ...renewed.lines, data: [{ ...renewed.lines.data[0],
@@ -1082,6 +1615,50 @@ async function purchaseCheckoutRoute() {
   return routeModule.exports;
 }
 
+test("ordinary preview is pinned, scoped to the owner and only requested on a new quote", async () => {
+  const buyer = await user(), original = stripe.invoices.createPreview;
+  const calls: Stripe.InvoiceCreatePreviewParams[] = [];
+  stripe.invoices.createPreview = (async (input: Stripe.InvoiceCreatePreviewParams, options: Stripe.RequestOptions) => {
+    calls.push(input);
+    expect(options.maxNetworkRetries).toBe(0);
+    expect(options.timeout).toBe(5000);
+    return purchasePreview(catalog.get(chinese)!.id, 3900, 1791849600, 1807574400 + calls.length);
+  }) as typeof original;
+  try {
+    const { quote } = await store.createQuote(buyer.id, chinese);
+    expect(calls).toEqual([{ currency: "usd", subscription_details: { items: [{ price: quote.price!.stripePriceId, quantity: 1 }] } }]);
+    for (let i = 0; i < 2; i++) expect((await store.getQuoteForUser(buyer.id, quote.id))?.quote.stripeSubscriptionPreview).toEqual(quote.stripeSubscriptionPreview);
+    expect(await store.getQuoteForUser((await user()).id, quote.id)).toBeNull();
+    expect(calls).toHaveLength(1);
+    await store.editProductData(data => { data.quotes.find(q => q.id === quote.id)!.expiresAt = new Date(0).toISOString(); });
+    expect(await store.getQuoteForUser(buyer.id, quote.id)).toBeNull();
+    const next = await store.createQuote(buyer.id, chinese);
+    expect(next.quote.stripeSubscriptionPreview?.periodEnd).toBe(1807574402);
+    await store.editProductData(data => { delete data.quotes.find(q => q.id === next.quote.id)!.stripeSubscriptionPreview; });
+    const count = requests.length;
+    await expect(payment.startPayment(buyer, { quoteId: next.quote.id, consents: consent }, request())).rejects.toMatchObject({ code: "quote_expired" });
+    expect(requests).toHaveLength(count);
+  } finally { stripe.invoices.createPreview = original; }
+});
+
+test("preview outages prevent new quotes but allow an existing Checkout to resume", async () => {
+  const first = await checkout(chinese), buyer = await user(), original = stripe.invoices.createPreview;
+  const count = requests.length;
+  try {
+    for (const statusCode of [408, 429, 500]) {
+      stripe.invoices.createPreview = (async () => { throw Object.assign(new Error("mock timeout"), { statusCode }); }) as typeof original;
+      await expect(store.createQuote(buyer.id, chinese)).rejects.toMatchObject({ code: "payment_unavailable" });
+    }
+    expect((await store.readProductData()).quotes.some(q => q.userId === buyer.id)).toBe(false);
+    const recovery = await store.createQuote(first.buyer.id, chinese);
+    expect(recovery.resumePending).toBe(true);
+    expect(recovery.quote.id).toBe(first.quote.id);
+    const result = await payment.resumePendingPayment(first.buyer, { quoteId: recovery.quote.id, resumeOnly: true }, request());
+    expect(result.checkoutUrl).toBe(first.checkoutUrl);
+    expect(requests).toHaveLength(count);
+  } finally { stripe.invoices.createPreview = original; }
+});
+
 test("pending purchases preserve different Categories, resume the same Checkout and replace overlapping plans", async () => {
   const first = await checkout("science-pc-6");
   const buyer = first.buyer;
@@ -1098,7 +1675,12 @@ test("pending purchases preserve different Categories, resume the same Checkout 
     const resume = (origin = "https://payment.example.test") => route.POST(new Request(request().url, { method: "POST", headers: { origin }, body: JSON.stringify({ quoteId: same.quote.id, resumeOnly: true }) }));
     expect((await resume()).status).toBe(401);
     state.user = await user();
-    expect(await (await resume()).json()).toMatchObject({ ok: false, code: "quote_expired" });
+    const changed = await resume();
+    expect(changed.status).toBe(409);
+    const body = await changed.json();
+    expect(body).toMatchObject({ ok: false, code: "subscription_changed" });
+    expect(body.subscriptionId).toBeUndefined();
+    expect(body.checkoutUrl).toBeUndefined();
     state.user = buyer;
     expect((await resume("https://foreign.invalid")).status).toBe(403);
     expect(await (await resume()).json()).toEqual({ ok: true, checkoutUrl: first.checkoutUrl });
@@ -1108,6 +1690,10 @@ test("pending purchases preserve different Categories, resume the same Checkout 
   const longer = await start((await store.createQuote(buyer.id, "science-pc-12")).quote.id);
   expect(longer.order.id).not.toBe(first.order.id);
   expect(sessions.get(first.order.stripeCheckoutSessionId!)!.status).toBe("expired");
+  expect(await store.getOrderForUser(buyer.id, first.order.id)).toMatchObject({
+    closureReason: "replaced_by_new_order", replacementOrderId: longer.order.id,
+    closureIntent: { actorId: buyer.id, reason: "replaced_by_new_order" }, closedAt: expect.any(String),
+  });
   expect(sessions.get(other.order.stripeCheckoutSessionId!)!.status).toBe("open");
   const everything = await start((await store.createQuote(buyer.id, "everything-pc-6")).quote.id);
   expect(everything.order.planId).toBe("everything-pc-6");
@@ -1157,10 +1743,10 @@ test("processing, unknown and concurrently paid Checkouts block replacement with
   const session = sessions.get(first.order.stripeCheckoutSessionId!)!;
   const otherSession = sessions.get(other.order.stripeCheckoutSessionId!)!;
   session.payment_intent = { id: "pi_processing_replacement", status: "processing" } as Stripe.PaymentIntent;
-  await expect(start(quote.id)).rejects.toMatchObject({ code: "payment_pending", blockingOrderId: first.order.id });
+  await expect(start(quote.id)).rejects.toMatchObject({ code: "payment_pending", blockingOrderId: first.order.id, checkSubscription: true });
   session.payment_intent = null;
   sessions.delete(session.id);
-  try { await expect(start(quote.id)).rejects.toMatchObject({ code: "payment_pending", blockingOrderId: first.order.id }); }
+  try { await expect(start(quote.id)).rejects.toMatchObject({ code: "payment_pending", blockingOrderId: first.order.id, checkSubscription: false }); }
   finally { sessions.set(session.id, session); }
   expect(otherSession.status).toBe("open");
   const expire = stripe.checkout.sessions.expire;
@@ -1380,7 +1966,10 @@ test("upgrade checkout API recovers expired Category reservations in both locale
       const pending = await payment.startPayment(result.buyer, { quoteId: abandoned.quote.id, consents: consent }, request());
       const { quote } = await store.createUpgradeQuote(result.buyer.id, result.source.id), count = updates.length;
       const invoke = (quoteId = quote.id) => route.POST(new Request(request(), { headers: { origin: "https://payment.example.test", "content-type": "application/json" }, body: JSON.stringify({ quoteId, locale, consents: consent }) }));
-      expect(await (await invoke()).json()).toMatchObject({ ok: false, code: "upgrade_in_progress" });
+      const conflict = await invoke();
+      expect(conflict.status).toBe(409);
+      const failure = await conflict.json();
+      expect(failure).toMatchObject({ ok: false, code: "upgrade_in_progress", blockingOrderId: pending.order.id });
       expect(updates).toHaveLength(count);
       sessions.get(pending.order.stripeCheckoutSessionId!)!.status = "expired";
       expect((await invoke()).status).toBe(200);
@@ -1661,6 +2250,31 @@ test("order cancellation closes the provider Checkout once, keeps history and al
   expect((await payment.startPayment(result.buyer, { quoteId: second.quote.id, consents: consent }, request())).order.status).toBe("pending");
 });
 
+test("N36: partial replacement keeps closure intent, rechecks the remaining Session and never purchases in the background", async () => {
+  const buyer = await user();
+  const start = (quoteId: string) => payment.startPayment(buyer, { quoteId, consents: consent }, request());
+  for (const plan of ["science-pc-6", "chinese-humanities-pc-6"]) await start((await store.createQuote(buyer.id, plan)).quote.id);
+  const { quote } = await store.createQuote(buyer.id, "everything-pc-6");
+  const expire = stripe.checkout.sessions.expire;
+  const count = requests.length;
+  let attempts = 0;
+  stripe.checkout.sessions.expire = (async (...args: Parameters<typeof expire>) => {
+    if (++attempts === 2) throw new Error("Connection dropped");
+    return expire(...args);
+  }) as typeof expire;
+  try { await expect(start(quote.id)).rejects.toMatchObject({ code: "payment_pending" }); }
+  finally { stripe.checkout.sessions.expire = expire; }
+  const rows = await store.listOrdersForUser(buyer.id);
+  expect(rows.filter(item => item.status === "canceled")).toHaveLength(1);
+  const pending = rows.find(item => item.status === "pending")!;
+  expect(pending.closureIntent).toMatchObject({ replacementQuoteId: quote.id, reason: "replaced_by_new_order" });
+  const result = await orderPayments.manageOrderPayment(buyer.id, pending.id, "check", { recoverClosure: true });
+  expect(result.order.status).toBe("canceled");
+  expect(requests).toHaveLength(count);
+  const replacement = await start(quote.id);
+  expect((await store.listOrdersForUser(buyer.id)).filter(item => item.replacementOrderId === replacement.order.id)).toHaveLength(2);
+});
+
 test("order recovery fulfils a paid Checkout with missing Webhook once and a late duplicate cannot duplicate access", async () => {
   const result = await checkout("science-pc-6"); recoverySession(result); const { session } = paidSession(result.order);
   const rows = await Promise.all([orderPayments.manageOrderPayment(result.buyer.id, result.order.id, "check"), orderPayments.manageOrderPayment(result.buyer.id, result.order.id, "cancel")]);
@@ -1679,6 +2293,110 @@ test("order cancel versus Checkout payment race returns paid and never cancels e
   finally { stripe.checkout.sessions.expire = original; }
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions).toHaveLength(1);
   expect((await store.listOperatorOrders({ search: result.order.id }))[0].activities.find(item => item.action === "cancel_payment")).toMatchObject({ result: "failed", reason: "payment_already_completed" });
+});
+
+test("only a definite first rejection releases a reservation, a timeout followed by rejection stays protected", async () => {
+  const create = stripe.checkout.sessions.create;
+  try {
+    for (const uncertain of [false,true]) {
+      const buyer = await user(), {quote} = await store.createQuote(buyer.id,"science-pc-6");
+      const start = () => payment.startPayment(buyer, {quoteId:quote.id,consents:consent}, request());
+      if (uncertain) {
+        stripe.checkout.sessions.create = async () => { throw new Error("connection lost"); };
+        await expect(start()).rejects.toThrow("connection lost");
+      }
+      stripe.checkout.sessions.create = async () => {
+        throw new Stripe.errors.StripeInvalidRequestError({ type:"invalid_request_error", statusCode:400,
+          requestId:"req_validation", code:"resource_missing", message:"missing price" });
+      };
+      await expect(start()).rejects.toThrow("missing price");
+      const saved = (await store.readProductData()).orders.filter(o=>o.quoteId===quote.id);
+      expect(saved).toHaveLength(1);
+      expect(saved[0]).toMatchObject(uncertain ? {status:"pending",checkoutStage:"uncertain"} : {status:"failed",checkoutStage:"rejected"});
+    }
+  } finally { stripe.checkout.sessions.create = create; }
+});
+
+test("a category paid in a different tab invalidates an old full-price quote before a second Checkout", async () => {
+  const result = await checkout("science-pc-6");
+  const stale = await store.createQuote(result.buyer.id, "everything-pc-6");
+  const { session } = paidSession(result.order);
+  expect((await send("checkout.session.completed", "evt_stale_category", session.id)).status).toBe(200);
+  const before = requests.length;
+  await expect(payment.startPayment(result.buyer, {quoteId:stale.quote.id, consents:consent}, request()))
+    .rejects.toMatchObject({code:"subscription_changed"});
+  expect(requests).toHaveLength(before);
+});
+
+test("a timeout on the second Checkout read cannot be treated as an identity error or permit another charge", async () => {
+  const result = await checkout("science-pc-6"), session = recoverySession(result);
+  const retrieve = stripe.checkout.sessions.retrieve;
+  let reads = 0;
+  Object.assign(stripe.checkout.sessions, { retrieve: async () => {
+    if (++reads > 1) throw new Error("offline");
+    return session;
+  } });
+  try {
+    const review = await orderPayments.manageOrderPayment(result.buyer.id, result.order.id, "resume");
+    expect(review.order).toMatchObject({status:"pending", state:"unavailable", reason:"provider_unavailable"});
+    expect(review.checkoutUrl).toBeUndefined();
+  } finally { stripe.checkout.sessions.retrieve = retrieve; }
+});
+
+test("only an attributable paid amount mismatch flags review and blocks a second charge", async () => {
+  const result = await checkout("science-pc-6"), session = recoverySession(result);
+  const check = async () => (await orderPayments.manageOrderPayment(result.buyer.id, result.order.id, "check")).order;
+  const before = requests.length;
+  session.status = "complete";
+  session.payment_status = "paid";
+  session.presentment_details = { presentment_amount: 26000, presentment_currency: "cny" };
+  session.metadata!.userId = "foreign";
+  expect(await check()).toMatchObject({ feedback: null, canResume: false, canCancel: false });
+  session.metadata!.userId = result.buyer.id;
+  expect(await check()).toMatchObject({ feedback: "review", canResume: false, canCancel: false });
+  await store.recordOrderPaymentReview(result.buyer.id, result.order.id, {
+    state: "awaiting_payment", providerStatus: "open", reason: null, expiresAt: null, checkedAt: new Date().toISOString(),
+  }, "check");
+  sessions.delete(session.id);
+  try { expect(await check()).toMatchObject({ feedback: "review", canResume: false, canCancel: false }); }
+  finally { sessions.set(session.id, session); }
+  const { quote } = await store.createQuote(result.buyer.id, result.order.planId);
+  const failure = await payment.resumePendingPayment(result.buyer, { quoteId: quote.id }, request()).catch(error => error);
+  expect(failure).toMatchObject({ code: "payment_pending", checkSubscription: true, blockingOrderId: result.order.id });
+  expect(await paymentFailure(failure).json()).toMatchObject({ checkSubscription: true, blockingOrderId: result.order.id });
+  expect(requests).toHaveLength(before);
+  expect(session.status).toBe("complete");
+  expect((await store.getOrderForUser(result.buyer.id, result.order.id))?.status).toBe("pending");
+});
+
+test("a missing link falls back to confirmation and only a verified unpaid session is replaced", async () => {
+  const result = await checkout("science-pc-6"), session = recoverySession(result);
+  session.url = null;
+  const { quote } = await store.createQuote(result.buyer.id, result.order.planId);
+  const before = requests.length;
+  expect(await payment.resumePendingPayment(result.buyer, { quoteId: quote.id }, request())).toEqual({ checkoutUrl: null });
+  expect(session.status).toBe("open");
+  expect(requests).toHaveLength(before);
+  const next = await payment.startPayment(result.buyer, { quoteId: quote.id, consents: consent }, request());
+  expect(session.status).toBe("expired");
+  expect(next.order.id).not.toBe(result.order.id);
+  expect(next.checkoutUrl).toMatch(/^https:\/\/checkout\.stripe\.com\//);
+  expect(requests).toHaveLength(before + 1);
+  expect(await store.getOrderForUser(result.buyer.id, result.order.id)).toMatchObject({ status: "canceled", replacementOrderId: next.order.id });
+});
+
+test("a pay link lost between two provider reads cannot be returned from the stale first read", async () => {
+  const result = await checkout("science-pc-6"), session = recoverySession(result);
+  const original = stripe.checkout.sessions.retrieve;
+  let reads = 0;
+  stripe.checkout.sessions.retrieve = async (...args) => {
+    const retrieved = await original(...args);
+    return { ...retrieved, url: ++reads === 1 ? retrieved.url : null };
+  };
+  try {
+    expect((await orderPayments.manageOrderPayment(result.buyer.id, result.order.id, "resume")).checkoutUrl).toBeUndefined();
+    expect(reads).toBeGreaterThanOrEqual(2);
+  } finally { stripe.checkout.sessions.retrieve = original; }
 });
 
 test("processing, unverifiable and foreign orders retain reservations and never return payment URLs or cancel", async () => {
@@ -1770,7 +2488,7 @@ async function recoveryRoutes(state: { user: Awaited<ReturnType<typeof user>> | 
         args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.orderRecoveryApi.state.user}" :
         args.path.endsWith("orderPaymentService") ? "export const {listManagedOrders,manageOrderPayment,returnOrderStatus,checkLearnerOrder}=globalThis.orderRecoveryApi.service" :
         args.path.endsWith("orderManagementHttp") ? "export const orderManagementResponse=(...a)=>globalThis.orderRecoveryApi.http.orderManagementResponse(...a),orderManagementFailure=(...a)=>globalThis.orderRecoveryApi.http.orderManagementFailure(...a)" :
-        args.path.endsWith("order-management") ? "export const OrderManagementError=globalThis.orderRecoveryApi.contract.OrderManagementError,parseOrderAction=globalThis.orderRecoveryApi.contract.parseOrderAction" :
+        args.path.endsWith("order-management") ? "export const { OrderManagementError, parseOrderAction, isLearnerPaymentRecord } = globalThis.orderRecoveryApi.contract" :
         "export const checkoutRequestOrigin=(...a)=>globalThis.orderRecoveryApi.payment.checkoutRequestOrigin(...a)" }));
     } }] });
     const routeModule = { exports: {} as { GET: (request: Request) => Promise<Response>; POST: (request: Request, context: { params: Promise<{ orderId: string }> }) => Promise<Response> } };
@@ -1795,7 +2513,7 @@ test("account order APIs cover list/check/resume/cancel in both locales with pri
       for (const invalid of [null, [], {}, { action: "pay" }, { action: { toString: "cancel" } }, { action: "cancel", userId: result.buyer.id }]) expect((await invoke(invalid)).status).toBe(400);
       expect((await invoke({ action: "check" }, undefined, "../bad")).status).toBe(400);
       const listed = await list.GET(new Request(url)); expect(listed.headers.get("Cache-Control")).toContain("no-store"); expect(listed.headers.get("Vary")).toContain("Cookie");
-      expect((await listed.json()).data.orders).toHaveLength(1);
+      expect((await listed.json()).data.orders).toMatchObject([{ id: result.order.id, status: "pending" }]);
       const status = () => list.GET(new Request(url + "&orderId=" + result.order.id));
       expect((await (await status()).json()).data.orders).toEqual([{ id: result.order.id, status: "pending" }]);
       const checked = await invoke({ action: "check" }); expect(checked.status).toBe(200); expect((await checked.json()).data.order.canResume).toBe(true);
@@ -1804,6 +2522,7 @@ test("account order APIs cover list/check/resume/cancel in both locales with pri
       state.user = await user(); expect((await invoke({ action: "cancel" })).status).toBe(404); expect(session.status).toBe("open");
       expect((await status()).status).toBe(404);
       state.user = result.buyer; expect((await (await invoke({ action: "cancel" })).json()).data.order.status).toBe("canceled");
+      expect((await (await list.GET(new Request(url))).json()).data.orders).toMatchObject([{ id: result.order.id, status: "canceled" }]);
       expect((await invoke({ action: "cancel" })).status).toBe(200);
       state.user = null;
     }
@@ -2066,7 +2785,7 @@ for (const months of [6, 12] as const) test(`credit upgrade ${months}m creates a
   expect((await send("checkout.session.completed", "evt_credit_duplicate_" + months, paid.session.id)).status).toBe(200);
   expect((await store.getLearningOverview(result.buyer.id)).entitlements.filter(e => e.state === "active")).toHaveLength(1);
   const renewal = { ...paid.invoice, id: "in_credit_renew_" + months, billing_reason: "subscription_cycle", subtotal: quote.price!.amountMinor,
-    total: quote.price!.amountMinor, amount_paid: quote.price!.amountMinor, discounts: [], total_discount_amounts: [],
+    total: quote.price!.amountMinor, amount_paid: quote.price!.amountMinor, amount_due: quote.price!.amountMinor, discounts: [], total_discount_amounts: [],
     lines: { has_more: false, data: [{ period: { start: paid.end, end: paid.end + 180 * 86400 }, pricing: { price_details: { price: quote.price!.stripePriceId } } }] } } as unknown as Stripe.Invoice;
   invoices.set(renewal.id, renewal);
   expect((await send("invoice.paid", "evt_credit_renew_" + months, renewal.id)).status).toBe(200);
@@ -2081,6 +2800,21 @@ for (const months of [6, 12] as const) test(`credit upgrade ${months}m creates a
   expect((await store.getLearningOverview(result.buyer.id)).subscriptions.find(s => s.id === result.source.id)?.state).toBe("expired");
   await store.refundOrder(result.order.id, "operator-test");
   expect((await store.getLearningOverview(result.buyer.id)).entitlements.filter(e => e.state === "active" && e.scope === "everything")).toHaveLength(1);
+});
+
+test("confirmed credit upgrade replaces an unlocked USD session with the same validated discount", async () => {
+  const result = await creditSource();
+  const { quote } = await productStore.createUpgradeQuote(result.buyer.id, result.source.id);
+  const pay = () => payment.startPayment(result.buyer, { quoteId: quote.id, consents: consent }, request());
+  const pending = await pay();
+  const session = creditSession(pending.order);
+  delete session.metadata!.checkoutCurrency;
+  const replacement = await pay();
+  expect(session.status).toBe("expired");
+  expect(replacement.order.quoteId).not.toBe(quote.id);
+  expect(replacement.order.upgradeCredit).toEqual(pending.order.upgradeCredit);
+  expect((await pay()).checkoutUrl).toBe(replacement.checkoutUrl);
+  expect(result.subscription.status).toBe("active");
 });
 
 test("credit upgrade expiry leaves Category unchanged and releases its reservation", async () => {
@@ -2154,6 +2888,37 @@ test("credit upgrade rejects forged ownership, coupon, unpaid completion and inv
   expect((await send("checkout.session.completed", "evt_credit_guard", paid.session.id)).status).toBe(200);
 });
 
+test("recovery verifies only an owned Checkout and never reserves or closes a conflicting one", async () => {
+  const { buyer, order, checkoutUrl } = await checkout("science-pc-6");
+  const other = await store.createQuote(buyer.id, "science-pc-12");
+  const unrelated = await store.createQuote(buyer.id, "chinese-humanities-pc-6");
+  const stranger = await user();
+  const foreign = await store.createQuote(stranger.id, "science-pc-6");
+  expect((await store.getQuoteForUser(buyer.id, unrelated.quote.id, order.id))?.blocker).toBeUndefined();
+  expect((await store.getQuoteForUser(stranger.id, foreign.quote.id, order.id))?.blocker).toBeUndefined();
+  expect((await store.getQuoteForUser(buyer.id, other.quote.id, order.id))?.blocker?.id).toBe(order.id);
+  const before = requests.length;
+  const verify = (quoteId: string) => payment.resumePendingPayment(buyer, {
+    quoteId, locale: "en-GB", resumeOnly: true, recovery: true, blockingOrderId: order.id
+  }, request());
+  expect((await verify(order.quoteId!)).checkoutUrl).toBe(checkoutUrl);
+  expect(await verify(other.quote.id)).toEqual({ checkoutUrl: null });
+  expect(sessions.get(order.stripeCheckoutSessionId!)!.status).toBe("open");
+  expect(requests).toHaveLength(before);
+  expect((await orderPayments.listManagedOrders(buyer.id)).filter(o => o.status === "pending")).toHaveLength(1);
+  sessions.get(order.stripeCheckoutSessionId!)!.status = "expired";
+  await expect(verify(other.quote.id)).rejects.toMatchObject({ code: "quote_expired" });
+  expect(requests).toHaveLength(before);
+});
+
+test("only a verified upgrade source with a pending change is retryable", async () => {
+  const src = await creditSource();
+  src.subscription.pending_update = { expires_at: Math.floor(Date.now() / 1000) + 3600 } as Stripe.Subscription.PendingUpdate;
+  await expect(productStore.createUpgradeQuote(src.buyer.id, src.source.id)).rejects.toMatchObject({ code: "upgrade_in_progress", status: 409 });
+  src.subscription.customer = "cus_different";
+  await expect(productStore.createUpgradeQuote(src.buyer.id, src.source.id)).rejects.toMatchObject({ code: "upgrade_unavailable" });
+});
+
 test("credit upgrade reuses one Checkout across different quotes", async () => {
   const result = await creditSource();
   const [one, two] = await Promise.all([productStore.createUpgradeQuote(result.buyer.id, result.source.id), productStore.createUpgradeQuote(result.buyer.id, result.source.id)]);
@@ -2218,7 +2983,10 @@ test("credit upgrade order recovery resumes and cancels its original subscriptio
   const { quote } = await productStore.createUpgradeQuote(source.buyer.id, source.source.id);
   const result = await payment.startPayment(source.buyer, { quoteId: quote.id, consents: consent }, request());
   const session = creditSession(result.order); session.url = "https://checkout.stripe.com/credit-recovery";
+  expect(requests.at(-1)!.input).toMatchObject({ currency: "usd", adaptive_pricing: { enabled: false }, managed_payments: { enabled: false } });
   expect((await orderPayments.manageOrderPayment(source.buyer.id, result.order.id, "resume")).checkoutUrl).toBe(session.url);
+  delete session.metadata!.checkoutCurrency;
+  expect((await orderPayments.manageOrderPayment(source.buyer.id, result.order.id, "resume")).checkoutUrl).toBeUndefined();
   expect((await orderPayments.manageOrderPayment(source.buyer.id, result.order.id, "cancel")).order.status).toBe("canceled");
   expect(source.subscription.status).toBe("active");
   expect((await store.getLearningOverview(source.buyer.id)).entitlements.filter(e => e.state === "active")).toHaveLength(1);
@@ -2279,4 +3047,25 @@ test("reset Sandbox objects ignore late signed events without retrieving deleted
     expect(await response.json()).toMatchObject({ ignored: true, reset: true });
   }
   expect((await send("checkout.session.completed", "evt_reset_invalid", "cs_reset_test", "invalid")).status).toBe(400);
+});
+
+test("N34 a lost Stripe expiration response is reconciled as the original learner cancellation", async () => {
+  const result = await checkout("science-pc-6"), session = recoverySession(result);
+  const expire = stripe.checkout.sessions.expire;
+  const before = requests.length;
+  let calls = 0;
+  stripe.checkout.sessions.expire = (async (id: string) => {
+    expect(id).toBe(session.id);
+    calls++;
+    session.status = "expired";
+    throw new Error("response lost after Stripe committed expiration");
+  }) as typeof expire;
+  try {
+    const closed = await orderPayments.manageOrderPayment(result.buyer.id, result.order.id, "cancel");
+    expect(closed.order).toMatchObject({ status: "canceled", state: "canceled", canResume: false, canCancel: false });
+    expect((await store.getOrderForUser(result.buyer.id, result.order.id))?.closureReason).toBe("customer_canceled");
+    await orderPayments.manageOrderPayment(result.buyer.id, result.order.id, "cancel");
+    expect(calls).toBe(1);
+    expect(requests).toHaveLength(before);
+  } finally { stripe.checkout.sessions.expire = expire; }
 });

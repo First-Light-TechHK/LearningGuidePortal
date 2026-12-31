@@ -16,11 +16,11 @@ function verifyEnvironment(object: object) {
   catch { throw new BackofficeOrderProblem("refund_review"); }
 }
 
-function matchesOrder(order: ProductOrder, metadata: Stripe.Metadata | null) {
+function matchesOrder(order: Pick<ProductOrder, "id" | "userId">, metadata: Stripe.Metadata | null) {
   return (!metadata?.orderId || metadata.orderId === order.id) && (!metadata?.userId || metadata.userId === order.userId);
 }
 
-export async function inspectRefundPayment(order: ProductOrder, customer: string) {
+export async function inspectRefundPayment(order: Omit<ProductOrder, "currency"> & { currency: string }, customer: string) {
   verify(paymentMode() === "stripe");
   const stripe = getStripe();
   const live = isProductionEnvironment();

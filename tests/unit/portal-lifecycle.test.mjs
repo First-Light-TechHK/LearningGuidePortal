@@ -7,7 +7,43 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { buildSync } from "esbuild";
+
+test("reconciliation waits for readiness, starts only on the owner and stops with the other jobs", async () => {
+  // Exercise the actual Next entry point without sockets, process signals, or provider calls.
+  const compiled = buildSync({ entryPoints: ["instrumentation.ts"], write: false, platform: "node",
+    bundle: true, format: "cjs", supported: { "dynamic-import": false },
+    external: ["./services/*", "./modules/*"] });
+  const runtime = { ready: false, draining: false };
+  const stops = new Set();
+  const events = [];
+  const services = {
+    portalRuntime: () => runtime, onPortalStop: stop => stops.add(stop),
+    startPaymentReconciliation: () => {
+      events.push("start");
+      return () => events.push("stop");
+    },
+    startUpgradeCancellationJobs: () => events.push("upgrade"),
+    startAvatarUploadRecovery() {}, startHelpdeskBackgroundJobs() {}, startAssessmentWorker() {},
+    startNotificationScheduler() {}, stopNotificationScheduler() {}, startStudyGroupRescheduleWorker() {}, studyGroupService() {},
+  };
+  const env = { NEXT_RUNTIME: "nodejs", PORTAL_HTTP_PROCESSES: "2", PORTAL_HTTP_SLOT: "1" };
+  const module = { exports: {} };
+  runInNewContext(compiled.outputFiles[0].text, { module, process: { env }, clearInterval, require: () => services });
+  await module.exports.register();
+  assert.equal(runtime.startJobs, undefined);
+  env.PORTAL_HTTP_SLOT = "0";
+  await module.exports.register();
+  assert.deepEqual(events, []);
+  runtime.ready = true;
+  runtime.startJobs();
+  assert.deepEqual(events, ["upgrade", "start"]);
+  runtime.draining = true;
+  await Promise.all(Array.from(stops, stop => stop()));
+  runtime.startJobs();
+  assert.deepEqual(events, ["upgrade", "start", "stop"]);
+});
 
 // Real launcher, worker dispatcher, signal forwarding and HTTP sockets.
 // Substitute only the boot migration, the worker payload and Next handlers.
@@ -38,6 +74,12 @@ function launch(t, stuck = false, pair = false) {
       external: ["./services/*", "./modules/*"] });
     buildSync({ entryPoints: ["services/portalRuntime.ts"], outfile: join(dir, "services/portalRuntime.js"),
       platform: "node", format: "cjs" });
+    put("services/paymentReconciliation.js", `
+      exports.startPaymentReconciliation = () => {
+        console.log("job startPaymentReconciliation", process.env.PORTAL_HTTP_SLOT);
+        return () => console.log("job stopPaymentReconciliation", process.env.PORTAL_HTTP_SLOT);
+      };
+    `);
     for (const [file, starts] of [
       ["services/avatar", ["startAvatarUploadRecovery"]],
       ["modules/helpdesk/runtime", ["startHelpdeskBackgroundJobs"]],
@@ -212,5 +254,7 @@ test("two equivalent HTTP processes share one boot, one task owner and a replace
   assert.deepEqual(await exit, [0, null], errors());
   assert.equal(observed.filter(line => line.startsWith("prepared ")).length, 3);
   assert.equal(observed.filter(line => line === "job stopNotificationScheduler 0").length, 1);
+  assert.equal(observed.filter(line => line === "job startPaymentReconciliation 0").length, 2);
+  assert.equal(observed.filter(line => line === "job stopPaymentReconciliation 0").length, 1);
   assert.equal(observed.some(line => line.startsWith("job ") && line.endsWith(" 1")), false);
 });

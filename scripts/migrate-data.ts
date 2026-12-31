@@ -136,7 +136,10 @@ async function applyCloud(persist: boolean, initialize: boolean) {
   }
 }
 
+import { quoteDeltaLab } from "../repositories/quoteDeltaRepository";
+
 async function main() {
+  if (quoteDeltaLab()) throw new Error("Maintenance is disabled on the isolated Quote fixture.");
   const exportPath = process.argv.find((item, index, all) => all[index - 1] === "--export");
   const persist = wants("--apply");
   const boot = wants("--boot");

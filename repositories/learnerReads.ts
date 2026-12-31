@@ -1,3 +1,4 @@
+import { startPaymentRead } from "./paymentWriteTiming";
 import { readAccountById, readAccountNames } from "./accountRows";
 import type { PortalContent } from "@/lib/portalContent";
 import type { ProductData } from "@/contracts/product";
@@ -210,6 +211,52 @@ function addMissingPlans<T extends Pick<ProductData, "plans"> | undefined>(view:
     for (const plan of defaultData().plans) if (!ids.has(plan.id)) view.plans.push(plan);
   }
   return view;
+}
+
+export type CheckoutView = SubscriptionView & { courses: Pick<ProductData["courses"][number], "id" | "category">[] };
+
+// Never reuse a projection across provider calls. All ownership, order and
+// coverage predicates must hold on the same statement snapshot.
+export function readCheckoutView(userId: string, step: "eligibility" | "billing" | "conflicts") {
+  return checkoutProjection(userId, step, true);
+}
+
+// Only the pre-price check can omit order payloads. Certification, legacy
+// documents and position checks still cover orders on the same statement.
+export function readPurchaseEligibility(userId: string): Promise<Omit<CheckoutView, "orders"> | undefined> {
+  return checkoutProjection(userId, "eligibility", false);
+}
+
+function checkoutProjection(userId: string, step: "eligibility" | "billing" | "conflicts", orders: true): Promise<CheckoutView | undefined>;
+function checkoutProjection(userId: string, step: "eligibility", orders: false): Promise<Omit<CheckoutView, "orders"> | undefined>;
+async function checkoutProjection(userId: string, step: "eligibility" | "billing" | "conflicts", orders: boolean) {
+  if (!persistenceEnabled() || !validRowKey(userId)) return undefined;
+  const trace = startPaymentRead(step, "rows");
+  try {
+    const coverage = step === "billing" ? billingTables : [...billingTables, "courses"];
+    const courses = step === "billing" ? "ARRAY[]::jsonb[]" :
+      `ARRAY(SELECT jsonb_build_object('id',payload->'id','category',payload->'category')
+        FROM orm_rows WHERE table_name='courses' ${orderBy})`;
+    const columns = orders ? accountRows : `${ownedRows("subscriptions")}, ${planRows}`;
+    const { rows } = await query<Omit<CheckoutView, "orders"> & Partial<Pick<CheckoutView, "orders">>>(
+      `SELECT ${columns}, ${courses} AS courses FROM product_row_state
+       WHERE ${rowCoverage(coverage)} AND NOT EXISTS (
+         SELECT FROM orm_rows WHERE table_name=ANY($3::text[])
+         AND (study_position IS NULL OR study_position <= 0 OR payload->'id' IS DISTINCT FROM to_jsonb(id)))
+       AND NOT EXISTS (SELECT FROM orm_rows WHERE table_name=ANY($3::text[])
+         GROUP BY table_name,study_position HAVING count(*) > 1)`,
+      [required, userId, coverage]);
+    const view = rows[0];
+    trace?.rows(view ? view.plans.length + (view.orders?.length ?? 0) + view.subscriptions.length + view.courses.length : 0);
+    const valid = view && view.courses.every(course => typeof course.id === "string" && course.id &&
+      typeof course.category === "string" && course.category);
+    const result = valid ? addMissingPlans(view) : undefined;
+    trace?.end(true);
+    return result;
+  } catch (error) {
+    trace?.end(false);
+    throw error;
+  }
 }
 
 export async function readIndexedPlans() {

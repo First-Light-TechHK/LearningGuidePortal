@@ -3,6 +3,8 @@ import { test, type TestContext } from "node:test";
 import { isolate, setCookie, SESSION_COOKIE } from "../io/harness";
 import { createRequire } from "node:module";
 import React from "react";
+import type { CoursewareReference } from "../../contracts/courseware";
+import { coursewareAccess, coursewareAvailability, coursewareFrameUrl, loadCoursewareFile, publishedCourseware } from "../../services/courseware";
 import { verifiedUser } from "./helpers/my-learning";
 import * as store from "../../services/productStore";
 import { resetAdminCatalogueForTests } from "../../services/adminCatalogue";
@@ -530,6 +532,53 @@ test("Hidden preserves enrolled learners but excludes catalogue visitors and sco
   assert.equal((await listPublishedCourses()).filter(course => course.id === row.slug).length, 1);
 });
 
+
+test("hidden courseware binds the service audience to the actual course and rechecks grants for signed files", async t => {
+  const upstream = await fixture(t);
+  const hidden = { ...row, liveStatus: "HIDDEN", publishedVersionId: "edition" };
+  upstream.list = async () => success([hidden]);
+  upstream.detail = async () => success({ ...hidden, sections: [{ id: "all", title: "Syllabus", lessons: [{
+    id: "lesson", title: "Lesson", contents: [{ id: "clip", type: "video", title: "Clip", url: "/api/portal/v1/media/admin-424/assets/clip" }]
+  }] }] });
+  await editProductData(data => {
+    for (const userId of ["direct", "scope"]) {
+      const direct = userId === "direct";
+      data.entitlements.push({ id: "grant-" + userId, userId, courseId: direct ? row.slug : "*", state: "active",
+        source: "purchase", validTo: "2099-01-01T00:00:00Z", scope: direct ? "course" : "category", scopeId: direct ? row.slug : "Science" });
+    }
+  });
+  assert.equal(await visible(), false);
+  assert.equal((await coursewareAccess("scope", row.slug, "lesson")).status, 403);
+  const access = await coursewareAccess("direct", row.slug, "lesson");
+  assert.equal(access.status, 200);
+  if (access.status !== 200) throw new Error("Expected course access");
+  const { course } = access;
+  const catalogue = globalThis.fetch;
+  process.env.TUTOR_FEEDBACK_BACKOFFICE_URL = "https://courseware.invalid";
+  process.env.KS_TUTOR_API_KEY = "fixture";
+  const projections: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname !== "courseware.invalid") return catalogue(input, init);
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("X-API-Key"), "fixture");
+    assert.equal(headers.get("X-Enrolled-Course-Id"), row.id);
+    projections.push(url.pathname);
+    return Response.json({ data: [] });
+  };
+  const ref = { id: "ref", releaseId: "edition", manifest: { entry: "index.html" } } as CoursewareReference;
+  await publishedCourseware(course.slug, "lesson", undefined, course);
+  assert.equal((await coursewareAvailability(course.slug, "lesson", ref, undefined, course)).status, 200);
+  const token = coursewareFrameUrl("direct", course.id, "lesson", ref)!.split("/")[4];
+  assert.equal((await loadCoursewareFile(token, "index.html"))?.status, 200);
+  const root = "/api/portal/v1/courseware/" + row.slug + "/lesson";
+  assert.deepEqual(projections, [root, root + "/edition/ref/availability", root + "/edition/ref/files/index.html"]);
+  await editProductData(data => {
+    data.entitlements = data.entitlements.filter(item => item.id !== "grant-direct");
+  });
+  assert.equal(await loadCoursewareFile(token, "index.html"), null);
+  assert.equal(projections.length, 3);
+});
 
 test("a course relaunched with the same published version keeps cached syllabus for existing learner progress", async t => {
   const upstream = await fixture(t);
