@@ -47,9 +47,15 @@ test("shared Header keeps mobile navigation compact without overflow in both loc
           const headerBox=element.getBoundingClientRect(),navBox=nav.getBoundingClientRect();
           return {height:headerBox.height,scroll:document.documentElement.scrollWidth,width:innerWidth,navScroll:nav.scrollWidth,navClient:nav.clientWidth,navHeight:navBox.height,
             linksFit:links.every(link=>{const box=link.getBoundingClientRect();return box.left>=navBox.left && box.right<=navBox.right && box.bottom<=headerBox.bottom}),underline:getComputedStyle(nav.querySelector("a.active")!,"::after").bottom,
-            brand:element.querySelector(".portal-brand")!.getBoundingClientRect().right,actions:element.querySelector(".portal-header-actions")!.getBoundingClientRect().left};
+            brand:element.querySelector(".portal-brand span:last-child")!.getBoundingClientRect().right,actions:element.querySelector(".portal-header-actions")!.getBoundingClientRect().left};
         });
         assert.ok(metrics.scroll<=metrics.width,`${locale}/${signedIn}/${width}: no page overflow`);
+        for (const [selector, desktopSize] of [[".portal-brand-mark img", 35], [".portal-header-avatar", 38]] as const) {
+          if (!signedIn && selector === ".portal-header-avatar") continue;
+          const size = width <= 900 ? 28 : desktopSize;
+          const box = await page.locator(selector).boundingBox();
+          assert.deepEqual([box?.width, box?.height], [size, size], `${selector} at ${width}px`);
+        }
         assert.ok(metrics.brand<=metrics.actions,`${locale}/${signedIn}/${width}: brand and actions do not overlap`);
         assert.ok(metrics.linksFit,"all navigation links remain inside the Header");
         if(width<=900) {assert.ok(metrics.height<=102);assert.equal(metrics.navHeight,44);assert.ok(metrics.navScroll<=metrics.navClient);assert.equal(metrics.underline,"0px");}

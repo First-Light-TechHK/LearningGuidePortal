@@ -3,6 +3,14 @@
   --header-top-height:56px;
   --header-nav-height:44px;
   --header-mobile-gutter:1rem;
+  --header-logo-size:35px;
+}
+
+.header:global(.portal-header) :global(.portal-brand-mark),
+.header:global(.portal-header) :global(.portal-brand-mark img) {
+  width:var(--header-logo-size);
+  height:var(--header-logo-size);
+  flex-shrink:0;
 }
 
 @media(min-width:901px) and (max-width:1099px) {
@@ -43,6 +51,7 @@
     display:inline-flex; align-items:center; min-height:2.75rem; font-size:1rem;
   }
   .header:global(.portal-header) :global(.account-menu-trigger) { min-height:2.75rem; }
+  .header { --header-logo-size:2rem; }
   .header:global(.portal-header) :global(.portal-header-avatar) { width:2rem; height:2rem; }
 }
 
@@ -54,10 +63,13 @@
   .header { --header-mobile-gutter:.75rem; }
   .header:global(.portal-header) :global(.portal-header-inner) { column-gap:.375rem; }
   .header:global(.portal-header) :global(.portal-brand) { font-size:1.142857rem; gap:.25rem; }
-  .header:global(.portal-header) :global(.portal-brand-mark),
-  .header:global(.portal-header) :global(.portal-brand-mark img) { width:1.25rem; height:1.25rem; }
   .header:global(.portal-header) :global(.portal-header-actions) { gap:.375rem; }
   .header:global(.portal-header) :global(.portal-header-icon) { width:1.5rem; }
   .header:global(.portal-header) :global(.portal-nav) { gap:10px; }
   .header:global(.portal-header) :global(.portal-nav a) { font-size:.928571rem; }
+}
+
+@media(max-width:350px) {
+  .header:global(.portal-header) :global(.account-menu-chevron) { display:none; }
+  .header:global(.portal-header) :global(.portal-language) { padding-inline:3px; gap:2px; }
 }

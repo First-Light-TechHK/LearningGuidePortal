@@ -532,7 +532,6 @@ dialog.upgrade-confirmation .subscription-consents label { color:rgba(51,71,99,.
 .portal-header { min-height:68px; padding:0 40px; box-sizing:border-box; }
 .portal-header-inner { min-height:67px; width:100%; max-width:1440px; gap:30px; }
 .portal-header .portal-brand { font-weight:600 !important; color:#0a0a0a !important; gap:8px; }
-.portal-header .portal-brand-mark { width:24px; height:24px; }
 @media (prefers-reduced-motion:no-preference) {
   html:has(#why-us:target) { scroll-behavior:smooth; }
 }
