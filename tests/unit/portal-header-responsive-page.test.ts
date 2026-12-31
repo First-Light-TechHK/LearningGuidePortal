@@ -34,7 +34,7 @@ test("shared Header keeps mobile navigation compact without overflow in both loc
         await page.addStyleTag({content:`@font-face{font-family:Inter;src:url(data:font/woff2;base64,${font});font-weight:${weight}}`});
       }
       await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith("js"))!.text});
-      for(const width of [320,375,390,640,700,768,900,901,1024,1440]) {
+      for(const width of [320,375,390,640,700,768,900,901,1024,1100,1421,1440]) {
         await page.setViewportSize({width,height:844});
         await page.evaluate(props=>(window as unknown as {mount:(props:unknown)=>void}).mount(props),{locale,signedIn});
         await page.locator(signedIn?".account-menu-trigger":".portal-header-link").waitFor();
@@ -45,11 +45,16 @@ test("shared Header keeps mobile navigation compact without overflow in both loc
         const metrics=await page.locator(".portal-header").evaluate(element=>{
           const nav=element.querySelector<HTMLElement>(".portal-nav")!,links=Array.from(nav.querySelectorAll("a"));
           const headerBox=element.getBoundingClientRect(),navBox=nav.getBoundingClientRect();
+          const brandText=document.createRange();
+          brandText.selectNodeContents(element.querySelector(".portal-brand span:last-child")!);
           return {height:headerBox.height,scroll:document.documentElement.scrollWidth,width:innerWidth,navScroll:nav.scrollWidth,navClient:nav.clientWidth,navHeight:navBox.height,
             linksFit:links.every(link=>{const box=link.getBoundingClientRect();return box.left>=navBox.left && box.right<=navBox.right && box.bottom<=headerBox.bottom}),underline:getComputedStyle(nav.querySelector("a.active")!,"::after").bottom,
-            brand:element.querySelector(".portal-brand span:last-child")!.getBoundingClientRect().right,actions:element.querySelector(".portal-header-actions")!.getBoundingClientRect().left};
+            brandLines:brandText.getClientRects().length,navLeft:navBox.left,
+            brand:brandText.getBoundingClientRect().right,actions:element.querySelector(".portal-header-actions")!.getBoundingClientRect().left};
         });
         assert.ok(metrics.scroll<=metrics.width,`${locale}/${signedIn}/${width}: no page overflow`);
+        assert.equal(metrics.brandLines,1,`${locale}/${signedIn}/${width}: brand stays on one line`);
+        if(width>900) assert.ok(metrics.brand<=metrics.navLeft,"brand clears desktop navigation");
         for (const [selector, desktopSize] of [[".portal-brand-mark img", 35], [".portal-header-avatar", 38]] as const) {
           if (!signedIn && selector === ".portal-header-avatar") continue;
           const size = width <= 900 ? 28 : desktopSize;
