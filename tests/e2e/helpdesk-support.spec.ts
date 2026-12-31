@@ -7,6 +7,7 @@
 // Admin is played by tests/e2e/helpdesk-admin-stub.mjs (see playwright.helpdesk.config.ts);
 // agents act through Portal's integration API with a local test token.
 import { expect, test, type APIRequestContext, type Browser, type Locator, type Page, type Request, type Response } from "playwright/test";
+import "../integration/helpers/preload-native-modules";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { crc32, deflateSync } from "node:zlib";
