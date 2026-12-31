@@ -98,10 +98,26 @@ test("Portal Ant Design supports pending/retry/reset, keyboard account menu and 
       await expect.poll(() => requests.length).toBe(5);
       await expect(page.locator(".purchase-actions button").nth(1)).toHaveAttribute("aria-busy", "true");
       await expect(page.locator(".purchase-actions button").nth(0)).toBeDisabled();
-      assert.deepEqual(requests[4].body, { planId: "server-plan", kind: "purchase" });
-      release(); await expect(page.getByRole("alert")).toHaveText("Fixture unavailable");
-      await page.locator(".purchase-actions button").nth(0).click(); await expect.poll(() => requests.length).toBe(6);
-      assert.deepEqual(requests[5].body, { planId: "server-plan", kind: "trial" }); release(); await expect(page.getByRole("alert")).toBeVisible();
+      // A 503 retries the quote after 1s, 2s and 4s. Release each response separately.
+      const exhaustQuotes = async (kind: "purchase" | "trial", offset: number) => {
+        const buttons = page.locator(".purchase-actions button");
+        for (let attempt = 0; attempt < 4; attempt++) {
+          await expect.poll(() => requests.length, { timeout: 8000 }).toBe(offset + attempt + 1);
+          assert.deepEqual(requests[offset + attempt], {
+            path: "/api/subscription/quote", body: { planId: "server-plan", kind },
+          });
+          await expect(buttons.nth(kind === "purchase" ? 1 : 0)).toHaveAttribute("aria-busy", "true");
+          await expect(buttons.nth(kind === "purchase" ? 0 : 1)).toBeDisabled();
+          release();
+        }
+        await expect(page.getByRole("alert")).toHaveText(m.paymentErrors.payment_unavailable);
+        await expect(buttons.nth(0)).toBeEnabled();
+        await expect(buttons.nth(1)).toBeEnabled();
+        assert.equal(requests.length, offset + 4);
+      };
+      await exhaustQuotes("purchase", 4);
+      await page.locator(".purchase-actions button").nth(0).click();
+      await exhaustQuotes("trial", 8);
       await mount("menu"); const trigger = page.locator(".account-menu-trigger");
       await trigger.focus(); await page.keyboard.press("Enter"); await expect(page.getByRole("menu")).toBeVisible();
       await expect(page.getByRole("menuitem")).toHaveCount(4);
