@@ -1147,7 +1147,7 @@ test("v5 small talk: “你好” shows a reply bubble and the situation chips, 
   await context.close();
 });
 
-test("v5 situation chips: a learner whose latest payment failed sees the payment chip first, in both locales", async ({ browser }) => {
+test("v5 situation chips: an unpaid failed checkout stays private in both locales", async ({ browser }) => {
   for (const locale of ["en-GB", "zh-CN"] as const) {
     const { context, page } = await newLearner(browser, locale);
     const text = copy(locale);
@@ -1166,6 +1166,34 @@ test("v5 situation chips: a learner whose latest payment failed sees the payment
     expect(checkout.status()).toBe(200);
     const failed = await page.request.post("/api/purchase/demo/confirm", { headers: { Origin: origin(page) }, data: { orderId: (await checkout.json()).order.id, action: "fail" } });
     expect((await failed.json()).status).toBe("failed");
+    await openSupport(page, locale);
+    const panel = page.getByRole("region", { name: text.chat.title });
+    await expect(panel.getByRole("list", { name: text.chat.tryAsking }).locator(".helpdesk-chat-chip")).toHaveText(
+      locale === "zh-CN" ? ["如何重置密码？", "如何访问我的课程资料？", "如何更改我的订阅？"]
+        : ["How do I reset my password?", "How can I access my course materials?", "How do I change my subscription?"],
+    );
+    await expect(panel.getByRole("list", { name: text.chat.situationTitle })).toHaveCount(0);
+    await context.close();
+  }
+});
+
+test("v5 situation chips: a learner in renewal grace sees the payment chip first, in both locales", async ({ browser }) => {
+  expect(process.env.STORAGE_BACKEND).toBe("local");
+  const { editProductData } = await import("../../repositories/productRepository");
+  for (const locale of ["en-GB", "zh-CN"] as const) {
+    const { context, page, email } = await newLearner(browser, locale);
+    const text = copy(locale);
+    const userId = await learnerIdOf(page);
+    // The isolated Helpdesk demo store has no payment provider to deliver renewal failures.
+    await editProductData(data => {
+      expect(data.users.some(user => user.id === userId && user.email === email)).toBe(true);
+      const graceEndsAt = new Date(Date.now() + 86400000).toISOString();
+      data.subscriptions.push({
+        id: randomUUID(), userId, planId: "epicureanism-pc-6", courseId: "epicureanism",
+        source: "purchase", state: "grace", cancelAtPeriodEnd: false, graceEndsAt,
+        validFrom: new Date(Date.now() - 86400000).toISOString(), validTo: graceEndsAt,
+      });
+    });
     await openSupport(page, locale);
     const panel = page.getByRole("region", { name: text.chat.title });
     const chips = panel.getByRole("list", { name: text.chat.situationTitle }).locator(".helpdesk-chat-chip");
