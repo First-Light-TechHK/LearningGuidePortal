@@ -3,10 +3,12 @@ import { test, type TestContext } from "node:test";
 import { isolate, setCookie, SESSION_COOKIE } from "../io/harness";
 import { createRequire } from "node:module";
 import React from "react";
+import type { CoursewareReference } from "../../contracts/courseware";
+import { coursewareAccess, coursewareAvailability, coursewareFrameUrl, loadCoursewareFile, publishedCourseware } from "../../services/courseware";
 import { verifiedUser } from "./helpers/my-learning";
 import * as store from "../../services/productStore";
 import { resetAdminCatalogueForTests } from "../../services/adminCatalogue";
-import { courseNoticeTarget, refreshCourseIfStale, resetAdminCourseMirrorForTests } from "../../services/adminCourseMirror";
+import { courseNoticeTarget, refreshCourseIfStale, resetAdminCourseMirrorForTests, syncCatalogueIfStale } from "../../services/adminCourseMirror";
 import { checkEntitlement, editProductData, getCoursePage, getProductCourse, listPublishedCourses, readProductData } from "../../services/productStore";
 import { GET } from "../../app/api/portal/courses/route";
 import { toProductCourseSummary } from "../../lib/adminCourseAdapter";
@@ -31,13 +33,13 @@ async function fixture(t: TestContext) {
     ADMIN_PORTAL_API_TOKEN: "fixture", ADMIN_PORTAL_CACHE_TTL_SECONDS: "3600",
   });
   const upstream = {
-    list: async () => success([row]),
+    list: async (_init?: RequestInit) => success([row]),
     detail: async () => success({ ...row, sections: [] }),
   };
-  globalThis.fetch = async input => {
+  globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
     assert.equal(url.hostname, "projection.invalid");
-    return url.pathname.endsWith("/courses") ? upstream.list() : upstream.detail();
+    return url.pathname.endsWith("/courses") ? upstream.list(init) : upstream.detail();
   };
   assert.equal(await visible(), true);
   return upstream;
@@ -160,6 +162,54 @@ test("concurrent page and detail readers validate one projection and skip unchan
   assert.equal(requests, 2, "an independent request checks visibility again");
 });
 
+test("a stalled list leaves room for a fresh batch across a forced scan", async t => {
+  const upstream = await fixture(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const started = Promise.withResolvers<void>();
+  const stalled = Promise.withResolvers<Response>();
+  upstream.list = async () => { started.resolve(); return stalled.promise; };
+  const old = syncCatalogueIfStale();
+  await started.promise;
+  try {
+    let requests = 0;
+    upstream.list = async () => { requests++; return success([row]); };
+    const waiting = syncCatalogueIfStale();
+    // A forced scan runs independently while the old upstream and the
+    // simulated coalescing clock are both stopped.
+    assert.equal(await syncCatalogueIfStale(true), true);
+    upstream.list = async () => { requests++; return success([]); };
+    const joined = syncCatalogueIfStale();
+    t.mock.timers.tick(5);
+    assert.deepEqual(await Promise.all([waiting, joined]), [true, true]);
+    assert.equal(requests, 2, "one forced scan and one fresh scan for both readers");
+    assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, "archived");
+  } finally {
+    stalled.resolve(success([row]));
+    await old;
+  }
+  assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, "archived");
+});
+
+test("a failed list releases the next readers without advancing the clock or reusing the failure", async t => {
+  const upstream = await fixture(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const started = Promise.withResolvers<void>();
+  const failed = Promise.withResolvers<Response>();
+  upstream.list = async () => { started.resolve(); return failed.promise; };
+  const old = syncCatalogueIfStale();
+  await started.promise;
+  let requests = 0;
+  upstream.list = async () => { requests++; return success([]); };
+  const readers = [syncCatalogueIfStale(), syncCatalogueIfStale()];
+  failed.resolve(new Response(null, { status: 503 }));
+  assert.equal(await old, false);
+  assert.deepEqual(await Promise.all(readers), [true, true]);
+  assert.equal(requests, 1);
+  assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, "archived");
+  upstream.list = async () => success([row]);
+  assert.equal(await visible(), true, "a solitary reader neither waits nor reuses a completed batch");
+});
+
 test("an independent entitlement lookup needs live detail even during catalogue failure", async t => {
   const upstream = await fixture(t);
   await editProductData(data => {
@@ -238,7 +288,9 @@ test("an old media URL cannot bypass withdrawal, and a range never requests a fu
   const { signCourseMediaUrl } = await import("../../services/persistence/s3");
   const { proxyAdminCourseMedia, AdminMediaError } = await import("../../services/adminCourseMedia");
   const reader = await verifiedUser(store, "viewer424@example.test");
-  upstream.detail = async () => success({ ...row, sections: [{ id: "s", lessons: [{
+  const published = { ...row, publishedVersionId: "v1" };
+  upstream.list = async () => success([published]);
+  upstream.detail = async () => success({ ...published, sections: [{ id: "s", lessons: [{
     id: "private", title: "Private", isPublic: false, contents: [{ id: "c", type: "video", url: "/api/portal/v1/media/admin-424/assets/clip" }],
   }] }] });
   await getProductCourse(row.slug);
@@ -254,7 +306,7 @@ test("an old media URL cannot bypass withdrawal, and a range never requests a fu
   let live = true;
   globalThis.fetch = async input => {
     paths.push(new URL(String(input)).pathname);
-    return live ? new Response(new Uint8Array([1]), { status: 206 }) : new Response(null, { status: 404 });
+    return live ? new Response(new Uint8Array([1]), { status: 206, headers: { "X-LG-Published-Version": "v1" } }) : new Response(null, { status: 404 });
   };
   const read = () => proxyAdminCourseMedia(request, reader, "asset", row.id, "clip");
   const denied = (error: unknown) => error instanceof AdminMediaError && error.status === 404;
@@ -481,6 +533,53 @@ test("Hidden preserves enrolled learners but excludes catalogue visitors and sco
 });
 
 
+test("hidden courseware binds the service audience to the actual course and rechecks grants for signed files", async t => {
+  const upstream = await fixture(t);
+  const hidden = { ...row, liveStatus: "HIDDEN", publishedVersionId: "edition" };
+  upstream.list = async () => success([hidden]);
+  upstream.detail = async () => success({ ...hidden, sections: [{ id: "all", title: "Syllabus", lessons: [{
+    id: "lesson", title: "Lesson", contents: [{ id: "clip", type: "video", title: "Clip", url: "/api/portal/v1/media/admin-424/assets/clip" }]
+  }] }] });
+  await editProductData(data => {
+    for (const userId of ["direct", "scope"]) {
+      const direct = userId === "direct";
+      data.entitlements.push({ id: "grant-" + userId, userId, courseId: direct ? row.slug : "*", state: "active",
+        source: "purchase", validTo: "2099-01-01T00:00:00Z", scope: direct ? "course" : "category", scopeId: direct ? row.slug : "Science" });
+    }
+  });
+  assert.equal(await visible(), false);
+  assert.equal((await coursewareAccess("scope", row.slug, "lesson")).status, 403);
+  const access = await coursewareAccess("direct", row.slug, "lesson");
+  assert.equal(access.status, 200);
+  if (access.status !== 200) throw new Error("Expected course access");
+  const { course } = access;
+  const catalogue = globalThis.fetch;
+  process.env.TUTOR_FEEDBACK_BACKOFFICE_URL = "https://courseware.invalid";
+  process.env.KS_TUTOR_API_KEY = "fixture";
+  const projections: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname !== "courseware.invalid") return catalogue(input, init);
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("X-API-Key"), "fixture");
+    assert.equal(headers.get("X-Enrolled-Course-Id"), row.id);
+    projections.push(url.pathname);
+    return Response.json({ data: [] });
+  };
+  const ref = { id: "ref", releaseId: "edition", manifest: { entry: "index.html" } } as CoursewareReference;
+  await publishedCourseware(course.slug, "lesson", undefined, course);
+  assert.equal((await coursewareAvailability(course.slug, "lesson", ref, undefined, course)).status, 200);
+  const token = coursewareFrameUrl("direct", course.id, "lesson", ref)!.split("/")[4];
+  assert.equal((await loadCoursewareFile(token, "index.html"))?.status, 200);
+  const root = "/api/portal/v1/courseware/" + row.slug + "/lesson";
+  assert.deepEqual(projections, [root, root + "/edition/ref/availability", root + "/edition/ref/files/index.html"]);
+  await editProductData(data => {
+    data.entitlements = data.entitlements.filter(item => item.id !== "grant-direct");
+  });
+  assert.equal(await loadCoursewareFile(token, "index.html"), null);
+  assert.equal(projections.length, 3);
+});
+
 test("a course relaunched with the same published version keeps cached syllabus for existing learner progress", async t => {
   const upstream = await fixture(t);
   const online = { ...row, publishedVersionId: "published-1" };
@@ -505,4 +604,81 @@ test("a course relaunched with the same published version keeps cached syllabus 
   upstream.list = async () => success([{ ...online, publishedVersionId: "published-2" }]);
   assert.equal(await visible(), true);
   assert.deepEqual((await readProductData()).courses.find(course => course.id === row.slug)?.sections, []);
+});
+
+const strongTag = '"lg-catalogue-v1-aaaaaaaa-aaaa-8aaa-8aaa-aaaaaaaaaaaa"';
+const conditional = (init?: RequestInit) => new Headers(init?.headers).get("If-None-Match");
+function tagged(data: unknown, value = strongTag) {
+  const response = success(data);
+  response.headers.set("ETag", value);
+  return response;
+}
+const unchanged = (value = strongTag) => new Response(null, { status: 304, headers: { ETag: value } });
+
+test("conditional catalogue checks contact Admin every time and immediately archive a withdrawal", async t => {
+  const upstream = await fixture(t);
+  const calls: (string | null)[] = [];
+  upstream.list = async init => {
+    calls.push(conditional(init));
+    if (calls.length === 4) return success([]);
+    return conditional(init) ? unchanged() : tagged([row]);
+  };
+  assert.equal(await visible(), true);
+  assert.equal(await visible(), true);
+  assert.equal(await syncCatalogueIfStale(true), true);
+  assert.equal(await visible(), false);
+  assert.deepEqual(calls, [null, strongTag, null, strongTag]);
+  assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, "archived");
+});
+
+test("conditional catalogue checks never authorize on an unsolicited, mismatched or failed response", async t => {
+  const upstream = await fixture(t);
+  upstream.list = async () => unchanged();
+  assert.equal(await syncCatalogueIfStale(), false);
+  upstream.list = async () => tagged([row]);
+  assert.equal(await visible(), true);
+  for (const reply of [unchanged('"other"'), new Response(null, { status: 304 }), new Response(null, { status: 503 })]) {
+    upstream.list = async () => reply;
+    assert.equal(await syncCatalogueIfStale(), false);
+  }
+  let sent: string | null = "unexpected";
+  process.env.ADMIN_PORTAL_API_TOKEN = "other-fixture";
+  upstream.list = async init => { sent = conditional(init); return success([]); };
+  assert.equal(await visible(), false);
+  assert.equal(sent, null);
+});
+
+test("conditional catalogue checks refetch after a concurrent mirror change during 304", async t => {
+  const upstream = await fixture(t);
+  upstream.list = async () => tagged([row]);
+  assert.equal(await visible(), true);
+  const calls: (string | null)[] = [];
+  upstream.list = async init => {
+    calls.push(conditional(init));
+    if (calls.length > 1) return success([]);
+    await editProductData(data => {
+      data.adminCatalogueSnapshot = { ...data.adminCatalogueSnapshot!, revision: "other-writer" };
+    });
+    return unchanged();
+  };
+  assert.equal(await syncCatalogueIfStale(), true);
+  assert.deepEqual(calls, [strongTag, null]);
+  assert.equal((await readProductData()).courses.find(c => c.adminCourseId === row.id)?.status, "archived");
+});
+
+test("conditional catalogue checks ignore partial pages, cursors, legacy and generic tags", async t => {
+  const upstream = await fixture(t);
+  const calls: (string | null)[] = [];
+  const pages = [
+    tagged({ courses: [row], completeness: "partial", unavailableIds: ["missing"], nextAfterId: null }),
+    tagged({ courses: [row], completeness: "complete", unavailableIds: [], nextAfterId: row.id }),
+    tagged([]),
+    tagged([row], "W/" + strongTag),
+    tagged([row], '"unrelated"'),
+    Response.json({ success: true, data: [row] }, { headers: { ETag: strongTag } }),
+    success([]),
+  ];
+  upstream.list = async init => { calls.push(conditional(init)); return pages.shift()!; };
+  for (let n = 0; n < 6; n++) assert.equal(await syncCatalogueIfStale(), true);
+  assert.deepEqual(calls, Array(7).fill(null));
 });

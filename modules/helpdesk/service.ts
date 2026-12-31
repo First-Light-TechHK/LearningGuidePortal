@@ -331,14 +331,15 @@ export function createHelpdeskService(deps: HelpdeskDeps) {
       const id = uuidv7(at.getTime());
       return { file, record: { id, ticketId, messageId, uploaderKind: "learner" as const, fileName: attachmentFileName(file.fileName, contentType), contentType, sizeBytes: file.bytes.byteLength, storageKey: attachmentStorageKey(ticketId, id), createdAt: at.toISOString() } };
     });
-    const written: AttachmentRecord[] = [];
+    const attempted: AttachmentRecord[] = [];
     try {
       for (const item of prepared) {
+        // A failed write can already have created or partially written this object.
+        attempted.push(item.record);
         await deps.blobs.put(item.record.storageKey, item.file.bytes);
-        written.push(item.record);
       }
     } catch (error) {
-      await discardUploads(written);
+      await discardUploads(attempted);
       throw error;
     }
     return prepared.map((item) => item.record);
@@ -355,27 +356,23 @@ export function createHelpdeskService(deps: HelpdeskDeps) {
     }
   }
 
-  /**
-   * Per-learner limits over a rolling hour: one admitted attempt per hit,
-   * counted and recorded under one lock per learner (repository.tryRateHit,
-   * review 2026-11-03 M2), so requests racing each other cannot pass a limit
-   * together. A replay never reaches here (it is answered first) and so never
-   * counts.
-   */
-  async function enforceRateLimit(kind: "tickets" | "messages", learnerId: string, mode: "spend" | "check" = "spend") {
-    const at = now();
+  function reserveTicketWrite(learnerId: string, key: string, hash: string, at: Date, opening: boolean) {
+    return repository.tryTicketWriteRateHit({
+      learnerId, requestFingerprint: payloadHash({ key, hash }), windowMs: RATE_WINDOW_MS, atIso: at.toISOString(),
+      messageLimit: HELPDESK_LIMITS.learnerMessagesPerHour,
+      ticketLimit: opening ? HELPDESK_LIMITS.ticketsPerHour : undefined
+    });
+  }
+
+  function rejectTicketWriteRate(kind: "tickets" | "messages", oldestAt: string, at: Date): never {
     const limit = kind === "tickets" ? HELPDESK_LIMITS.ticketsPerHour : HELPDESK_LIMITS.learnerMessagesPerHour;
-    const hit = mode === "spend"
-      ? await repository.tryRateHit(`${kind}:${learnerId}`, limit, RATE_WINDOW_MS, at.toISOString())
-      : await repository.peekRateHit(`${kind}:${learnerId}`, limit, RATE_WINDOW_MS, at.toISOString());
-    if (hit.allowed) return;
-    const retryAfter = Math.max(1, Math.ceil((Date.parse(hit.oldestAt) + RATE_WINDOW_MS - at.getTime()) / 1000));
+    const retryAfter = Math.max(1, Math.ceil((Date.parse(oldestAt) + RATE_WINDOW_MS - at.getTime()) / 1000));
     log({ type: "helpdesk", event: "rate_limited", limit: kind, retryAfter });
     throw new HelpdeskProblem("rate_limited", kind === "tickets" ? `You can open at most ${limit} enquiries an hour. Try again later.` : `You can send at most ${limit} messages an hour. Try again later.`, { retryAfter });
   }
 
   async function load(ticketId: string, ownerId?: string): Promise<TicketAggregate> {
-    const aggregate = await repository.findTicket(ticketId);
+    const aggregate = await repository.findTicket(ticketId, ownerId);
     if (!aggregate || (ownerId !== undefined && aggregate.ticket.userId !== ownerId)) throw new HelpdeskProblem("not_found", "No such ticket.");
     return aggregate;
   }
@@ -499,7 +496,15 @@ export function createHelpdeskService(deps: HelpdeskDeps) {
     let message: MessageRecord | undefined;
     let attachments: AttachmentRecord[] = [];
     if (spec.message) {
-      if (spec.actor.kind === "learner" && spec.actor.id) await enforceRateLimit("messages", spec.actor.id);
+      if (spec.actor.kind === "learner" && spec.actor.id) {
+        const admission = await reserveTicketWrite(spec.actor.id, spec.key, spec.hash, at, false);
+        if (!admission.allowed || admission.reused) {
+          if (await replayed(spec.key, spec.hash, spec.ticketId)) {
+            return { aggregate: await fresh(await load(spec.ticketId, spec.ownerId)), replayed: true };
+          }
+          if (!admission.allowed) rejectTicketWriteRate(admission.kind, admission.oldestAt, at);
+        }
+      }
       const messageId = uuidv7(at.getTime());
       attachments = await storeUploads(spec.message.files, ticket.id, messageId, at);
       message = {
@@ -542,11 +547,8 @@ export function createHelpdeskService(deps: HelpdeskDeps) {
   }
 
   async function readAttachment(id: string, ownerId?: string): Promise<AttachmentContent> {
-    const attachment = await repository.findAttachment(id);
+    const attachment = await repository.findAttachment(id, ownerId);
     if (!attachment) throw new HelpdeskProblem("not_found", "No such attachment.");
-    const aggregate = await repository.findTicket(attachment.ticketId);
-    const message = aggregate?.messages.find((item) => item.id === attachment.messageId);
-    if (!aggregate || !message || (ownerId !== undefined && (aggregate.ticket.userId !== ownerId || message.internal))) throw new HelpdeskProblem("not_found", "No such attachment.");
     return { bytes: await deps.blobs.get(attachment.storageKey), contentType: attachment.contentType, fileName: attachment.fileName };
   }
 
@@ -568,11 +570,13 @@ export function createHelpdeskService(deps: HelpdeskDeps) {
     };
     const earlier = await replayTicket();
     if (earlier) return earlier;
-    // Both budgets are checked before either is spent (review B 2026-11-03 F3): an enquiry the messages budget refuses
-    // costs no enquiry of the ten. (Only a race between the check and the spend can still cost one.)
-    await enforceRateLimit("messages", learner.id, "check");
-    await enforceRateLimit("tickets", learner.id);
-    await enforceRateLimit("messages", learner.id);
+    const admissionAt = now();
+    const admission = await reserveTicketWrite(learner.id, key, hash, admissionAt, true);
+    if (!admission.allowed || admission.reused) {
+      const later = await replayTicket();
+      if (later) return later;
+      if (!admission.allowed) rejectTicketWriteRate(admission.kind, admission.oldestAt, admissionAt);
+    }
     // After the limiter: a learner over the limit costs no order-store read, whatever orderId they send.
     const orderId = requestedOrderId ? await ownOrder(learner, requestedOrderId) : null;
     const at = now();

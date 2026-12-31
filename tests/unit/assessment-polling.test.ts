@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isolate } from "../io/harness";
+import { submissionTracker } from "../../lib/assessmentSubmission";
 import { assessmentDelay, mergeProgress, pollAssessment } from "../../lib/assessmentPolling";
 import { tutorErrorMessage } from "../../components/portal/tutorChatError";
 import type { SavedAssessment } from "../../contracts/lesson-assessment";
@@ -32,6 +33,103 @@ test("submission quota counts only new claims per learner and course, expires ex
     await submit("5", "other");
     await submit("5", "u", "b");
   } finally { await restore(); }
+});
+
+test("auth errors end a polling instance; a new instance can read the same assessment", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis,"document",{configurable:true,value:Object.assign(new EventTarget(),{hidden:false})});
+  t.after(() => { if (previous) Object.defineProperty(globalThis,"document",previous); else Reflect.deleteProperty(globalThis,"document"); });
+  for (const status of [401,403,404]) {
+    let reads=0;
+    const errors: number[]=[];
+    const current=pending();
+    const options={
+      current:()=>current, accept:()=>true, failed:(code?:number)=>errors.push(code??0),
+      async read() { reads++; return new Response("error",{status}); },
+    };
+    const original=pollAssessment(options);
+    try { await original.check();await original.check();assert.equal(reads,1);assert.deepEqual(errors,[status]); }
+    finally { original.stop(); }
+    const fresh=pollAssessment({...options,async read(){reads++;return Response.json({ok:true,data:current});}});
+    try { await fresh.check();assert.equal(reads,2);assert.deepEqual(errors,[status]); }
+    finally { fresh.stop(); }
+  }
+});
+
+test("a hanging status read is cancelled and releases the foreground poll",async t=>{
+  const previous=Object.getOwnPropertyDescriptor(globalThis,"document");
+  Object.defineProperty(globalThis,"document",{configurable:true,value:Object.assign(new EventTarget(),{hidden:false})});
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:0});
+  const current=pending();
+  let reads=0, failures=0;
+  const poll=pollAssessment({current:()=>current,accept:()=>true,failed:()=>{failures++;},
+    async read(_params,signal) {
+      if (++reads>1) return Response.json({ok:true,data:current});
+      return new Promise<Response>((_,reject)=>signal.addEventListener("abort",()=>reject(signal.reason),{once:true}));
+    },
+  });
+  try {
+    void poll.check();
+    t.mock.timers.tick(12000);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(failures,1);
+    t.mock.timers.tick(5000);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(reads,2);
+  } finally {
+    poll.stop();
+    if(previous)Object.defineProperty(globalThis,"document",previous);else Reflect.deleteProperty(globalThis,"document");
+  }
+});
+
+test("pending submission hints expire, isolate accounts and never clear a newer event", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10000 });
+  const first = submissionTracker("/test", "one", "en-GB", "q");
+  first.remember("a", 2);
+  assert.equal(first.current()?.event, "a");
+  assert.equal(submissionTracker("/test", "two", "en-GB", "q").current(), undefined);
+  assert.equal(submissionTracker("/test", "one", "zh-CN", "q").current(), undefined);
+  assert.equal(submissionTracker("/test", "one", "en-GB", "alt").current(), undefined);
+  first.remember("b", 3, "evaluation");
+  first.clear("a");
+  assert.equal(first.current()?.resume, "evaluation");
+  t.mock.timers.tick(30000);
+  assert.equal(first.current(), undefined);
+});
+
+test("a terminal snapshot cannot roll back the record or mask a newer resume", async t => {
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  let record = pending(), failures = 0;
+  const calls: string[] = [];
+  const poll = pollAssessment({
+    current: () => record,
+    accept(data) { record = data!; return true; },
+    failed() { failures++; },
+    async read(params) {
+      calls.push(params ? "status" : "full");
+      if (params) return Response.json({ ok: true, status: { evaluationId: "e", status: calls.length === 1 ? "failed" : "pending", version: calls.length === 1 ? 5 : 7 } });
+      if (calls.length === 2) return Response.json({ ok: true, data: { ...record, version: 4,
+        evaluation: { ...record.evaluation, status: "failed" } } });
+      return Response.json({ ok: true, data: { ...record, version: 6 } });
+    }
+  });
+  t.after(() => {
+    poll.stop();
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else Reflect.deleteProperty(globalThis, "document");
+  });
+  await poll.check();
+  assert.equal(record.version, 1);
+  assert.equal(failures, 1);
+  t.mock.timers.tick(5000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(record.version, 6);
+  await poll.check();
+  assert.equal(record.version, 7);
+  assert.deepEqual(calls, ["status", "full", "full", "status"]);
 });
 
 test("poll delays and actual wait messages", () => {

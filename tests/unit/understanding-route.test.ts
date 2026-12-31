@@ -22,6 +22,7 @@ test("Understanding page validates login, published course, lesson ownership and
   assert.equal(header.props.courseHref,"/en-GB/portal/courses/course%20%26%20one");
   assert.equal(element.props.children[1].type.name,"UnderstandingOverview");
   const props=element.props.children[1].props;
+  assert.equal(props.ownerId, "user");
   assert.equal(props.courseId,"course & one");assert.equal(props.data.percent,0);assert.equal(props.backHref,"/en-GB/account/learn/course%20%26%20one?lessonId=lesson%20%26%20one");
   const zhHeader=(await invoke(undefined,"zh-CN")).props.children[0];
   assert.equal(zhHeader.props.courseHref,"/zh-CN/portal/courses/course%20%26%20one");

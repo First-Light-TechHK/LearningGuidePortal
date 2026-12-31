@@ -51,7 +51,8 @@ const PUBLISHED: HelpFaq[] = [
 
 function harness(options: { answer?: (input: AdminSuggestRequest, streaming?: { onStep?: (step: AssistantStep) => void }) => AdminSuggestReply | Promise<AdminSuggestReply>; release?: FaqRelease | null; records?: LearnerRecords; ownsOrder?: boolean; stateSources?: AssistantDeps["learnerStateSources"] } = {}) {
   let clock = Date.parse("2026-10-30T09:00:00.000Z");
-  const repository = createLocalHelpdeskRepository(path.join(root, randomUUID()));
+  const directory = path.join(root, randomUUID());
+  const repository = createLocalHelpdeskRepository(directory);
   const calls: AdminSuggestRequest[] = [];
   const outcomes: string[] = [];
   const logs: Array<Record<string, unknown>> = [];
@@ -69,15 +70,29 @@ function harness(options: { answer?: (input: AdminSuggestRequest, streaming?: { 
     async faq(faqId: string) { return PUBLISHED.find((faq) => faq.id === faqId) ?? null; }
   };
   const now = () => new Date(clock);
-  const assistant = createAssistantService({
-    repository, admin, now, log: (line) => logs.push(line), traceId: "0af7651916cd43dd8448eb211c80319c",
-    release: { async current(locale) { return release && release.locale === locale ? release : null; } },
+  let scope = "synthetic-main";
+  let verified = true;
+  const assistantFor = (storage = repository) => createAssistantService({
+    repository: storage, admin, now, log: (line) => logs.push(line), traceId: "0af7651916cd43dd8448eb211c80319c",
+    release: {
+      scope: () => scope,
+      async current(locale, criteria?: { requireFresh?: boolean }) {
+        return release && release.locale === locale && (!criteria?.requireFresh || verified) ? release : null;
+      }
+    },
     learnerRecords: async () => options.records ?? { user: { email: learner.email, emailVerifiedAt: "2026-01-01T00:00:00.000Z" }, orders: [], subscriptions: [] },
     ownsOrder: async () => options.ownsOrder ?? false,
     ...(options.stateSources ? { learnerStateSources: options.stateSources } : {})
   });
   const service = createHelpdeskService({ repository, blobs: { async put() {}, async get() { return new Uint8Array(); } }, now, log: () => undefined });
-  return { assistant, service, repository, calls, outcomes, logs, advance(ms: number) { clock += ms; }, setRelease(next: FaqRelease | null) { release = next; } };
+  return {
+    assistant: assistantFor(), service, repository, calls, outcomes, logs,
+    newReader: () => assistantFor(createLocalHelpdeskRepository(directory)),
+    advance(ms: number) { clock += ms; },
+    setRelease(next: FaqRelease | null) { release = next; },
+    setScope(next: string) { scope = next; },
+    setVerified(next: boolean) { verified = next; }
+  };
 }
 
 const typed = (message: string, sessionId: string | null = null) => ({ message, locale: "en-GB" as const, faqId: null, sessionId });
@@ -541,4 +556,157 @@ test("v7 steps: ask passes Admin's workflow steps on while it works; a replay of
   assert.equal(replayed.replayed, true);
   assert.deepEqual(again, [], "the stored answer comes back without asking Admin");
   assert.equal(replayed.response.id, first.response.id);
+});
+
+test("release changes cannot graft a different graph onto a saved answer", async () => {
+  const h = harness();
+  const key = randomUUID();
+  const question = typed("I paid but my plan is not active");
+  const first = await h.assistant.ask(learner, question, key);
+  assert.equal(turnOf(first.response).next?.steps[0].nodeId, CONTACT);
+  const otherEdges = RELEASE.edges.map(edge => ({ ...edge, label: "A different action" }));
+  const unrelated = [
+    { release: { ...RELEASE, version: 4 }, scope: "synthetic-other" },
+    { release: { ...RELEASE, edges: otherEdges }, scope: "synthetic-main" }
+  ];
+  for (const { release, scope } of unrelated) {
+    h.setScope(scope);
+    h.setRelease(release);
+    const replay = await h.assistant.ask(learner, question, key);
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.response.id, first.response.id);
+    assert.deepEqual(replay.response.reply, first.response.reply);
+    assert.equal(turnOf(replay.response).releaseVersion, 3);
+    assert.equal(turnOf(replay.response).next, null);
+    assert.equal(turnOf(replay.response).excerpt, null);
+  }
+  assert.equal(h.calls.length, 1);
+  h.setRelease(structuredClone(RELEASE));
+  assert.deepEqual((await h.assistant.ask(learner, question, key)).response, first.response);
+});
+
+test("an answer from Admin must not take its presentation from a different local release", async () => {
+  const h = harness({ release: { ...RELEASE, version: 4 } });
+  const reply = await h.assistant.ask(learner, typed("I paid but my plan is not active"), randomUUID());
+  assert.equal(turnOf(reply.response).releaseVersion, 3);
+  assert.ok(reply.response.reply?.answer);
+  assert.equal(turnOf(reply.response).next, null);
+  assert.equal(turnOf(reply.response).excerpt, null);
+});
+
+test("legacy replay with no release provenance retains the saved card without borrowing navigation", async () => {
+  const h = harness();
+  const key = randomUUID();
+  const pick = { locale: "en-GB", nodeId: CHOICE, fromNodeId: null, via: "starter", sessionId: null, label: null } as const;
+  const first = await h.assistant.click(learner, pick, key);
+  const original = turnOf(first.response);
+  assert.equal(original.next?.kind, "option");
+  const read = h.repository.findAssistByKey.bind(h.repository);
+  h.repository.findAssistByKey = async (...args) => {
+    const row = await read(...args);
+    if (row?.texts) {
+      delete row.texts.graphStamp;
+      delete row.texts.navigation;
+    }
+    return row;
+  };
+  const changed = { ...RELEASE, edges: RELEASE.edges.map(edge => ({ ...edge, label: "Another source" })) };
+  for (const release of [changed, RELEASE, null]) {
+    h.setRelease(release);
+    const replay = await h.assistant.click(learner, pick, key);
+    assert.equal(replay.replayed, true);
+    assert.deepEqual(replay.response.reply, first.response.reply);
+    assert.deepEqual(turnOf(replay.response), { ...original, next: null, excerpt: null });
+  }
+  assert.equal(h.calls.length, 0);
+  assert.equal((await h.repository.findChatSession(original.sessionId))?.turns, 1);
+});
+
+test("M39 06: explicit per-card publication never borrows graph data or choice framing", async () => {
+  const h = harness({
+    answer(input) {
+      const provided = reply("suggestAnswerContextResponse", input);
+      assert.ok(provided.turn);
+      const node = RELEASE.nodes.find(({ id }) => id === (input.faqId ?? FAILED));
+      assert.ok(node);
+      return {
+        ...provided,
+        suggestion: { id: input.runId, faqId: node.id, question: node.question, answer: node.answer },
+        turn: { ...provided.turn, releaseVersion: null }
+      };
+    }
+  });
+  const started = await h.assistant.startSession(learner, { locale: "en-GB", orderId: null });
+  const key = randomUUID();
+  const question = typed("My payment failed", started.sessionId);
+  const first = await h.assistant.ask(learner, question, key);
+  const again = await h.newReader().ask(learner, question, key);
+  assert.equal(turnOf(first.response).next, null);
+  assert.equal(turnOf(first.response).excerpt, null);
+  assert.equal(turnOf(first.response).releaseVersion, null);
+  assert.equal(again.replayed, true);
+  assert.deepEqual(again.response, first.response);
+  assert.equal(h.calls.length, 1);
+  const chip = await h.assistant.ask(learner, {
+    message: "Payment problem", locale: "en-GB", faqId: CHOICE, sessionId: started.sessionId, via: "alternative"
+  }, randomUUID());
+  assert.equal(turnOf(chip.response).nodeType, "answer");
+  assert.equal(turnOf(chip.response).next, null);
+  await h.assistant.feedback(learner, chip.response.id, true);
+  assert.deepEqual(h.outcomes, [chip.response.id]);
+});
+
+test("M39 08: newer editions keep only the recorded and still-authorized follow-ups", async () => {
+  const h = harness();
+  const { sessionId } = await h.assistant.startSession(learner, { locale: "en-GB", orderId: null });
+  const input = { locale: "en-GB" as const, nodeId: FAILED, fromNodeId: null, via: "starter" as const, sessionId, label: null };
+  const key = randomUUID();
+  const first = await h.assistant.click(learner, input, key);
+  const historical = turnOf(first.response).next;
+  assert.equal(historical?.steps.length, 2);
+  const updated: FaqRelease = {
+    ...RELEASE, version: RELEASE.version + 1,
+    edges: RELEASE.edges.filter(({ parentId, childId }) => parentId !== FAILED || childId !== CONTACT)
+      .map((edge) => ({ ...edge, label: "New label" })),
+  };
+  h.setRelease(updated);
+  const again = await h.newReader().click(learner, input, key);
+  assert.equal(again.replayed, true);
+  assert.deepEqual(again.response.reply, first.response.reply);
+  assert.equal(turnOf(again.response).releaseVersion, RELEASE.version);
+  assert.deepEqual(turnOf(again.response).next, { kind: "follow_up", steps: historical?.steps.slice(0, 1) });
+  assert.equal((await h.repository.findChatSession(sessionId))?.turns, 1);
+
+  h.setVerified(false);
+  assert.equal(turnOf((await h.newReader().click(learner, input, key)).response).next, null);
+  h.setVerified(true);
+  h.setScope("synthetic-other");
+  assert.equal(turnOf((await h.newReader().click(learner, input, key)).response).next, null);
+  h.setScope("synthetic-main");
+  h.setRelease({ ...updated, version: RELEASE.version });
+  assert.equal(turnOf((await h.newReader().click(learner, input, key)).response).next, null);
+  h.setRelease(null);
+  assert.equal(turnOf((await h.newReader().click(learner, input, key)).response).next, null);
+  h.setRelease(updated);
+  const refused = { ...input, via: "follow_up" as const, fromNodeId: FAILED, nodeId: CONTACT };
+  await rejects(h.assistant.click(learner, refused, randomUUID()), "invalid_request");
+  assert.equal((await h.repository.findChatSession(sessionId))?.turns, 1);
+  const followed = await h.assistant.click(learner, { ...refused, nodeId: TWICE }, randomUUID());
+  assert.equal(followed.response.reply?.faqId, TWICE);
+  assert.equal(turnOf(followed.response).releaseVersion, updated.version);
+});
+
+test("M39 08: a withdrawn option never renumbers a saved choice", async () => {
+  const h = harness();
+  const { sessionId } = await h.assistant.startSession(learner, { locale: "en-GB", orderId: null });
+  const input = { locale: "en-GB" as const, nodeId: CHOICE, fromNodeId: null, via: "starter" as const, sessionId, label: null };
+  const key = randomUUID();
+  const original = await h.assistant.click(learner, input, key);
+  const next = turnOf(original.response).next;
+  assert.equal(next?.kind, "option");
+  assert.ok(next && next.steps.length > 1);
+  h.setRelease({ ...RELEASE, version: RELEASE.version + 1, edges: RELEASE.edges.map((edge) => ({ ...edge, label: "New label" })) });
+  assert.deepEqual(turnOf((await h.newReader().click(learner, input, key)).response).next, next);
+  h.setRelease({ ...RELEASE, version: RELEASE.version + 2, edges: RELEASE.edges.filter((edge) => edge.parentId !== CHOICE || edge.childId !== next.steps[0].nodeId) });
+  assert.equal(turnOf((await h.newReader().click(learner, input, key)).response).next, null);
 });

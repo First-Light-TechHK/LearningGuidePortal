@@ -76,24 +76,29 @@ export function applyCourseDraft(course: ProductCourse, input: CourseDraftInput)
       if (!lesson || ++lessonCount > 1000 || !Number.isInteger(lesson.durationMinutes) || lesson.durationMinutes < 1 || lesson.durationMinutes > 600 || typeof lesson.isPublic !== "boolean") throw new AuthoringError("invalid");
       if (lesson.videoDurationSeconds != null && (!Number.isInteger(lesson.videoDurationSeconds) || lesson.videoDurationSeconds < 0 || lesson.videoDurationSeconds > 36000)) throw new AuthoringError("invalid");
       if (lesson.isPublic && (++publicCount > 1 || lessonCount !== 1)) throw new AuthoringError("invalid");
-      const existing = existingLessons.get(lesson.id);
+      const id = identity(lesson.id, existingLessons, "lesson");
+      const existing = existingLessons.get(id);
       let contents = existing?.contents;
       if (lesson.contents !== undefined) {
         try { contents = validateLessonContents(lesson.contents, course.id); } catch { throw new AuthoringError("invalid"); }
       }
       // Rich contents are authoritative. Legacy clients cannot silently flatten them.
       const body = contents?.length ? lessonContentsText(contents).slice(0, 200000) : text(lesson.body, 200000, false);
-      return { ...existing, id: identity(lesson.id, existingLessons, "lesson"), title: text(lesson.title, 255), summary: lesson.summary === undefined ? existing?.summary || "" : text(lesson.summary, 500, false), body, ...(contents !== undefined ? { contents } : {}), durationMinutes: lesson.durationMinutes, videoDurationSeconds: lesson.videoDurationSeconds ?? null, isPublic: lesson.isPublic };
+      return { ...existing, id, title: text(lesson.title, 255), summary: lesson.summary === undefined ? existing?.summary || "" : text(lesson.summary, 500, false), body, ...(contents !== undefined ? { contents } : {}), durationMinutes: lesson.durationMinutes, videoDurationSeconds: lesson.videoDurationSeconds ?? null, isPublic: lesson.isPublic };
     }) };
   });
-  const removedSections = input.removedSectionIds ?? [], removedLessons = input.removedLessonIds ?? [];
-  if (!Array.isArray(removedSections) || !Array.isArray(removedLessons) || removedSections.some(id => !sectionIds.has(id) || seen.has(id)) || removedLessons.some(id => !existingLessons.has(id) || seen.has(id))) throw new AuthoringError("invalid");
+  function removals(ids: string[], existing: Set<string> | Map<string, unknown>) {
+    if (!Array.isArray(ids) || ids.some(id => !existing.has(id) || seen.has(id))) throw new AuthoringError("invalid");
+    return new Set(ids);
+  }
+  const removedSections = removals(input.removedSectionIds ?? [], sectionIds);
+  const removedLessons = removals(input.removedLessonIds ?? [], existingLessons);
   const archived: ProductSection[] = [];
   for (const section of course.sections) {
+    const removed = removedSections.has(section.id);
     const missing = section.lessons.filter(lesson => !seen.has(lesson.id));
-    if (missing.some(lesson => !removedLessons.includes(lesson.id) && !removedSections.includes(section.id))) throw new AuthoringError("invalid");
-    if (!seen.has(section.id) && !removedSections.includes(section.id)) throw new AuthoringError("invalid");
-    if (missing.length || removedSections.includes(section.id)) archived.push({ ...section, lessons: structuredClone(missing), archivedAt: new Date().toISOString() });
+    if (!removed && (!seen.has(section.id) || missing.some(lesson => !removedLessons.has(lesson.id)))) throw new AuthoringError("invalid");
+    if (missing.length || removed) archived.push({ ...section, lessons: structuredClone(missing), archivedAt: new Date().toISOString() });
   }
   return { ...course, ...validateCourseMetadata(input, course.id), title: text(input.title, 255), description: text(input.description, 5000, false), sections,
     ...(input.cover !== undefined ? { thumbnailPath: input.cover || null } : {}),

@@ -342,6 +342,48 @@ textarea:not(:where([class*="lg-ant-"])):focus, input:not(:where([class*="lg-ant
 .tutor-composer textarea::placeholder { color:#8a9ab6; }
 .tutor-composer button { flex:0 0 auto; min-width:66px; min-height:36px; border:0; border-radius:6px; background:#005cff; color:#fff; font:500 12px/16px Inter,Arial,sans-serif; cursor:pointer; }
 .tutor-composer button:disabled { cursor:wait; opacity:.55; }
+.tutor-feedback-hint { flex:none; padding:9px 24px; font-size:12px; line-height:18px; color:#52617e; background:#eff5ff; }
+.tutor-feedback-hint strong, .tutor-turn-feedback strong { font-weight:600; color:#0054df; }
+.tutor-feedback-hint strong { margin-right:6px; }
+.tutor-feedback-hint + .tutor-messages { gap:0; padding:11px 14px; }
+.tutor-feedback-hint + .tutor-messages .tutor-message-row { padding:7px 10px 5px; border:1px solid transparent; }
+.tutor-feedback-hint + .tutor-messages .tutor-picked { background:#eff5ff; border-color:#b9d2ff; }
+.tutor-feedback-hint + .tutor-messages .tutor-picked.user { border-bottom:0; border-radius:11px 11px 0 0; padding-bottom:6px; }
+.tutor-feedback-hint + .tutor-messages .tutor-picked.assistant { border-top:0; border-radius:0 0 11px 11px; padding-top:8px; }
+.tutor-picked .tutor-message.assistant { border-color:#005cff; background:white; }
+.tutor-turn-check { flex:none; width:19px; height:19px; align-self:flex-start; margin:8px 0 0; cursor:pointer; accent-color:#005cff; }
+.tutor-turn-check:enabled ~ .tutor-message { cursor:pointer; }
+.tutor-turn-check:enabled ~ .tutor-message:hover { border-color:#005cff; }
+.tutor-turn-check:disabled { cursor:default; }
+.tutor-message-row:has(.tutor-turn-check) .tutor-message-actions { margin-left:69px; }
+.tutor-turn-feedback { display:grid; flex:none; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px;
+  padding:10px 24px 18px; border-top:1px solid #dce5f3; font-size:13px; color:#52617e; overflow:auto; max-height:45dvh; container-type:inline-size; }
+.tutor-turn-feedback button { padding:4px 7px; border:0; border-radius:6px; font:inherit; color:inherit; background:none; cursor:pointer; }
+.tutor-turn-feedback button:disabled { cursor:default; opacity:.45; }
+.tutor-turn-feedback [role=alert] { grid-column:1/-1; color:#b42318; }
+.tutor-feedback-fields { grid-column:1/-1; display:grid; grid-template-columns:minmax(165px,32%) minmax(0,1fr) auto; gap:10px; align-items:end; }
+.tutor-feedback-fields label { display:flex; flex-direction:column; gap:5px; color:#101828; font-size:12px; font-weight:550; min-width:0; }
+.tutor-feedback-fields :is(select,textarea) { box-sizing:border-box; min-width:0; min-height:40px; width:100%; resize:none; border:1px solid #dce5f3;
+  border-radius:8px; padding:8px 10px; background:#fafbfe; color:#101828; font:400 13px/18px Inter,Arial,sans-serif; }
+.tutor-feedback-fields select { background:white; }
+.tutor-feedback-fields button { min-height:40px; padding:8px 14px; color:white; background:#005cff; }
+.tutor-feedback-receipt { flex:none; margin:0 24px 10px; padding:9px 12px; background:#eff5ff; color:#52617e; border-radius:9px; font-size:13px; overflow-wrap:anywhere; }
+.tutor-feedback-receipt summary { cursor:pointer; color:#006a53; }
+.tutor-feedback-receipt > div { max-height:min(155px,20dvh); overflow:auto; }
+.tutor-feedback-receipt p { white-space:pre-wrap; margin:5px 0; }
+.tutor-feedback-receipt > div > div { border-top:1px solid #dce5f3; }
+@container (max-width:530px) {
+  .tutor-feedback-fields { grid-template-columns:minmax(0,1fr) auto; gap:8px; }
+  .tutor-feedback-fields label:first-child { grid-column:1/-1; flex-direction:row; align-items:center; gap:12px; }
+  .tutor-feedback-fields select { flex:1; }
+}
+@media (max-width:680px) {
+  .tutor-feedback-hint, .tutor-turn-feedback { padding-inline:12px; }
+  .tutor-feedback-hint + .tutor-messages { padding:5px; }
+  .tutor-feedback-hint + .tutor-messages .tutor-message-row { padding-inline:5px; }
+  .tutor-feedback-hint + .tutor-messages .tutor-message-row .tutor-message-bubble-wrap { max-width:100%; }
+  .tutor-feedback-receipt { margin-inline:12px; }
+}
 .learning-list { display: grid; gap: 12px; margin-top: 26px; }
 .user-summary { display: grid; gap: 5px; margin-top: 24px; padding: 16px 18px; border-left: 3px solid #8cb7c3; background: #fff; }
 .user-summary span { color: #647588; }

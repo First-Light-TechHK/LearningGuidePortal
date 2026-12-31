@@ -115,7 +115,7 @@ type DiscoveryFixture = {
 
 type LoadedPage = (props: {
   params: Promise<{ locale: string }>;
-  searchParams: Promise<{ category?: string }>;
+  searchParams: Promise<{ category?: string | string[] }>;
 }) => Promise<ReactElement>;
 
 function makeFixture(overrides: Partial<DiscoveryFixture> = {}): DiscoveryFixture {
@@ -136,11 +136,11 @@ function setFixture(fixture: DiscoveryFixture) {
   (globalThis as typeof globalThis & { portalDiscoveryFixture?: DiscoveryFixture }).portalDiscoveryFixture = fixture;
 }
 
-async function renderCourses(page: LoadedPage, state: DiscoveryFixture, options: { locale?: "en-GB" | "zh-CN"; category?: string } = {}) {
+async function renderCourses(page: LoadedPage, state: DiscoveryFixture, options: { locale?: "en-GB" | "zh-CN"; category?: string | string[] } = {}) {
   setFixture(state);
   const html = renderToStaticMarkup(await page({
     params: Promise.resolve({ locale: options.locale ?? "en-GB" }),
-    searchParams: Promise.resolve(options.category ? { category: options.category } : {}),
+    searchParams: Promise.resolve({ category: options.category }),
   }));
   const cardIds = [...html.matchAll(/<article class="portal-course-card" data-course-id="([^"]+)"/g)].map(match => match[1]);
   return { html, cardIds };
@@ -160,7 +160,7 @@ function hero(html: string) {
   };
 }
 
-test("catalogue page renders Admin Discovery Banner and hides it without legacy fallback", async () => {
+test("catalogue page renders Admin Discovery Banner and preserves category links", async t => {
   const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   await mkdir(path.join(projectRoot, "test-results"), { recursive: true });
   const directory = await mkdtemp(path.join(projectRoot, "test-results", "portal-discovery-banner-"));
@@ -176,7 +176,7 @@ test("catalogue page renders Admin Discovery Banner and hides it without legacy 
     loader: { ".css": "local-css" },
     tsconfig: path.join(projectRoot, "tsconfig.json"),
     plugins: [{ name: "discovery-page-fixtures", setup(b) {
-      b.onResolve({ filter: /^(next\/(?:link|image)|@\/services\/(?:productStore|productAuth|adminCatalogue|courseCoverSigning)$|@\/lib\/catalogueCategories$|@\/components\/portal\/(?:PortalFooter|PortalHeader|StreamedContent|CatalogueCourseCard)$)/ }, args => ({ path: args.path, namespace: "fixture" }));
+      b.onResolve({ filter: /^(next\/(?:link|image)|@\/services\/(?:productStore|productAuth|adminCatalogue|courseCoverSigning)$|@\/repositories\/catalogueRows$|@\/lib\/catalogueCategories$|@\/components\/portal\/(?:PortalFooter|PortalHeader|StreamedContent|CatalogueCourseCard)$)/ }, args => ({ path: args.path, namespace: "fixture" }));
       b.onLoad({ filter: /.*/, namespace: "fixture" }, args => {
         const contents = args.path === "next/link"
           ? "import React from 'react';export default function Link({prefetch,...props}){return React.createElement('a',props)}"
@@ -190,6 +190,8 @@ test("catalogue page renders Admin Discovery Banner and hides it without legacy 
                   ? `export const adminCatalogueEnabled=()=>globalThis.portalDiscoveryFixture.adminEnabled;export async function getDiscoveryBanner(){const state=globalThis.portalDiscoveryFixture;state.calls++;if(state.discovery==='error')throw Object.assign(new Error('Admin discovery unavailable'),{kind:'http',status:404});return state.discovery}export async function getPopularCourseIds(){return {published:false,courseIds:[]}}`
                   : args.path.endsWith("courseCoverSigning")
                     ? "export async function signCourseCover(src){return src?'signed:'+src:src}"
+                    : args.path.endsWith("catalogueRows")
+                      ? "export const readCatalogueCategoryLabels=async()=>undefined"
                     : args.path.endsWith("catalogueCategories")
                       ? "export function catalogueCategories(categories){return categories}"
                       : args.path.endsWith("CatalogueCourseCard")
@@ -259,6 +261,24 @@ test("catalogue page renders Admin Discovery Banner and hides it without legacy 
     const filtered = await renderCourses(page, filteredState, { locale: "en-GB", category: "Science" });
     assert.equal(filtered.html.includes("courses-design-hero"), false);
     assert.deepEqual(filtered.cardIds, ["admin-banner-uuid", "mirror-banner"], "category filtering still applies");
+
+    const scienceIds = ["admin-banner-uuid", "mirror-banner"];
+    const checks = [
+      { locale: "en-GB", query: "science", ids: scienceIds, selected: "Science" },
+      { locale: "zh-CN", query: [" SCIENCE ", "All"], ids: scienceIds, selected: "科学" },
+      { locale: "en-GB", query: ["All", "Science"], ids: pageCourses.map(course => course.id), selected: getMessages("en-GB").portal.allCategories },
+      { locale: "zh-CN", query: " ", ids: pageCourses.map(course => course.id), selected: getMessages("zh-CN").portal.allCategories },
+      { locale: "en-GB", query: "unknown-category", ids: [], selected: undefined },
+    ] as const;
+    for (const { locale, query, ids, selected } of checks) {
+      await t.test("category URL value " + JSON.stringify(query), async () => {
+        const category = typeof query === "string" ? query : [...query];
+        const result = await renderCourses(page, makeFixture(), { locale, category });
+        assert.deepEqual(result.cardIds, ids);
+        const selectedLinks = [...result.html.matchAll(/<a[^>]*aria-current="page"[^>]*>([^<]+)<\/a>/g)];
+        assert.deepEqual(selectedLinks.map(link => link[1]), selected === undefined ? [] : [selected]);
+      });
+    }
 
     const storeVisitorState = makeFixture({ adminEnabled: false, discovery: validDiscovery });
     const storeVisitor = await renderCourses(page, storeVisitorState, { locale: "en-GB" });

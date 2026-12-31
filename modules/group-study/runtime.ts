@@ -1,13 +1,16 @@
+import { backgroundInterval, onPortalStop, portalRuntime, wakeGroupOwner } from "@/services/portalRuntime";
+import { isMainThread } from "node:worker_threads";
 import path from "node:path";
 import { systemRoot } from "@/services/fileStore";
 import { isManagedEnvironment, publicAppOrigin } from "@/services/runtimeConfig";
 import { sendStudyGroupReminderEmail } from "@/services/emailService";
+import { localizedTitle } from "@/lib/courseTitles";
 import { readLearnerCourse, getUserById, listStudyGroupCourses, listStudyGroupReminders, recordUserNotification, withdrawStudyGroupReminders } from "@/services/productStore";
-import { createPostgresStudyGroupRepository } from "@/repositories/studyGroupRepository";
+import { acceptsPlanNotice, createPostgresStudyGroupRepository } from "@/repositories/studyGroupRepository";
 import { readUserDisplayNames } from "@/repositories/learnerReads";
 import { STARTING_SOON_MS, StudyGroupError, type StudyGroupStore } from "./domain";
 import { coalescedWake } from "./rescheduleWorker";
-import { createStudyGroupRepository } from "./repository";
+import { createStudyGroupRepository, type StudyGroupRepository } from "./repository";
 import { createStudyGroupService, tutorAvailabilityFromKs, webhookRejectionLogLine, type StudyGroupNotifyInput, type StudyGroupService, type UserProfile } from "./service";
 import { emitCatalogueNotification } from "@/services/notifications/service";
 import { createLiveKitCloudGateway } from "./liveKitCloudGateway";
@@ -25,7 +28,12 @@ import { getTutorAvailability, streamTutorText, tutorCourseRef } from "@/service
  */
 export async function studyGroupNotify(input: StudyGroupNotifyInput) {
   if (input.catalogue) {
+    const { plan, params } = input.catalogue;
     const result = await emitCatalogueNotification({
+      planGeneration: plan?.generation,
+      accept: plan ? read => read && studyGroupPersistenceBackend() === "postgres"
+        ? acceptsPlanNotice(read, input.sessionId!, input.userId, plan.generation, params.session_time)
+        : plan.current() : undefined,
       templateId: input.catalogue.templateId,
       userId: input.userId,
       eventKey: input.catalogue.eventKey,
@@ -37,7 +45,7 @@ export async function studyGroupNotify(input: StudyGroupNotifyInput) {
       related: input.sessionId || null,
       now: input.catalogue.now,
     });
-    if (result.created && input.catalogue.deferReminderEmail && result.channels.includes("email")) moveWorker()?.mail();
+    if (result.created && input.catalogue.deferReminderEmail && result.channels.includes("email")) wakeGroup("mail");
     return;
   }
   await recordUserNotification(input.userId, input.title, input.body, input.sessionId, input.copies);
@@ -106,9 +114,10 @@ function reminderBodyTitle(body: string): string | null {
 export function studyGroupReminderNotificationStillValid(
   store: StudyGroupStore,
   userId: string,
-  item: { body: string; sessionId?: string; createdAt?: string; kind?: "reminder" | "rescheduled" },
+  item: { body: string; sessionId?: string; createdAt?: string; kind?: "reminder" | "rescheduled"; planGeneration?: number },
   nowMs: number = Date.now()
 ) {
+  if (item.sessionId && !samePlan(store, userId, item.sessionId, item.planGeneration)) return false;
   if (item.sessionId && item.createdAt) {
     const pending = store.sessions.find((session) => session.id === item.sessionId)?.pendingReschedule;
     if (pending && Date.parse(item.createdAt) < Date.parse(pending.movedAt)) return false;
@@ -130,8 +139,8 @@ export function studyGroupReminderNotificationStillValid(
 }
 
 // The reminders view's reader (audit F-6): the strip is polled every 3 s by
-// every signed-in client, and the validity predicate needs the full Study
-// Group store only when the viewer actually has a candidate reminder row —
+// every signed-in client. Load the viewer’s scheduled sessions only when
+// the viewer actually has a candidate reminder row —
 // then exactly one snapshot per call, shared by every row, with no cache
 // across calls (each call judges against that request's own state, so a
 // rescheduled or started Session is filtered on the very next poll). A
@@ -139,11 +148,12 @@ export function studyGroupReminderNotificationStillValid(
 // actions keep withdrawing their rows from storage, so a cancelled reminder
 // disappears immediately, without any read. Exported for the unit test that
 // pins the read behaviour.
-export function createReminderListReader(repository: { read(): Promise<StudyGroupStore> }) {
+export function createReminderListReader(repository: Pick<StudyGroupRepository, "read" | "readView">) {
   return async (userId: string, locale?: "en-GB" | "zh-CN") => {
     let snapshot: Promise<StudyGroupStore> | null = null;
     return listStudyGroupReminders(userId, (item) =>
-      (snapshot ??= repository.read()).then((store) => studyGroupReminderNotificationStillValid(store, userId, item)), locale);
+      (snapshot ??= repository.readView?.({ remindersFor: userId, now: new Date() }) ?? repository.read())
+        .then((store) => studyGroupReminderNotificationStillValid(store, userId, item)), locale);
   };
 }
 
@@ -309,10 +319,15 @@ function runtimeRepository(backend = studyGroupPersistenceBackend()) {
 
 // The scheduler may reach a frozen reminder after a second move or a lost
 // withdrawal. Check the authoritative session, membership and plan again.
-export async function currentStudyGroupReminder(userId: string, sessionId: string, startsAt: unknown) {
+function samePlan(store: StudyGroupStore, userId: string, sessionId: string, generation?: number) {
+  const intent = store.intents.find(row => row.sessionId === sessionId && row.userId === userId);
+  return (intent?.planGeneration ?? 0) === (generation ?? 0);
+}
+
+export async function currentStudyGroupReminder(userId: string, sessionId: string, startsAt: unknown, generation?: number) {
   const store = await runtimeRepository().read({ session: sessionId });
   return store.sessions.some((session) => session.id === sessionId && session.startsAt === startsAt)
-    && studyGroupReminderStillValid(store, userId, sessionId);
+    && samePlan(store, userId, sessionId, generation) && studyGroupReminderStillValid(store, userId, sessionId);
 }
 
 // Unlike the on-demand room timers, this wake-up must survive a restart
@@ -326,10 +341,23 @@ function moveWorker() {
   return (globalThis as WorkerGlobal).__lgMoveWorker;
 }
 
+function wakeGroup(kind: "moves" | "mail") {
+  const local = moveWorker();
+  if (local) local[kind]();
+  else wakeGroupOwner(kind);
+}
+
+function ownsGroupTimers() {
+  return isMainThread && !portalRuntime()?.draining &&
+    (process.env.PORTAL_HTTP_PROCESSES !== "2" || process.env.PORTAL_HTTP_SLOT === "0");
+}
+
 export function startStudyGroupRescheduleWorker() {
-  if (moveWorker()) return;
+  if (!ownsGroupTimers() || moveWorker()) return;
   const moves = coalescedWake(async () => {
+    if (portalRuntime()?.draining) return false;
     const due = await runtimeRepository().listPendingReschedules({ now: new Date().toISOString(), limit: 8 });
+    if (portalRuntime()?.draining) return false;
     if (due.length) await studyGroupService().dispatchReschedules(due);
     // A single session can have more recipients than a single batch.
     // Every failed item already has a future retry time.
@@ -339,16 +367,28 @@ export function startStudyGroupRescheduleWorker() {
   // A session moved into the last minute cannot wait for the normal email
   // tick. Keep SMTP separate from move delivery and limit the leases held
   // while a provider is slow. Other email templates keep their own cadence.
+  let sending: Promise<unknown> | undefined;
+  onPortalStop(async () => {
+    // This independent timer can be awaiting a provider or its claim receipt.
+    // coalescedWake already reports failures and owns retries.
+    await sending?.catch(() => undefined);
+  });
   const mail = coalescedWake(async () => {
+    if (portalRuntime()?.draining) return false;
     const { dispatchPendingNotificationEmails } = await import("@/services/notifications/email");
-    const result = await dispatchPendingNotificationEmails({ scope: "live-reminders", limit: 2 });
+    if (portalRuntime()?.draining) return false;
+    const pending = dispatchPendingNotificationEmails({ scope: "live-reminders", limit: 2 });
+    sending = pending;
+    const result = await pending.finally(() => { sending = undefined; });
     if (result.failed) console.info(JSON.stringify({ type: "study_group.reminder_email_failed", count: result.failed }));
     return result.attempted === 2;
   }, () => console.info(JSON.stringify({ type: "study_group.reminder_dispatch_failed" })));
 
   (globalThis as WorkerGlobal).__lgMoveWorker = { moves, mail };
-  setInterval(moves, 15_000).unref();
-  setInterval(mail, 30_000).unref();
+  const runtime = portalRuntime();
+  if (runtime) runtime.wakeGroup = wakeGroup;
+  backgroundInterval(moves, 15_000).unref();
+  backgroundInterval(mail, 30_000).unref();
   moves();
   mail();
 }
@@ -367,8 +407,8 @@ async function groupCourseAccess(userId: string, courseId: string) {
     throw new StudyGroupError("course_verification_unavailable", "Course access could not be verified. Please try again in a moment.");
   }
   if (result.status === "missing") return { course: null, allowed: false };
-  const { id, title, slug, adminHidden } = result.course;
-  return { course: adminHidden ? null : { id, title, slug }, allowed: result.entitled };
+  const { id, title, slug, titlesByLanguage, adminHidden } = result.course;
+  return { course: adminHidden ? null : { id, title, slug, titlesByLanguage }, allowed: result.entitled };
 }
 
 export function studyGroupService() {
@@ -392,24 +432,24 @@ export function studyGroupService() {
     courseAccess: groupCourseAccess,
     courseSummary: async (courseId) => {
       const course = await groupCourseById(courseId);
-      return course ? { id: course.id, title: course.title, slug: course.slug } : null;
+      return course ? { id: course.id, title: course.title, slug: course.slug, titlesByLanguage: course.titlesByLanguage } : null;
     },
-    courseLessons: async (courseId) => {
+    courseLessons: async (courseId, locale) => {
       const course = await groupCourseById(courseId);
       return (course?.sections ?? []).flatMap((section) => section.lessons).flatMap((lesson) => {
-        const title = lesson.title.trim();
+        const title = (locale ? localizedTitle(lesson.title, lesson.titlesByLanguage, locale) : lesson.title).trim();
         return title ? [{ id: lesson.id, title }] : [];
       });
     },
     listCourseSummaries: () => listStudyGroupCourses(),
-    accessibleCourses: userId => listStudyGroupCourses(userId),
+    accessibleCourses: (userId, locale) => listStudyGroupCourses(userId, locale),
     userProfile: async (userId) => {
       const user = await getUserById(userId);
       return user ? studyGroupProfile(user) : null;
     },
     readDisplayNames: readUserDisplayNames,
     notify: studyGroupNotify,
-    wakeReschedules: () => moveWorker()?.moves(),
+    wakeReschedules: () => wakeGroup("moves"),
     // Student Management (owner 2026-11-03): a deactivated account keeps its
     // memberships and plans but is not notified.
     accountActive: async (userId) => {
@@ -492,11 +532,14 @@ export function studyGroupService() {
     }
   });
   services.set(key, service);
+  // Each API worker has its own globalThis. The main Next thread owns
+  // room probes, reminder delivery, reconciliation and operational timers.
+  if (!ownsGroupTimers()) return service;
   const timers = globalThis as typeof globalThis & { __lgStudyGroupReminderTimers?: Set<string> };
   timers.__lgStudyGroupReminderTimers ??= new Set();
   if (!timers.__lgStudyGroupReminderTimers.has(key)) {
     timers.__lgStudyGroupReminderTimers.add(key);
-    const timer = setInterval(() => {
+    const timer = backgroundInterval(() => {
       // Seat leases and abandoned live sessions are swept on every backend
       // (presence.ts); the reminder dispatch shares the cadence.
       void service.sweepPresence().catch(() => undefined);
@@ -515,7 +558,7 @@ export function studyGroupService() {
   const emitUnconfigured = () => console.info(JSON.stringify({ type: "study_group.livekit_health", configured: false, ready: false, attentionRequired: false, projects: [] }));
   if (!liveKit.projects || !liveKit.gateway) {
     emitUnconfigured();
-    const timer = setInterval(emitUnconfigured, 5 * 60_000);
+    const timer = backgroundInterval(emitUnconfigured, 5 * 60_000);
     timer.unref();
   }
   const healthTimers = globalThis as typeof globalThis & { __lgStudyGroupLiveKitHealthTimers?: Set<string>; __lgStudyGroupLiveKitHealthStates?: Map<string, string> };
@@ -538,7 +581,7 @@ export function studyGroupService() {
       }).catch(() => undefined);
     };
     reportHealth();
-    const timer = setInterval(reportHealth, 5 * 60_000);
+    const timer = backgroundInterval(reportHealth, 5 * 60_000);
     timer.unref();
   }
   // Bounded reconciliation timer (slice-2 design §4): sweep A (stale webhook
@@ -551,7 +594,7 @@ export function studyGroupService() {
   reconcileTimers.__lgStudyGroupReconcileTimers ??= new Set();
   if (backend === "postgres" && liveKit.providerVerified && !reconcileTimers.__lgStudyGroupReconcileTimers.has(key)) {
     reconcileTimers.__lgStudyGroupReconcileTimers.add(key);
-    const timer = setInterval(() => {
+    const timer = backgroundInterval(() => {
       void (async () => {
         try {
           const result = await service.reconcileLiveKitState();
@@ -573,7 +616,7 @@ export function studyGroupService() {
   pruneTimers.__lgStudyGroupPruneTimers ??= new Set();
   if (backend === "postgres" && !pruneTimers.__lgStudyGroupPruneTimers.has(key)) {
     pruneTimers.__lgStudyGroupPruneTimers.add(key);
-    const timer = setInterval(() => {
+    const timer = backgroundInterval(() => {
       void (async () => {
         try {
           const result = await service.pruneHistory();
@@ -601,7 +644,7 @@ export function studyGroupService() {
   if (backend === "postgres" && liveKit.providerVerified && !tutorRecoveryTimers.__lgStudyGroupTutorRecoveryTimers.has(key)) {
     tutorRecoveryTimers.__lgStudyGroupTutorRecoveryTimers.add(key);
     void service.recoverTutorWork().catch(() => undefined);
-    const timer = setInterval(() => {
+    const timer = backgroundInterval(() => {
       void service.recoverTutorWork().catch(() => undefined);
     }, 15 * 1000);
     timer.unref();
@@ -620,7 +663,7 @@ export function studyGroupService() {
   metricsTimers.__lgStudyGroupMetricsTimers ??= new Set();
   if (backend === "postgres" && !metricsTimers.__lgStudyGroupMetricsTimers.has(key)) {
     metricsTimers.__lgStudyGroupMetricsTimers.add(key);
-    const timer = setInterval(() => {
+    const timer = backgroundInterval(() => {
       const rejectionLine = webhookRejectionLogLine(service);
       if (rejectionLine) console.info(rejectionLine);
       if (reminderMailFailures > 0) {

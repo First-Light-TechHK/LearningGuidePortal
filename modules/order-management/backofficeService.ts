@@ -1,8 +1,10 @@
 import { BackofficeOrderProblem, type BackofficeOrder, type BackofficeOrderDetail, type BackofficeOrderQuery, type BackofficeOrdersPage } from "@/contracts/backoffice-orders";
 import { ADMIN_COURSE_CATEGORIES } from "@/lib/adminCourseAdapter";
+import { hktDayKey } from "@/lib/hktDate";
 import { stripeOrderReceipt } from "@/services/paymentService";
 import { readProductData, type ProductOrder, type ProductPlan } from "@/services/productStore";
 import { executeOrderRefund } from "./backofficeRefund";
+import { activationPending, lifecycle, lifecycleDetail, matchesOrder, visibleStripeOrder } from "./backofficeLifecycle";
 
 function paymentSynchronising(order: ProductOrder) {
   const attempt = order.checkoutPaymentAttempt;
@@ -37,6 +39,7 @@ function project(order: ProductOrder, status: BackofficeOrder["status"], email: 
 }
 
 function filterDate(order: BackofficeOrder, dateBasis: BackofficeOrderQuery["dateBasis"]) {
+  if (dateBasis === "created") return order.createdAt || "";
   return (dateBasis === "attempt" ? order.paymentAttemptAt : order.paymentDate) || "";
 }
 
@@ -59,23 +62,28 @@ export async function listBackofficeOrderRecords(query: BackofficeOrderQuery): P
   const courseCategories = new Map(data.courses.map(course => [course.id, course.categoryUnmapped ? undefined : course.category]));
   const products = new Map<string, BackofficeOrdersPage["products"][number]>();
   const matches: BackofficeOrder[] = [];
+  const pendingAccess = query.version === 2 ? activationPending(data) : undefined;
   for (const order of data.orders) {
     const status = paymentStatus(order);
-    if (!status) continue;
+    if (query.version === 2 ? !visibleStripeOrder(order) : !status) continue;
     const plan = order.planSnapshot ?? plans.get(order.planId);
-    const row = project(order, status, users.get(order.userId) || null, plan);
+    const summary = project(order, status || null, users.get(order.userId) || null, plan);
+    const row = pendingAccess ? lifecycle(order, summary, pendingAccess(order)) : summary;
     row.purchaseScope = purchaseScope(plan, courseCategories);
     products.set(order.planId, { id: order.planId, name: row.product });
     const categoryId = row.productScope ? `category:${row.productScope}` : null;
     if (categoryId && row.productScope) products.set(categoryId, { id: categoryId, name: row.productScope, category: true });
-    if (query.search && !order.id.toLowerCase().includes(query.search) && !row.studentEmail?.toLowerCase().includes(query.search)) continue;
+    if (!matchesOrder(query, order, row)) continue;
     const purchaseCategoryId = row.purchaseScope?.kind === "category" ? `category:${row.purchaseScope.name}` : null;
     const matchesProduct = query.product === "scope:everything"
       ? row.purchaseScope?.kind === "everything"
       : !query.product || order.planId === query.product || categoryId === query.product || purchaseCategoryId === query.product;
-    if ((query.status && status !== query.status) || !matchesProduct) continue;
-    const day = filterDate(row, query.dateBasis).slice(0, 10);
-    if ((query.from || query.to) && (!day || query.from && day < query.from || query.to && day > query.to)) continue;
+    if ((query.status && row.status !== query.status) || !matchesProduct) continue;
+    if (query.version === 2 && query.dateBasis === "paid" && !row.paymentDate) continue;
+    if (query.from || query.to) {
+      const day = hktDayKey(filterDate(row, query.dateBasis));
+      if (!day || (query.from && day < query.from) || (query.to && day > query.to)) continue;
+    }
     matches.push(row);
   }
   matches.sort((left, right) => filterDate(right, query.dateBasis).localeCompare(filterDate(left, query.dateBasis)) || right.id.localeCompare(left.id));
@@ -87,30 +95,34 @@ export async function listBackofficeOrderRecords(query: BackofficeOrderQuery): P
   };
 }
 
-async function findOrder(id: string) {
+async function findOrder(id: string, version: 1 | 2 = 1) {
   const data = await readProductData();
   const order = data.orders.find(item => item.id === id);
   const status = order && paymentStatus(order);
-  if (!order || !status) throw new BackofficeOrderProblem("order_not_found");
-  return { data, order, status };
+  if (!order || (version === 2 ? !visibleStripeOrder(order) : !status)) throw new BackofficeOrderProblem("order_not_found");
+  return { data, order, status: status || null };
 }
 
-export async function backofficeOrderDetail(id: string): Promise<BackofficeOrderDetail> {
-  const { data, order, status } = await findOrder(id);
-  const row = project(order, status, data.users.find(user => user.id === order.userId)?.email || null,
+export async function backofficeOrderDetail(id: string, version: 1 | 2 = 1): Promise<BackofficeOrderDetail> {
+  const { data, order, status: legacyStatus } = await findOrder(id, version);
+  const summary = project(order, legacyStatus, data.users.find(user => user.id === order.userId)?.email || null,
     order.planSnapshot ?? data.plans.find(plan => plan.id === order.planId));
+  const row = version === 2 ? lifecycle(order, summary, activationPending(data)(order)) : summary;
+  const status = row.status;
   const attempt = order.checkoutPaymentAttempt;
   return {
-    ...row, stripeInvoiceId: order.stripeInvoiceId || null,
-    refundFollowUp: order.refundOperation ? (order.refundOperation.completedAt ? undefined : "retry")
+    ...row, ...(version === 2 ? lifecycleDetail(data, order) : {}),
+    stripeInvoiceId: order.stripeInvoiceId || (version === 2 && order.reconciliation?.actualInvoiceId) || null,
+    refundFollowUp: order.historicalResolution ? undefined : order.refundOperation ? (order.refundOperation.completedAt ? undefined : "retry")
       : order.refundConfirmedAt && order.stripeSubscriptionId ? "check" : undefined,
-    stripePaymentIntentId: order.stripePaymentIntentId || (status === "failed" || status === "processing" ? attempt?.paymentIntentId : null) || null,
+    stripePaymentIntentId: order.stripePaymentIntentId || (version === 2 && order.reconciliation?.actualPaymentIntentId) ||
+      (status === "failed" || status === "processing" ? attempt?.paymentIntentId : null) || null,
     ...(status === "failed" || status === "processing" ? { paymentAttempt: {
       reason: status === "failed" ? attempt?.failureReason || null : null,
-      canRetry: status === "processing" ? false : attempt ? order.status === "pending" && attempt.canRetry : null,
+      canRetry: status === "processing" ? false : attempt ? row.canRetryPayment ?? (order.status === "pending" && attempt.canRetry) : null,
       processingStage: status === "processing" ? paymentSynchronising(order) ? "synchronising" : "provider" : null,
     } as const } : {}),
-    receiptAvailable: (status === "paid" || status === "refunded")
+    receiptAvailable: !order.historicalResolution && (legacyStatus === "paid" || legacyStatus === "refunded")
       && Boolean(order.stripeInvoiceId || order.stripePaymentIntentId || order.stripeCheckoutSessionId),
   };
 }

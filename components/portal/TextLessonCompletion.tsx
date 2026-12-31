@@ -11,12 +11,12 @@ import { createClientEventId } from "@/lib/clientEventId";
 import { LessonCompletedDialog } from "./LessonCompletedDialog";
 import styles from "./text-lesson-completion.module.css";
 
-export function TextLessonCompletion({ onCompleted, locale, courseId, lessonId, lessonNumber, lessonTitle, nextLesson, nextHref, variant = "row", learningMode = "text", assessmentAvailability, visible = true, initialCompleted = false, endpoint = "/api/study/events", learningLanguage, beforeComplete }: {
+export function TextLessonCompletion({ onCompleted, locale, courseId, ownerId, lessonId, lessonNumber, lessonTitle, nextLesson, nextHref, variant = "row", learningMode = "text", assessmentAvailability, visible = true, initialCompleted = false, endpoint = "/api/study/events", learningLanguage, beforeComplete }: {
   initialCompleted?: boolean;
   onCompleted?: () => void;
   assessmentAvailability?: AssessmentAvailability;
   nextLesson?: { number: string; title: string };
-  locale: Locale; courseId: string; lessonId: string; lessonNumber: string; lessonTitle: string;
+  locale: Locale; courseId: string; ownerId?: string; lessonId: string; lessonNumber: string; lessonTitle: string;
   nextHref: string | null; visible?: boolean;
   variant?: "row" | "card" | "inline";
   learningMode?: "text" | "video";
@@ -92,7 +92,7 @@ export function TextLessonCompletion({ onCompleted, locale, courseId, lessonId, 
     request.current ||= createClientEventId();
     try {
       await beforeComplete?.().catch(() => undefined);
-      await completeLessonOutline(endpoint, courseId, lessonId, learningMode, request.current, completionLanguage);
+      await completeLessonOutline(endpoint, courseId, lessonId, learningMode, request.current, completionLanguage, ownerId);
       saved.current = true; onCompleted?.(); setDialogOpen(true); router.refresh();
     } catch { setError(messages.overviewDesign.previewSaveError); }
     finally { inFlight.current = false; setBusy(false); }
@@ -102,6 +102,6 @@ export function TextLessonCompletion({ onCompleted, locale, courseId, lessonId, 
     <button type="button" className={variant !== "row" ? styles.primary : styles.next} disabled={busy} aria-busy={busy} onClick={() => void complete()}>{saved.current || initialCompleted ? messages.learning.completed : busy ? messages.learning.processing : messages.videoCompletion.markComplete}{busy && variant !== "row" ? <LoaderCircle className={styles.spinner} size={15} aria-hidden="true"/> : null}</button>
     {error && <p role="alert">{error}</p>}
   </div>
-    {dialogOpen && <LessonCompletedDialog nextLesson={nextLesson} isLastLesson={nextHref === null} assessmentAvailability={assessmentAvailability} locale={locale} learningLanguage={completionLanguage} courseId={courseId} lessonId={lessonId} lessonNumber={lessonNumber} lessonTitle={lessonTitle} onClose={() => setDialogOpen(false)} onContinue={() => { setDialogOpen(false); router.push(nextHref || `/${locale}/account/my-learning`); }}/>}
+    {dialogOpen && <LessonCompletedDialog ownerId={ownerId} nextLesson={nextLesson} isLastLesson={nextHref === null} assessmentAvailability={assessmentAvailability} locale={locale} learningLanguage={completionLanguage} courseId={courseId} lessonId={lessonId} lessonNumber={lessonNumber} lessonTitle={lessonTitle} onClose={() => setDialogOpen(false)} onContinue={() => { setDialogOpen(false); router.push(nextHref || `/${locale}/account/my-learning`); }}/>}
   </>;
 }

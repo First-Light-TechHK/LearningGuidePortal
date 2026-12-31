@@ -15,8 +15,14 @@ export async function GET(request: Request) {
       throw new StudentProblem("validation_failed", "period must be 1, 7 or 30", "period");
     if ((params.get("currency") ?? orderCurrency).toUpperCase() !== orderCurrency || params.getAll("currency").length > 1)
       throw new StudentProblem("validation_failed", "Unsupported order currency", "currency");
+    const window = params.get("window");
+    if (window !== null && (window !== "through-today" || period !== "1" || params.getAll("window").length > 1))
+      throw new StudentProblem("validation_failed", "Today requires period=1 and window=through-today", "window");
+    if (window !== null && params.has("coverage"))
+      throw new StudentProblem("validation_failed", "Order windows do not accept visitor coverage", "coverage");
     try {
-      return studentJson(await orderSummary(Number(period) as ReportingPeriod));
+      const selection = window === null ? (Number(period) as ReportingPeriod) : "today";
+      return studentJson(await orderSummary(selection, request.signal));
     } catch {
       return studentJson({ code: "orders_unavailable", message: "Order reporting is unavailable." }, 503);
     }

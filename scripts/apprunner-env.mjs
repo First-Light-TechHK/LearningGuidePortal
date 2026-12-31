@@ -42,6 +42,14 @@ function runtimeValues(sourceConfiguration) {
   throw new Error("App Runner source configuration has neither CodeRepository nor ImageRepository");
 }
 
+export function assertUniqueRuntimeSources(variables, secrets, keys) {
+  for (const key of keys) {
+    if (Object.hasOwn(variables, key) && Object.hasOwn(secrets, key)) {
+      throw new Error(`${key} has both a runtime variable and a secret. Remove its previous source explicitly.`);
+    }
+  }
+}
+
 /**
  * Merge desired variables/secrets into a copy of the App Runner source
  * configuration. Empty values are skipped so a missing option never clears an
@@ -74,6 +82,8 @@ export function mergeRuntimeConfiguration(sourceConfiguration, desired = {}) {
     }
     applied.secrets.push(key);
   }
+
+  assertUniqueRuntimeSources(variables, secrets, [...applied.variables, ...applied.secrets]);
 
   if (Object.keys(variables).length) values.RuntimeEnvironmentVariables = variables;
   if (Object.keys(secrets).length) values.RuntimeEnvironmentSecrets = secrets;

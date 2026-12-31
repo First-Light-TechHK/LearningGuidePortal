@@ -4,10 +4,10 @@ import { totalCourseMinutes } from "@/lib/courseDuration";
 import { getMessages } from "@/lib/i18n/messages";
 import type { Locale } from "@/lib/i18n/config";
 import { fillCount } from "@/lib/i18n/count";
-import type { ProductCourse } from "@/services/productStore";
+import type { CatalogueCardCourse } from "@/repositories/courseCard";
 import { localizedCourseTitle, localizedCourseCopy } from "@/lib/courseTitles";
 
-export function CatalogueCourseCard({ course, category, locale, variant = "catalogue" }: { course: ProductCourse; category: string; locale: Locale; variant?: "catalogue" | "home" }) {
+export function CatalogueCourseCard({ course, category, locale, variant = "catalogue" }: { course: CatalogueCardCourse; category: string; locale: Locale; variant?: "catalogue" | "home" }) {
   const copy = getMessages(locale).portal;
   const courseTitle = localizedCourseTitle(course, locale);
   const { summary } = localizedCourseCopy(course, locale);

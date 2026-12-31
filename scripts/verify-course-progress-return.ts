@@ -5,8 +5,66 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
 import { randomUUID } from "node:crypto";
-import { chromium } from "playwright";
+import { pathToFileURL } from "node:url";
+import { chromium, type APIResponse } from "playwright";
 import { getMessages } from "../lib/i18n/messages";
+import { lessonForLanguage } from "../lib/adminCourseAdapter";
+import { lessonEffectiveLanguage } from "../lib/effectiveLanguage";
+import type { Locale, ProductLesson } from "../contracts/product";
+
+type DriverEvent = {
+  courseId: string;
+  lessonId: string;
+  contentId: string;
+  contentLanguage: Locale;
+  learningMode: "video";
+  event: "open" | "complete";
+  completeLesson?: true;
+  seconds: number;
+  clientEventId: string;
+};
+
+type DriverLesson = { id: string; contentId: string; effectiveLanguage: Locale };
+
+type DriverResponse = Pick<APIResponse, "status" | "json" | "headers">;
+type DriverRequest = {
+  post(url: string, options: { data: DriverEvent }): Promise<DriverResponse>;
+  get(url: string): Promise<DriverResponse>;
+};
+
+export async function verifyReviewReturn(request: DriverRequest, origin: string, locale: Locale,
+  course: { id: string; slug: string }, first: DriverLesson, second: DriverLesson) {
+  const studyUrl = new URL("/api/study/events", origin).href;
+  const detailUrl = new URL("/api/portal/courses/" + encodeURIComponent(course.slug), origin);
+  detailUrl.searchParams.set("locale", locale);
+
+  async function study(lesson: DriverLesson, event: DriverEvent["event"]) {
+    const response = await request.post(studyUrl, { data: { courseId: course.id, lessonId: lesson.id,
+      contentId: lesson.contentId, contentLanguage: locale, learningMode: "video", event,
+      ...(event === "complete" ? { completeLesson: true } : {}), seconds: 0, clientEventId: randomUUID() } });
+    assert.equal(response.status(), 200);
+    const { record } = await response.json();
+    assert.equal(record?.courseId, course.id, "Study saves the position in the requested course");
+    assert.equal(record.lastViewedByLanguage?.[lesson.effectiveLanguage]?.lessonId, lesson.id,
+      `Study saves the position in its effective language (${lesson.effectiveLanguage})`);
+    assert.equal(record.progress, 0);
+  }
+
+  await study(second, "open");
+  await study(first, "open");
+  const review = await request.get(detailUrl.href);
+  assert.equal(review.status(), 200);
+  assert.equal((await review.json()).page.actionLessonId, first.id, "the latest unfinished review becomes the return target");
+
+  await study(first, "complete");
+  const current = await request.get(detailUrl.href);
+  assert.equal(current.status(), 200);
+  const { page } = await current.json();
+  assert.ok(page.syllabus.some((lesson: { lessonId: string; completed?: boolean }) => lesson.lessonId === first.id && lesson.completed));
+  assert.equal(page.actionLessonId, second.id, "completing the reviewed Lesson advances the return target");
+  assert.equal(current.headers()["cache-control"], "private, no-store");
+  assert.ok(current.headers().vary.split(/,\s*/).includes("Cookie"));
+}
 
 // Real production Next history navigation; all Users/Orders/Study data are disposable.
 async function main() {
@@ -27,9 +85,10 @@ async function main() {
   let server: ReturnType<typeof spawn> | undefined, browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   try {
     const store = await import("../services/productStore");
-    const course = await store.getProductCourse("modeling-life");assert.ok(course);
+    const loadedCourse = await store.getProductCourse("modeling-life");
+    assert.ok(loadedCourse);
+    const course = loadedCourse;
     const lessons = course.sections.flatMap(section => section.lessons), second = lessons[1];
-    const point = second.contents!.find(content => content.type === "video")!;
     const users = [];
     for (const locale of ["en-GB", "zh-CN"] as const) {
       const email = `resume-${locale.toLowerCase()}@example.test`, password = "Local-password1";
@@ -64,16 +123,16 @@ async function main() {
       // Keep a first-Lesson snapshot in Next's client-router history.
       await page.locator("header .portal-brand").click();await page.waitForURL(`${origin}/${locale}/portal`);
       await page.waitForLoadState("networkidle");
-      const saved = await context.request.post(`${origin}/api/study/events`, { data: { courseId: course.id, lessonId: second.id, contentId: point.id, learningMode: "video", event: "open", seconds: 0, clientEventId: randomUUID() } });
-      assert.equal(saved.status(), 200);assert.equal((await saved.json()).record.progress, 86);
-      const firstPoint = lessons[0].contents!.find(content => content.type === "video")!;
-      const reviewed = await context.request.post(`${origin}/api/study/events`, { data: { courseId: course.id, lessonId: lessons[0].id, contentId: firstPoint.id, learningMode: "video", event: "open", seconds: 0, clientEventId: randomUUID() } });
-      const reviewRecord = (await reviewed.json()).record;
-      assert.equal(reviewed.status(), 200);assert.equal(reviewRecord.progress, 86);assert.equal(reviewRecord.currentLessonId, lessons[0].id);
-      assert.equal(reviewRecord.highestProgress.lessonId, second.id);assert.equal(reviewRecord.highestProgress.progress, 86);
-      const current = await context.request.get(`${origin}/api/portal/courses/${course.slug}`);
-      assert.equal((await current.json()).page.actionLessonId, second.id, "Start follows the highest progress despite reviewing Lesson 1");
-      assert.equal(current.headers()["cache-control"], "private, no-store");assert.ok(current.headers().vary.split(/,\s*/).includes("Cookie"));
+      function localizedLesson(lesson: ProductLesson, effectiveLanguage = lessonEffectiveLanguage(course, lesson, locale)) {
+        return lessonForLanguage(lesson, effectiveLanguage, course.defaultContentLanguage, locale);
+      }
+      function targetPoint(lesson: ProductLesson): DriverLesson {
+        const effectiveLanguage = lessonEffectiveLanguage(course, lesson, locale);
+        const point = localizedLesson(lesson, effectiveLanguage).contents?.find(content => content.type === "video" && content.active !== false);
+        assert.ok(point, "The fixture needs a video in the effective language");
+        return { id: lesson.id, contentId: point.id, effectiveLanguage };
+      }
+      await verifyReviewReturn(context.request, origin, locale, course, targetPoint(lessons[0]), targetPoint(second));
       await page.goBack();await start.waitFor();await page.waitForLoadState("networkidle");
       await page.waitForFunction(expected => document.querySelector('[data-syllabus] [data-course-primary="true"]')?.getAttribute("href") === expected, expected, { timeout: 10000 });
       assert.equal(await start.textContent(), copy.start);
@@ -81,7 +140,7 @@ async function main() {
       assert.equal(await starts.count(), lessons.length);
       for (const lesson of lessons) {
         const entry = page.locator(`[data-syllabus] [data-lesson-id="${lesson.id}"] [data-course-cta-link]`);
-        assert.equal(await entry.textContent(), copy.start);
+        assert.equal(await entry.locator("span").first().textContent(), lesson.id === lessons[0].id ? copy.review : copy.start);
         assert.equal(await entry.getAttribute('href'), `/${locale}/account/learn/${course.id}?lessonId=${lesson.id}`);
       }
       for (const width of [1440, 390]) {
@@ -91,12 +150,12 @@ async function main() {
       for (const lesson of lessons) {
         await page.locator(`[data-syllabus] [data-lesson-id="${lesson.id}"] [data-course-cta-link]`).click();
         await page.waitForURL(`${origin}/${locale}/account/learn/${course.id}?lessonId=${lesson.id}`);
-        await page.getByRole("heading", { name: lesson.title, exact: true }).waitFor();
+        await page.getByRole("heading", { name: localizedLesson(lesson).title, exact: true }).waitFor();
         await page.goto(target);await start.waitFor();
       }
       await context.close();
     }
-    console.log("PASS: every entitled Lesson has its own working Start button; the included-plan resume retains the course maximum after review and history restore in both locales.");
+    console.log("PASS: every entitled Lesson has its own working Start button; history restore follows the next available Lesson after completing the reviewed Lesson in both locales.");
   } finally {
     await browser?.close();
     if (server && server.exitCode === null) { const stopped = new Promise<void>(resolve => server!.once("exit", () => resolve()));server.kill();await stopped; }
@@ -104,4 +163,6 @@ async function main() {
     if (path.dirname(temporary) === tmpdir() && path.basename(temporary).startsWith("lg-course-progress-")) await rm(temporary, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }
 }
-main().catch(error => { console.error(error);process.exitCode = 1; });
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main().catch(error => { console.error(error);process.exitCode = 1; });
+}

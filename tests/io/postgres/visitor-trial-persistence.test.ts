@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureSchema, getPool } from "../../../services/persistence/db";
-import { closePool, countScalar, requireDatabaseUrl, rows, runWorkers, workerResult } from "./harness";
+import { closePool, countScalar, requireDatabaseUrl, resetProductFixture, rows, runWorkers, workerResult } from "./harness";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PRODUCT_ROOT = path.resolve(HERE, "../../..");
@@ -125,9 +125,7 @@ after(async () => {
   await closePool();
 });
 
-beforeEach(async () => {
-  await getPool().query("TRUNCATE app_files, orm_rows, product_payment_keys, data_migrations RESTART IDENTITY CASCADE");
-});
+beforeEach(resetProductFixture);
 
 test("TRIAL-01/02 race (INV-one-charge): two processes starting the same trial grant one trial", async () => {
   const store = await loadProductStore();

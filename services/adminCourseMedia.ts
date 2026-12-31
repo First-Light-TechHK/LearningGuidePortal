@@ -1,8 +1,10 @@
 import { lessonPreviewLimit, previewVideoAllowed } from "@/lib/lessonVideoSegments";
-import { isLocale } from "@/lib/i18n/config";
+import { isLocale, locales } from "@/lib/i18n/config";
+import { readAdminMediaRows } from "@/repositories/mediaAccessRows";
 import type { LessonNode } from "@/contracts/lesson-content";
+import { deliveryReady, deliverySource } from "@/repositories/courseDelivery";
 import { AdminCatalogueError, adminCatalogueConfig, getCourse } from "./adminCatalogue";
-import { hasMirroredMediaGrant, publicFirstLesson, readLearnerCourse, readProductData, type ProductCourse, type ProductLesson, type ProductUser } from "./productStore";
+import { hasMirroredMediaGrant, learningGrantCoversCourse, publicFirstLesson, readLearnerCourse, readProductData, type ProductCourse, type ProductLesson, type ProductUser } from "./productStore";
 import { textLessonPreviewPolicy } from "@/lib/textLessonPreview";
 import { excerptNodes } from "./textExcerptNodes";
 import { isContentId } from "./lessonContent";
@@ -108,46 +110,86 @@ export async function proxyAdminCourseMedia(
 ): Promise<Response> {
   const config = adminCatalogueConfig();
   if (config.mode !== "admin") throw new AdminMediaError("Media not found.", 404);
+  if (request.signal.aborted) throw new AdminMediaError("Course media is temporarily unavailable.", 502);
 
-  const data = await readProductData();
-  const course = data.courses.find(item => item.origin === "admin"
+  if (deliverySource() && !await deliveryReady()) throw new AdminMediaError("Course delivery pending.", 503);
+  const asset = kind === "asset" ? assetId : undefined;
+  if (kind === "asset" && !asset) throw new AdminMediaError("Media not found.", 404);
+  const path = user && asset && /^[a-zA-Z0-9_-]+$/.test(asset)
+    ? `/api/admin-course-media/${encodeURIComponent(adminCourseId)}/assets/${asset}` : undefined;
+  const scoped = await readAdminMediaRows(adminCourseId, user?.id, kind === "cover",
+    path ? [path, ...locales.map(language => `${path}?language=${language}`)] : []);
+  const data = scoped ? undefined : await readProductData();
+  const course = scoped?.course ?? data?.courses.find(item => item.origin === "admin"
     && item.adminCourseId === adminCourseId && item.status === "published");
   if (!course) throw new AdminMediaError("Media not found.", 404);
+
+  const hasGrant = (current: Parameters<typeof hasMirroredMediaGrant>[2]) => {
+    if (!user) return false;
+    if (data) return hasMirroredMediaGrant(data, user.id, current);
+    if (current.adminHidden || current.origin !== "admin" || current.adminCourseId !== adminCourseId || current.id !== course.id) {
+      return false;
+    }
+    const now = new Date();
+    return scoped?.grants.some(grant => learningGrantCoversCourse(grant, current) && new Date(grant.validTo) > now) ?? false;
+  };
   // An unscanned row is an identity only. Require the current UUID projection
   // and its grant before inspecting assets, even for direct course grants.
+  if (deliverySource() && course.adminCatalogueUnavailable) {
+    throw new AdminMediaError("Course delivery pending.", 503);
+  }
   const live = course.adminCatalogueUnavailable ? await readLearnerCourse(course.id, user?.id, request.signal) : undefined;
   if (live?.status === "unavailable") throw new AdminMediaError("Could not verify current course access.", 502);
   if (live && (live.status !== "available" || live.course.adminCourseId !== adminCourseId)) {
     throw new AdminMediaError("Media not found.", 404);
   }
-  const enrolledAudience = Boolean(course.adminHidden && user && (live ? live.entitled : hasMirroredMediaGrant(data, user.id, course)));
+  const enrolledAudience = Boolean(course.adminHidden && user && (live ? live.entitled : hasGrant(course)));
   if (course.adminHidden && !enrolledAudience) throw new AdminMediaError("Media not found.", 404);
 
-  if (kind === "asset") {
-    if (!assetId) throw new AdminMediaError("Media not found.", 404);
-    // Direct previews can reference new assets before the ordinary detail cache
-    // catches up. Only known assets with a category-independent grant may skip
-    // the detail read. Admin still checks publication and membership on each Range.
-    if (live || enrolledAudience || !user || !hasMirroredMediaGrant(data, user.id, { ...course, category: null }) || !courseReferencesAsset(course, assetId)) {
-      let current: ProductCourse;
-      let entitled: boolean;
-      if (live) {
-        current = live.course;
-        entitled = live.entitled;
-      } else {
-        const detail = await getCourse(adminCourseId, enrolledAudience, request.signal).catch((error: unknown) => {
-          if (error instanceof AdminCatalogueError && error.status === 404) throw new AdminMediaError("Media not found.", 404);
-          throw new AdminMediaError("Could not verify current course access.", 502);
-        });
-        current = toProductCourseDetail(detail, new Date().toISOString(), course);
-        entitled = Boolean(user && hasMirroredMediaGrant(data, user.id, { ...current, category: adminAccessCategory(detail.category) }));
+  const independentGrant = hasGrant({ ...course, category: null });
+  // A public cover and a known asset with a direct grant can use the mirror
+  // version. Category rights, enrolled access and previews depend on live detail.
+  const needsLiveDetail = live || (asset
+    ? enrolledAudience || !independentGrant || !(scoped?.directVideo || courseReferencesAsset(course, asset))
+    : enrolledAudience && !independentGrant);
+  const mirroredVersion = needsLiveDetail ? undefined : course.adminPublishedVersionId;
+
+  const verifyVersion = async () => {
+    let current: ProductCourse;
+    let entitled: boolean;
+    if (live) {
+      current = live.course;
+      entitled = live.entitled;
+    } else if (deliverySource()) {
+      // The media projection can be a header only. Read the full, published
+      // course and its viewer grants from Portal before opening any bytes.
+      const access = await readLearnerCourse(course.id, user?.id, request.signal);
+      if (access.status === "unavailable") throw new AdminMediaError("Course delivery pending.", 503);
+      if (access.status !== "available" || access.course.adminCourseId !== adminCourseId ||
+          Boolean(access.course.adminHidden) !== Boolean(course.adminHidden)) {
+        throw new AdminMediaError("Media not found.", 404);
       }
-      if (!courseReferencesAsset(current, assetId)) throw new AdminMediaError("Media not found.", 404);
-      if (!entitled && (enrolledAudience || !allowsPreview(request, user, current, assetId))) {
+      current = access.course;
+      entitled = access.entitled;
+    } else {
+      const detail = await getCourse(adminCourseId, enrolledAudience, request.signal).catch((error: unknown) => {
+        if (error instanceof AdminCatalogueError && error.status === 404) throw new AdminMediaError("Media not found.", 404);
+        throw new AdminMediaError("Could not verify current course access.", 502);
+      });
+      current = toProductCourseDetail(detail, new Date().toISOString(), course);
+      entitled = hasGrant({ ...current, category: adminAccessCategory(detail.category) });
+    }
+    if (asset) {
+      if (!courseReferencesAsset(current, asset)) throw new AdminMediaError("Media not found.", 404);
+      if (!entitled && (enrolledAudience || !allowsPreview(request, user, current, asset))) {
         throw new AdminMediaError("This media requires course access.", 403);
       }
+    } else if (enrolledAudience && !entitled) {
+      throw new AdminMediaError("Media not found.", 404);
     }
-  }
+    if (!current.adminPublishedVersionId) throw new AdminMediaError("Could not verify the published media version.", 502);
+    return current.adminPublishedVersionId;
+  };
 
   const baseUrl = process.env.ADMIN_PORTAL_BASE_URL?.trim().replace(/\/+$/, "") || "";
   const token = process.env.ADMIN_PORTAL_API_TOKEN?.trim() || "";
@@ -157,28 +199,47 @@ export async function proxyAdminCourseMedia(
   const ifRange = request.headers.get("if-range");
   if (ifRange) headers["If-Range"] = ifRange;
 
-  // Bound the wait for headers. A healthy video range may stream for much longer.
-  const headerDeadline = new AbortController();
-  const timer = setTimeout(() => headerDeadline.abort(), config.timeoutMs);
-  let upstream: Response;
-  try {
-    upstream = await fetch(`${baseUrl}${upstreamPath(kind, adminCourseId, assetId)}${enrolledAudience ? "?audience=enrolled" : ""}`, {
-      method: request.method === "HEAD" ? "HEAD" : "GET",
-      headers,
-      cache: "no-store",
-      signal: AbortSignal.any([request.signal, headerDeadline.signal]),
-    });
-  } catch {
-    throw new AdminMediaError("Course media is temporarily unavailable.", 502);
-  } finally {
-    clearTimeout(timer);
+  const openMedia = async (version: string) => {
+    const params = new URLSearchParams({ publishedVersion: version });
+    if (enrolledAudience) params.set("audience", "enrolled");
+    // Bound the wait for headers. A healthy video range may stream for much longer.
+    const headerDeadline = new AbortController();
+    const timer = setTimeout(() => headerDeadline.abort(), config.timeoutMs);
+    try {
+      request.signal.throwIfAborted();
+      return await fetch(`${baseUrl}${upstreamPath(kind, adminCourseId, assetId)}?${params}`, {
+        method: request.method === "HEAD" ? "HEAD" : "GET",
+        headers,
+        cache: "no-store",
+        signal: AbortSignal.any([request.signal, headerDeadline.signal]),
+      });
+    } catch {
+      throw new AdminMediaError("Course media is temporarily unavailable.", 502);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let version = mirroredVersion ?? await verifyVersion();
+  let upstream = await openMedia(version);
+  if (mirroredVersion && upstream.status === 412) {
+    await upstream.body?.cancel().catch(() => {});
+    version = await verifyVersion();
+    if (version === mirroredVersion) throw new AdminMediaError("Media not found.", 404);
+    upstream = await openMedia(version);
   }
 
   if (!upstream.ok && upstream.status !== 416) {
     await upstream.body?.cancel().catch(() => {});
-    if (upstream.status === 404) throw new AdminMediaError("Media not found.", 404);
+    if (upstream.status === 404 || upstream.status === 412) throw new AdminMediaError("Media not found.", 404);
     if (upstream.status === 401 || upstream.status === 403) throw new AdminMediaError("Course media is not authorised.", 502);
     throw new AdminMediaError("Course media is temporarily unavailable.", 502);
+  }
+  // A version-aware Portal must fail closed against an older Admin that ignored
+  // the condition. Check the acknowledgement before exposing any bytes.
+  if (upstream.headers.get("X-LG-Published-Version") !== encodeURIComponent(version)) {
+    await upstream.body?.cancel().catch(() => {});
+    throw new AdminMediaError("Could not verify the published media version.", 502);
   }
 
   const responseHeaders = new Headers();

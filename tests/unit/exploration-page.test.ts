@@ -18,6 +18,10 @@ test("Explore Further opens in place, scrolls reading and reuses working image/v
     const copy=getMessages(locale),labels=copy.exploration;
     const page=await browser.newPage({viewport:{width:1440,height:1024}});
     await page.route("http://exploration.test/**",async route=>{const pathname=new URL(route.request().url()).pathname;
+      if (pathname === "/api/ai-tutor" && route.request().method() === "GET") {
+        const mode = new URL(route.request().url()).searchParams.get("mode") === "socratic" ? "socratic" : "lecture";
+        return route.fulfill({ json: { ok: true, conversation: { id: "conversation-exploration", mode, messages: [] }, welcome: "" } });
+      }
       if(pathname==="/lesson.webm")return route.fulfill({body:await readFile("tests/fixtures/media/flower.webm"),contentType:"video/webm"});
       if(pathname.startsWith("/portal/"))return route.fulfill({body:await readFile(path.join("public",pathname)),contentType:pathname.endsWith("svg")?"image/svg+xml":pathname.endsWith("webm")?"video/webm":pathname.endsWith("obj")?"text/plain":pathname.endsWith("png")?"image/png":"image/jpeg"});
       if(pathname.startsWith("/api/"))return route.fulfill({contentType:"application/json",body:'{"record":{}}'});

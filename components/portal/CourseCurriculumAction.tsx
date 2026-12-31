@@ -1,9 +1,11 @@
 import Link from "next/link";
+import { CourseModeEntryLink } from "./CourseModeEntryLink";
 import type { CourseSyllabusItem, CoursePageCta } from "@/lib/coursePage";
 
-export function CourseCurriculumAction({ lesson, href, className, copy, cta, actionLessonId, primaryLessonId }: {
+export function CourseCurriculumAction({ lesson, href, chooseMode, className, copy, cta, actionLessonId, primaryLessonId }: {
   lesson: CourseSyllabusItem;
   href: string | null;
+  chooseMode?: boolean;
   className: string;
   copy: { start: string; preview: string; continue: string; review: string };
   cta: CoursePageCta;
@@ -16,5 +18,13 @@ export function CourseCurriculumAction({ lesson, href, className, copy, cta, act
   const primaryTarget = primaryLessonId === undefined ? (lesson.completed ? null : actionLessonId) : primaryLessonId;
   const primary = entitled && lesson.lessonId === primaryTarget;
   if (!lesson.openable || !href) return <button type="button" className={className} disabled>{label}</button>;
-  return <Link prefetch={false} className={className} href={href} data-course-primary={primary ? "true" : "false"} data-course-cta-link={entitled ? "continue_learning" : cta === "continue_preview" ? "continue_preview" : "start_preview"}><span>{label}</span>{entitled && !primary && <span aria-hidden="true"> ›</span>}</Link>;
+  const attributes = {
+    href, className,
+    "data-course-primary": primary ? "true" : "false",
+    "data-course-cta-link": entitled ? "continue_learning" : cta === "continue_preview" ? "continue_preview" : "start_preview",
+  };
+  const content = <><span>{label}</span>{entitled && !primary && <span aria-hidden="true"> ›</span>}</>;
+  return chooseMode
+    ? <CourseModeEntryLink {...attributes}>{content}</CourseModeEntryLink>
+    : <Link prefetch={false} {...attributes}>{content}</Link>;
 }

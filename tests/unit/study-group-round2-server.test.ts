@@ -932,7 +932,7 @@ test("r3 X-4: re-entries of one room share one provider read for a few seconds",
   assert.equal(f.providerReads.length, 2);
 });
 
-test("r3 X-4: a seat taken after the provider read is never given away on that read", async () => {
+for (const delay of [1, 0]) test("r3 X-4: a seat taken after the provider read is never given away on that read" + (delay ? "" : " (same clock tick)"), async () => {
   const f = await fixture();
   f.access.add("m4:course-1");
   const created = await group(f, ["m1", "m2", "m3", "m4"]);
@@ -947,8 +947,8 @@ test("r3 X-4: a seat taken after the provider read is never given away on that r
   f.participants.list = ["host", "m1", "m2"];
   f.advanceSeconds(1);
   assert.equal(await code(() => f.service.enterSession({ actorUserId: "m1", sessionId: session.id, requestedAt: f.clock() })), "ok");
-  // A second later m3 leaves and m4 takes that seat again, after the read.
-  f.advanceSeconds(1);
+  // After the read m3 leaves and m4 takes that seat again, even at the same tick.
+  f.advanceSeconds(delay);
   await f.service.leaveSession({ actorUserId: "m3", sessionId: session.id });
   await f.service.enterSession({ actorUserId: "m4", sessionId: session.id, requestedAt: f.clock() });
   assert.equal(await code(() => f.service.enterSession({ actorUserId: "m2", sessionId: session.id, requestedAt: f.clock() })), "session_full");
@@ -1133,4 +1133,89 @@ test("r3 server 7c: entering a session moved back out of Starting Soon releases 
   assert.equal(await code(() => f.service.enterSession({ actorUserId: "m1", sessionId: session.id, requestedAt: f.clock() })), "session_not_open");
   assert.equal((await f.repository.read()).presences.find((row) => row.sessionId === session.id)?.leftAt, f.clock(), "released now, not left to lapse");
   assert.equal((await f.service.getSession({ actorUserId: "m1", sessionId: session.id })).occupancy, 0);
+});
+
+test("a delayed removal can only target the departed room identity, even across two same-clock rejoins", async () => {
+  const issued: string[] = [], removed: string[] = [];
+  let before!: () => void, resume!: () => void;
+  const pending = new Promise<void>(resolve => { before = resolve; });
+  const blocked = new Promise<void>(resolve => { resume = resolve; });
+  const issue: LiveKitRoomGateway["issueParticipantToken"] = async ({ identity }) => {
+    issued.push(identity);
+    return { token: "stub-token", expiresAt: START, url: "wss://livekit.example.test" };
+  };
+  const f = await fixture(base => ({
+    liveKitGateway: {
+      ensureRoom: async () => undefined,
+      issueParticipantToken: issue, recoverParticipantToken: issue,
+      publishTutorMessage: async () => undefined,
+      healthCheck: async ({ project }) => ({ projectId: project.id, status: "healthy", evidence: "provider_api", providerVerified: true, checkedAt: START, latencyMs: 0 }),
+      listParticipants: async () => (base.participants.list as string[]).map(identity => ({ identity })),
+      removeParticipant: async ({ identity }) => {
+        if (identity === "m1") { before(); await blocked; }
+        removed.push(identity);
+      },
+    },
+  }));
+  const { group, session } = await liveSession(f, "One room", ["m1"]);
+  const member = { actorUserId: "m1", groupId: group.id };
+  const person = { actorUserId: "m1", sessionId: session.id };
+  const rejoin = async () => {
+    await f.service.joinGroup(member);
+    await f.service.enterSession({ ...person, requestedAt: f.clock() });
+    await f.service.issueToken(person);
+    await f.service.issueToken({ ...person, recovery: true });
+  };
+  await f.service.issueToken(person);
+  const firstExit = f.service.leaveGroup(member);
+  try {
+    await Promise.race([pending, firstExit.then(() => assert.fail("missing removal"))]);
+    await rejoin();
+    await f.service.leaveGroup(member);
+    await rejoin();
+  } finally { resume(); await firstExit; }
+  assert.equal(issued.length, 5);
+  assert.equal(issued[0], "m1");
+  assert.equal(issued[1], issued[2]);
+  assert.equal(issued[3], issued[4]);
+  assert.equal(new Set(issued).size, 3);
+  assert.deepEqual(removed, [issued[1], issued[0]]);
+  const { roomDataSenderName } = await import("../../modules/group-study/roomData");
+  assert.equal(roomDataSenderName({ identity: issued[3], members: [{ userId: "m1", displayName: "Learner" }], fallback: "-" }), "Learner");
+  f.participants.list = [issued[1], issued[3]];
+  f.advanceSeconds(105);
+  assert.equal((await f.service.sweepPresence()).sessionsEnded, 0);
+  assert.deepEqual(removed, [issued[1], issued[0], issued[1]]);
+  await f.service.enterSession({ ...person, requestedAt: f.clock() });
+  await f.service.cancelGroup({ actorUserId: "host", groupId: group.id });
+  assert.equal(removed.at(-1), issued[3]);
+});
+
+test("issuing a token across departure and rejoin does not return a retired credential", async () => {
+  let before!: () => void, resume!: () => void;
+  const pending = new Promise<void>(resolve => { before = resolve; });
+  const blocked = new Promise<void>(resolve => { resume = resolve; });
+  const f = await fixture(() => ({
+    liveKitGateway: {
+      ensureRoom: async () => undefined,
+      issueParticipantToken: async () => {
+        before(); await blocked;
+        return { token: "stub-token", expiresAt: START, url: "wss://livekit.example.test" };
+      },
+      publishTutorMessage: async () => undefined, removeParticipant: async () => undefined,
+      healthCheck: async ({ project }) => ({ projectId: project.id, status: "healthy", evidence: "provider_api", providerVerified: true, checkedAt: START, latencyMs: 0 }),
+    },
+  }));
+  const { group, session } = await liveSession(f, "Slow signer", ["m1"]);
+  const member = { actorUserId: "m1", groupId: group.id };
+  const person = { actorUserId: "m1", sessionId: session.id };
+  const result = code(() => f.service.issueToken(person));
+  try {
+    await Promise.race([pending, result.then(() => assert.fail("missing signing request"))]);
+    await f.service.leaveGroup(member);
+    await f.service.joinGroup(member);
+    await f.service.enterSession({ ...person, requestedAt: f.clock() });
+  } finally { resume(); }
+  assert.equal(await result, "forbidden");
+  assert.equal((await f.service.heartbeat(person)).seated, true);
 });

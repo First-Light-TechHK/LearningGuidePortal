@@ -158,11 +158,13 @@ export async function s3Delete(s3Key: string) {
   );
 }
 
+export class S3DeleteRejected extends Error {}
+
 export async function s3DeleteMany(s3Keys: string[]) {
   if (!s3Keys.length) return;
   for (let i = 0; i < s3Keys.length; i += 1000) {
     const chunk = s3Keys.slice(i, i + 1000);
-    await getClient().send(
+    const result = await getClient().send(
       new DeleteObjectsCommand({
         Bucket: dataS3Bucket(),
         Delete: {
@@ -171,6 +173,9 @@ export async function s3DeleteMany(s3Keys: string[]) {
         }
       })
     );
+    // Quiet DeleteObjects can return HTTP 200 with per-key failures. Keep
+    // the file index for a retry and do not expose object names in the error.
+    if (result.Errors?.length) throw new S3DeleteRejected(`S3 delete failed for ${result.Errors.length} object(s).`);
   }
 }
 

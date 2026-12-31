@@ -228,3 +228,56 @@ test("v5 next steps: follow-up chips under an answer (at most 4, by position), o
   const many = releaseGraph({ ...RELEASE, edges: [...RELEASE.edges, ...[22, 23, 24, 20].map((n, position) => ({ parentId: id(23), childId: id(n), kind: "follow_up" as const, position, label: `L${n}` })), { parentId: id(23), childId: id(21), kind: "follow_up", position: 9, label: "L21" }] });
   assert.equal(nextOf(many, many.node(id(23)))?.steps.length, 4);
 });
+
+test("an old FAQ read cannot join or replace another source, even at the same release number", async () => {
+  const cache = createFaqReleaseCache({ log: () => undefined });
+  let resolve!: (r: FaqReleaseRead) => void;
+  const slow = new Promise<FaqReleaseRead>(done => { resolve = done; });
+  const first = cache.current({ faqRelease: () => slow }, "en-GB");
+  const next = { ...RELEASE, edges: [] };
+  const b = source([{ status: "ok", release: next, etag: "second" }]);
+  const second = cache.current(b, "en-GB");
+  resolve({ status: "ok", release: RELEASE, etag: "first" });
+  assert.deepEqual(await second, next);
+  await first;
+  assert.deepEqual(await cache.current(b, "en-GB"), next);
+  assert.equal(b.calls.length, 1);
+  assert.equal(b.calls[0].ifNoneMatch, null);
+});
+
+test("a released FAQ read that finishes after clear cannot fill the new cache", async () => {
+  const cache = createFaqReleaseCache({ log: () => undefined });
+  const admin = source([{ status: "ok", release: RELEASE, etag: "one" }, { status: "none" }]);
+  const old = cache.current(admin, "en-GB");
+  cache.clear();
+  await old;
+  assert.equal(await cache.current(admin, "en-GB"), null);
+  assert.equal(admin.calls.length, 2);
+});
+
+test("M39 history lookup requires a confirmed graph while normal cache reads stay available", async () => {
+  let clock = 0;
+  const cache = createFaqReleaseCache({ now: () => clock, log: () => undefined });
+  const admin = source([
+    { status: "ok", release: RELEASE, etag: '"v3"' },
+    { status: "unavailable" },
+    { status: "not_modified" },
+    { status: "none" }
+  ]);
+  assert.equal(await cache.current(admin, "en-GB", { requireFresh: true }), null);
+  assert.deepEqual(await cache.current(admin, "en-GB"), RELEASE);
+  assert.deepEqual(await cache.current(admin, "en-GB", { requireFresh: true }), RELEASE);
+  clock += FAQ_RELEASE_TTL_MS;
+  assert.equal(await cache.current(admin, "en-GB", { requireFresh: true }), null);
+  assert.deepEqual(await cache.current(admin, "en-GB"), RELEASE);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(await cache.current(admin, "en-GB", { requireFresh: true }), null);
+  clock += FAQ_RELEASE_RETRY_MS;
+  await cache.current(admin, "en-GB");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(await cache.current(admin, "en-GB", { requireFresh: true }), RELEASE);
+  clock += FAQ_RELEASE_TTL_MS;
+  await cache.current(admin, "en-GB");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(await cache.current(admin, "en-GB", { requireFresh: true }), null);
+});

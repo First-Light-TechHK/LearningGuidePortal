@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { seedLegacyPendingSession } from "../tests/unit/helpers/pending-account";
 import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -114,7 +115,7 @@ async function main() {
       const user = await store.registerUser({ email: `${name}@lgteacher-browser.test`, password: "browser-regression1" });
       userIds[name] = user.id;
       if (name !== "pending") await store.verifyEmailToken(await store.issueEmailVerificationToken(user.id));
-      tokens[name] = (await store.createSession(user.id)).token;
+      tokens[name] = (name === "pending" ? await seedLegacyPendingSession(user.id) : await store.createSession(user.id)).token;
     }
     const productFile = path.join(temporary, "data/knowledge_system/learning_guide/product.json");
     const initial = await store.ensureProductData();

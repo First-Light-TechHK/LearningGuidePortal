@@ -65,6 +65,7 @@ function stubGateway(listParticipants?: (input: { project: LiveKitProjectRef; ro
 }
 
 async function reconcileFixture(options: {
+  now?: () => Date;
   listParticipants?: (input: { project: LiveKitProjectRef; room: string }) => Promise<ReadonlyArray<{ identity: string }>>;
   registry?: LiveKitProjectRegistry;
 } = {}): Promise<ReconcileFixture> {
@@ -112,7 +113,7 @@ async function reconcileFixture(options: {
   } : undefined);
   const deps: StudyGroupDeps = {
     repository,
-    now: () => new Date(NOW),
+    now: options.now ?? (() => new Date(NOW)),
     hasCourseAccess: async () => true,
     courseSummary: async (courseId) => ({ id: courseId, title: "German History", slug: "german-history" }),
     accessibleCourses: async () => [],
@@ -223,6 +224,39 @@ test("a live session empty past the grace ends dated to when it emptied; inside 
   assert.equal(ended?.completedAt, at(-70_000));
   assert.equal(after.meetings.find((row) => row.id === "m-1")?.endedAt, at(-70_000));
   assert.equal(after.sessions.find((row) => row.id === "s-2")?.status, "live");
+});
+
+test("a slow provider check cannot close another room that became overdue during the check", async () => {
+  let clock = NOW;
+  const f = await reconcileFixture({
+    now: () => new Date(clock),
+    listParticipants: async ({ room }) => {
+      if (room === "s-1") clock = at(2_000);
+      return room === "s-2" ? [{ identity: "u-2" }] : [];
+    },
+  });
+  await seedStore(f, [
+    presence({ sessionId: "s-1", userId: "u-1", enteredAt: OLD, lastSeenAt: at(-91_000) }),
+    presence({ sessionId: "s-2", userId: "u-2", enteredAt: OLD, lastSeenAt: at(-89_000) }),
+  ]);
+  await f.repository.update(store => {
+    store.memberships.push({ id: "m-2", groupId: "g-1", userId: "u-2", role: "member", joinedAt: OLD, leftAt: null });
+  });
+  assert.deepEqual(await f.service.sweepPresence(), { seatsClosed: 2, sessionsEnded: 1 });
+  assert.deepEqual(f.calls.providerReads.map(call => call.room), ["s-1"]);
+  assert.equal((await f.repository.read({ session: "s-2" })).sessions[0].status, "live");
+  assert.deepEqual(await f.service.sweepPresence(), { seatsClosed: 0, sessionsEnded: 0 });
+  assert.deepEqual(f.calls.providerReads.map(call => call.room), ["s-1", "s-2"]);
+  assert.equal((await f.repository.read({ session: "s-2" })).sessions[0].status, "live");
+});
+
+test("the file adapter also keeps the newer lease clock", async () => {
+  const f = await reconcileFixture();
+  await seedStore(f, [presence({ sessionId: "s-1", userId: "u-1", enteredAt: OLD, lastSeenAt: at(-5_000) })]);
+  const lease = { sessionId: "s-1", userId: "u-1", heldSince: at(-20_000), startsBy: at(60_000) };
+  assert.equal(await f.repository.renewSeat({ ...lease, at: at(10_000) }), true);
+  assert.equal(await f.repository.renewSeat({ ...lease, at: NOW }), true);
+  assert.equal((await f.repository.read({ session: "s-1" })).presences[0].lastSeenAt, at(10_000));
 });
 
 test("an idle sweep with every seat renewed performs no write", async () => {

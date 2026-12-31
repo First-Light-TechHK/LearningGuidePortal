@@ -1,6 +1,6 @@
 import type { LoginDevice, LoginDeviceLabels } from "@/contracts/login-devices";
 import type { LessonBookmarks, LessonBookmarksByLanguage } from "@/contracts/lesson-bookmark";
-import type { CheckoutPaymentAttempt, StripePriceSnapshot } from "@/contracts/payment";
+import type { CheckoutPaymentAttempt, StripePriceSnapshot, StripeSubscriptionPreview } from "@/contracts/payment";
 import type { PaymentReview } from "@/contracts/order-management";
 import type { SubscriptionRenewalChange } from "@/contracts/subscription-management";
 import type { StripeUpgradeProration, StripeUpgradeCredit } from "@/contracts/stripe-upgrade";
@@ -158,6 +158,8 @@ export type ProductPlan = {
   trialEligible?: boolean;
 };
 export type ProductQuote = {
+  stripeSubscriptionPreview?: StripeSubscriptionPreview;
+  replacesQuoteId?: string;
   upgradeCredit?: StripeUpgradeCredit;
   upgradeProration?: StripeUpgradeProration;
   upgradePrice?: StripePriceSnapshot;
@@ -177,6 +179,8 @@ export type ProductQuote = {
 export type StripeSandboxEnvironment = "LOCAL" | "DEV" | "SIT" | "UAT" | "SANDBOX";
 
 export type ProductOrder = {
+  historicalResolution?: { action: "accept_historical" | "verify_refund"; operatorId: string; resolvedAt: string; revision: string; chargeId: string };
+  checkoutStage?: "reserved" | "prepared" | "started" | "attached" | "rejected" | "uncertain";
   refundOperation?: {
     id: string;
     chargeId: string;
@@ -195,6 +199,7 @@ export type ProductOrder = {
   upgradeCancellation?: { state: "pending" | "completed"; attempts: number; nextAttemptAt: string; lastFailureAt?: string };
   listAmountMinor?: number;
   taxAmountMinor?: number;
+  reconciliation?: import("./reconciliation").PaymentSync;
   paymentReview?: PaymentReview;
   checkoutPaymentAttempt?: CheckoutPaymentAttempt;
   cancellation?: { actorId: string; actorRole: "learner" | "operator"; createdAt: string };
@@ -203,6 +208,15 @@ export type ProductOrder = {
   price?: StripePriceSnapshot;
   planSnapshot?: ProductPlan;
   checkoutOrigin?: string;
+  checkoutCreation?: { idempotencyKey: string; requestDigest: string; startedAt: string; state: "started" | "attached" };
+  checkoutCreatedAt?: string;
+  checkoutExpiresAt?: string;
+  closureIntent?: { actorId: string; actorRole: "learner" | "operator"; requestedAt: string;
+    reason: "customer_canceled" | "replaced_by_new_order" | "price_changed" | "upgrade_no_longer_eligible";
+    replacementQuoteId?: string };
+  closedAt?: string;
+  closureReason?: string;
+  replacementOrderId?: string;
   stripeEnvironment?: StripeSandboxEnvironment;
   checkoutLocale?: Locale;
   id: string;
@@ -228,7 +242,7 @@ export type ProductOrder = {
   failureReason?: string | null;
   createdAt: string;
 };
-export type ProductOrderActivity = { id: string; orderId: string; operatorId: string; actorRole?: "learner" | "operator"; deduplicationKey?: string; action: "refund" | "confirm_refund" | "resynchronise" | "check_payment" | "resume_payment" | "cancel_payment"; result: "succeeded" | "failed" | "processing"; reason: string | null; providerReference: string | null; createdAt: string; previousStatus?: "paid"; newStatus?: "paid" | "refunded"; accessResult?: "revoked" | "failed" };
+export type ProductOrderActivity = { id: string; orderId: string; operatorId: string; actorRole?: "learner" | "operator"; deduplicationKey?: string; action: "refund" | "confirm_refund" | "accept_historical" | "verify_refund" | "resynchronise" | "check_payment" | "resume_payment" | "cancel_payment"; result: "succeeded" | "failed" | "processing"; reason: string | null; providerReference: string | null; createdAt: string; previousStatus?: ProductOrder["status"]; newStatus?: ProductOrder["status"]; accessResult?: "revoked" | "failed" };
 export type ProductSubscription = {
   terminatedByRefundOrderId?: string;
   supersededBy?: string;
@@ -304,8 +318,15 @@ export type ProductStudyEvent = {
   clientEventId: string;
   createdAt: string;
 };
-export type TutorRunMetadata = { releaseId?: string; requestId?: string; model?: string; promptHash?: string; lectureTrace?: string; socraticTrace?: string };
-export type ProductConversationMessage = { id?: string; operation?: { id: string; hash: string }; mode?: "lecture" | "socratic"; runtime?: TutorRunMetadata; role: "user" | "assistant"; content: string; createdAt: string; courseware?: CoursewareCard; coursewareSuggestion?: CoursewareSuggestion; coursewareQuestion?: { reference: CoursewareReference; state: CoursewareState; instanceId?: string } };
+/** Server-only projection. Never include in public messages or model history. */
+export type TutorFeedbackTrace = {
+  version: 1;
+  run: { requestId: string; mode: "LECTURE" | "SOCRATIC"; releaseId?: string; [key: string]: unknown };
+  progress: { stage: string; elapsedMs: number; attempt?: number }[];
+  partial?: boolean;
+};
+export type TutorRunMetadata = { releaseId?: string; requestId?: string; model?: string; promptHash?: string; lectureTrace?: string; socraticTrace?: string; trace?: TutorFeedbackTrace };
+export type ProductConversationMessage = { id?: string; turnNumber?: number; operation?: { id: string; hash: string; initialConversationHash?: string }; mode?: "lecture" | "socratic"; runtime?: TutorRunMetadata; role: "user" | "assistant"; content: string; createdAt: string; courseware?: CoursewareCard; coursewareSuggestion?: CoursewareSuggestion; coursewareQuestion?: { reference: CoursewareReference; state: CoursewareState; instanceId?: string } };
 export type ProductConversation = {
   id: string;
   userId: string;
@@ -335,6 +356,9 @@ export type ProductNotification = {
   /** Unique per learner; the same event key never creates a second message. */
   eventKey?: string;
   isTest?: boolean;
+  moveId?: string;
+  /** Legacy reminders predate explicit plan generations. */
+  planGeneration?: number;
   // Set on T-10 reminder rows so the reminders view can be checked against
   // the Live Session's current state (BUG-0109). Rows written before this
   // linkage existed carry no sessionId and are never shown as pending

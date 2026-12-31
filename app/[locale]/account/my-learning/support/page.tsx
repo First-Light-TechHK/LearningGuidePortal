@@ -1,3 +1,4 @@
+import { headerAvatar } from "@/lib/avatarVersion.server";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { ContactSupport } from "@/components/helpdesk/ContactSupport";
@@ -37,7 +38,7 @@ export default async function SupportPage({ params, searchParams }: { params: Pr
     popular: async () => createAdminHelpdeskClient({ traceparent: (await headers()).get("traceparent") }).faqs(locale, { popular: true, limit: 3 })
   });
   return <main className="portal-page helpdesk-page">
-    <PortalHeader locale={locale} active="my-learning" signedIn displayName={user.nickname} avatarUrl={user.avatarPath ? "/api/my-learning/avatar" : undefined} />
+    <PortalHeader locale={locale} active="my-learning" signedIn displayName={user.nickname} avatarUrl={headerAvatar(user)} />
     <ContactSupport locale={locale} copy={messages.helpdesk} config={helpdeskUiConfig()} account={account} order={order} orderUnavailable={orderUnavailable} assistant={assistant} />
     <PortalFooter locale={locale} />
   </main>;

@@ -1,5 +1,5 @@
 import { HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { getPool } from "./persistence/db";
+import { getPool, schemaIsCurrent } from "./persistence/db";
 import { awsRegion, dataS3Bucket, dataS3Prefix } from "./persistence/config";
 import { isManagedEnvironment, runtimeConfiguration } from "./runtimeConfig";
 
@@ -62,11 +62,12 @@ async function studyGroupReadiness(): Promise<{
 }
 
 async function checkDependencies() {
-  const checks = { database: false, paymentMigration: false, storage: false };
+  const checks = { database: false, schema: false, paymentMigration: false, storage: false };
   try {
     const result = await getPool().query("SELECT to_regclass('public.app_files') IS NOT NULL AS files, to_regclass('public.product_payment_keys') IS NOT NULL AS payment");
     checks.database = result.rows[0].files;
     checks.paymentMigration = result.rows[0].payment;
+    checks.schema = await schemaIsCurrent();
   } catch { /* Return no connection details to the public health endpoint. */ }
   try {
     await new S3Client({ region: awsRegion() }).send(new HeadObjectCommand({

@@ -35,7 +35,7 @@ test("Subscription Figma layout and shared full-width footer in both locales", a
     const footer=renderToStaticMarkup(await Footer({locale}));
     const props={locale,plans,categories,footer,courseTitles:categories.flatMap((c,index)=>Array.from({length:index===0?1:20},(_,n)=>({category:c.id,title:`${c.labels[locale as 'en-GB']} ${n+1}`})))};
     await page.evaluate(p=>(window as any).mount(p),props);
-    assert.equal(await page.locator(".pricing-card-price strong").first().textContent(), "US$99.00");
+    assert.equal(await page.locator(".pricing-card-price strong").first().textContent(), "US$99");
     assert.equal((await page.locator(".pricing-card-price").allTextContents()).some(text=>text.includes("USD")),false);
     for(const width of [1440,390,320]){
       await page.setViewportSize({width,height:1000});
@@ -46,7 +46,7 @@ test("Subscription Figma layout and shared full-width footer in both locales", a
       assert.deepEqual(await page.locator('.portal-footer-social img').evaluateAll(images=>images.map(image=>({width:image.getBoundingClientRect().width,height:image.getBoundingClientRect().height}))),Array(3).fill({width:40,height:40}));
       const button=page.locator('.pricing-design-card--category .purchase-actions button');
       assert.equal(await button.evaluate(e=>getComputedStyle(e).color),"rgb(21, 93, 252)");
-      assert.equal(await page.locator('.pricing-card-price del').textContent(),"US$117.00");
+      assert.equal(await page.locator('.pricing-card-price del').textContent(),"US$117");
       await page.screenshot({path:`test-results/subscription-design/${locale}-${width}.png`,fullPage:true});
       const everything = page.locator('.pricing-design-card--everything'), category = page.locator('.pricing-design-card--category');
       const assertSelected = async (scope: "everything" | "category") => {
@@ -60,8 +60,11 @@ test("Subscription Figma layout and shared full-width footer in both locales", a
         }
       };
       await assertSelected("everything");
-      assert.equal(await everything.locator('.pricing-card-benefits strong').textContent(),'1,500');
-      assert.equal(await category.locator('.pricing-card-benefits strong').textContent(),'500');
+      const tutor = locale === "en-GB" ? "Included with this plan" : "本方案已包含";
+      for (const card of [everything, category]) {
+        assert.equal(await card.locator(".pricing-card-benefits span").textContent(), locale === "en-GB" ? "AI Tutor" : "AI 导师");
+        assert.equal(await card.locator(".pricing-card-benefits strong").textContent(), tutor);
+      }
       const cardBox = () => category.evaluate(e => { const r = e.getBoundingClientRect(); return { x: r.x + scrollX, y: r.y + scrollY, width: r.width, height: r.height }; });
       await category.locator('.pricing-category-switch button').first().click();
       const before = await cardBox();
@@ -78,8 +81,8 @@ test("Subscription Figma layout and shared full-width footer in both locales", a
       await page.screenshot({path:`test-results/subscription-design/${locale}-${width}-two-line-courses.png`,fullPage:true});
       await page.getByRole("button", { name: getMessages(locale as "en-GB" | "zh-CN").pricingDesign.year, exact: true }).click();
       await assertSelected("category");
-      assert.equal(await everything.locator('.pricing-card-benefits strong').textContent(),'3,100');
-      assert.equal(await category.locator('.pricing-card-benefits strong').textContent(),'1,100');
+      assert.equal(await everything.locator(".pricing-card-benefits strong").textContent(), tutor);
+      assert.equal(await category.locator(".pricing-card-benefits strong").textContent(), tutor);
       await page.screenshot({path:`test-results/subscription-design/${locale}-${width}-category-selected.png`,fullPage:true});
       await everything.locator('h2').click();
       await assertSelected("everything");

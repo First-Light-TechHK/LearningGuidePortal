@@ -9,7 +9,7 @@ import { sameVideoSource, sourceKey, videoLessonPoint } from "@/lib/videoLessonP
 import { LessonBookmarkError } from "@/contracts/lesson-bookmark";
 import { lessonEditionLanguage as bookmarkLanguage, lessonForLanguage } from "@/lib/adminCourseAdapter";
 import { eventEffectiveLanguage, lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
-import { textAnchorBlockCount, textLearningPointLp } from "@/lib/textReadingAnchor";
+import { textAnchorBlockCount, textAnchorBlocksFromHtml, textLearningPointLp } from "@/lib/textReadingAnchor";
 import { localeFrom } from "@/lib/i18n/config";
 import { sanitiseLessonContentHtml } from "./lessonContent";
 
@@ -18,17 +18,26 @@ export function lessonBookmarkContext(course: ProductCourse, lessonId: string, m
   const index = lessons.findIndex(item => item?.id === lessonId);
   const sourceLesson = index >= 0 ? lessons[index] : undefined;
   if (!sourceLesson) throw new LessonBookmarkError("not_found", 404);
-  const effectiveLanguage = lessonEffectiveLanguage(course, sourceLesson, language || course.defaultContentLanguage || "en-GB");
+  const effective = lessonEffectiveLanguage(course, sourceLesson, language || course.defaultContentLanguage || "en-GB");
+  const context = authoredContext(course, sourceLesson, index, mode, effective);
+  if (!context) throw new LessonBookmarkError("mode_unavailable", 400);
+  return mode === "text" ? { ...context, points: textAnchors(course, context.points) } : context;
+}
+
+// Hash the authored projection. Only anchor validation and a verified article
+// migration need the sanitised reading blocks, never a version comparison.
+function authoredContext(course: ProductCourse, sourceLesson: ProductLesson, index: number, mode: LessonBookmarkInput["mode"], effectiveLanguage: "en-GB" | "zh-CN") {
   const lesson = lessonForLanguage(sourceLesson, effectiveLanguage, course.defaultContentLanguage);
   const points = (lesson.contents || []).filter(point => point.active !== false && (mode === "video" ? point.type === "video" : point.type !== "video"));
-  if (!points.length && (mode === "video" || !lesson.body?.trim())) throw new LessonBookmarkError("mode_unavailable", 400);
-  // Version identity stays on the authored projection, while anchor block tables
-  // and text LPs use the sanitised HTML the learning routes actually render.
-  const contentVersion = bookmarkVersion(mode, lesson.body, points);
-  const anchorPoints = mode === "text"
-    ? points.map(point => point.type === "text" ? { ...point, html: sanitiseLessonContentHtml(point.html, point, course.id, course) } : point)
-    : points;
-  return { lesson, points: anchorPoints, effectiveLanguage, editionLanguage: effectiveLanguage, contentVersion, number: effectiveLessonNumber(sourceLesson, lessons.indexOf(sourceLesson) + 1) };
+  if (!points.length && (mode === "video" || !lesson.body?.trim())) return;
+  return {
+    lesson, points, effectiveLanguage, editionLanguage: effectiveLanguage, number: effectiveLessonNumber(sourceLesson, index + 1),
+    contentVersion: bookmarkVersion(mode, lesson.body, points),
+  };
+}
+
+function textAnchors(course: ProductCourse, points: LessonContent[]) {
+  return points.map(point => point.type === "text" ? { ...point, html: sanitiseLessonContentHtml(point.html, point, course.id, course) } : point);
 }
 
 function hashBookmarkValue(value: unknown) {
@@ -67,6 +76,7 @@ export function studyBookmarkSlots(course: ProductCourse, record: ProductStudyRe
     ]));
   }
   const result: LessonBookmarksByLanguage = {};
+  if (!record?.lessonBookmarks) return result;
   const lessons = new Map(lessonSlots(course).filter(lesson => lesson !== null).map(lesson => [lesson.id, lesson]));
   for (const [lessonId, modes] of Object.entries(record?.lessonBookmarks || {})) {
     for (const bookmark of Object.values(modes ?? {})) {
@@ -94,39 +104,111 @@ export function lessonEffectiveBookmarks(course: ProductCourse, slots: LessonBoo
   return { effective, edition, bookmarks: primary || legacy ? { ...legacy, ...primary } : undefined };
 }
 
+/**
+ * Before H1 projection one reading checkpoint addressed the whole article.
+ * Restore only when the previous version is reproduced byte for byte and
+ * splitting the sanitised article preserves its reading block boundaries.
+ * Never persist the translated view or advance a learner's revision here.
+ */
+function splitArticleBookmark(course: ProductCourse, context: ReturnType<typeof lessonBookmarkContext>, bookmark: LessonBookmark) {
+  const id = bookmark.contentId;
+  if (typeof id !== "string" || !id.endsWith("-text") || !context.points.length
+    || (bookmark.anchorVersion !== undefined && bookmark.anchorVersion !== 2)
+    || context.points.some(point => point.type !== "text" || !point.id.startsWith(`${id}-`))) return;
+  const index = paragraphIndex(bookmark);
+  if (!Number.isSafeInteger(index)) return;
+  const authored = context.points;
+  const html = authored.map(point => point.html).join("");
+  if (bookmarkVersion("text", context.lesson.body, [{ ...authored[0], id, html }]) !== bookmark.contentVersion) return;
+  const points = textAnchors(course, authored);
+  const nodes = authored.flatMap(point => point.nodes);
+  if (sanitiseLessonContentHtml(html, { nodes }, course.id, course) !== points.map(point => point.html).join("")) return;
+
+  let offset = 0;
+  for (const [position, point] of points.entries()) {
+    const blocks = textAnchorBlocksFromHtml(point.html);
+    if (blocks.filter(block => block.tag === "h1").length !== 1) return;
+    // Old readers counted leaf paragraphs only. Decline ambiguous rich
+    // layouts where images, tables or nested blocks change that ordinal.
+    if (!bookmark.anchorVersion && (blocks.some(block => !/^(p|h[1-6])$/.test(block.tag))
+      || blocks.length !== point.html?.match(/<(?:p|h[1-6]|li|blockquote)\b/gi)?.length)) return;
+    if (index < offset + blocks.length) {
+      return {
+        ...bookmark, contentId: point.id, contentVersion: context.contentVersion,
+        paragraphId: `${point.id}:paragraph:${index - offset}`, lpNumber: `${context.number}.${position + 1}`,
+      };
+    }
+    offset += blocks.length;
+  }
+}
+
+function paragraphIndex({ contentId, paragraphId }: Pick<LessonBookmark, "contentId" | "paragraphId">) {
+  const prefix = `${contentId || "body"}:paragraph:`;
+  const suffix = typeof paragraphId === "string" && paragraphId.startsWith(prefix) ? paragraphId.slice(prefix.length) : "";
+  return /^(0|[1-9][0-9]*)$/.test(suffix) ? Number(suffix) : NaN;
+}
+
 export function lessonBookmarkSnapshot(course: ProductCourse, record: ProductStudyRecord | undefined, language?: string, bookmarkedOnly = false): LessonBookmarkSnapshot {
+  return projectBookmarks(course, studyBookmarkSlots(course, record), language, bookmarkedOnly ? "savedLessons" : "all");
+}
+
+// Cards and detail consume only saved positions. The revision also counts
+// checkpoints from other languages and lessons no longer in the syllabus.
+export function courseBookmarkView(course: ProductCourse, record: ProductStudyRecord | undefined, language: string) {
   const slots = studyBookmarkSlots(course, record);
+  let bookmarkRevision = 0;
+  for (const lessons of Object.values(slots)) {
+    for (const modes of Object.values(lessons)) bookmarkRevision += (modes.video?.revision ?? 0) + (modes.text?.revision ?? 0);
+  }
+  return { snapshot: projectBookmarks(course, slots, language, "savedModes"), bookmarkRevision };
+}
+
+function projectBookmarks(course: ProductCourse, slots: LessonBookmarksByLanguage, language: string | undefined,
+  scope: "all" | "savedLessons" | "savedModes"): LessonBookmarkSnapshot {
   const snapshot: LessonBookmarkSnapshot = { bookmarks: {}, versions: {} };
-  for (const lesson of lessonSlots(course)) {
+  if (scope !== "all" && !Object.keys(slots).length) return snapshot;
+  for (const [index, lesson] of lessonSlots(course).entries()) {
     if (!lesson) continue;
-    const { bookmarks: stored } = lessonEffectiveBookmarks(course, slots, lesson, language);
-    if (!stored && bookmarkedOnly) continue;
-    if (stored) snapshot.bookmarks[lesson.id] = { ...stored };
+    const { bookmarks: stored, effective } = lessonEffectiveBookmarks(course, slots, lesson, language);
+    if (!stored && scope !== "all") continue;
+    if (stored) snapshot.bookmarks[lesson.id] = stored;
     snapshot.versions[lesson.id] = {};
     for (const mode of ["video", "text"] as const) {
-      try {
-        const context = lessonBookmarkContext(course, lesson.id, mode, language);
-        snapshot.versions[lesson.id][mode] = context.contentVersion;
-        const bookmark = stored?.[mode];
-        if (mode === "video" && bookmark && bookmark.contentVersion !== context.contentVersion) {
-          const point = earlierVideoBookmarkPoint(context, bookmark);
-          if (point) snapshot.bookmarks[lesson.id].video = {
-            ...bookmark,
-            contentId: point.id,
-            contentVersion: context.contentVersion,
-            lpNumber: videoBookmarkLp(context, point, bookmark.positionMs ?? 0),
-          };
-        } else if (mode === "video" && bookmark) {
-          // Legacy checkpoints may carry a root-inclusive LP even when the
-          // content version already matches. Display uses the current LP rules.
-          const point = context.points.find(candidate => candidate.id === bookmark.contentId);
-          if (point) {
-            const lpNumber = videoBookmarkLp(context, point, bookmark.positionMs ?? 0);
-            if (lpNumber !== bookmark.lpNumber) snapshot.bookmarks[lesson.id].video = { ...bookmark, lpNumber };
-          }
+      const bookmark = stored?.[mode];
+      if (scope === "savedModes" && !bookmark) continue;
+      const context = authoredContext(course, lesson, index, mode, effective);
+      if (!context) continue;
+      snapshot.versions[lesson.id][mode] = context.contentVersion;
+      if (mode === "text" && bookmark) {
+        if (bookmark.contentVersion !== context.contentVersion) {
+          // The article digest omits language. A fallback slot still counts
+          // for optimistic locking, but cannot establish this edition's position.
+          // Old single-slot rows may also be reindexed after a translation disappears.
+          const primary = slots[context.effectiveLanguage]?.[lesson.id]?.text;
+          if (!primary || (primary.language !== undefined && primary.language !== context.effectiveLanguage)) continue;
+          const restored = splitArticleBookmark(course, context, primary);
+          if (restored) snapshot.bookmarks[lesson.id].text = restored;
+        } else if (typeof bookmark.lpNumber === "string") {
+          // Renumbering changes the lesson label only, never the LP ordinal.
+          const lpNumber = bookmark.lpNumber.replace(/^\d+\./, `${context.number}.`);
+          if (lpNumber && lpNumber !== bookmark.lpNumber) snapshot.bookmarks[lesson.id].text = { ...bookmark, lpNumber };
         }
-      } catch (error) {
-        if (!(error instanceof LessonBookmarkError)) throw error;
+      } else if (mode === "video" && bookmark && bookmark.contentVersion !== context.contentVersion) {
+        const point = earlierVideoBookmarkPoint(context, bookmark);
+        if (point) snapshot.bookmarks[lesson.id].video = {
+          ...bookmark,
+          contentId: point.id,
+          contentVersion: context.contentVersion,
+          lpNumber: videoBookmarkLp(context, point, bookmark.positionMs ?? 0),
+        };
+      } else if (mode === "video" && bookmark) {
+        // Legacy checkpoints may carry a root-inclusive LP even when the
+        // content version already matches. Display uses the current LP rules.
+        const point = context.points.find(candidate => candidate.id === bookmark.contentId);
+        if (point) {
+          const lpNumber = videoBookmarkLp(context, point, bookmark.positionMs ?? 0);
+          if (lpNumber !== bookmark.lpNumber) snapshot.bookmarks[lesson.id].video = { ...bookmark, lpNumber };
+        }
       }
     }
   }
@@ -137,10 +219,11 @@ export function lessonBookmarkSnapshot(course: ProductCourse, record: ProductStu
  * provenance; for translated media, resume from accepted events or a
  * current-version checkpoint in the requested language. */
 export function localizedStudyPosition(course: ProductCourse, record: ProductStudyRecord | undefined,
-  events: ProductStudyEvent[], mode: LessonBookmarkInput["mode"], language?: string): KnowledgePosition | undefined {
+  events: ProductStudyEvent[], mode: LessonBookmarkInput["mode"], language?: string,
+  prepared?: { lessons: ReadonlyMap<string, ProductLesson>; points: KnowledgePosition[]; snapshot?: LessonBookmarkSnapshot }): KnowledgePosition | undefined {
   const cursor = record?.knowledgePositions?.[mode];
-  const lessons = new Map(lessonSlots(course).filter(lesson => lesson !== null).map(lesson => [lesson.id, lesson]));
-  const points = courseKnowledgePoints(course, mode, language);
+  const lessons = prepared?.lessons ?? new Map(lessonSlots(course).filter(lesson => lesson !== null).map(lesson => [lesson.id, lesson]));
+  const points = prepared?.points ?? courseKnowledgePoints(course, mode, language);
   const explicit = language && record?.knowledgePositionsByLanguage?.[localeFrom(language)]?.[mode];
   if (explicit && points.some(point => point.lessonId === explicit.lessonId && point.contentId === explicit.contentId)) return explicit;
   const multipleEditions = (lesson?: ProductLesson) => Object.keys(lesson?.mediaByLanguage || {}).length > 1;
@@ -160,7 +243,7 @@ export function localizedStudyPosition(course: ProductCourse, record: ProductStu
     if (eventEffectiveLanguage(course, lesson, event) !== lessonEffectiveLanguage(course, lesson, language)) continue;
     consider({ lessonId: event.lessonId, contentId: event.contentId ?? null }, event.createdAt);
   }
-  const snapshot = lessonBookmarkSnapshot(course, record, language, true);
+  const snapshot = prepared?.snapshot ?? projectBookmarks(course, studyBookmarkSlots(course, record), language, "savedModes");
   for (const [lessonId, modes] of Object.entries(snapshot.bookmarks)) {
     const bookmark = modes[mode];
     if (bookmark && bookmark.contentVersion === snapshot.versions[lessonId]?.[mode]) {
@@ -178,9 +261,7 @@ export function resolveBookmarkLp(course: ProductCourse, input: LessonBookmarkIn
   const point = context.points.find(point => point.id === input.contentId);
   if (context.points.length ? !point : input.contentId !== null) throw new LessonBookmarkError("invalid_content", 400);
   if (input.mode === "text") {
-    const prefix = `${input.contentId || "body"}:paragraph:`;
-    const suffix = input.paragraphId?.startsWith(prefix) ? input.paragraphId.slice(prefix.length) : "";
-    const index = /^(0|[1-9][0-9]*)$/.test(suffix) ? Number(suffix) : NaN;
+    const index = paragraphIndex(input);
     if (input.anchorVersion === 2) {
       const bodyCount = Math.max(1, context.lesson.body.split(/\n\s*\n/).filter(Boolean).length);
       const count = !point ? bodyCount : point.type === "pdf" ? 1 : Math.max(1, textAnchorBlockCount(point.html));

@@ -1,4 +1,5 @@
 import { expect, test, type Request } from "playwright/test";
+import { expectSingleVisible } from "./helpers/expect-single-visible";
 import { getMessages } from "../../lib/i18n/messages";
 import { expectError } from "./helpers/expect-error";
 
@@ -97,6 +98,7 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
     // A fresh visitor chooses the essential cookies before proceeding to login.
     await page.getByRole("button", { name: getMessages(locale).legal.rejectOptional }).click();
     const preview = page.locator('[data-course-cta-link="start_preview"]');
+    await expectSingleVisible(preview);
     await expect(preview).toHaveAttribute("href", `/${locale}/portal/sign-in?returnTo=${encodeURIComponent(destination)}`);
     await preview.click();
     await page.locator('.auth-entry-form input[type="email"]').fill(email);
@@ -122,18 +124,23 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
     await expect(error).toBeVisible();
     await expect(error).toHaveText(getMessages(locale).auth.authenticationFailed);
     expect(new URL(page.url()).searchParams.get("step")).toBe("password");
+    const expectLearnerMenu = async () => {
+      const menu = page.locator(".account-menu-trigger");
+      await expectSingleVisible(menu);
+      await expect(menu).toHaveAccessibleName(getMessages(locale).portal.accountMenu.replace("{name}", "Preview Learner"));
+    };
     const accepted = await submitPassword(PASSWORD);
     expect(accepted.status()).toBe(200);
     await page.waitForURL(url => url.pathname === destination && !url.search);
-    await expect(page.locator(".account-menu-trigger")).toBeVisible();
+    await expectLearnerMenu();
     await expect(page.locator(".auth-entry-form, .auth-credential-form")).toHaveCount(0);
     expect((await (await page.request.get("/api/auth/me")).json()).user.email).toBe(email);
     expect(loginRequests).toBe(2); // One rejected attempt, then one successful login.
     await page.reload();
-    await expect(page.locator(".account-menu-trigger")).toBeVisible();
+    await expectLearnerMenu();
     await page.goto(`/${locale}/portal/sign-in?returnTo=${encodeURIComponent(destination)}`);
     await page.waitForURL(url => url.pathname === destination && !url.search);
-    await expect(page.locator(".account-menu-trigger")).toBeVisible();
+    await expectLearnerMenu();
     expect(loginRequests).toBe(2);
   });
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { expectedUserJsonHeaders } from "@/lib/expectedUser";
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LessonCompletedDialog } from "./LessonCompletedDialog";
@@ -11,12 +12,12 @@ import styles from "./lesson-completion.module.css";
 import { completeLessonOutline } from "@/lib/completeLessonOutline";
 import { createClientEventId } from "@/lib/clientEventId";
 
-export function LessonCompletionBar({ onCompleted, locale, courseId, lessonId, lessonNumber, lessonTitle, nextLesson, percentage, seconds, initialCompleted, assessmentAvailability, actionOnly = false, visible = true, contentId, endedRequest = 0, nextHref = null, endpoint = "/api/study/events", learningLanguage, beforeComplete }: {
+export function LessonCompletionBar({ onCompleted, locale, courseId, ownerId, lessonId, lessonNumber, lessonTitle, nextLesson, percentage, seconds, initialCompleted, assessmentAvailability, actionOnly = false, visible = true, contentId, endedRequest = 0, nextHref = null, endpoint = "/api/study/events", learningLanguage, beforeComplete }: {
   onCompleted?: () => void;
   actionOnly?: boolean;
   assessmentAvailability?: AssessmentAvailability;
   nextLesson?: { number: string; title: string };
-  locale: Locale; courseId: string; lessonId: string; lessonNumber: string; lessonTitle?: string; percentage: number; seconds: number; initialCompleted: boolean;
+  locale: Locale; courseId: string; ownerId?: string; lessonId: string; lessonNumber: string; lessonTitle?: string; percentage: number; seconds: number; initialCompleted: boolean;
   endpoint?: "/api/study/events" | "/api/study/preview";
   visible?: boolean; contentId?: string; endedRequest?: number;
   nextHref?: string | null;
@@ -43,7 +44,7 @@ export function LessonCompletionBar({ onCompleted, locale, courseId, lessonId, l
     continueLock.current = true; setBusy(true); setError(""); setContinuationFailed(false);
     continueRequest.current ||= createClientEventId();
     try {
-      await completeLessonOutline(endpoint, courseId, lessonId, "video", continueRequest.current, completionLanguage);
+      await completeLessonOutline(endpoint, courseId, lessonId, "video", continueRequest.current, completionLanguage, ownerId);
       setDialogOpen(false); router.push(nextHref || `/${locale}/account/my-learning`);
     } catch {
       continueLock.current = false; setDialogOpen(false); setContinuationFailed(true); setError(messages.overviewDesign.previewSaveError);
@@ -72,7 +73,7 @@ export function LessonCompletionBar({ onCompleted, locale, courseId, lessonId, l
       // Save the current checkpoint before recording completion; a checkpoint
       // failure must not block completion itself.
       await beforeComplete?.().catch(() => undefined);
-      const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ courseId, lessonId, contentLanguage: completionLanguage, ...(contentId ? {contentId,learningMode:"video"} : {}), event: "complete", seconds, clientEventId: `complete_${courseId}_${lessonId}_${completionLanguage}_${contentId || "legacy"}` }) });
+      const response = await fetch(endpoint, { method: "POST", headers: expectedUserJsonHeaders(ownerId), body: JSON.stringify({ courseId, lessonId, contentLanguage: completionLanguage, ...(contentId ? {contentId,learningMode:"video"} : {}), event: "complete", seconds, clientEventId: `complete_${courseId}_${lessonId}_${completionLanguage}_${contentId || "legacy"}` }) });
       if (!response.ok) throw new Error();
       saved.current = true; onCompleted?.(); setCompleted(true); router.refresh();
       const shouldNavigate = navigateAfterSave.current, shouldDialog = dialogAfterSave.current;
@@ -84,7 +85,7 @@ export function LessonCompletionBar({ onCompleted, locale, courseId, lessonId, l
       setError(messages.overviewDesign.previewSaveError);
     }
     finally { inFlight.current = false; setBusy(false); }
-  }, [onCompleted, completionLanguage, courseId, lessonId, contentId, seconds, endpoint, initialCompleted, messages.overviewDesign.previewSaveError, router, beforeComplete, goNext]);
+  }, [onCompleted, completionLanguage, courseId, ownerId, lessonId, contentId, seconds, endpoint, initialCompleted, messages.overviewDesign.previewSaveError, router, beforeComplete, goNext]);
   useEffect(() => {
     if (endedRequest <= handledEnd.current) return;
     handledEnd.current = endedRequest;
@@ -110,5 +111,5 @@ export function LessonCompletionBar({ onCompleted, locale, courseId, lessonId, l
       <button type="button" className={styles.complete} disabled={busy} onClick={() => void complete()}>{busy ? messages.learning.processing : copy.markComplete}</button>
     </>}
     {error && <p className={styles.error} role="alert">{error}{continuationFailed && <button type="button" disabled={busy} onClick={() => void continueLesson()}>{messages.assessmentRecords.retry}</button>}</p>}
-  </section>}{!showBar && error && <div role="alert"><p>{error}</p><button type="button" className={styles.complete} disabled={busy} onClick={() => void complete()}>{busy ? messages.learning.processing : copy.markComplete}</button></div>}{dialogOpen && <LessonCompletedDialog nextLesson={nextLesson} isLastLesson={nextHref === null} assessmentAvailability={assessmentAvailability} courseId={courseId} lessonId={lessonId} lessonTitle={lessonTitle} locale={locale} learningLanguage={completionLanguage} lessonNumber={lessonNumber} onClose={() => setDialogOpen(false)} onContinue={() => void continueLesson()}/>}</>;
+  </section>}{!showBar && error && <div role="alert"><p>{error}</p><button type="button" className={styles.complete} disabled={busy} onClick={() => void complete()}>{busy ? messages.learning.processing : copy.markComplete}</button></div>}{dialogOpen && <LessonCompletedDialog ownerId={ownerId} nextLesson={nextLesson} isLastLesson={nextHref === null} assessmentAvailability={assessmentAvailability} courseId={courseId} lessonId={lessonId} lessonTitle={lessonTitle} locale={locale} learningLanguage={completionLanguage} lessonNumber={lessonNumber} onClose={() => setDialogOpen(false)} onContinue={() => void continueLesson()}/>}</>;
 }

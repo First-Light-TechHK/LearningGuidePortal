@@ -11,6 +11,7 @@ type AccountMenuProps = {
   locale: "en-GB" | "zh-CN";
   displayName?: string;
   avatarUrl?: string;
+  onAvatarError?: (src: string) => void;
   labels: {
     myLearning: string;
     settings: string;
@@ -23,13 +24,15 @@ export function AccountMenu(props: AccountMenuProps) {
   return <PortalProvider locale={props.locale}><AccountMenuContent {...props}/></PortalProvider>;
 }
 
-function AccountMenuContent({ locale, displayName, avatarUrl, labels }: AccountMenuProps) {
+function AccountMenuContent({ locale, displayName, avatarUrl, onAvatarError, labels }: AccountMenuProps) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const signingOut = useRef(false);
   const name = displayName?.trim() || "Name";
   const initial = name[0].toUpperCase();
+
+  const picture = avatarUrl ? <img src={avatarUrl} alt="" onError={() => onAvatarError?.(avatarUrl)} /> : initial;
 
   async function signOut() {
     if (signingOut.current) return;
@@ -49,7 +52,7 @@ function AccountMenuContent({ locale, displayName, avatarUrl, labels }: AccountM
       popupRender={menu => <div className="portal-account-popup" onKeyDown={event => {
         if (event.key === "Escape") { setOpen(false); trigger.current?.focus(); }
       }}><div className="account-menu-identity">
-        <span className="account-menu-identity-avatar">{avatarUrl ? <img src={avatarUrl} alt=""/> : initial}</span>
+        <span className="account-menu-identity-avatar">{picture}</span>
         <strong>{name}</strong>
       </div>{menu}</div>}
       menu={{ items: [
@@ -62,7 +65,7 @@ function AccountMenuContent({ locale, displayName, avatarUrl, labels }: AccountM
       <button ref={trigger} className="account-menu-trigger" type="button" disabled={busy}
         aria-expanded={open} aria-haspopup="menu"
         aria-label={getMessages(locale).portal.accountMenu.replace("{name}", name)}>
-        <span className="portal-header-avatar">{avatarUrl ? <img src={avatarUrl} alt=""/> : initial}</span>
+        <span className="portal-header-avatar">{picture}</span>
         <ChevronDown className={open ? "account-menu-chevron open" : "account-menu-chevron"} size={15} aria-hidden="true"/>
       </button>
     </Dropdown>

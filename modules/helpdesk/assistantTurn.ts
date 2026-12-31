@@ -23,7 +23,7 @@ export const TURN_TEXT_MAX: Record<GuardedField, number> = { opening: 80, closin
 export const EXCERPT_RULES = { maxBlocks: 3, shortBlocks: 3, shortChars: 200 } as const;
 /** Graph design §1: at most 4 follow-up chips under an answer; a choice node has 2-4 options. */
 export const NEXT_STEPS_MAX = 4;
-const LABEL_MAX = 200;
+export const NEXT_LABEL_MAX = 200;
 
 /** The language of Portal's fixed copy: the page's two locales, and Traditional Chinese for a learner who writes it (as Admin's templates). */
 export type TemplateVariant = HelpdeskLocale | "zh-TW";
@@ -198,7 +198,7 @@ export function nextOf(graph: ReleaseGraph | null, node: FaqNode | null): Assist
   const steps: AssistantNextStep[] = [];
   for (const edge of graph.children(node.id)) {
     if (edge.kind !== kind || steps.length >= NEXT_STEPS_MAX || !graph.node(edge.childId)) continue;
-    steps.push({ nodeId: edge.childId, label: [...edge.label].slice(0, LABEL_MAX).join("") });
+    steps.push({ nodeId: edge.childId, label: [...edge.label].slice(0, NEXT_LABEL_MAX).join("") });
   }
   return steps.length ? { kind, steps } : null;
 }

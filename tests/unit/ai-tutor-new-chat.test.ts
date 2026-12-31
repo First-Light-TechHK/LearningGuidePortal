@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -90,6 +91,87 @@ test("undo removes only the owner's last turn and an older stream cannot restore
   assert.deepEqual((await store.getConversation(conversation.userId, conversation.id, conversation.courseId, "undo-lesson", "lecture")).messages, []);
 });
 
+for (const mode of ["lecture", "socratic"] as const) {
+  test(`Tutor replays only the matching first ${mode} operation from its original empty chat`, async (t) => {
+    const { GET, POST } = await import("../../app/api/ai-tutor/route");
+    const owner = await verifiedUser(store, `first-${mode}@example.test`);
+    await purchaseCourse(store, owner.id);
+    const session = await store.createSession(owner.id);
+    const course = await store.getProductCourse(COURSE_ID);
+    assert.ok(course);
+    const previousUrl = process.env.KS_TUTOR_BASE_URL;
+    process.env.KS_TUTOR_BASE_URL = "http://tutor.test";
+    t.after(() => {
+      if (previousUrl === undefined) delete process.env.KS_TUTOR_BASE_URL;
+      else process.env.KS_TUTOR_BASE_URL = previousUrl;
+    });
+    let calls = 0;
+    t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+      const { pathname } = new URL(input);
+      if (pathname === "/api/user/ai-tutors") return Response.json({ data: [{
+        externalId: course.slug, courseRef: { source: "legacy", key: course.slug }, available: true, online: true,
+      }] });
+      if (pathname.endsWith("/welcome")) return Response.json({ data: { welcome: "" } });
+      if (pathname.startsWith("/api/portal/v1/courseware/")) return Response.json({ data: [] });
+      assert.equal(pathname, "/api/user/ai/chat-stream");
+      assert.equal(JSON.parse(String(init?.body)).mode, mode.toUpperCase());
+      calls++;
+      return new Response(`data: {"delta":"Reply ${calls}"}\n\ndata: {"done":true}\n\n`);
+    });
+    const origin = "http://portal.test";
+    const endpoint = origin + "/api/ai-tutor";
+    const headers = { Origin: origin, Cookie: `learning_guide_session=${session.token}`, Accept: "application/x-ndjson", "Content-Type": "application/json" };
+    const scope = { courseId: course.id, lessonId: PRIVATE_LP, mode };
+    const open = async () => (await (await GET(new Request(endpoint + "?" + new URLSearchParams(scope), { headers }))).json()).conversation;
+    const initial = await open();
+    assert.deepEqual(initial.messages, []);
+    const body = { ...scope, message: "How does this work?", conversationId: initial.id, eventId: randomUUID() };
+    const send = (changes = {}) => POST(new Request(endpoint, { method: "POST", headers, body: JSON.stringify({ ...body, ...changes }) }));
+    const conflict = async (changes = {}) => {
+      const response = await send(changes);
+      assert.equal(response.status, 409);
+      assert.equal((await response.json()).code, "AI_TUTOR_CONVERSATION_CHANGED");
+    };
+    const first = await send();
+    const original = await first.text();
+    assert.match(original, /"done":true/);
+    const saved = await open();
+    assert.equal(saved.messages.length, 2);
+    assert.notEqual(saved.id, initial.id);
+    for (const conversationId of [initial.id, saved.id]) {
+      const replay = await send({ conversationId });
+      assert.equal(await replay.text(), original);
+      assert.equal(replay.headers.get("X-Conversation-Id"), saved.id);
+      assert.equal(replay.headers.get("X-Tutor-Answer-Id"), saved.messages[1].id);
+    }
+    await conflict({ message: "A different question" });
+    await conflict({ mode: mode === "lecture" ? "socratic" : "lecture" });
+    await conflict({ eventId: randomUUID() });
+    await conflict({ conversationId: "unrelated" });
+    assert.deepEqual(await open(), saved);
+    assert.equal(calls, 1);
+    const next = await send({ conversationId: saved.id, eventId: randomUUID(), message: "Continue" });
+    assert.match(await next.text(), /"done":true/);
+    await conflict();
+    const latest = await open();
+    assert.ok(await store.trimLastTutorTurn(owner.id, saved.id, course.id, PRIVATE_LP, latest.messages[2].createdAt));
+    const legacy = await store.getConversation(owner.id, saved.id, course.id, PRIVATE_LP, mode);
+    const operation = legacy.messages[1].operation;
+    assert.ok(operation?.initialConversationHash);
+    delete operation.initialConversationHash;
+    await store.saveConversation(legacy);
+    await conflict();
+    assert.equal(await (await send({ conversationId: saved.id })).text(), original);
+    assert.ok(await store.trimLastTutorTurn(owner.id, saved.id, course.id, PRIVATE_LP, saved.messages[0].createdAt));
+    await conflict();
+    assert.deepEqual((await open()).messages, []);
+    await store.resetTutorConversation(owner.id, course.id, PRIVATE_LP, mode);
+    await conflict();
+    assert.deepEqual((await open()).messages, []);
+    assert.equal(calls, 2);
+  });
+}
+
 test("Tutor keeps a legacy turn on interrupted Retry and saves only complete replies", async (t) => {
   const { POST } = await import("../../app/api/ai-tutor/route");
   const owner = await verifiedUser(store, "tutor-stream@example.test");
@@ -136,7 +218,8 @@ test("Tutor keeps a legacy turn on interrupted Retry and saves only complete rep
     const request = JSON.parse(String(init?.body)) as typeof tutorRequests[number];
     tutorRequests.push(request);
     histories.push(request.history);
-    const runtime = request.mode === "SOCRATIC" ? { socraticTrace: "signed-socratic-state" } : undefined;
+    const runtime = { requestId, trace: { version: 1, run: { requestId, mode: request.mode }, progress: [] },
+      ...(request.mode === "SOCRATIC" && { socraticTrace: "signed-socratic-state" }) };
     return new Response('data: {"delta":"New answer"}\n\n' + (complete ? `data: ${JSON.stringify({ done: true, runtime })}\n\n` : ""));
   });
   const origin = "http://portal.test";
@@ -243,6 +326,8 @@ test("Tutor keeps a legacy turn on interrupted Retry and saves only complete rep
   assert.equal(messages[0].createdAt, createdAt);
   assert.ok(messages[0].id);
   assert.equal(messages[1].id, response.headers.get("X-Tutor-Answer-Id"));
+  assert.equal(messages[1].turnNumber, 1);
+  assert.equal(messages[1].runtime?.trace?.run.requestId, response.headers.get("X-Tutor-Request-Id"));
   assert.ok(messages[1].id);
   assert.notEqual(messages[0].id, messages[1].id);
   const replay = await send(retry);
@@ -252,6 +337,7 @@ test("Tutor keeps a legacy turn on interrupted Retry and saves only complete rep
   assert.deepEqual(histories, [[], []]);
 
   const longerHistory = Array.from({ length: 40 }, (_, index) => ({
+    ...(index % 2 === 1 && { turnNumber: (index+1)/2 }),
     role: index % 2 === 0 ? "user" as const : "assistant" as const, content: `Message ${index}`, createdAt,
   }));
   assert.equal(await store.saveTutorReplyIfUnchanged({ ...conversation, messages: longerHistory }, messages, true), true);
@@ -262,6 +348,7 @@ test("Tutor keeps a legacy turn on interrupted Retry and saves only complete rep
   const saved = await read();
   assert.equal(saved.length, 40);
   assert.deepEqual(saved.slice(0, 38), longerHistory.slice(2));
+  assert.equal(saved.at(-1)?.turnNumber, 21);
 
   const socratic = await send({ mode: "socratic", message: "My reasoning" });
   assert.equal(await socratic.text(), "New answer");
@@ -273,6 +360,8 @@ test("Tutor keeps a legacy turn on interrupted Retry and saves only complete rep
   assert.ok(socraticUserAt);
   const regenerated = await send({ mode: "lecture", action: "retry", lastUserAt: socraticUserAt });
   assert.equal(await regenerated.text(), "New answer");
+  assert.equal((await read()).at(-1)?.turnNumber, 23);
+  assert.equal((await read()).at(-1)?.runtime?.trace?.run.requestId, regenerated.headers.get("X-Tutor-Request-Id"));
   assert.equal(tutorRequests.at(-1)?.mode, "SOCRATIC");
   assert.equal(tutorRequests.at(-1)?.conversationId, conversation.id);
   assert.deepEqual(tutorRequests.at(-1)?.history.at(-1), { role: "assistant", content: "New answer", socraticTrace: "signed-socratic-state" });
@@ -349,9 +438,13 @@ test("Feedback forwards an owned historical turn from the server and rejects ano
     mode: "lecture", updatedAt: createdAt,
     messages: [
       { role: "user", content: "Earlier question", createdAt },
-      { id: "older-answer", role: "assistant", content: "Stored Socratic answer", createdAt, mode: "socratic", runtime: { requestId: "run-1" } },
+      { id: "older-answer", turnNumber: 1, role: "assistant", content: "Stored Socratic answer", createdAt, mode: "socratic", runtime: {
+        requestId: "run-1", socraticTrace: "private", trace: { version: 1, run: { requestId: "run-1", mode: "SOCRATIC" }, progress: [] }
+      } },
+      { role: "user", content: "Skipped question", createdAt },
+      { id: "unselected", turnNumber: 2, role: "assistant", content: "Skipped answer", createdAt, mode: "lecture" },
       { role: "user", content: "Later question", createdAt },
-      { id: "latest-answer", role: "assistant", content: "Latest answer", createdAt, mode: "lecture" },
+      { id: "latest-answer", turnNumber: 3, role: "assistant", content: "Latest answer", createdAt, mode: "lecture" },
     ],
   });
   const config = { APP_ENV: "DEV", KS_TUTOR_BASE_URL: "http://127.0.0.1:3038/", TUTOR_FEEDBACK_ENABLED: "true", TUTOR_FEEDBACK_BACKOFFICE_URL: "", TUTOR_FEEDBACK_SERVICE_TOKEN: "feedback-test" };
@@ -370,6 +463,15 @@ test("Feedback forwards an owned historical turn from the server and rejects ano
     assert.equal(body.reporterId, owner.id);
     assert.equal(body.externalId, course.slug);
     assert.equal(body.note, "Original feedback");
+    if (body.scope === "selection") {
+      assert.equal(body.courseRef.source, course.origin === "admin" ? "commerce" : "legacy");
+      assert.deepEqual(body.turns, [
+        {id:"older-answer",question:"Earlier question",answer:"Stored Socratic answer",mode:"SOCRATIC",turnNumber:1,answeredAt:createdAt,
+          runtime:{requestId:"run-1",trace:{version:1,run:{requestId:"run-1",mode:"SOCRATIC"},progress:[]}}},
+        {id:"latest-answer",question:"Later question",answer:"Latest answer",mode:"LECTURE",turnNumber:3,answeredAt:createdAt},
+      ]);
+      return Response.json({ success: true, data: { id: "case-2", reason: "sources", note: "Saved feedback" } });
+    }
     assert.deepEqual(body.turns, [{ id: "older-answer", question: "Earlier question", answer: "Stored Socratic answer", mode: "SOCRATIC", runtime: { requestId: "run-1" } }]);
     return Response.json({ success: true, data: { id: "case-1" } });
   });
@@ -381,6 +483,13 @@ test("Feedback forwards an owned historical turn from the server and rejects ano
   await assert.rejects(submitTutorFeedback(other.id, input), { code: "FEEDBACK_CONVERSATION_MISSING" });
   await assert.rejects(submitTutorFeedback(owner.id, { ...input, endId: "missing" }), { code: "FEEDBACK_RANGE_CHANGED" });
   assert.deepEqual(await submitTutorFeedback(owner.id, input), { id: "case-1" });
+  const selection = {courseId: COURSE_ID, lessonId: PRIVATE_LP, conversationId: input.conversationId, reason: input.reason,
+    note: input.note, answerIds: ["latest-answer","older-answer"], turns: input.turns};
+  await assert.rejects(submitTutorFeedback(other.id, selection), {code:"FEEDBACK_CONVERSATION_MISSING"});
+  await assert.rejects(submitTutorFeedback(owner.id, {...selection,answerIds:["latest-answer","missing"]}), {code:"FEEDBACK_RANGE_CHANGED"});
+  await assert.rejects(submitTutorFeedback(owner.id, {...selection,scope:"range"}), {code:"INVALID_FEEDBACK"});
+  await assert.rejects(submitTutorFeedback(owner.id, {...selection,conversationId:"assessment-123"}), {code:"INVALID_FEEDBACK"});
+  assert.deepEqual(await submitTutorFeedback(owner.id, selection), {id:"case-2",reason:"sources",note:"Saved feedback"});
   process.env.APP_ENV = "SIT";
   assert.equal(tutorFeedbackAvailable(), false);
   process.env.APP_ENV = "DEV";
@@ -393,5 +502,5 @@ test("Feedback forwards an owned historical turn from the server and rejects ano
   process.env.TUTOR_FEEDBACK_SERVICE_TOKEN = config.TUTOR_FEEDBACK_SERVICE_TOKEN;
   process.env.TUTOR_FEEDBACK_ENABLED = "false";
   await assert.rejects(submitTutorFeedback(owner.id, input), { code: "FEEDBACK_DISABLED" });
-  assert.equal(fetchMock.mock.callCount(), 1);
+  assert.equal(fetchMock.mock.callCount(), 2);
 });

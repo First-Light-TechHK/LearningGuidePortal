@@ -32,14 +32,17 @@ export async function resolveUpgradeCredit(input: { sourceOrderId: string; subsc
     assertStripeEnvironment(source);
     const item = source.items.data[0];
     const latest = typeof source.latest_invoice === "string" ? await stripe.invoices.retrieve(source.latest_invoice) : source.latest_invoice;
-    if (source.id !== input.subscriptionId || stripeIdentity(source.customer) !== input.customerId || source.status !== "active"
-      || source.cancel_at_period_end || source.pending_update || source.schedule || source.pause_collection || source.collection_method !== "charge_automatically"
+    if (source.id !== input.subscriptionId || stripeIdentity(source.customer) !== input.customerId) throw new PaymentError("upgrade_unavailable");
+    if (source.pending_update) throw new PaymentError("upgrade_in_progress", 409);
+    if (source.status !== "active"
+      || source.cancel_at_period_end || source.schedule || source.pause_collection || source.collection_method !== "charge_automatically"
       || source.items.data.length !== 1 || !item || item.quantity !== 1 || item.price.id !== input.sourcePriceId || latest?.status !== "paid"
       || process.env.STRIPE_SANDBOX === "1" && source.livemode) throw new PaymentError("upgrade_unavailable");
     const sourcePeriod = validateSubscriptionPrice(item.price, price.termMonths, price.billingPeriod ? "catalogue" : undefined);
     if (!sameBillingPeriod(sourcePeriod, targetPeriod) && !(matchesTerm(sourcePeriod, 12) && matchesTerm(targetPeriod, 12))) throw new PaymentError("upgrade_unavailable");
     const creditMinor = price.termMonths === 6 ? 3900 : 7800;
-    if (item.price.unit_amount !== creditMinor || input.paidAmountMinor !== creditMinor || item.current_period_end <= Date.now() / 1000) throw new PaymentError("upgrade_unavailable");
+    if (item.price.unit_amount !== creditMinor || input.paidAmountMinor !== creditMinor || !Number.isFinite(item.current_period_end)
+      || item.current_period_end <= Date.now() / 1000 + 40 * 60) throw new PaymentError("upgrade_unavailable");
     return { strategy: "new_subscription_credit", sourceOrderId: input.sourceOrderId, sourceStripeSubscriptionId: source.id,
       customerId: input.customerId, sourcePriceId: item.price.id, sourcePeriodEnd: item.current_period_end,
       couponId: coupon.id, productId, listAmountMinor: price.amountMinor, creditMinor, amountDueMinor: price.amountMinor - creditMinor };

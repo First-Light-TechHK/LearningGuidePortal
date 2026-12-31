@@ -12,6 +12,7 @@ import path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import { createStudyGroupService, type StudyGroupDeps, type StudyGroupService } from "../../modules/group-study/service";
 import { createStudyGroupRepository, type StudyGroupRepository, type StudyGroupScope } from "../../modules/group-study/repository";
+import { reminderPolicy } from "../../services/groupReminderPolicy";
 import { tutorRequestState } from "../../modules/group-study/domain";
 
 // 02:00; a session at 02:05 is Starting Soon (seats open), one at 02:20 is still scheduled (no seats yet).
@@ -333,6 +334,38 @@ test("H2 scheduleSession: the duplicate-submit check sees the group's sibling se
   assert.equal((await repository.read()).sessions.length, 2);
 });
 
+// The file store and indexed stores may read this list differently. Verify
+// that Mine sees enough of the store for every membership and count without
+// returning other groups or changing membership, sessions or seats.
+test("H2 Mine: concurrent viewers see all and only their active groups with independent counts and live state", async () => {
+  const { g1, g2 } = await twoGroups();
+  const other = await service.createGroup({ actorUserId: "host3", title: "Other", courseId: COURSE, about: "Not joined." });
+  await service.leaveGroup({ actorUserId: "ben", groupId: g1.id });
+  await schedule("host", g1.id, "Later", LATER);
+  const live = await schedule("host2", g2.id, "Now", SOON);
+  await schedule("host2", g2.id, "Next", LATER);
+  await service.startSession({ actorUserId: "host2", sessionId: live.id });
+
+  const before = await repository.read();
+  scopes = [];
+  const [member, host, former, outsider] = await Promise.all(
+    ["anna", "host2", "ben", "host3"].map(user => service.listMine(user))
+  );
+  // Creation and join times tie in this fixture. Don't prescribe a tie-breaker.
+  assert.equal(member.length, 2);
+  assert.deepEqual(member.find(card => card.id === g1.id), { ...g1, role: "member", memberCount: 4, live: false });
+  assert.deepEqual(member.find(card => card.id === g2.id), { ...g2, role: "member", memberCount: 2, live: true });
+  assert.deepEqual(host, [{ ...g2, memberCount: 2, live: true }]);
+  assert.deepEqual(former, []);
+  assert.deepEqual(outsider, [other]);
+  assert.ok(scopes.every(item => item.op === "read"), "Mine must not issue updates");
+  assert.deepEqual(await repository.read(), before, "reading cards must not change stored data");
+
+  await service.cancelGroup({ actorUserId: "host2", groupId: g2.id });
+  assert.deepEqual((await service.listMine("anna")).map(card => card.id), [g1.id]);
+  assert.deepEqual(await service.listMine("host2"), []);
+});
+
 // ---------------------------------------------------------------- the scope each method names (pins H2 against a later narrowing)
 
 test("H2 scope table: every per-session method reads and writes { session }, every group method { group }, evictUser { seatsOf }, and the sweeps read the whole store", async () => {
@@ -360,11 +393,15 @@ test("H2 scope table: every per-session method reads and writes { session }, eve
   only(await seen(() => service.joinGroup({ actorUserId: "zed", groupId: g1.id }))(), ["read:group", "update:group"]);
   only(await seen(() => service.editGroup({ actorUserId: "host", groupId: g1.id, title: "T", about: "About." }))(), ["read:group", "update:group"]);
   only(await seen(() => schedule("host", g1.id, "D", LATER))(), ["read:session", "update:group"]);
-  only(await seen(() => service.leaveGroup({ actorUserId: "zed", groupId: g1.id }))(), ["read:group", "update:group"]);
+  const beforeLeave = await repository.read();
+  const elsewhere = beforeLeave.memberships.filter(m => m.groupId !== g1.id || m.userId !== "zed");
+  await service.leaveGroup({ actorUserId: "zed", groupId: g1.id });
+  const { memberships } = await repository.read();
+  assert.ok(memberships.find(m => m.groupId === g1.id && m.userId === "zed")?.leftAt);
+  assert.deepEqual(memberships.filter(m => m.groupId !== g1.id || m.userId !== "zed"), elsewhere);
   only(await seen(() => service.evictUser({ userId: "anna" }))(), ["update:seatsOf"]);
   only(await seen(() => service.createGroup({ actorUserId: "dan", title: "New", courseId: COURSE, about: "Another." }))(), ["read:group", "update:whole"], "the duplicate-submit check spans all the Host's groups");
   only(await seen(() => service.cancelGroup({ actorUserId: "host", groupId: g1.id }))(), ["update:group"]);
-  only(await seen(() => service.listMine("anna"))(), ["read:whole"]);
   only(await seen(() => service.listDiscover({ actorUserId: "zed" }))(), ["read:whole"]);
   only(await seen(() => service.learnerSchedule("anna"))(), ["read:whole"]);
   only(await seen(() => service.sweepPresence())(), ["read:whole"]);
@@ -422,3 +459,78 @@ test("H3 per-session queues: an admission stalled in one room does not hold up a
   assert.equal(await occupancy(a.id), 2);
   assert.equal(await occupancy(b.id), 1);
 });
+
+for (const change of ["cancelled", "host", "already-left"] as const) {
+  test("Leave observes " + change + " committed before its write and does not repeat cleanup", async () => {
+    const { g1, g2 } = await twoGroups();
+    const other = await repository.read({ group: g2.id });
+    let withdrawals = 0;
+    let atBarrier = false;
+    const atCommit = createStudyGroupService(deps({
+      repository: { ...repository, update: async (mutate, scope) => {
+        if (!atBarrier) {
+          atBarrier = true;
+          await repository.update(store => {
+            const group = store.groups.find(g => g.id === g1.id)!;
+            const member = store.memberships.find(m => m.groupId === group.id && m.userId === "anna")!;
+            if (change === "cancelled") group.status = "cancelled";
+            else if (change === "already-left") member.leftAt = NOW;
+            else {
+              store.memberships.find(m => m.groupId === group.id && m.role === "host")!.role = "member";
+              group.hostUserId = member.userId;
+              member.role = "host";
+            }
+          });
+        }
+        return repository.update(mutate, scope);
+      }},
+      withdrawReminders: async () => { withdrawals++; }
+    }));
+    const leave = atCommit.leaveGroup({ actorUserId: "anna", groupId: g1.id });
+    if (change === "already-left") await leave;
+    else await assert.rejects(leave, code(change === "host" ? "forbidden" : "not_found"));
+    assert.ok(atBarrier);
+    assert.equal(withdrawals, 0);
+    const after = await repository.read({ group: g1.id });
+    assert.equal(after.memberships.find(m => m.userId === "anna")!.leftAt, change === "already-left" ? NOW : null);
+    assert.deepEqual(await repository.read({ group: g2.id }), other);
+  });
+}
+
+for (const rebooked of [false, true]) {
+  test(`concurrent Leave retries commit once after failed external withdrawal (${rebooked ? "rebooked" : "no booking"})`, async () => {
+    const { g1, g2 } = await twoGroups();
+    const scheduled = await schedule("host", g1.id, "Weekly", LATER);
+    const plan = { actorUserId: "anna", sessionId: scheduled.id };
+    if (rebooked) {
+      await service.planToAttend(plan);
+      await service.cancelAttendance(plan);
+      await service.planToAttend(plan);
+    }
+    const events: Parameters<NonNullable<StudyGroupDeps["withdrawReminders"]>>[0][] = [];
+    const app = createStudyGroupService(deps({ withdrawReminders: async event => {
+      events.push(event);
+      throw new Error("local mail unavailable");
+    }}));
+    const leave = () => app.leaveGroup({ actorUserId: "anna", groupId: g1.id });
+    await Promise.all([leave(), leave()]);
+    await leave();
+    assert.equal(events.length, 1);
+    const [event] = events;
+    assert.deepEqual(event.sessionIds, [scheduled.id]);
+    assert.equal(event.userId, "anna");
+    assert.equal(event.move, undefined);
+    assert.equal(event.sentBefore, undefined);
+    const { keep } = reminderPolicy(event);
+    const reminder = { sessionId: scheduled.id, userId: "anna", title: "Live Session reminder", createdAt: NOW };
+    assert.equal(keep(reminder), false, "withdraw a reminder without a generation");
+    assert.equal(keep({ ...reminder, planGeneration: 1 }), !rebooked, "only the rebooking owns the second plan");
+    assert.equal(keep({ ...reminder, planGeneration: 2 }), true, "a later plan survives");
+    assert.equal(keep({ ...reminder, userId: "ben" }), true);
+    const after = await repository.read();
+    const intent = after.intents.find(i => i.sessionId === scheduled.id && i.userId === "anna");
+    assert.equal(intent?.cancelledAt, rebooked ? NOW : undefined);
+    assert.equal(after.memberships.find(m => m.groupId === g1.id && m.userId === "anna")!.leftAt, NOW);
+    assert.equal(after.memberships.find(m => m.groupId === g2.id && m.userId === "anna")!.leftAt, null);
+  });
+}

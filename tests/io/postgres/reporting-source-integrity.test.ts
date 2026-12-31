@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { Client } from "pg";
+import { Client, type PoolClient } from "pg";
 import { GET as getCourseViews } from "@/app/api/integration/reporting/course-views/route";
 import { GET as getOrders } from "@/app/api/integration/reporting/orders/route";
 import { GET as getStudents } from "@/app/api/integration/reporting/students/route";
 import { POST as collectEvent } from "@/app/api/reporting/events/route";
+import { editProductData } from "@/repositories/productRepository";
+import { writeProfileRow } from "@/repositories/profileRows";
+import { reportRead } from "@/repositories/reportingRead";
 import { readReportFacts } from "@/repositories/reportingRepository";
 import { ensureSchema, getPool, postgresSsl, query } from "@/services/persistence/db";
+import { defaultData } from "@/services/productDefaults";
+import { registerUserAttempt } from "@/services/productStore";
 
 test("Reporting preserves source integrity and historical course identity", {
   skip: process.env.REPORTING_TEST_PG !== "1",
@@ -58,6 +64,10 @@ test("Reporting preserves source integrity and historical course identity", {
     const request = (report: string, period = 1) => new Request(`https://portal.example/api/integration/reporting/${report}?period=${period}`, {
       headers: { authorization: "Bearer reporting-test-token" },
     });
+    const todayOrders = () => {
+      const base = request("orders");
+      return new Request(base.url + "&window=through-today&currency=USD", { headers: base.headers });
+    };
     const live = (report: string, period = 30) => {
       const base = request(report, period);
       return new Request(base.url + "&coverage=observed&window=through-today", { headers: base.headers });
@@ -177,10 +187,14 @@ test("Reporting preserves source integrity and historical course identity", {
         assert.deepEqual(rows, [current]);
         await assert.rejects(readReportFacts("users", async () => Buffer.from("{}")), /Incomplete/);
         const controller = new AbortController();
+        let decoded = false;
+        const cancelled = Buffer.from("{}");
+        cancelled.toString = () => { decoded = true; return "{}"; };
         await assert.rejects(readReportFacts("users", async () => {
           controller.abort();
-          return source;
+          return cancelled;
         }, controller.signal), /abort/i);
+        assert.equal(decoded, false, "must not parse an obsolete legacy object");
       } finally {
         await query("DELETE FROM orm_rows WHERE table_name='users'");
       }
@@ -261,6 +275,199 @@ test("Reporting preserves source integrity and historical course identity", {
       assert.equal(report.netCollectedMinor, null);
     });
 
+    await t.test("an abandoned orders request does not borrow a database connection", async () => {
+      process.env.APP_ENV = "DEV";
+      const controller = new AbortController();
+      controller.abort();
+      let acquired = 0;
+      const onAcquire = () => { acquired++; };
+      pool.on("acquire", onAcquire);
+      try {
+        const response = await getOrders(new Request(request("orders"), { signal: controller.signal }));
+        assert.equal(response.status, 503);
+        assert.equal((await response.json()).code, "orders_unavailable");
+        assert.equal(acquired, 0);
+      } finally {
+        pool.off("acquire", onAcquire);
+      }
+      assert.equal((await getOrders(request("orders"))).status, 200);
+    });
+
+    const orderReportAcrossMidnight = async (input: Request, startedAt: string) => {
+      await client.query("BEGIN");
+      try {
+        await client.query("LOCK TABLE " + schema + ".app_files IN ACCESS EXCLUSIVE MODE");
+        t.mock.timers.setTime(Date.parse(startedAt));
+        const acquired = new Promise<void>(resolve => pool.once("acquire", () => resolve()));
+        const pending = getOrders(input);
+        assert.equal(await Promise.race([acquired, pending]), undefined, "orders returned before reading the database");
+        t.mock.timers.setTime(Date.parse("2026-12-04T16:00:00Z"));
+        await client.query("ROLLBACK");
+        const response = await pending;
+        assert.equal(response.status, 200);
+        return response.json();
+      } finally {
+        await client.query("ROLLBACK");
+        t.mock.timers.setTime(Date.parse("2026-12-04T03:00:00Z"));
+      }
+    };
+
+    await t.test("an orders response keeps the completed window from when the request began", async () => {
+      process.env.APP_ENV = "DEV";
+      const data = await orderReportAcrossMidnight(request("orders"), "2026-12-04T15:59:59.999Z");
+      assert.equal(data.endDate, "2026-12-03");
+      assert.equal(data.recordedAmountMinor, 13800);
+      assert.equal(Object.hasOwn(data, "window"), false);
+      assert.equal(Object.hasOwn(data, "asOf"), false);
+    });
+
+    await t.test("today's order request crossing Hong Kong midnight keeps its initial date and cutoff", async () => {
+      process.env.APP_ENV = "DEV";
+      const order = { paymentMode: "stripe", status: "paid", kind: "purchase", currency: "usd", amountMinor: 100 };
+      const asOf = "2026-12-04T15:59:59.998Z";
+      await writeProductFixture(JSON.stringify({
+        version: 1, users: [], sessions: [], courses: [], orders: [
+          { ...order, id: "at-cutoff", paidAt: asOf },
+          { ...order, id: "after-cutoff", paidAt: "2026-12-04T15:59:59.999Z", amountMinor: 200 },
+          { ...order, id: "tomorrow", paidAt: "2026-12-05T00:00:00+08:00", amountMinor: 400 },
+        ],
+      }));
+      const data = await orderReportAcrossMidnight(todayOrders(), asOf);
+      assert.equal(data.window, "through-today");
+      assert.equal(data.asOf, asOf);
+      assert.equal(data.period, 1);
+      assert.equal(data.timeZone, "Asia/Hong_Kong");
+      assert.equal(data.startDate, "2026-12-04");
+      assert.equal(data.endDate, data.startDate);
+      assert.equal(data.recordedOrders, 1);
+      assert.equal(data.recordedAmountMinor, 100);
+      assert.deepEqual(data.daily, [{ date: data.startDate, recordedOrders: 1, paidOrders: null, netCollectedMinor: null }]);
+      t.mock.timers.setTime(Date.parse("2026-12-04T16:00:00Z"));
+      try {
+        const next = await (await getOrders(todayOrders())).json();
+        assert.equal(next.startDate, "2026-12-05");
+        assert.equal(next.recordedAmountMinor, 400);
+      } finally {
+        t.mock.timers.setTime(Date.parse("2026-12-04T03:00:00Z"));
+      }
+    });
+
+    await t.test("covered order facts survive a locked product file and retain recorded and undated totals", async () => {
+      process.env.APP_ENV = "DEV";
+      await query(await readFile("db/migrations/009_product_payment_keys.sql", "utf8"));
+      const createdAt = "2026-12-03T01:00:00Z";
+      const fixture = {
+        userId: "fixture-report-user", planId: "fixture-report-plan", createdAt,
+        paymentMode: "stripe", kind: "purchase", currency: "usd",
+      } as const;
+      await writeProductFixture(JSON.stringify(defaultData()));
+      await editProductData(data => {
+        data.orders = [
+          { ...fixture, id: "dated-order", quoteId: "dated-quote", amountMinor: 1750, status: "refunded", paidAt: createdAt },
+          { ...fixture, id: "undated-order", quoteId: "undated-quote", amountMinor: 2300, status: "paid" },
+          { ...fixture, id: "pending-order", quoteId: "pending-quote", amountMinor: 99000, status: "pending" },
+          { ...fixture, id: "start-offset", quoteId: "start-offset", amountMinor: 250, status: "paid", paidAt: "2026-12-03T00:00:00+08:00" },
+          { ...fixture, id: "old", quoteId: "old", amountMinor: 3200, status: "paid", paidAt: "2026-12-02T15:59:59.999Z" },
+          { ...fixture, id: "cutoff", quoteId: "cutoff", amountMinor: 4200, status: "paid", paidAt: "2026-12-03T16:00:00Z" },
+          { ...fixture, id: "future-offset", quoteId: "future-offset", amountMinor: 5200, status: "paid", paidAt: "2026-12-04T00:00:00.001+08:00" },
+          { ...fixture, id: "at-asof", quoteId: "at-asof", amountMinor: 600, status: "refunded", paidAt: "2026-12-04T11:00:00+08:00" },
+          { ...fixture, id: "after-asof", quoteId: "after-asof", amountMinor: 700, status: "paid", paidAt: "2026-12-04T03:00:00.001Z" },
+          { ...fixture, id: "invalid-date", quoteId: "invalid-date", amountMinor: 6200, status: "paid", paidAt: "2026-13-03T01:00:00Z" },
+          { ...fixture, id: "foreign", quoteId: "foreign", amountMinor: 7200, status: "paid", paidAt: createdAt },
+          { ...fixture, id: "zero", quoteId: "zero", amountMinor: 0, status: "paid", paidAt: createdAt },
+          { ...fixture, id: "demo", quoteId: "demo", amountMinor: 8200, status: "paid", paidAt: createdAt, paymentMode: "demo" },
+          { ...fixture, id: "trial", quoteId: "trial", amountMinor: 9200, status: "paid", paidAt: createdAt, kind: "trial_activation" },
+        ];
+      });
+      // The stored ledger can contain older currencies outside the current product type.
+      await query("UPDATE orm_rows SET payload=jsonb_set(payload, '{currency}', to_jsonb($1::text)) WHERE table_name='orders' AND id='foreign'", ["HKD"]);
+      assert.equal((await client.query("SELECT ordered_rows FROM " + schema + ".product_row_state")).rows[0]?.ordered_rows, true);
+      const versions = async () => (await query(`SELECT path AS key, xmin::text FROM app_files
+        UNION ALL SELECT table_name || ':' || id, xmin::text FROM orm_rows ORDER BY 1`)).rows;
+      const before = await versions();
+      const reportWithFileLocked = async (input = request("orders")) => {
+        await client.query("BEGIN");
+        try {
+          await client.query("LOCK TABLE " + schema + ".app_files IN ACCESS EXCLUSIVE MODE");
+          const response = await getOrders(input);
+          assert.equal(response.status, 200);
+          return await response.json();
+        } finally {
+          await client.query("ROLLBACK");
+        }
+      };
+      const reads: unknown[] = [];
+      const originalQueries = new Map<PoolClient, PoolClient["query"]>();
+      const capture = (borrowed: PoolClient) => {
+        if (originalQueries.has(borrowed)) return;
+        const original = borrowed.query;
+        originalQueries.set(borrowed, original);
+        borrowed.query = function (this: PoolClient, ...args: unknown[]) {
+          const result = Reflect.apply(original, this, args);
+          if (typeof args[0] !== "string" || !args[0].trimStart().startsWith("SELECT")) return result;
+          return Promise.resolve(result).then(reply => {
+            reads.push(...reply.rows);
+            return reply;
+          });
+        } as PoolClient["query"];
+      };
+      try {
+        pool.on("acquire", capture);
+        let data;
+        let today;
+        try {
+          data = await reportWithFileLocked();
+          const ids = reads.map(row => (row as { fact?: { id: string } }).fact?.id);
+          console.log("certified order rows returned to the application", ids);
+          assert.deepEqual(ids, ["dated-order", "undated-order", "start-offset", "invalid-date"]);
+          reads.length = 0;
+          today = await reportWithFileLocked(todayOrders());
+        } finally {
+          pool.off("acquire", capture);
+          for (const [borrowed, original] of originalQueries) borrowed.query = original;
+        }
+        assert.equal(data.recordedOrders, 2);
+        assert.equal(data.recordedAmountMinor, 2000);
+        assert.equal(data.undatedOrders, 2);
+        assert.equal(data.netCollectedMinor, null);
+        assert.deepEqual(await versions(), before);
+        assert.equal(today.asOf, "2026-12-04T03:00:00.000Z");
+        assert.equal(today.recordedOrders, 3);
+        assert.equal(today.recordedAmountMinor, 10000);
+        assert.equal(today.undatedOrders, 2);
+        assert.equal(today.netCollectedMinor, null);
+        const ids = reads.map(row => (row as { fact?: { id: string } }).fact?.id);
+        assert.deepEqual(ids, ["undated-order", "cutoff", "future-offset", "at-asof", "invalid-date"]);
+
+        const invalid = async ({ currency, amountMinor = 100 }: { currency?: string; amountMinor?: number }) => {
+          await editProductData(data => {
+            data.orders = [{ ...fixture, id: "bad-history", quoteId: "bad-history", amountMinor,
+              status: "paid", paidAt: "2025-12-03T01:00:00Z" }];
+          });
+          if (currency) {
+            await query("UPDATE orm_rows SET payload=jsonb_set(payload, '{currency}', to_jsonb($1::text)) WHERE table_name='orders' AND id='bad-history'", [currency]);
+          }
+          await client.query("BEGIN");
+          try {
+            await client.query("LOCK TABLE " + schema + ".app_files IN ACCESS EXCLUSIVE MODE");
+            const result = await getOrders(request("orders"));
+            assert.equal(result.status, 503);
+            assert.equal((await result.json()).code, "orders_unavailable");
+          } finally {
+            await client.query("ROLLBACK");
+          }
+        };
+        await invalid({ currency: "BAD" });
+        await invalid({ amountMinor: -100 });
+      } finally {
+        await editProductData(data => { data.orders = []; });
+      }
+      const empty = await reportWithFileLocked();
+      assert.equal(empty.recordedOrders, 0);
+      assert.equal(empty.recordedAmountMinor, 0);
+      assert.equal(empty.undatedOrders, 0);
+    });
+
     await t.test("the USD orders endpoint isolates foreign-currency records", async () => {
       process.env.APP_ENV = "DEV";
       const usd = { id: "usd", paymentMode: "stripe", status: "paid", kind: "purchase", currency: "usd", amountMinor: 1935, paidAt: "2026-12-03T01:00:00Z" };
@@ -286,6 +493,7 @@ test("Reporting preserves source integrity and historical course identity", {
         [{ ...usd, currency: "bad" }, hkd],
         [{ ...usd, amountMinor: -1 }, hkd],
         [usd, { ...usd, amountMinor: 999 }, hkd],
+        [usd, { ...usd, paidAt: "2025-12-03T01:00:00Z" }, hkd],
       ]) {
         await seedOrders(invalid);
         assert.equal((await getOrders(request("orders"))).status, 503);
@@ -350,6 +558,54 @@ test("Reporting preserves source integrity and historical course identity", {
       }
     });
 
+    await t.test("a connection error while checked out rejects the read, discards once and allows the next query", async () => {
+      const failure = new Error("simulated connection loss");
+      const acquired = new Promise<Client>(resolve => pool.once("acquire", resolve));
+      const read = reportRead(query => query("SELECT pg_sleep(0.25)", []));
+      const transaction = await acquired;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      // pg emits this in addition to rejecting an active statement on transport failure.
+      const outcome = read.then(() => null, error => error);
+      assert.doesNotThrow(() => transaction.emit("error", failure));
+      assert.equal(await outcome, failure);
+      assert.equal((await getCourseViews(live("course-views"))).status, 200);
+    });
+
+    await t.test("locked analytics return a bounded failure and keep the independent registration report usable", async () => {
+      await writeProductFixture(JSON.stringify({ version: 1, users: [
+        { id: "registered", status: "active", createdAt: "2026-12-04T01:00:00Z" },
+      ], sessions: [], courses: [] }));
+      await client.query("BEGIN");
+      try {
+        await client.query(`LOCK TABLE ${schema}.reporting_page_events IN ACCESS EXCLUSIVE MODE`);
+        const started = performance.now();
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const [courses, students] = await Promise.race([
+            Promise.all([getCourseViews(live("course-views")), getStudents(live("students"))]),
+            new Promise<never>((_, reject) => {
+              timeout = setTimeout(() => reject(new Error("Admin 8s deadline expired")), 8_000);
+            }),
+          ]);
+          assert.ok(performance.now() - started < 8_000);
+          assert.equal(courses.status, 503);
+          assert.equal((await courses.json()).code, "analytics_query_timeout");
+          assert.equal(students.status, 200);
+          const partial = await students.json();
+          assert.equal(partial.coverageReason, "ANALYTICS_QUERY_TIMEOUT");
+          assert.equal(partial.uniqueVisitors, null);
+          assert.equal(partial.totalRegisteredStudents, 1);
+          assert.equal(partial.todayRegistrations, 1);
+          assert.equal(partial.daily.at(-1).registrations, 1);
+        } finally {
+          clearTimeout(timeout);
+        }
+      } finally {
+        await client.query("ROLLBACK");
+      }
+      assert.equal((await getCourseViews(live("course-views"))).status, 200);
+    });
+
     await t.test("locked titles time out independently, fall back to IDs and recover on the next request", async () => {
       await writeProductFixture(JSON.stringify({ version: 1, users: [], sessions: [], courses: [{ id: "historical-course", title: "Readable" }] }));
       await client.query("BEGIN");
@@ -388,6 +644,109 @@ test("Reporting preserves source integrity and historical course identity", {
       } finally {
         await query("ALTER TABLE hidden_for_test RENAME TO reporting_daily_visitors");
       }
+    });
+
+    await t.test("student reporting reads committed relation changes before and after the legacy checkpoint", async () => {
+      const earlier = { id: "reporting-account", role: "student", status: "active", createdAt: "2026-12-03T01:00:00Z" } as const;
+      await writeProductFixture(JSON.stringify(defaultData()));
+      await editProductData(data => {
+        data.users = [{ ...earlier, email: "earlier@example.test", emailVerifiedAt: earlier.createdAt,
+          nickname: "Legacy private profile", locale: "en-GB", passwordHash: "legacy-private" }];
+      });
+      const snapshot = async () => (await query<{ content: string }>("SELECT content FROM app_files WHERE path=$1", [productPath])).rows[0].content;
+      const before = await snapshot();
+      const report = async () => {
+        const response = await getStudents(live("students"));
+        assert.equal(response.status, 200);
+        const data = await response.json();
+        assert.equal(data.registrationReason, undefined);
+        return data;
+      };
+      assert.deepEqual(await readReportFacts("users"), [earlier]);
+      assert.equal((await report()).totalRegisteredStudents, 1);
+
+      const { user, created } = await registerUserAttempt({ email: "relation@example.test", password: randomUUID(), nickname: "Private learner" });
+      assert.equal(created, true);
+      const fresh = { id: user.id, role: "student", status: "pending", createdAt: "2026-12-04T03:00:00.000Z" };
+      assert.deepEqual(await readReportFacts("users"), [earlier, fresh]);
+      const withRegistration = await report();
+      assert.equal(withRegistration.totalRegisteredStudents, 2);
+      assert.equal(withRegistration.todayRegistrations, 1);
+      assert.equal((await query("SELECT 1 FROM orm_rows WHERE table_name='users' AND id=$1", [user.id])).rowCount, 0);
+
+      const merged = { ...earlier, mergedIntoUserId: user.id };
+      const update = await writeProfileRow(earlier.id, current => current && { ...current, mergedIntoUserId: user.id });
+      assert.equal(update?.mergedIntoUserId, user.id);
+      assert.equal(await snapshot(), before);
+      assert.deepEqual((await query("SELECT id FROM auth_changes WHERE table_name='users' ORDER BY id")).rows,
+        [{ id: earlier.id }, { id: user.id }]);
+      const readMerged = async () => {
+        assert.deepEqual(await readReportFacts("users"), [merged, fresh]);
+        const current = await report();
+        assert.equal(current.totalRegisteredStudents, 1);
+        assert.equal(current.todayRegistrations, 1);
+      };
+      await readMerged();
+      assert.equal((await client.query("SELECT auth_ready FROM " + schema + ".product_row_state")).rows[0]?.auth_ready, true);
+      await client.query("BEGIN");
+      try {
+        await client.query("LOCK TABLE " + schema + ".app_files IN ACCESS EXCLUSIVE MODE");
+        await readMerged();
+        const denied = await getStudents(new Request(live("students").url));
+        assert.equal(denied.status, 401);
+        assert.equal(denied.headers.get("Cache-Control"), "private, no-store");
+      } finally {
+        await client.query("ROLLBACK");
+      }
+      assert.equal(await snapshot(), before);
+      await query("DELETE FROM product_row_state");
+      await readMerged();
+      await editProductData(() => undefined);
+      assert.equal((await query("SELECT 1 FROM auth_changes WHERE table_name='users'")).rowCount, 0);
+      await readMerged();
+    });
+
+    await t.test("covered catalogue supplies the ranked course title while the product file is locked", async () => {
+      const historicalKey = "historical-course";
+      const time = "2026-12-03T00:00:00Z";
+      const course = {
+        id: "current-portal-slug", slug: "current-portal-slug", adminCourseId: historicalKey,
+        origin: "admin", title: "Certified title", status: "published",
+        description: "Fixture", sections: [], createdAt: time, updatedAt: time,
+      } as const;
+      await writeProductFixture(JSON.stringify(defaultData()));
+      await editProductData(data => {
+        data.courses = [
+          { ...course, sections: [] },
+          { ...course, id: historicalKey, adminCourseId: "another-course", title: "Unrelated title", sections: [] },
+        ];
+      });
+      assert.equal((await client.query("SELECT ordered_rows FROM " + schema + ".product_row_state")).rows[0]?.ordered_rows, true);
+      const versions = async () => (await query(`SELECT path AS key, xmin::text FROM app_files
+        UNION ALL SELECT id, xmin::text FROM orm_rows WHERE table_name='courses' ORDER BY 1`)).rows;
+      const before = await versions();
+      await client.query("BEGIN");
+      try {
+        await client.query("LOCK TABLE " + schema + ".app_files IN ACCESS EXCLUSIVE MODE");
+        const response = await getCourseViews(request("course-views"));
+        assert.equal(response.status, 200);
+        const report = await response.json();
+        assert.equal(report.courseNamesReason, undefined);
+        assert.equal(report.totalViews, 1);
+        assert.deepEqual(report.courses, [{ courseId: historicalKey, courseName: "Certified title", totalViews: 1, uniqueViewers: 1 }]);
+      } finally {
+        await client.query("ROLLBACK");
+      }
+      assert.deepEqual(await versions(), before);
+
+      await editProductData(data => {
+        data.courses[1].adminCourseId = historicalKey;
+      });
+      const ambiguous = await getCourseViews(request("course-views"));
+      assert.equal(ambiguous.status, 200);
+      const report = await ambiguous.json();
+      assert.equal(report.courseNamesReason, undefined);
+      assert.deepEqual(report.courses, [{ courseId: historicalKey, courseName: "Unrelated title", totalViews: 1, uniqueViewers: 1 }]);
     });
 
     await t.test("Admin course views stay grouped when the visible slug changes", async () => {

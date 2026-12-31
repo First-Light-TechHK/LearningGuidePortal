@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Page } from "playwright/test";
+import { expectSingleVisible } from "./helpers/expect-single-visible";
 import { locales, type Locale } from "../../lib/i18n/config";
 import { foreignText, renderedText } from "./locale-purity";
 import { getMessages, immersive, landmarks, other, redirects, routes, switches, unavailable } from "./locale-routes";
@@ -15,7 +16,7 @@ type Row = {
 const support = "/account/my-learning/support/[id]";
 const settings = "/account/my-learning/settings";
 const paidDemoRoutes = ["/portal/payment/checkout", "/portal/payment/success"];
-const pendingReview = ["/terms-of-service", ...paidDemoRoutes];
+const pendingReview = paidDemoRoutes;
 const switchLabel = { "en-GB": "切换到简体中文", "zh-CN": "Switch to English" };
 
 async function isolate(context: BrowserContext, origin: string) {
@@ -67,6 +68,7 @@ async function fixtures(browser: Browser, origin: string, locale: Locale) {
     device: `${desktop!.name} · Chrome`,
     path: (route: string) => route.replace("[slug]", COURSE_ID).replace("[courseId]", COURSE_ID)
       .replace("[sessionId]", session).replace("[id]", "00000000-0000-4000-8000-000000000001"),
+    // A paid orderId redirects /portal/payment/orders back to the subscription summary.
     query: (route: string) => paidDemoRoutes.includes(route) ? "?orderId=" + encodeURIComponent(order.id)
       : route === "/portal/password-reset-sent" ? "?email=test@example.com" : "",
     close: () => Promise.all([guest.close(), account.close()]),
@@ -97,7 +99,7 @@ async function verifyPage(page: Page, target: string, locale: Locale, f: Fixture
   const path = "/" + locale + f.path(target);
   await expect(page).toHaveURL(url => url.pathname === path);
   await expect(page.locator("html")).toHaveAttribute("lang", locale);
-  await expect(page.locator("main").first()).toBeVisible();
+  await expectSingleVisible(page.locator("main:not([data-course-loading]):not([data-my-learning-loading])"));
   row.checks += 3;
   await expect.poll(async () => (await renderedText(page)).includes(expected[0]), { timeout: 7500, message: target + " landmark" }).toBe(true);
   const text = await renderedText(page);
@@ -114,7 +116,9 @@ async function verifyPage(page: Page, target: string, locale: Locale, f: Fixture
     const link = page.getByRole("link", { name: switchLabel[locale], exact: true });
     await expect(link).toBeVisible();
     expect(new URL((await link.getAttribute("href"))!, page.url()).pathname).toBe("/" + other(locale) + f.path(target));
-    await expect(page.locator("nav.portal-nav")).toHaveAttribute("aria-label", messages.portal.navigation.primaryLabel);
+    const navigation = page.locator("nav.portal-nav");
+    await expectSingleVisible(navigation);
+    await expect(navigation).toHaveAttribute("aria-label", messages.portal.navigation.primaryLabel);
     row.checks += 3;
   } else if (target.includes("/learn/") || target.endsWith("/public-lesson")) {
     const toolbar = page.locator("[data-reading-toolbar]");
@@ -150,16 +154,14 @@ async function verifyPage(page: Page, target: string, locale: Locale, f: Fixture
   const outside = foreignText(text.map(value => value.replace(/US\$\d+(?:\.\d{2})?/g, "")), locale, data);
   if (locale === "zh-CN" && pendingReview.includes(target)) {
     // Only the known mixed-language sentence may be pending review.
-    const terms = target === "/terms-of-service";
-    const sentence = terms ? messages.legal.termsBody[0] : messages.learning.paymentReady;
-    const term = terms ? "entitlement" : "My Learning";
+    const sentence = messages.learning.paymentReady;
+    const term = "My Learning";
     const orderData = target === "/portal/payment/checkout" ? ["USD 0.00", ...f.materials] : ["LG"];
     expect(foreignText(outside.filter(value => value !== sentence), locale, [...orderData, ...data])).toEqual([]);
     expect(foreignText([sentence], locale, [term])).toEqual([]);
     if (sentence.includes(term)) {
       expect(text).toContain(sentence);
-      row.reason = terms ? "Terms of Service contains entitlement. Legal copy needs review."
-        : "Local demo trial is paid. The payment confirmation still contains My Learning. Payment copy needs review.";
+      row.reason = "Local demo trial is paid. The payment confirmation still contains My Learning. Payment copy needs review.";
     }
   } else expect(outside).toEqual([]);
   row.checks++;
@@ -269,7 +271,9 @@ async function visit(f: Fixtures, row: Row) {
       await page.locator(".settings-save-row button").click();
       const result = await saved;
       expect(result.status()).toBe(200);
-      expect(result.request().postDataJSON().country).toBe(f.region.code);
+      const suggestion = result.request().postDataJSON();
+      expect(suggestion.countryIfUnset).toBe(f.region.code);
+      expect(suggestion).not.toHaveProperty("country");
       await expect(page.getByRole("status").filter({ hasText: getMessages(opposite).settingsPage.saved })).toBeVisible();
       expect((await profile(page.context())).country).toBe(f.region.code);
       await page.reload({ waitUntil: "domcontentloaded" });

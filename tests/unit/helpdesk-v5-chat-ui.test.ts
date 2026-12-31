@@ -501,3 +501,56 @@ test("a change of verified order resets the linked order and chat while an assis
   assert.equal(harness.calls.find(isTicketCreate)!.fields.orderId, second.id);
   await page.close();
 });
+
+test("a choice without trustworthy options lets the learner ask again without spending a turn or losing a draft", async () => {
+  for (const locale of LOCALES) {
+    const prompt = "Which course?";
+    const draft = "How do I find courses?";
+    const h = await open(locale, (call) => {
+      if (!isAssistant(call)) return { status: 500 };
+      if (call.json?.message === draft) return answer(id(52), NODE.reset, "Courses", "Open My Learning.");
+      return answer(id(51), NODE.choice, "Course", prompt, { nodeType: "choice", opening: null, closing: null });
+    });
+    try {
+      const c = ui(h.page, locale);
+      await say(h, locale, "Looking for a course");
+      assert.equal(await c.answers.getByText(prompt, { exact: true }).isVisible(), true);
+      await c.input.fill(draft);
+      const ask = c.answers.getByRole("button", { name: c.copy.inputLabel, exact: true });
+      assert.equal(await ask.isVisible(), true);
+      if (locale === "en-GB") await ask.click();
+      else await ask.press("Enter");
+      assert.equal(await c.input.evaluate(el => el === document.activeElement), true);
+      assert.equal(await c.input.inputValue(), draft);
+      assert.equal(h.calls.length, 1);
+      await c.input.press("Enter");
+      await settled(h.page, 2);
+      assert.deepEqual(h.calls.filter(isAssistant).map(call => call.json?.message), ["Looking for a course", draft]);
+      assert.equal(count(h.calls, isAssistantClick), 0);
+      assert.equal(await c.answers.last().getByText("Open My Learning.", { exact: true }).isVisible(), true);
+    } finally {
+      await h.page.close();
+    }
+  }
+});
+
+test("choices with two or four verified options keep the right targets and no recovery button", async () => {
+  for (const n of [2, 4]) {
+    const steps = Array.from({ length: n }, (_, i) => ({ nodeId: id(700 + i), label: "Course " + i }));
+    const h = await open("en-GB", call => isAssistant(call)
+      ? answer(id(53), NODE.choice, "Course", "Which course?", { nodeType: "choice", next: { kind: "option", steps }, opening: null, closing: null })
+      : answer(id(54), steps[n - 1].nodeId, "Course details", "Open the course."));
+    try {
+      await say(h, "en-GB", "Looking for a course");
+      const c = ui(h.page, "en-GB");
+      const options = c.answers.getByRole("button");
+      assert.equal(await options.count(), n);
+      assert.deepEqual(await options.allTextContents(), steps.map((item, i) => "ABCD"[i] + item.label));
+      await options.last().click();
+      await settled(h.page, 2);
+      assert.deepEqual(h.calls.filter(isAssistantClick).map(call => call.json?.nodeId), [steps[n - 1].nodeId]);
+    } finally {
+      await h.page.close();
+    }
+  }
+});

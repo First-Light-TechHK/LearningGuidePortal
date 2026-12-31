@@ -12,11 +12,7 @@ import { signCourseCover } from "./courseCoverSigning";
 export function lessonSupplements(course: ProductCourse, lessonId: string, entitled: boolean) {
   return {
     tutorOnline: getTutorAvailability(tutorCourseRef(course)).then(status => status.online, () => false),
-    courseware: entitled ? publishedCourseware(course.slug, lessonId)
-      .then(items => items.filter(item => item && typeof item.id === "string" && typeof item.releaseId === "string"
-        && typeof item.manifest?.title === "string" && typeof item.manifest.entry === "string"
-        && (item.guide == null || typeof item.guide === "string")))
-      .catch(() => []) : undefined,
+    courseware: entitled ? publishedCourseware(course.slug, lessonId, undefined, course).catch(() => []) : undefined,
   };
 }
 

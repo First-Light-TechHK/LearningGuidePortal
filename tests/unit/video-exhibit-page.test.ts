@@ -32,6 +32,10 @@ test("video exhibit surfaces follow clip windows and preserve playback across di
       let playableVideo = false;
       await page.route("http://exhibit.test/**",async route=>{
         const url=new URL(route.request().url());
+        if (url.pathname === "/api/ai-tutor" && route.request().method() === "GET") {
+          const mode = url.searchParams.get("mode") === "socratic" ? "socratic" : "lecture";
+          return route.fulfill({ json: { ok: true, conversation: { id: "conversation-exhibit", mode, messages: [] }, welcome: "" } });
+        }
         if(url.pathname.startsWith("/portal/")) return route.fulfill({body:await readFile(path.join("public",url.pathname)),contentType:url.pathname.endsWith(".svg")?"image/svg+xml":url.pathname.endsWith(".webm")?"video/webm":url.pathname.endsWith(".obj")?"text/plain":"image/png"});
         if(url.pathname.startsWith("/api/")) {
           if(url.pathname.endsWith("/learning-mode")) return route.fulfill({ status: modeFailure ? 503 : 200, json: { ok: !modeFailure } });

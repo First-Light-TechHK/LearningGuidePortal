@@ -1,3 +1,4 @@
+import { isLocale } from "@/lib/i18n/config";
 import type { SessionEntryNext } from "@/modules/group-study/entry";
 import { deadlineSignal } from "@/modules/group-study/seatIntents";
 export { fillCount } from "@/lib/i18n/count";
@@ -61,7 +62,12 @@ export async function studyGroupRequest<T>(url: string, init?: RequestInit, time
   const controller = deadline ? null : new AbortController();
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
   try {
-    const response = await fetch(url, { ...init, signal: deadline ?? controller?.signal, headers: { "content-type": "application/json", ...(init?.headers || {}) } });
+    // Use the current page, even when browser preferences or the saved profile differ.
+    const locale = typeof window === "undefined" ? undefined : window.location?.pathname?.split("/")[1];
+    const headers = new Headers(init?.headers);
+    if (!headers.has("content-type")) headers.set("content-type", "application/json");
+    if (locale && isLocale(locale)) headers.set("x-portal-locale", locale);
+    const response = await fetch(url, { ...init, signal: deadline ?? controller?.signal, headers });
     const result = await response.json() as StudyGroupResponse<T> | null;
     // Gateways can return JSON of their own. Only a matching HTTP status
     // and Study Group envelope can acknowledge an action or end a session.

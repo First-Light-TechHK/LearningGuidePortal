@@ -36,3 +36,15 @@ items:
     level: integration
     case_id: ORDER-02/persistence/edge
     type: edge
+  - function_id: ORDER-03
+    level: integration
+    case_id: ORDER-03/receipt/functional
+    type: functional
+  - function_id: ORDER-03
+    level: integration
+    case_id: ORDER-03/receipt/negative
+    type: negative
+  - function_id: ORDER-03
+    level: integration
+    case_id: ORDER-03/receipt/edge
+    type: edge

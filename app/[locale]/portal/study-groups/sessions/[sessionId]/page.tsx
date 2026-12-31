@@ -1,3 +1,4 @@
+import { headerAvatar } from "@/lib/avatarVersion.server";
 import { PortalFooter } from "@/components/portal/PortalFooter";
 import { PortalHeader } from "@/components/portal/PortalHeader";
 import { StudySessionEntry } from "@/components/portal/StudySessionEntry";
@@ -11,7 +12,7 @@ export default async function StudySessionPage({ params }: { params: Promise<{ l
   const user = await currentProductUser();
   return (
     <main className={styles.page}>
-      <PortalHeader locale={locale} active="study-groups" signedIn={Boolean(user)} displayName={user?.nickname} avatarUrl={user?.avatarPath ? "/api/my-learning/avatar" : undefined} />
+      <PortalHeader locale={locale} active="study-groups" signedIn={Boolean(user)} displayName={user?.nickname} avatarUrl={headerAvatar(user)} />
       <StudySessionEntry locale={locale} sessionId={sessionId} />
       <PortalFooter locale={locale} />
     </main>

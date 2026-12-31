@@ -8,7 +8,7 @@ import { getMessages } from "../../lib/i18n/messages";
 import { getKnowledgeTestSamples } from "../../lib/knowledgeTestSamples";
 import { getApplicationTestSample } from "../../services/applicationTestSample";
 
-test("legacy sample dialogs display the effective content language while UI copy and headers keep the site locale", { timeout: 60_000 }, async () => {
+test("legacy sample dialogs display the effective content language while UI copy and headers keep the site locale", { timeout: 180_000 }, async t => {
   const cwd = process.cwd();
   const bundle = await build({
     stdin: {
@@ -36,16 +36,32 @@ window.mount = props => flushSync(() => root.render(<PersistedAssessmentDialog k
       } },
     ],
   });
+  t.diagnostic("Bundled the assessment dialog.");
   await mkdir("test-results/legacy-assessment-language", { recursive: true });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ timeout: 45_000 });
+  t.diagnostic("Started local Chromium.");
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1024 } });
     const headers: Array<string | undefined> = [];
     let serverLanguage: string | undefined = "en-GB";
+    let revisedQuiz = false;
+    const writes: Array<{ knowledgeRevision: string; expectedVersion: number }> = [];
     await page.route("http://legacy-language.test/**", async route => {
       const request = route.request();
       const url = new URL(request.url());
       const match = url.pathname.match(/^\/api\/courses\/course\/lessons\/lesson\/assessments\/(application|knowledge)$/);
+      if (match?.[1] === "knowledge" && revisedQuiz) {
+        if (request.method() === "PUT") {
+          writes.push(request.postDataJSON());
+          return route.fulfill({ json: { ok: true, data: { version: 2 } } });
+        }
+        return route.fulfill({ json: {
+          ok: true, learningLanguage: "en-GB", knowledgeRevision: "current",
+          definition: { knowledge: [{ id: "revised", prompt: "Revised first question", referenceAnswer: "Current reference" }], application: null },
+          data: { knowledgeRevision: "previous", version: 1, completedAt: "2026-12-26T00:00:00Z",
+            attempt: { kind: "knowledge", responses: [{ answer: "Previous private note", rating: "right" }], index: 0, phase: "result" } },
+        } });
+      }
       if (match && request.method() === "GET") {
         headers.push(request.headers()["x-learning-content-language"]);
         return route.fulfill({
@@ -90,6 +106,21 @@ window.mount = props => flushSync(() => root.render(<PersistedAssessmentDialog k
     assert.notEqual(knowledgeQuestion, zhKnowledge[0].prompt);
     assert.ok(headers.includes("zh-CN"), "knowledge API headers keep the site locale");
 
+    t.diagnostic("Checked the original bilingual flows.");
+    revisedQuiz = true;
+    await mount({ mountKey: "knowledge-revised", ownerId: "owner", locale: "zh-CN", courseId: "course", lessonId: "lesson", lessonNumber: "01", kind: "knowledge" });
+    await dialog.getByRole("heading", { name: "Revised first question" }).waitFor();
+    assert.doesNotMatch((await dialog.textContent()) ?? "", /Previous private note/);
+    await page.waitForTimeout(3200);
+    assert.deepEqual(writes, [], "opening revised questions does not overwrite the saved answer");
+    const put = page.waitForRequest(request => request.method() === "PUT" && request.url().endsWith("/assessments/knowledge"));
+    await dialog.getByRole("button", { name: knowledgeCopy.check, exact: true }).click();
+    const saved = await put;
+    assert.equal(saved.postDataJSON().knowledgeRevision, "current");
+    assert.equal(saved.postDataJSON().expectedVersion, 1);
+    assert.equal(saved.headers()["x-lg-expected-user"], "owner");
+
+    t.diagnostic("Checked the revised knowledge draft and the save request.");
     serverLanguage = undefined;
     await mount({ mountKey: "app-prop", locale: "zh-CN", learningLanguage: "en-GB", courseId: "course", lessonId: "lesson", lessonNumber: "01", kind: "application" });
     dialog = page.getByRole("dialog");
@@ -97,6 +128,14 @@ window.mount = props => flushSync(() => root.render(<PersistedAssessmentDialog k
     const propQuestion = await dialog.locator('section[aria-labelledby="application-question-title"]').textContent();
     assert.ok(propQuestion?.includes(enApplication.paragraphs[0]!), "an explicit learningLanguage prop overrides the site-locale sample");
     assert.ok(!propQuestion?.includes(zhApplication.paragraphs[0]!));
+
+    // Only the page owner changes. Reopening the same lesson must start a fresh request.
+    for (const ownerId of ["待测 + A", "待测 + B"]) {
+      const read = page.waitForRequest(request => request.method() === "GET" && request.url().endsWith("/assessments/application"));
+      await mount({ mountKey: "same-lesson", ownerId, locale: "zh-CN", courseId: "course", lessonId: "lesson", lessonNumber: "01", kind: "application" });
+      assert.equal((await read).headers()["x-lg-expected-user"], encodeURIComponent(ownerId));
+      await dialog.getByRole("heading", { name: appCopy.title, exact: true }).waitFor();
+    }
   } finally {
     await browser.close();
   }

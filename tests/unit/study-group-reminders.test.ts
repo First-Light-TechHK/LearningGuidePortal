@@ -13,6 +13,7 @@ import { createStudyGroupRepository, type StudyGroupRepository } from "../../mod
 import { createStudyGroupService, type StudyGroupService } from "../../modules/group-study/service";
 import { studyGroupReminderNotificationStillValid } from "../../modules/group-study/runtime";
 import {
+  editProductData,
   listStudyGroupReminders,
   readProductAggregate,
   recordUserNotification,
@@ -305,4 +306,38 @@ test("a rescheduled notice stops showing once the Session has started or ended",
   const item = { body: "x", sessionId: "s1", kind: "rescheduled" as const };
   assert.equal(studyGroupReminderNotificationStillValid(store, "member", item), false, "past its Start Time");
   assert.equal(studyGroupReminderNotificationStillValid(store, "member", item, Date.now() - 120_000), true, "before its Start Time");
+});
+
+test("reminder type follows the template even if an operator reuses the other type's title", async () => {
+  const kinds = [
+    ["LIVE_SESSION_BOOKED", "Live Session reminder"],
+    ["LIVE_SESSION_BOOKED", "直播课时间已更改"],
+    ["LIVE_SESSION_CANCELLED", "直播课提醒"],
+    ["LIVE_SESSION_REMINDER", "Live Session rescheduled"],
+    ["LIVE_SESSION_RESCHEDULED", "直播课提醒"],
+    [undefined, "Live Session reminder"],
+    [undefined, "直播课提醒"],
+    [undefined, "Live Session rescheduled"],
+    [undefined, "直播课时间已更改"],
+    [undefined, "Custom notice"],
+  ] as const;
+  const cards = kinds.map(([templateId, title], i) => ({
+    id: String(i), sessionId: "session-" + i, userId: "reader", body: String(i), title, templateId,
+    readAt: null, createdAt: new Date().toISOString(),
+  }));
+  await editProductData(data => { data.notifications = cards; });
+  const matches = async () => {
+    const result: string[] = [];
+    await listStudyGroupReminders("reader", item => {
+      result.push(item.body + ":" + item.kind);
+      return false;
+    });
+    return result;
+  };
+  assert.deepEqual(await matches(), ["3:reminder", "4:rescheduled", "5:reminder", "6:reminder", "7:rescheduled", "8:rescheduled"]);
+  const request = { userId: "reader", sessionIds: cards.map(item => item.sessionId) };
+  assert.equal(await withdrawStudyGroupReminders(request), 6);
+  assert.equal(await withdrawStudyGroupReminders(request), 0);
+  assert.deepEqual((await readProductAggregate()).notifications.map(n => n.id), ["0", "1", "2", "9"]);
+  assert.deepEqual(await matches(), []);
 });

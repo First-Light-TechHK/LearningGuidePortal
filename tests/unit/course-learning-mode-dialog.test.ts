@@ -16,16 +16,17 @@ test("course mode dialog starts unselected, saves only on Continue, retries and 
   });
   const script = bundle.outputFiles.find(file => file.path.endsWith(".js"))!.text;
   const css = bundle.outputFiles.find(file => file.path.endsWith(".css"))!.text;
-  const browser = await chromium.launch();
   await mkdir("test-results/course-learning-mode", { recursive: true });
+  const browser = await chromium.launch();
   try {
     for (const locale of ["en-GB", "zh-CN"]) {
       const page = await browser.newPage({ viewport: { width: 1440, height: 1024 } });
       const requests: unknown[] = []; let fail = true;
+      const owners: string[] = [];
       await page.route("http://mode.test/**", async route => {
         const url = new URL(route.request().url());
         if (url.pathname.startsWith("/portal/learning-mode/")) return route.fulfill({ contentType: "image/svg+xml", body: await readFile(path.join("public", url.pathname)) });
-        if (url.pathname.startsWith("/api/courses/")) { const input=route.request().postDataJSON();requests.push(input); return route.fulfill({ status: fail ? 500 : 200, json: fail ? {ok:false} : {ok:true,data:{position:input.lessonId?{lessonId:input.lessonId,contentId:"point-"+input.mode}:undefined}} }); }
+        if (url.pathname.startsWith("/api/courses/")) { const input=route.request().postDataJSON();requests.push(input); owners.push(route.request().headers()["x-lg-expected-user"]); return route.fulfill({ status: fail ? 500 : 200, json: fail ? {ok:false} : {ok:true,data:{position:input.lessonId?{lessonId:input.lessonId,contentId:"point-"+input.mode}:undefined}} }); }
         return route.fulfill({ contentType: "text/html", body: `<style>${css}</style><div id="root"></div><script>${script}</script>` });
       });
       await page.goto(`http://mode.test/${locale}/portal/courses/a`);
@@ -35,7 +36,7 @@ test("course mode dialog starts unselected, saves only on Continue, retries and 
       const font = (await readFile("node_modules/@fontsource/inter/files/inter-latin-400-normal.woff2")).toString("base64");
       const bold = (await readFile("node_modules/@fontsource/inter/files/inter-latin-700-normal.woff2")).toString("base64");
       await page.addStyleTag({ content: `@font-face{font-family:Inter;src:url(data:font/woff2;base64,${font}) format('woff2');font-weight:400}@font-face{font-family:Inter;src:url(data:font/woff2;base64,${bold}) format('woff2');font-weight:700}` });
-      const mount = (courseId: string, signedIn = true, destinationHref?: string) => page.evaluate(props => (window as unknown as {mount: (props: unknown) => void}).mount(props), { locale, courseId, signedIn, destinationHref, accessContext: destinationHref ? "entitled" : "preview" });
+      const mount = (courseId: string, signedIn = true, destinationHref?: string) => page.evaluate(props => (window as unknown as {mount: (props: unknown) => void}).mount(props), { locale, courseId, signedIn, ownerId: signedIn ? "汉+α" : undefined, destinationHref, accessContext: destinationHref ? "entitled" : "preview" });
       await mount("a",true,`/${locale}/account/learn/a?lessonId=selected`);
       const dialog = page.getByRole("dialog"); await dialog.waitFor();
       assert.equal(await dialog.getByRole("radio").count(), 2);
@@ -51,6 +52,7 @@ test("course mode dialog starts unselected, saves only on Continue, retries and 
       await proceed().click(); await dialog.getByRole("alert").waitFor();
       assert.equal(await dialog.isVisible(), true);
       fail = false; await proceed().click(); await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(owners, [encodeURIComponent("汉+α"), encodeURIComponent("汉+α")]);
       assert.deepEqual(requests, [{ mode: "video", accessContext: "entitled", lessonId:"selected", intent:"entry" }, { mode: "video", accessContext: "entitled", lessonId:"selected", intent:"entry" }]);
       await page.waitForURL(`**/${locale}/account/learn/a?**`);
       assert.equal(new URL(page.url()).pathname + new URL(page.url()).search,`/${locale}/account/learn/a?lessonId=selected&contentId=point-video&viewMode=video&modeSwitch=1&autoplay=1`);

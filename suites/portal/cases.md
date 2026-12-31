@@ -1,4 +1,4 @@
-# Portal — published course page
+# Portal — published course page and contact form
 
 Compiled from existing unit tests. Suite is active. Overlay select runs this product_command.
 
@@ -33,3 +33,20 @@ Compiled from existing unit tests. Suite is active. Overlay select runs this pro
 - Title: Locale query does not invent unpublished courses or client prices
 - Steps: GET /api/portal/courses?locale=en-GB and ?locale=zh-CN; GET /api/portal/plans?amountMinor=1
 - Expected: Same published id list; no plan uses amountMinor 1
+
+## UC-PORTAL-2 Contact requests
+
+### Functional
+- Title: Submission identity follows the session
+- Steps: In `tests/io/contact.test.ts`, post a guest request with a forged user id and another as a signed-in learner.
+- Expected: Both return 201. The guest row has no user id and the signed-in row belongs to the session owner.
+
+### Negative
+- Title: Invalid requests are refused
+- Steps: Omit valid consent, send malformed data, then change a saved message under its original event id.
+- Expected: Invalid requests return 400. Conflicting reuse returns 409. Storage unavailability returns 503 CONTACT_UNAVAILABLE.
+
+### Edge
+- Title: A retry identifies the original request
+- Steps: Repeat the same HTTP request and submit six concurrent service calls for a second event.
+- Expected: The HTTP retry returns 200 with the original id. Concurrent calls agree on one id with one creation.

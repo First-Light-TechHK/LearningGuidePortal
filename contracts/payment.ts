@@ -3,6 +3,15 @@ export type StripeBillingPeriod = {
   intervalCount: number;
 };
 
+// Only an estimate for confirmation. Never use this to grant paid access.
+export type StripeSubscriptionPreview = {
+  stripePriceId: string;
+  periodStart: number;
+  periodEnd: number;
+  amountDueMinor: number;
+  currency: "usd";
+};
+
 export type StripePriceSnapshot = {
   stripePriceId: string;
   lookupKey: string;
@@ -37,8 +46,14 @@ export type PaymentDiagnosticReason = "upgrade_stripe_mode_required" | "upgrade_
   | "upgrade_checkout_missing" | "upgrade_checkout_mismatch" | "upgrade_checkout_unavailable";
 
 export class PaymentError extends Error {
-  constructor(public readonly code: "price_unavailable" | "quote_expired" | "payment_unavailable" | "invalid_request" | "already_subscribed" | "upgrade_unavailable" | "upgrade_in_progress" | "payment_pending" | "origin_mismatch" | "consent_required", public readonly status = 400, public readonly diagnosticReason?: PaymentDiagnosticReason, public readonly blockingOrderId?: string) {
+  constructor(public readonly code: "price_unavailable" | "quote_expired" | "payment_unavailable" | "invalid_request" | "already_subscribed" | "upgrade_unavailable" | "upgrade_in_progress" | "payment_pending" | "origin_mismatch" | "consent_required" | "subscription_changed", public readonly status = 400, public readonly diagnosticReason?: PaymentDiagnosticReason, public readonly blockingOrderId?: string, public readonly checkSubscription = false) {
     super(code);
+  }
+}
+
+export class SubscriptionChanged extends PaymentError {
+  constructor(public readonly subscriptionId?: string) {
+    super(subscriptionId ? "subscription_changed" : "quote_expired", 409);
   }
 }
 

@@ -83,7 +83,14 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-async function request(path: string, signal?: AbortSignal): Promise<unknown> {
+// Private to the complete, enrolled, single-page snapshot protocol. Never
+// forward a validator to a different Admin origin or credential generation.
+export type CatalogueValidator = { source: string; etag: string };
+export type CatalogueCheck = { previous?: CatalogueValidator; received?: CatalogueValidator };
+const catalogueTag = /^"lg-catalogue-v1-[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}"$/;
+const unchanged = Symbol("catalogue unchanged");
+
+async function request(path: string, signal?: AbortSignal, check?: CatalogueCheck): Promise<unknown> {
   const config = adminCatalogueConfig();
   if (config.mode !== "admin" || !config.configured) throw new AdminCatalogueError("Admin catalogue is not configured.", "disabled");
   const baseUrl = process.env.ADMIN_PORTAL_BASE_URL?.trim().replace(/\/+$/, "") || "";
@@ -97,11 +104,13 @@ async function request(path: string, signal?: AbortSignal): Promise<unknown> {
   const probe = state.retryAt !== 0;
   if (probe) state.probing = true;
 
+  const prior = check?.previous;
+  const tag = prior?.source === key && catalogueTag.test(prior.etag) ? prior.etag : undefined;
   let response: Response;
   try {
     const timeout = AbortSignal.timeout(config.timeoutMs);
     response = await fetch(`${baseUrl}${path}`, {
-      headers: { Accept: "application/json", "X-API-Key": token },
+      headers: { Accept: "application/json", "X-API-Key": token, ...(tag ? { "If-None-Match": tag } : {}) },
       cache: "no-store",
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
@@ -121,6 +130,11 @@ async function request(path: string, signal?: AbortSignal): Promise<unknown> {
     if (probe && credential === state) credential = { key, retryAt: 0, probing: false };
   }
 
+  const etag = check && !response.redirected ? response.headers?.get("etag") : null;
+  if (response.status === 304) {
+    if (tag && etag === tag) return unchanged;
+    throw new AdminCatalogueError("Admin catalogue returned an unverified validator.", "invalid");
+  }
   if (!response.ok) {
     const kind: AdminCatalogueErrorKind = response.status === 401 ? "unauthorized" : "http";
     logDegraded(kind, response.status);
@@ -138,12 +152,17 @@ async function request(path: string, signal?: AbortSignal): Promise<unknown> {
     logDegraded("invalid");
     throw new AdminCatalogueError("Admin catalogue returned an unsuccessful envelope.", "invalid");
   }
+  if (check && response.status === 200 && etag && catalogueTag.test(etag)) {
+    check.received = { source: key, etag };
+  }
   return body.data;
 }
 
-async function cataloguePages(includeHidden: boolean, requestSnapshot: boolean): Promise<Omit<AdminCataloguePage, "nextAfterId"> & {
+type CatalogueSnapshot = Omit<AdminCataloguePage, "nextAfterId"> & {
   authoritative: boolean; interruptedAfterId?: string;
-}> {
+};
+
+async function cataloguePages(includeHidden: boolean, requestSnapshot: boolean, check?: CatalogueCheck): Promise<CatalogueSnapshot | null> {
   const rows: AdminCourseSummary[] = [];
   const seen = new Set<string>();
   const unavailableIds: string[] = [];
@@ -152,9 +171,11 @@ async function cataloguePages(includeHidden: boolean, requestSnapshot: boolean):
   let afterId: string | undefined;
   for (;;) {
     const cursor = afterId ? `&afterId=${encodeURIComponent(afterId)}` : "";
+    const first = !afterId && includeHidden && requestSnapshot ? check : undefined;
     let data: unknown;
     try {
-      data = await request(`/api/portal/v1/courses?limit=${LIST_LIMIT}&paged=1${cursor}${includeHidden ? "&audience=enrolled" : ""}${requestSnapshot ? "&snapshot=1" : ""}`);
+      data = await request(`/api/portal/v1/courses?limit=${LIST_LIMIT}&paged=1${cursor}${includeHidden ? "&audience=enrolled" : ""}${requestSnapshot ? "&snapshot=1" : ""}`, undefined, first);
+      if (data === unchanged) return null;
     } catch (error) {
       // Only the snapshot protocol proves the boundary of a validated prefix.
       // Never downgrade an authentication, identity or protocol error to absence.
@@ -200,27 +221,70 @@ async function cataloguePages(includeHidden: boolean, requestSnapshot: boolean):
         throw new AdminCatalogueError("Admin catalogue cursor does not identify the last scanned row.", "invalid");
       }
     }
+    if (first && (legacy || next !== null || completeness !== "complete")) first.received = undefined;
     if (next === null) return { courses: rows, completeness, unavailableIds, authoritative: !legacy };
     afterId = next;
   }
 }
 
 /** Old consumers expect an array and must not mistake a partial scan for a full one. */
+export function readDeliveryHeads() {
+  return request("/api/portal/v1/course-delivery-heads");
+}
+
 export async function listCourses(includeHidden = false): Promise<AdminCourseSummary[]> {
   const result = await cataloguePages(includeHidden, false);
-  if (result.completeness !== "complete") throw new AdminCatalogueError("Admin catalogue is incomplete.", "invalid");
+  if (!result || result.completeness !== "complete") throw new AdminCatalogueError("Admin catalogue is incomplete.", "invalid");
   return result.courses;
 }
 
-export function readCatalogueSnapshot(includeHidden = false) {
-  return cataloguePages(includeHidden, true);
+export function readCatalogueSnapshot(includeHidden?: boolean): Promise<CatalogueSnapshot>;
+export function readCatalogueSnapshot(includeHidden: boolean, check: CatalogueCheck): Promise<CatalogueSnapshot | null>;
+export function readCatalogueSnapshot(includeHidden = false, check?: CatalogueCheck) {
+  return cataloguePages(includeHidden, true, check);
+}
+
+function hasPublishedLessonMapping(sections: unknown, lessonCount: unknown): boolean {
+  if (!Array.isArray(sections)) return false;
+  const lessonIds = new Set<string>();
+  for (const section of sections) {
+    if (!isObject(section) || !Array.isArray(section.lessons)) return false;
+    for (const lesson of section.lessons) {
+      if (!isObject(lesson) || typeof lesson.id !== "string") return false;
+      // Match the adapter's trimming so two rows cannot map to one Portal lesson.
+      const id = lesson.id.trim();
+      if (!id || lessonIds.has(id)) return false;
+      lessonIds.add(id);
+    }
+  }
+  // Older projections can omit the count. Admin calculates a supplied count
+  // from the same published lessons it returns in the detail.
+  if (typeof lessonCount === "number" && Number.isInteger(lessonCount) && lessonCount >= 0) {
+    return lessonIds.size === lessonCount;
+  }
+  return true;
 }
 
 export async function getCourse(id: string, enrolled = false, signal?: AbortSignal): Promise<AdminCourseDetail> {
   if (!id) throw new AdminCatalogueError("A course id is required.", "invalid");
   const data = await request(`/api/portal/v1/courses/${encodeURIComponent(id)}${enrolled ? "?audience=enrolled" : ""}`, signal);
+  return validateCourseDetail(id, data);
+}
+
+export function validateCourseDetail(id: string, data: unknown): AdminCourseDetail {
   if (!isObject(data) || data.id !== id || data.liveStatus !== undefined && data.liveStatus !== "ONLINE" && data.liveStatus !== "HIDDEN") {
     throw new AdminCatalogueError("Admin catalogue course is malformed.", "invalid");
+  }
+  const { publishedVersionId, sections } = data;
+  const versioned = publishedVersionId !== undefined;
+  // Legacy detail may lack both fields. A versioned projection must include
+  // the syllabus of that publication, even when it has no sections.
+  if ((versioned && (typeof publishedVersionId !== "string" || !publishedVersionId.trim()))
+    || ((versioned || sections !== undefined) && !Array.isArray(sections))) {
+    throw new AdminCatalogueError("Admin catalogue course publication is malformed.", "invalid");
+  }
+  if (versioned && !hasPublishedLessonMapping(sections, data.lessonCount)) {
+    throw new AdminCatalogueError("Admin catalogue course lessons are malformed.", "invalid");
   }
   return data as AdminCourseDetail;
 }

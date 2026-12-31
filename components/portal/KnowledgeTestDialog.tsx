@@ -13,15 +13,21 @@ import { reviewKnowledgeResponses } from "@/lib/knowledgeTest";
 import { PortalDialog } from "./PortalDialog";
 import styles from "./knowledge-test-dialog-v2.module.css";
 
-export function KnowledgeTestDialog({ locale, learningLanguage, lessonNumber, lessonTitle, onExit, onNextLesson, onApplicationTest, onComplete, initialView = "question", initialAttempt, onAttemptChange, saveMessage, saveFailed, onRetrySave, entrySource = "lesson", questions: authoredQuestions }: { questions?: KnowledgeQuestion[]; locale: Locale; learningLanguage?: Locale; lessonNumber: string; lessonTitle?: string; onExit: () => void; onNextLesson?: () => void; onApplicationTest?: () => void; onComplete?: () => void; initialView?: "question" | "result"; initialAttempt?: KnowledgeAttempt; onAttemptChange?: (attempt: KnowledgeAttempt) => void; saveMessage?: string; saveFailed?: boolean; onRetrySave?: () => void; entrySource?: "lesson" | "overview" }) {
+export function KnowledgeTestDialog({ locale, learningLanguage, lessonNumber, lessonTitle, onExit, onNextLesson, onApplicationTest, onComplete, initialView = "question", initialAttempt, onAttemptChange, saveMessage, saveFailed, onRetrySave, conflict, entrySource = "lesson", questions: authoredQuestions }: { questions?: KnowledgeQuestion[]; locale: Locale; learningLanguage?: Locale; lessonNumber: string; lessonTitle?: string; onExit: () => void; onNextLesson?: () => void; onApplicationTest?: () => void; onComplete?: () => void; initialView?: "question" | "result"; initialAttempt?: KnowledgeAttempt; onAttemptChange?: (attempt: KnowledgeAttempt) => void; saveMessage?: string; saveFailed?: boolean; onRetrySave?: () => void; conflict?: { useSaved: () => void; keepLocal: () => void }; entrySource?: "lesson" | "overview" }) {
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
   useEffect(() => { setPortalTarget(document.body); }, []);
-  const copy = getMessages(locale).knowledgeTest;
+  const copy = getMessages(locale).knowledgeTest, records = getMessages(locale).assessmentRecords;
   const questions = authoredQuestions || getKnowledgeTestSamples(learningLanguage ?? locale);
   const [responses, setResponses] = useState<KnowledgeResponse[]>(() => initialAttempt?.responses || questions.map((question, position) => ({ answer: initialView === "result" ? question.referenceAnswer : "", rating: initialView === "result" ? (position === 0 || position >= 4 ? "right" : "wrong") : null })));
   const [index, setIndex] = useState(initialAttempt?.index || 0);
   const [phase, setPhase] = useState<KnowledgeTestPhase>(initialAttempt?.phase || initialView);
-  useEffect(() => { if (phase !== "detail") onAttemptChange?.({ kind: "knowledge", responses, index, phase }); }, [responses, index, phase, onAttemptChange]);
+  const previous = useRef({ responses, index, phase });
+  useEffect(() => {
+    if (phase === "detail") return;
+    if (previous.current.responses === responses && previous.current.index === index && previous.current.phase === phase) return;
+    previous.current = { responses, index, phase };
+    onAttemptChange?.({ kind: "knowledge", responses, index, phase });
+  }, [responses, index, phase, onAttemptChange]);
   const resultScroll = useRef<number[]>([]);
   const lists = useRef<(HTMLDivElement | null)[]>([]);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -48,7 +54,8 @@ export function KnowledgeTestDialog({ locale, learningLanguage, lessonNumber, le
     {phase !== "detail" && <button type="button" className={styles.close} aria-label={copy.close} onClick={onExit}><Image src="/portal/knowledge-test/close-v2.svg" width={18} height={18} alt=""/></button>}
     <h2 ref={heading} tabIndex={-1} id="knowledge-test-title">{phase === "result" ? copy.result : copy.title}</h2>
     <p className={styles.meta}>{copy.lesson.replace("{number}", String(Number(lessonNumber) || lessonNumber))}{lessonTitle ? ` · ${lessonTitle}` : ""}</p>
-    {saveFailed && <p role="alert">{saveMessage} <button onClick={onRetrySave}>{getMessages(locale).assessmentRecords.retry}</button></p>}
+    {conflict ? <p role="alert">{records.knowledgeConflict} <button type="button" onClick={conflict.useSaved}>{records.useSavedVersion}</button> <button type="button" onClick={conflict.keepLocal}>{records.keepMyVersion}</button></p>
+      : saveFailed && <p role="alert">{saveMessage} <button onClick={onRetrySave}>{records.retry}</button></p>}
     {phase === "result" ? <>
       <div className={styles.scoreRow}><strong className={styles.score}>{result.percent}%</strong><p>{copy.correct.replace("{correct}", String(result.strong.length)).replace("{total}", String(questions.length))}</p></div>
       <div className={styles.columns} data-single-column={result.strong.length === 0 || result.needsReview.length === 0}>{(["strong", "needsReview"] as const).map((kind, groupIndex) => result[kind].length > 0 ? <section key={kind} aria-label={copy[kind]}>

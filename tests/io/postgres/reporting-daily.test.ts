@@ -4,9 +4,17 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { Client, Pool } from "pg";
 import { courseCounts, visitorCounts } from "@/repositories/reportingEventsRepository";
-import { postgresSsl } from "@/services/persistence/db";
+import { ensureSchema, getPool, postgresSsl } from "@/services/persistence/db";
 
-test("daily projection counts each accepted event once across upgrades and transaction boundaries", async () => {
+test("daily projection counts each accepted event once across migration and transaction boundaries", async () => {
+  await checkDailyProjection("migration");
+});
+
+test("application bootstrap preserves the daily projection of a preexisting legacy report", async () => {
+  await checkDailyProjection("bootstrap");
+});
+
+async function checkDailyProjection(install: "migration" | "bootstrap") {
   const db = process.env.DATABASE_URL;
   assert.ok(db);
   const schema = "rollup_" + randomUUID().replaceAll("-", "");
@@ -25,8 +33,17 @@ test("daily projection counts each accepted event once across upgrades and trans
     await client.query(insert, [legacy, a, "a", before]);
     await client.query(insert, [randomUUID(), a, null, before]);
     const migration = await readFile("db/migrations/031_reporting_daily.sql", "utf8");
-    assert.ok((await readFile("services/persistence/db.ts", "utf8")).includes(migration.trim()));
-    await client.query(migration);
+    if (install === "bootstrap") {
+      process.env.DATABASE_URL = scoped.toString();
+      try {
+        await ensureSchema();
+      } finally {
+        await getPool().end();
+        process.env.DATABASE_URL = db;
+      }
+    } else {
+      await client.query(migration);
+    }
     const count = async () => (await client.query("SELECT COUNT(*)::int AS n FROM reporting_daily_visitors")).rows[0].n;
     assert.equal(await count(), 0);
     const duplicate = randomUUID();
@@ -37,7 +54,7 @@ test("daily projection counts each accepted event once across upgrades and trans
     await client.query(insert, [randomUUID(), a, "a", midnight]);
     await client.query(insert, [randomUUID(), b, "b", midnight]);
     for (const date of [before, before, midnight]) await client.query(insert, [randomUUID(), a, null, date]);
-    await client.query(migration);
+    if (install === "migration") await client.query(migration);
     const dates = ["2026-12-01", "2026-12-02"] as const;
     const courses = async () => (await courseCounts(...dates, q)).rows;
     const summary = async () => (await courses()).find(row => row.grouping === 3)!;
@@ -66,4 +83,4 @@ test("daily projection counts each accepted event once across upgrades and trans
     await client.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
     await client.end();
   }
-});
+}

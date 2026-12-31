@@ -65,6 +65,14 @@ export async function resetSchema() {
   }
 }
 
+// A first-boot fixture must reset both the snapshot and its relational state.
+// Import lazily so the worker suites can select their isolated store first.
+export async function resetProductFixture() {
+  const { AUTH_PRODUCT_TABLES } = await import("../../../repositories/productRepository");
+  await getPool().query(`TRUNCATE app_files, orm_rows, product_payment_keys, data_migrations,
+    product_row_state, ${AUTH_PRODUCT_TABLES.join(", ")} RESTART IDENTITY CASCADE`);
+}
+
 export async function truncateStudyGroupTables() {
   await getPool().query(`TRUNCATE ${STUDY_GROUP_TABLES.join(", ")} RESTART IDENTITY CASCADE`);
 }

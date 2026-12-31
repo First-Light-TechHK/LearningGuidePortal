@@ -37,7 +37,10 @@ async function syncCloudPlans(plans: ProductPlan[]) {
   }
 }
 
+import { quoteDeltaLab } from "../repositories/quoteDeltaRepository";
+
 async function main() {
+  if (quoteDeltaLab()) throw new Error("Maintenance is disabled on the isolated Quote fixture.");
   if (process.env.STRIPE_SANDBOX !== "1" || !process.env.STRIPE_SECRET_KEY?.startsWith("sk_test_")) throw new Error("Sandbox test key required.");
   const plans: ProductPlan[] = [];
   for (const definition of stripePlanDefinitions) {

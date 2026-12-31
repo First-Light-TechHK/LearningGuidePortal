@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { coursewareFilePath, coursewareState, type CoursewareQuestion, type CoursewareReference } from "@/contracts/courseware";
-import { checkEntitlement, getConversation, getEnrolledCourse, type ProductConversation } from "@/services/productStore";
+import { coursewareFilePath, coursewareState, parseCoursewareReference, type CoursewareQuestion, type CoursewareReference } from "@/contracts/courseware";
+import type { ProductCourse } from "@/contracts/product";
+import { getConversation, readEnrolledCourseAccess, type ProductConversation } from "@/services/productStore";
 
 function settings() {
   // The learner Agent and the admin course projection can run on separate hosts.
@@ -16,47 +17,62 @@ function encodePath(value: string) {
   return value.split("/").map(encodeURIComponent).join("/");
 }
 
-async function backoffice(path: string, signal?: AbortSignal) {
+// Callers pass the server's authorised course projection, never an audience from the browser.
+type EnrolledCourse = Pick<ProductCourse, "slug" | "origin" | "adminHidden" | "adminCourseId">;
+
+async function backoffice(path: string, signal?: AbortSignal, course?: EnrolledCourse) {
   const config = settings();
   if (!config) return null;
+  const headers: Record<string, string> = {};
+  if (config.apiKey) headers["X-API-Key"] = config.apiKey;
+  if (course?.adminHidden) {
+    if (!config.apiKey || course.origin !== "admin" || !course.adminCourseId ||
+        path.split("/", 1)[0] !== encodeURIComponent(course.slug)) return null;
+    headers["X-Enrolled-Course-Id"] = course.adminCourseId;
+  }
   const timeout = AbortSignal.timeout(3000);
   return fetch(`${config.origin}/api/portal/v1/courseware/${path}`, {
-    headers: config.apiKey ? { "X-API-Key": config.apiKey } : undefined,
+    headers,
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     cache: "no-store",
     redirect: "error",
   });
 }
 
-export async function publishedCourseware(slug: string, lesson: string, signal?: AbortSignal) {
-  const response = await backoffice(`${encodeURIComponent(slug)}/${encodeURIComponent(lesson)}`, signal);
+export async function publishedCourseware(slug: string, lesson: string, signal?: AbortSignal, course?: EnrolledCourse) {
+  const response = await backoffice(`${encodeURIComponent(slug)}/${encodeURIComponent(lesson)}`, signal, course);
   if (!response) return [];
   if (!response.ok) throw new Error("Unable to load published courseware.");
-  const value = await response.json() as { data?: CoursewareReference[] };
-  if (!Array.isArray(value.data)) throw new Error("Invalid published courseware response.");
-  return value.data;
+  const value = await response.json() as { success?: boolean; data?: unknown } | null;
+  if (value?.success === false || !Array.isArray(value?.data)) throw new Error("Invalid published courseware response.");
+  const references = value.data.map(parseCoursewareReference).filter(reference => reference !== null);
+  // A broken row must not block a valid sibling. A wholly broken response is
+  // different from an explicit empty list and must not be treated as a miss.
+  if (value.data.length && !references.length) throw new Error("Invalid published courseware references.");
+  return references;
 }
 
-export async function coursewareAvailability(slug: string, lesson: string, reference: CoursewareReference, signal?: AbortSignal) {
+export async function coursewareAvailability(slug: string, lesson: string, reference: CoursewareReference, signal?: AbortSignal, course?: EnrolledCourse) {
   const path = [slug, lesson, reference.releaseId, reference.id].map(encodeURIComponent).join("/");
-  const response = await backoffice(`${path}/availability`, signal);
+  const response = await backoffice(`${path}/availability`, signal, course).catch(() => null);
   if (!response) return { status: 503 };
   if (response.ok) return { status: 200 };
   if (response.status === 410) {
-    const body = await response.json() as { error?: { code?: unknown } };
-    const code = body.error?.code;
+    const body = await response.json().catch(() => null) as { error?: { code?: unknown } } | null;
+    const code = body?.error?.code;
     if (code === "COURSEWARE_DELETED" || code === "COURSEWARE_WITHDRAWN") return { status: 410, code };
   }
   return { status: response.status === 404 ? 404 : 503 };
 }
 
-export async function coursewareAccess(userId: string, courseId: string, lessonId: string) {
-  const course = await getEnrolledCourse(courseId, userId);
-  if (!course || course.status !== "published" || !course.sections.some((section) =>
-    section.lessons.some((lesson) => lesson.id === lessonId),
-  )) return null;
-  if (!(await checkEntitlement(userId, course.id)).allowed) return null;
-  return course;
+export async function coursewareAccess(userId: string, courseId: string, lessonId: string, signal?: AbortSignal) {
+  const access = await readEnrolledCourseAccess(courseId, userId, signal).catch(() => null);
+  if (!access || access.status === "unavailable") return { status: 503 } as const;
+  if (access.status !== "available" || access.course.status !== "published" || !access.entitled ||
+    !access.course.sections.some(section => section.lessons.some(lesson => lesson.id === lessonId))) {
+    return { status: 403 } as const;
+  }
+  return { status: 200, course: access.course, verified: access.verified } as const;
 }
 
 export function findCoursewareCard(conversation: ProductConversation, instanceId: string) {
@@ -138,10 +154,12 @@ function verifyTicket(token: string): Ticket | null {
 export async function loadCoursewareFile(token: string, path: string, signal?: AbortSignal) {
   const ticket = verifyTicket(token);
   if (!ticket || !coursewareFilePath(path)) return null;
-  const course = await coursewareAccess(ticket.userId, ticket.courseId, ticket.lessonId);
-  if (!course) return null;
+  const access = await coursewareAccess(ticket.userId, ticket.courseId, ticket.lessonId, signal);
+  if (access.status === 503) return new Response(null, { status: 503 });
+  if (access.status !== 200) return null;
   return backoffice(
-    [course.slug, ticket.lessonId, ticket.releaseId, ticket.referenceId].map(encodeURIComponent).join("/") + "/files/" + encodePath(path),
+    [access.course.slug, ticket.lessonId, ticket.releaseId, ticket.referenceId].map(encodeURIComponent).join("/") + "/files/" + encodePath(path),
     signal,
+    access.course,
   );
 }

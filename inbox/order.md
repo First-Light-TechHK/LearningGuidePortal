@@ -14,12 +14,13 @@ locale: en-GB
 
 # Intent
 
-Backoffice Order Management. Cases are black-box I/O against `/api/backoffice/orders`. The suite is active: Overlay CI runs ORDER-01 HTTP I/O. ORDER-02 stays specified in cases.
+Backoffice order permissions, refund persistence and learner receipts. The operator refund HTTP path remains separate from the PostgreSQL proof.
 
 # In scope
 
 - ORDER-01 Student and unauthenticated callers cannot list or refund orders.
-- ORDER-02 Operator refund + later `invoice.paid` must not revive (specified; no operator seed). Related to PAY-04; id is unique.
+- ORDER-02 A later `invoice.paid` cannot restore refunded access. Related to PAY-04.
+- ORDER-03 The learner receives only the original verified receipt for their own paid order.
 
 # Out of scope
 
@@ -37,4 +38,4 @@ Backoffice Order Management. Cases are black-box I/O against `/api/backoffice/or
 
 # Notes
 
-`readiness: not-ready` is a hint only. Executable I/O lives in `tests/io/order.test.ts`. Operator refund + `invoice.paid` stays specified.
+`readiness: not-ready` is a hint only. The command runs `order.test.ts`, three receipt tests with provider doubles and the order persistence proofs.

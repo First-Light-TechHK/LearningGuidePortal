@@ -1,12 +1,28 @@
 "use client";
 
+import { expectedUserHeaders, expectedUserJsonHeaders } from "@/lib/expectedUser";
+
 import { useEffect, useRef, useState } from "react";
 import { coursewareDefaults, coursewareState, type CoursewareCard, type CoursewareReference, type CoursewareState, type CoursewareSuggestion } from "@/contracts/courseware";
 import { getMessages } from "@/lib/i18n/messages";
 import type { Locale } from "@/lib/i18n/config";
 import styles from "./CoursewarePlayer.module.css";
 
-export function CoursewarePlayer({ locale, courseId, lessonId, reference, card, conversationId, restored, initialOpen = false, suggestion, onState, onAsk }: {
+// Lesson-local only. A drawer may disappear while a PUT is still in flight.
+type CardWrite = {
+  latest: CoursewareState | null;
+  pending: CoursewareState | null;
+  sending: boolean;
+  paused: boolean;
+  failures: number;
+  flushRequested: boolean;
+  notify?: (failed: boolean) => void;
+};
+export type CoursewareWrites = Map<string, CardWrite>;
+
+type CoursewarePlayerProps = {
+  writes?: { dirty?: CoursewareWrites; opening: CoursewareWrites };
+  ownerId?: string;
   locale: Locale;
   courseId: string;
   lessonId: string;
@@ -18,7 +34,16 @@ export function CoursewarePlayer({ locale, courseId, lessonId, reference, card, 
   suggestion?: CoursewareSuggestion;
   onState: (state: CoursewareState) => void;
   onAsk?: () => void;
-}) {
+};
+
+// An in-flight save or iframe from one card must never supply another card's state.
+export function CoursewarePlayer(props: CoursewarePlayerProps) {
+  const { ownerId, courseId, lessonId, conversationId, card, reference } = props;
+  const scope = JSON.stringify([ownerId, courseId, lessonId, conversationId, card?.instanceId, reference.id, reference.releaseId, reference.versionId]);
+  return <ScopedPlayer key={scope} scope={scope} {...props} />;
+}
+
+function ScopedPlayer({ scope, writes, ownerId, locale, courseId, lessonId, reference, card, conversationId, restored, initialOpen = false, suggestion, onState, onAsk }: CoursewarePlayerProps & { scope: string }) {
   const copy = getMessages(locale).courseware;
   const [open, setOpen] = useState(initialOpen);
   const [expanded, setExpanded] = useState(false);
@@ -29,10 +54,12 @@ export function CoursewarePlayer({ locale, courseId, lessonId, reference, card, 
   const port = useRef<MessagePort>(null);
   const applied = useRef<CoursewareSuggestion>(null);
   const handshake = useRef<ReturnType<typeof setTimeout>>(null);
-  const pending = useRef<CoursewareState>(null);
-  const latest = useRef<CoursewareState>(restored ?? null);
-  const saveQueue = useRef(Promise.resolve());
-  const saving = useRef(false);
+  const resumed = writes?.dirty?.get(scope) ?? writes?.opening.get(scope);
+  const slot = useRef<CardWrite>(resumed ?? {
+    latest: restored ?? null, pending: null, sending: false, paused: false, failures: 0, flushRequested: false,
+  });
+  const [saveFailed, setSaveFailed] = useState(resumed?.paused ?? false);
+  const retrySave = useRef<() => void>(null);
   const instanceId = card?.instanceId;
   const referenceId = reference.id;
   const releaseId = reference.releaseId;
@@ -45,7 +72,7 @@ export function CoursewarePlayer({ locale, courseId, lessonId, reference, card, 
       query.set("instanceId", instanceId);
       query.set("conversationId", conversationId);
     }
-    void fetch(`/api/courseware?${query}`, { cache: "no-store", signal: controller.signal })
+    void fetch(`/api/courseware?${query}`, { headers: expectedUserHeaders(ownerId), cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) {
           const result = await response.json().catch(() => null) as { code?: string } | null;
@@ -58,37 +85,73 @@ export function CoursewarePlayer({ locale, courseId, lessonId, reference, card, 
       })
       .catch(() => { if (!controller.signal.aborted) setError("unavailable"); });
     return () => controller.abort();
-  }, [attempt, open, courseId, lessonId, instanceId, conversationId, referenceId, releaseId]);
+  }, [attempt, open, ownerId, courseId, lessonId, instanceId, conversationId, referenceId, releaseId]);
 
   useEffect(() => {
-    async function send(state: CoursewareState) {
-      const response = await fetch("/api/courseware", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ courseId, lessonId, conversationId, instanceId, state }),
-        keepalive: true,
-      });
-      if (!response.ok) throw new Error();
+    if (!instanceId || !conversationId) return;
+    const write = slot.current;
+    writes?.opening.delete(scope);
+    // A reopened card must obtain a fresh grant before any deferred save.
+    write.flushRequested = false;
+    if (!url || !connected) return;
+    write.notify = setSaveFailed;
+    setSaveFailed(write.paused);
+
+    async function save() {
+      const state = write.pending;
+      if (write.sending || write.paused || !state) return;
+      write.pending = null;
+      write.sending = true;
+      let status = 0;
+      try {
+        const response = await fetch("/api/courseware", {
+          method: "PUT",
+          headers: expectedUserJsonHeaders(ownerId),
+          body: JSON.stringify({ courseId, lessonId, conversationId, instanceId, state }),
+          keepalive: true,
+        });
+        status = response.status;
+        if (!response.ok) throw new Error();
+        write.failures = 0;
+        if (!write.pending) writes?.dirty?.delete(scope);
+        write.notify?.(false);
+      } catch {
+        // Keep newer edits ahead of a failed snapshot. Only transport and server
+        // failures get automatic retries, at most twice per failure streak.
+        write.pending ??= state;
+        write.failures++;
+        if ((status > 0 && status < 500) || write.failures >= 3) {
+          write.paused = true;
+          write.notify?.(true);
+        }
+      } finally {
+        write.sending = false;
+        if (write.flushRequested) {
+          write.flushRequested = false;
+          if (write.pending !== state) void save();
+        }
+      }
     }
-    function save(flush = false) {
-      if (saving.current && !flush) return;
-      const state = pending.current;
-      if (!state || !instanceId || !conversationId) return;
-      pending.current = null;
-      saving.current = true;
-      saveQueue.current = saveQueue.current.then(() => send(state)).catch(() => {
-        if (latest.current === state) pending.current ??= state;
-      }).finally(() => { saving.current = false; });
+    function flush() {
+      if (write.sending) write.flushRequested = !!write.pending;
+      else void save();
     }
-    const interval = instanceId && conversationId ? setInterval(save, 700) : null;
-    const flush = () => save(true);
+    retrySave.current = () => {
+      if (!write.paused) return;
+      write.paused = false;
+      write.failures = 0;
+      void save();
+    };
+    const interval = setInterval(save, 700);
     window.addEventListener("pagehide", flush);
     return () => {
-      if (interval) clearInterval(interval);
+      write.notify = undefined;
+      retrySave.current = null;
+      clearInterval(interval);
       window.removeEventListener("pagehide", flush);
       flush();
     };
-  }, [courseId, lessonId, conversationId, instanceId]);
+  }, [scope, writes, url, connected, ownerId, courseId, lessonId, conversationId, instanceId]);
 
   useEffect(() => () => {
     port.current?.close();
@@ -121,9 +184,13 @@ export function CoursewarePlayer({ locale, courseId, lessonId, reference, card, 
         setConnected(true);
         setError(null);
       }
-      if (JSON.stringify(latest.current) !== JSON.stringify(state)) {
-        latest.current = state;
-        if (instanceId) pending.current = state;
+      const write = slot.current;
+      if (JSON.stringify(write.latest) !== JSON.stringify(state)) {
+        write.latest = state;
+        if (instanceId && conversationId) {
+          write.pending = state;
+          writes?.dirty?.set(scope, write);
+        }
       }
       onState(state);
     };
@@ -131,7 +198,7 @@ export function CoursewarePlayer({ locale, courseId, lessonId, reference, card, 
     frame.contentWindow?.postMessage({
       type: "courseware:init", protocol: 1, locale,
       inputs: { ...coursewareDefaults(reference), ...card?.initialInputs },
-      restore: latest.current,
+      restore: slot.current.latest,
     }, "*", [port2]);
   }
 
@@ -146,6 +213,9 @@ export function CoursewarePlayer({ locale, courseId, lessonId, reference, card, 
     </div>
     {reference.guide && <p className={styles.guide}>{reference.guide}</p>}
     {open && !url && !error && <p role="status">{copy.loading}</p>}
+    {saveFailed && url && !error && <div role="alert" className={styles.error}>
+      {copy.unavailable} <button type="button" onClick={() => retrySave.current?.()}>{copy.retry}</button>
+    </div>}
     {error && <div role="alert" className={styles.error}>
       {copy[error]} {error !== "deleted" && <button type="button" onClick={() => {
         setError(null);

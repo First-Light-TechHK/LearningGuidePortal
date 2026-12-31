@@ -6,6 +6,7 @@
 // BackOffice right panel, and (v4 Part A) of the learner's own orders.
 import path from "node:path";
 import type { HelpdeskLocale, OrderProjection } from "@/contracts/helpdesk";
+import { isLearnerPaymentRecord } from "@/contracts/order-management";
 import { helpdeskRepository } from "@/repositories/helpdeskRepository";
 import { sendHelpdeskUpdateEmail } from "@/services/emailService";
 import { readBinary, removeDir, systemRoot, writeBinary } from "@/services/fileStore";
@@ -14,7 +15,7 @@ import { publicAppOrigin } from "@/services/runtimeConfig";
 import { studyGroupService } from "@/modules/group-study/runtime";
 import { createAdminHelpdeskClient } from "./adminClient";
 import { outgoingTraceparent, parseTraceparent } from "@/lib/traceparent";
-import { createAssistantService, type AssistantService } from "./assistant";
+import { createAssistantService, type AssistantService, type LearnerRecords } from "./assistant";
 import { sharedFaqReleaseCache } from "./faqReleaseCache";
 import { projectOrder } from "./orderDirectory";
 import { createHelpdeskService, type HelpdeskNotification, type HelpdeskService } from "./service";
@@ -99,6 +100,10 @@ export async function learnerOrder(userId: string, orderId: string): Promise<Ord
   return projectOrder(await ensureProductData(), userId, orderId);
 }
 
+export function assistantPaymentRecords(learnerId: string, orders: LearnerRecords["orders"]) {
+  return orders.filter(order => order.userId === learnerId && isLearnerPaymentRecord(order));
+}
+
 /**
  * The learner AI Support Assistant (v2 §4b): same storage as the tickets, Admin over the integration API.
  * The request's W3C traceparent, when valid, is continued on the calls to Admin.
@@ -112,11 +117,14 @@ export function helpdeskAssistant(request?: Request): AssistantService {
     repository: helpdeskRepository(),
     admin: { suggest: admin.suggest, suggestReply: admin.suggestReply, reportOutcome: admin.reportOutcome, faqs: (locale) => admin.faqs(locale), faq: (id, locale) => admin.faq(id, locale) },
     // v5: the cached published release (60 s revalidation, the last good one kept while Admin is down).
-    release: { current: (locale, options) => sharedFaqReleaseCache.current(admin, locale, options) },
+    release: {
+      current: (locale, options) => sharedFaqReleaseCache.current(admin, locale, options),
+      scope: () => admin.faqReleaseScope || null
+    },
     // v5 Part A: read-only, the learner's own records; only enum signals come out, and they never reach Admin or the model.
     learnerRecords: async (learnerId) => {
       const data = await ensureProductData();
-      return { user: data.users.find((user) => user.id === learnerId) ?? null, orders: data.orders.filter((order) => order.userId === learnerId), subscriptions: data.subscriptions.filter((item) => item.userId === learnerId) };
+      return { user: data.users.find((user) => user.id === learnerId) ?? null, orders: assistantPaymentRecords(learnerId, data.orders), subscriptions: data.subscriptions.filter((item) => item.userId === learnerId) };
     },
     // v7: read-only, the learner's own records and Study Group schedule; only the coarse learner state goes to Admin.
     learnerStateSources: async (learnerId) => {
@@ -127,11 +135,14 @@ export function helpdeskAssistant(request?: Request): AssistantService {
         entitlements: data.entitlements.filter((item) => item.userId === learnerId),
         courses,
         studyRecords: data.studyRecords.filter((item) => item.userId === learnerId),
-        orders: data.orders.filter((order) => order.userId === learnerId),
+        orders: assistantPaymentRecords(learnerId, data.orders),
         studyGroups
       };
     },
-    ownsOrder: async (learnerId, orderId) => (await learnerOrder(learnerId, orderId)) !== null,
+    ownsOrder: async (learnerId, orderId) => {
+      const order = await learnerOrder(learnerId, orderId);
+      return order !== null && isLearnerPaymentRecord(order);
+    },
     traceId: parseTraceparent(traceparent)?.traceId ?? null
   });
 }

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { ensureSchema, getPool, query } from "@/services/persistence/db";
 import {
+  emptyStore, STARTING_SOON_MS,
   type AttendanceIntentRow,
   type LiveSessionRow,
   type MeetingRow,
@@ -15,17 +16,37 @@ import {
   type TutorRequestRow,
   type TutorRequestStatus
 } from "@/modules/group-study/domain";
-import type { StudyGroupOperationalMetrics, StudyGroupPruneResult, StudyGroupRepository, StudyGroupScope, WebhookReceiptRow } from "@/modules/group-study/repository";
+import { SEAT_LEASE_MS } from "@/modules/group-study/presence";
+import { persistenceEnabled } from "@/services/persistence/config";
+import { withMemberWithdrawal } from "./groupWithdrawal";
+import type { SeatTokenLog, MemberChange, MemberWithdrawal, GroupCard, LearnerSchedule, ScheduleProjection, SessionActionProjection, StudyGroupChange, StudyGroupView, StudyGroupOperationalMetrics, StudyGroupPruneResult, StudyGroupRepository, StudyGroupScope, WebhookReceiptRow } from "@/modules/group-study/repository";
 
 // Study Group production store (Phase C slice 1, design §3.1/§3.2). SQL lives
 // only here (AGENTS: repositories own SQL); the schema is
 // db/migrations/012_study_group_persistence.sql, mirrored by ensureSchema.
 //
-// Serialization: every write transaction takes pg_advisory_xact_lock(719302, 1)
-// before reading the snapshot, so check-then-act mutates commit atomically
-// across App Runner instances (719301 is the payment aggregate's lock). Claims
-// and the outbox run outside the lock at per-session granularity.
+// Aggregate diffs and pruning retain the exclusive barrier. Targeted writes
+// hold its shared side, then serialize only peers on the same business key.
+// Claims and outbox delivery retain their session-level coordination.
+type WriteTarget = { group: string } | { create: StudyGroupRow } | { session: string } | "tick";
 const STUDY_GROUP_WRITE_LOCK = "SELECT pg_advisory_xact_lock(719302, 1)";
+
+// Called from the already serialized notification transaction. No further
+// connection or group lock. A later cancellation must wait to withdraw the
+// notice, an earlier cancellation or replacement fails this predicate.
+export async function acceptsPlanNotice(
+  read: typeof query, sessionId: string, userId: string, generation: number, startsAt: unknown
+) {
+  const { rowCount } = await read(
+    `SELECT 1 FROM study_group_attendance_intents i
+       JOIN live_sessions s ON s.id=i.session_id
+       JOIN study_groups g ON g.id=s.group_id
+       JOIN study_group_memberships m ON m.group_id=g.id AND m.user_id=i.user_id
+      WHERE i.session_id=$1 AND i.user_id=$2 AND i.plan_generation=$3 AND i.cancelled_at IS NULL
+        AND s.starts_at=$4::timestamptz AND s.status='scheduled' AND g.status='active' AND m.left_at IS NULL`,
+    [sessionId, userId, generation, startsAt]);
+  return rowCount === 1;
+}
 
 type GroupDbRow = {
   id: string;
@@ -43,6 +64,7 @@ type MembershipDbRow = {
   group_id: string;
   user_id: string;
   role: MembershipRow["role"];
+  room_generation: number;
   joined_at: Date;
   left_at: Date | null;
 };
@@ -71,6 +93,7 @@ type IntentDbRow = {
   id: string;
   session_id: string;
   user_id: string;
+  plan_generation: number;
   planned_at: Date;
   cancelled_at: Date | null;
 };
@@ -182,6 +205,7 @@ function mapMembership(row: MembershipDbRow): MembershipRow {
     groupId: row.group_id,
     userId: row.user_id,
     role: row.role,
+    ...(row.room_generation ? { roomGeneration: row.room_generation } : {}),
     joinedAt: iso(row.joined_at),
     leftAt: iso(row.left_at)
   };
@@ -214,6 +238,7 @@ function mapIntent(row: IntentDbRow): AttendanceIntentRow {
     id: row.id,
     sessionId: row.session_id,
     userId: row.user_id,
+    ...(row.plan_generation ? { planGeneration: row.plan_generation } : {}),
     plannedAt: iso(row.planned_at),
     cancelledAt: iso(row.cancelled_at)
   };
@@ -299,7 +324,7 @@ function mapLiveSessionRef(row: LiveSessionRefDbRow): { id: string; liveKitProje
 // The WHERE clauses of a scoped load (domain.ts StudyGroupScope, review
 // 2026-11-03 H2): the same rows scopeStore() keeps on the file adapter.
 // `children` filters every per-session table by session_id.
-function scopeClauses(scope: StudyGroupScope | undefined): { groups: string; memberships: string; sessions: string; children: string; params: string[] } {
+function scopeClauses(scope: StudyGroupScope | undefined): { groups: string; memberships: string; sessions: string; children: string; params: unknown[] } {
   if (!scope) return { groups: "", memberships: "", sessions: "", children: "", params: [] };
   if ("session" in scope) {
     return {
@@ -329,30 +354,228 @@ function scopeClauses(scope: StudyGroupScope | undefined): { groups: string; mem
   };
 }
 
-async function loadStore(client: PoolClient, scope?: StudyGroupScope): Promise<StudyGroupStore> {
-  // Sequential on one connection: the advisory lock (or the REPEATABLE READ
-  // transaction) makes every SELECT see one consistent snapshot.
-  const where = scopeClauses(scope);
-  const groups = await client.query<GroupDbRow>(`SELECT * FROM study_groups${where.groups}`, where.params);
-  const memberships = await client.query<MembershipDbRow>(`SELECT * FROM study_group_memberships${where.memberships}`, where.params);
-  const sessions = await client.query<SessionDbRow>(`SELECT * FROM live_sessions${where.sessions}`, where.params);
-  const intents = await client.query<IntentDbRow>(`SELECT * FROM study_group_attendance_intents${where.children}`, where.params);
-  const presences = await client.query<PresenceDbRow>(`SELECT * FROM study_group_presences${where.children}`, where.params);
-  const meetings = await client.query<MeetingDbRow>(`SELECT * FROM study_group_meetings${where.children}`, where.params);
-  const reminders = await client.query<ReminderDbRow>(`SELECT * FROM study_group_reminders${where.children}`, where.params);
-  const tutorRequests = await client.query<TutorDbRow>(`SELECT * FROM study_group_tutor_requests${where.children}`, where.params);
-  const outbox = await client.query<OutboxDbRow>(`SELECT * FROM study_group_outbox${where.children}`, where.params);
+// Select IDs once per transaction, not once for every dependent table.
+// A seat may lapse even on a session that is no longer live. A live room
+// with no held seat needs the full release history for its grace period.
+async function viewClauses(client: PoolClient, view: Exclude<StudyGroupView | StudyGroupChange, ScheduleProjection | SessionActionProjection | { cancelGroup: string }>) {
+  if ("detail" in view) return scopeClauses({ group: view.detail });
+  if ("leave" in view) return scopeClauses({ group: view.leave });
+  if ("sessionCard" in view) return scopeClauses({ session: view.sessionCard });
+  let rows: Array<{ id: string }>;
+  if ("activity" in view) {
+    const threshold = new Date(view.activity.getTime() - SEAT_LEASE_MS);
+    ({ rows } = await client.query<{ id: string }>(
+      `SELECT id FROM live_sessions s
+       WHERE status='live' AND NOT EXISTS (
+         SELECT 1 FROM study_group_presences p WHERE p.session_id=s.id AND entered_at IS NOT NULL
+           AND left_at IS NULL AND COALESCE(last_seen_at, entered_at) > $1)
+       UNION SELECT session_id FROM study_group_presences
+       WHERE entered_at IS NOT NULL AND left_at IS NULL AND COALESCE(last_seen_at, entered_at) <= $1`,
+      [threshold]));
+  } else if ("reminderTick" in view) {
+    ({ rows } = await client.query<{ id: string }>(
+      `SELECT s.id FROM live_sessions s JOIN study_groups g ON g.id=s.group_id
+       WHERE s.status='scheduled' AND g.status='active' AND s.starts_at > $1 AND s.starts_at <= $2`,
+      [view.reminderTick, new Date(view.reminderTick.getTime() + STARTING_SOON_MS)]));
+  } else {
+    ({ rows } = await client.query<{ id: string }>(
+      `SELECT s.id FROM study_group_memberships m JOIN live_sessions s ON s.group_id=m.group_id
+       WHERE m.user_id=$1 AND m.left_at IS NULL AND s.status='scheduled' AND s.starts_at > $2`,
+      [view.remindersFor, view.now]));
+  }
+  if (!rows.length) return null;
+  const groups = "(SELECT group_id FROM live_sessions WHERE id = ANY($1::text[]))";
   return {
-    groups: groups.rows.map(mapGroup),
-    memberships: memberships.rows.map(mapMembership),
-    sessions: sessions.rows.map(mapSession),
-    intents: intents.rows.map(mapIntent),
-    presences: presences.rows.map(mapPresence),
-    meetings: meetings.rows.map(mapMeeting),
-    reminders: reminders.rows.map(mapReminder),
-    tutorRequests: tutorRequests.rows.map(mapTutorRequest),
-    outbox: outbox.rows.map(mapOutbox)
+    groups: ` WHERE id IN ${groups}`,
+    memberships: ` WHERE group_id IN ${groups}`,
+    sessions: " WHERE id = ANY($1::text[])",
+    children: " WHERE session_id = ANY($1::text[])",
+    params: [rows.map(row => row.id)]
   };
+}
+
+// Project the rows each command inspects or changes under the existing write barrier.
+async function loadSessionAction(client: PoolClient, view: SessionActionProjection): Promise<StudyGroupStore> {
+  const store = emptyStore();
+  const key = [view.session];
+  store.sessions = (await client.query<SessionDbRow>("SELECT * FROM live_sessions WHERE id=$1", key)).rows.map(mapSession);
+  const session = store.sessions[0];
+  if (!session || (view.action === "finishMove" && !view.userIds.length)) return store;
+  store.groups = (await client.query<GroupDbRow>("SELECT * FROM study_groups WHERE id=$1", [session.groupId])).rows.map(mapGroup);
+  if (view.action === "finishMove") {
+    const recipients = [session.id, view.userIds];
+    store.reminders = (await client.query<ReminderDbRow>(
+      "SELECT * FROM study_group_reminders WHERE session_id=$1 AND user_id=ANY($2::text[])", recipients)).rows.map(mapReminder);
+    store.intents = (await client.query<IntentDbRow>(
+      "SELECT * FROM study_group_attendance_intents WHERE session_id=$1 AND user_id=ANY($2::text[]) AND cancelled_at IS NULL",
+      recipients)).rows.map(mapIntent);
+    store.memberships = (await client.query<MembershipDbRow>(
+      "SELECT * FROM study_group_memberships WHERE group_id=$1 AND user_id=ANY($2::text[]) AND left_at IS NULL",
+      [session.groupId, view.userIds])).rows.map(mapMembership);
+    return store;
+  }
+
+  if (view.action === "state") return store;
+
+  const actor = [view.session, view.userId];
+  const audience = view.action === "enter"
+    ? " OR user_id IN (SELECT user_id FROM study_group_presences WHERE session_id=$3 AND left_at IS NULL)"
+    : view.action === "cancel"
+      ? " OR user_id IN (SELECT user_id FROM study_group_attendance_intents WHERE session_id=$3 AND cancelled_at IS NULL)"
+      : "";
+  store.memberships = (await client.query<MembershipDbRow>(
+    `SELECT * FROM study_group_memberships WHERE group_id=$1 AND left_at IS NULL AND (user_id=$2${audience})`,
+    audience ? [session.groupId, view.userId, view.session] : [session.groupId, view.userId])).rows.map(mapMembership);
+
+    if (view.action === "token") {
+      store.presences = (await client.query<PresenceDbRow>(
+        "SELECT * FROM study_group_presences WHERE session_id=$1 AND user_id=$2 AND entered_at IS NOT NULL AND left_at IS NULL",
+        actor)).rows.map(mapPresence);
+      return store;
+    }
+  if (view.action === "enter" || view.action === "heartbeat" || view.action === "plan" || view.action === "cancel") {
+    // An entering caller may need their previous seat. Other closed seats
+    // cannot contribute to occupancy or LiveKit displacement.
+    const includePrior = view.action === "enter" ? " OR user_id=$2" : "";
+    store.presences = (await client.query<PresenceDbRow>(
+      `SELECT * FROM study_group_presences WHERE session_id=$1 AND (left_at IS NULL${includePrior})`,
+      includePrior ? actor : key)).rows.map(mapPresence);
+  }
+  if (view.action === "plan" || view.action === "attendance" || view.action === "edit" || view.action === "cancel") {
+    const forAudience = view.action === "edit" || view.action === "cancel";
+    const filter = forAudience ? "cancelled_at IS NULL" : "user_id=$2";
+    store.intents = (await client.query<IntentDbRow>(
+      `SELECT * FROM study_group_attendance_intents WHERE session_id=$1 AND ${filter}`,
+      forAudience ? key : actor)).rows.map(mapIntent);
+  }
+  if (view.action === "plan" || view.action === "edit") {
+    const filter = view.action === "plan" ? " AND user_id=$2" : "";
+    store.reminders = (await client.query<ReminderDbRow>(
+      `SELECT * FROM study_group_reminders WHERE session_id=$1${filter}`,
+      filter ? actor : key)).rows.map(mapReminder);
+  }
+  return store;
+}
+
+async function loadSchedule(client: PoolClient, view: ScheduleProjection): Promise<StudyGroupStore> {
+  const store = emptyStore();
+  store.groups = (await client.query<GroupDbRow>(
+    "SELECT * FROM study_groups WHERE id=$1 AND status='active'", [view.schedule])).rows.map(mapGroup);
+  if (!store.groups.length) return store;
+  store.memberships = (await client.query<MembershipDbRow>(
+    "SELECT * FROM study_group_memberships WHERE group_id=$1 AND user_id=$2 AND left_at IS NULL",
+    [view.schedule, view.userId])).rows.map(mapMembership);
+  if (!view.attemptId && !view.duplicate) return store;
+  // Explicit attempts include removed/booked history so late replays can
+  // distinguish cancellation from absence. Only recent scheduled rows can
+  // qualify for the separate content-based attempt.
+  store.sessions = (await client.query<SessionDbRow>(
+    `SELECT * FROM live_sessions WHERE group_id=$1
+       AND (id=$2 OR $2=ANY(schedule_aliases) OR (status='scheduled'
+         AND starts_at >= $3::timestamptz AND starts_at < $3::timestamptz + INTERVAL '1 millisecond' AND created_at>$4))`,
+    [view.schedule, view.attemptId ?? null, view.duplicate?.startsAt ?? null, view.duplicate?.createdAfter ?? null])).rows.map(mapSession);
+  return store;
+}
+
+async function loadGroupCancellation(client: PoolClient, groupId: string): Promise<StudyGroupStore> {
+  const store = emptyStore();
+  const key = [groupId];
+  store.groups = (await client.query<GroupDbRow>("SELECT * FROM study_groups WHERE id=$1", key)).rows.map(mapGroup);
+  if (store.groups[0]?.status !== "active") return store;
+
+  store.memberships = (await client.query<MembershipDbRow>(
+    "SELECT * FROM study_group_memberships WHERE group_id=$1 AND left_at IS NULL", key)).rows.map(mapMembership);
+  // Withdrawal still receives all session IDs because older sessions may
+  // have outstanding product reminders. Only scheduled and live rooms change.
+  store.sessions = (await client.query<SessionDbRow>("SELECT * FROM live_sessions WHERE group_id=$1", key)).rows.map(mapSession);
+  const openRooms = store.sessions.filter(row => row.status === "live" || row.status === "scheduled");
+  if (openRooms.length) {
+    store.presences = (await client.query<PresenceDbRow>(
+      "SELECT * FROM study_group_presences WHERE session_id=ANY($1::text[]) AND entered_at IS NOT NULL AND left_at IS NULL",
+      [openRooms.map(row => row.id)])).rows.map(mapPresence);
+  }
+  const liveIds = openRooms.filter(row => row.status === "live").map(row => row.id);
+  if (liveIds.length) {
+    store.meetings = (await client.query<MeetingDbRow>(
+      "SELECT * FROM study_group_meetings WHERE session_id=ANY($1::text[]) AND ended_at IS NULL", [liveIds])).rows.map(mapMeeting);
+  }
+  return store;
+}
+
+async function loadStore(client: PoolClient, scope?: StudyGroupScope, view?: StudyGroupView | StudyGroupChange, writable = false): Promise<StudyGroupStore> {
+  if (view && "action" in view) return loadSessionAction(client, view);
+  if (view && "schedule" in view) return loadSchedule(client, view);
+  if (view && "cancelGroup" in view) return loadGroupCancellation(client, view.cancelGroup);
+  const store = emptyStore();
+  let where = view ? await viewClauses(client, view) : scopeClauses(scope);
+  if (where && writable && view && ("reminderTick" in view || "activity" in view)) {
+    // Do not stall a timer on a busy group. Re-read candidates after acquiring
+    // the writable groups, and revisit any skipped group on the next tick.
+    const { rows } = await client.query<{ id: string }>(
+      "SELECT id FROM study_groups WHERE id IN (SELECT group_id FROM live_sessions WHERE id=ANY($1::text[])) " +
+      "ORDER BY id FOR NO KEY UPDATE SKIP LOCKED", [where.params[0]]);
+    if (!rows.length) return store;
+    where = await viewClauses(client, view);
+    if (!where) return store;
+    const sessions = await client.query<{ id: string }>(
+      "SELECT id FROM live_sessions WHERE group_id=ANY($1::text[]) AND id=ANY($2::text[])",
+      [rows.map(row => row.id), where.params[0]]);
+    if (!sessions.rows.length) return store;
+    where.params[0] = sessions.rows.map(row => row.id);
+  }
+  if (!where) return store;
+  const card = view && ("detail" in view || "sessionCard" in view);
+  const reminders = view && "remindersFor" in view;
+  const due = view && "reminderTick" in view;
+  const sweeping = view && "activity" in view;
+  const leaving = view && "leave" in view;
+  const actor = reminders ? view.remindersFor : leaving ? view.userId : undefined;
+  const mine = actor !== undefined ? " AND user_id=$2" : "";
+  const audience = actor !== undefined ? [...where.params, actor] : where.params;
+  // Memberships are authoritative. A visitor sees the public card and
+  // roster, never the room's questions, attendees or individual seats.
+  store.groups = (await client.query<GroupDbRow>(`SELECT * FROM study_groups${where.groups}`, where.params)).rows.map(mapGroup);
+  const dueAudience = due ? ` AND (user_id = (SELECT host_user_id FROM study_groups WHERE id=m.group_id)
+    OR EXISTS (SELECT 1 FROM study_group_attendance_intents i JOIN live_sessions s ON s.id=i.session_id
+               WHERE i.session_id=ANY($1::text[]) AND s.group_id=m.group_id AND i.user_id=m.user_id AND i.cancelled_at IS NULL))` : "";
+  store.memberships = (await client.query<MembershipDbRow>(
+    `SELECT m.* FROM study_group_memberships m${where.memberships}${mine}${view && !leaving ? " AND left_at IS NULL" : ""}${dueAudience}`,
+    audience)).rows.map(mapMembership);
+  // Keep a former membership distinguishable from a stranger, but avoid
+  // projecting room data when the actor cannot make a transition.
+  if (leaving && (!store.groups.some(g => g.status === "active") ||
+    !store.memberships.some(m => m.role === "member" && !m.leftAt))) return store;
+  const visitor = view && "detail" in view && !store.memberships.some(row => row.userId === view.viewer);
+  const filter = visitor ? " AND status='live' LIMIT 1" : card ? " AND status <> 'removed'" : "";
+  store.sessions = (await client.query<SessionDbRow>(
+    `SELECT * FROM live_sessions${where.sessions}${filter}`, where.params)).rows.map(mapSession);
+  if (visitor || (view && !store.sessions.length)) return store;
+  const child = card ? " WHERE session_id = ANY($1::text[])" : where.children;
+  const params = card ? [store.sessions.map(row => row.id)] : where.params;
+  if (!sweeping) store.intents = (await client.query<IntentDbRow>(
+    `SELECT * FROM study_group_attendance_intents${child}${mine}${due ? " AND cancelled_at IS NULL" : ""}`,
+    reminders || leaving ? audience : params)).rows.map(mapIntent);
+  if (!reminders && !due) store.presences = (await client.query<PresenceDbRow>(
+    `SELECT * FROM study_group_presences${child}`, params)).rows.map(mapPresence);
+  if (!card && !reminders && !due) store.meetings = (await client.query<MeetingDbRow>(
+    `SELECT * FROM study_group_meetings${child}`, params)).rows.map(mapMeeting);
+  if (!card && !leaving && !sweeping) store.reminders = (await client.query<ReminderDbRow>(
+    `SELECT * FROM study_group_reminders${child}${mine}`, audience)).rows.map(mapReminder);
+  // Queue fairness includes answered questions, but only live tutor rooms
+  // display it. Exclude other rooms' question histories from card reads.
+  const tutorRooms = card && store.sessions.filter(row => row.aiTutorEnabled && row.status === "live");
+  if (leaving) {
+    // Claims and withdrawals run outside the group barrier. Lock only this
+    // member's queued rows so a winning claim is rechecked, never overwritten.
+    store.tutorRequests = (await client.query<TutorDbRow>(
+      `SELECT * FROM study_group_tutor_requests${child}${mine} AND status='queued' FOR UPDATE`, audience)).rows.map(mapTutorRequest);
+  } else if (!view || (tutorRooms && tutorRooms.length)) {
+    store.tutorRequests = (await client.query<TutorDbRow>(
+      `SELECT * FROM study_group_tutor_requests${child}`, tutorRooms ? [tutorRooms.map(row => row.id)] : params)).rows.map(mapTutorRequest);
+  }
+  if (!view) store.outbox = (await client.query<OutboxDbRow>(
+    `SELECT * FROM study_group_outbox${child}`, params)).rows.map(mapOutbox);
+  return store;
 }
 
 function byId<T extends { id: string }>(rows: T[]): Map<string, T> {
@@ -414,21 +637,21 @@ async function persistDiff(client: PoolClient, before: StudyGroupStore, after: S
   for (const row of after.memberships) {
     if (!changed(beforeMemberships, row)) continue;
     await client.query(
-      `INSERT INTO study_group_memberships (id, group_id, user_id, role, joined_at, left_at)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO study_group_memberships (id, group_id, user_id, role, joined_at, left_at, room_generation)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        ON CONFLICT (id) DO UPDATE SET group_id = EXCLUDED.group_id, user_id = EXCLUDED.user_id, role = EXCLUDED.role,
-         joined_at = EXCLUDED.joined_at, left_at = EXCLUDED.left_at`,
-      [row.id, row.groupId, row.userId, row.role, row.joinedAt, row.leftAt]
+         joined_at = EXCLUDED.joined_at, left_at = EXCLUDED.left_at, room_generation = EXCLUDED.room_generation`,
+      [row.id, row.groupId, row.userId, row.role, row.joinedAt, row.leftAt, row.roomGeneration ?? 0]
     );
   }
   for (const row of after.intents) {
     if (!changed(beforeIntents, row)) continue;
     await client.query(
-      `INSERT INTO study_group_attendance_intents (id, session_id, user_id, planned_at, cancelled_at)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO study_group_attendance_intents (id, session_id, user_id, planned_at, cancelled_at, plan_generation)
+       VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (id) DO UPDATE SET session_id = EXCLUDED.session_id, user_id = EXCLUDED.user_id,
-         planned_at = EXCLUDED.planned_at, cancelled_at = EXCLUDED.cancelled_at`,
-      [row.id, row.sessionId, row.userId, row.plannedAt, row.cancelledAt]
+         planned_at = EXCLUDED.planned_at, cancelled_at = EXCLUDED.cancelled_at, plan_generation = EXCLUDED.plan_generation`,
+      [row.id, row.sessionId, row.userId, row.plannedAt, row.cancelledAt, row.planGeneration ?? 0]
     );
   }
   for (const row of after.meetings) {
@@ -524,12 +747,12 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 }
 
 export function createPostgresStudyGroupRepository(): StudyGroupRepository {
-  async function read(scope?: StudyGroupScope): Promise<StudyGroupStore> {
+  async function read(scope?: StudyGroupScope, view?: StudyGroupView): Promise<StudyGroupStore> {
     await ensureSchema();
     const client = await getPool().connect();
     try {
       await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-      const store = await loadStore(client, scope);
+      const store = await loadStore(client, scope, view);
       await client.query("COMMIT");
       return store;
     } catch (error) {
@@ -544,23 +767,29 @@ export function createPostgresStudyGroupRepository(): StudyGroupRepository {
     }
   }
 
-  async function update<T>(mutate: (store: StudyGroupStore) => T | Promise<T>, scope?: StudyGroupScope): Promise<T> {
+  async function lockedWrite<T>(write: (client: PoolClient) => Promise<T>, target?: WriteTarget): Promise<T> {
     await ensureSchema();
     const client = await getPool().connect();
     try {
-      await client.query("BEGIN");
-      // One write lock for the whole store, scoped or not: a scoped write and
-      // a whole-store write (a sweep, a group cancel) can touch the same row,
-      // and the diff below is only safe when no other writer saw the same
-      // snapshot. The scope shortens what is held under it, not who waits.
-      await client.query(STUDY_GROUP_WRITE_LOCK);
-      const snapshot = await loadStore(client, scope);
-      const before = structuredClone(snapshot);
-      const result = mutate(snapshot);
-      if (isThenable(result)) {
-        throw new Error("Study Group update() requires a synchronous mutate (design §3.2); the mutate promise pended before the diff stage.");
+      await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+      if (!target) {
+        await client.query(STUDY_GROUP_WRITE_LOCK);
+      } else {
+        await client.query("SELECT pg_advisory_xact_lock_shared(719302, 1)");
+        if (target !== "tick") {
+          if ("create" in target) {
+            const key = ["create", target.create.hostUserId, target.create.courseId];
+            await client.query("SELECT pg_advisory_xact_lock(719307, hashtext($1))", [JSON.stringify(key)]);
+          } else if ("group" in target) {
+            await client.query("SELECT id FROM study_groups WHERE id=$1 FOR NO KEY UPDATE", [target.group]);
+          } else {
+            await client.query(
+              "SELECT g.id FROM live_sessions s JOIN study_groups g ON g.id=s.group_id WHERE s.id=$1 FOR NO KEY UPDATE OF g",
+              [target.session]);
+          }
+        }
       }
-      await persistDiff(client, before, snapshot);
+      const result = await write(client);
       await client.query("COMMIT");
       return result;
     } catch (error) {
@@ -573,6 +802,153 @@ export function createPostgresStudyGroupRepository(): StudyGroupRepository {
     } finally {
       client.release();
     }
+  }
+
+  async function applyUpdate<T>(client: PoolClient, mutate: (store: StudyGroupStore) => T | Promise<T>,
+    scope?: StudyGroupScope, view?: StudyGroupChange) {
+    const snapshot = await loadStore(client, scope, view, true);
+    const before = structuredClone(snapshot);
+    const result = mutate(snapshot);
+    if (isThenable(result)) {
+      throw new Error("Study Group update() requires a synchronous mutate (design §3.2); the mutate promise pended before the diff stage.");
+    }
+    await persistDiff(client, before, snapshot);
+    return result;
+  }
+
+  function update<T>(mutate: (store: StudyGroupStore) => T | Promise<T>, scope?: StudyGroupScope, view?: StudyGroupChange) {
+    const target: WriteTarget | undefined = view
+      ? "schedule" in view ? { group: view.schedule }
+        : "session" in view ? { session: view.session }
+        : "leave" in view ? { group: view.leave }
+        : "cancelGroup" in view ? { group: view.cancelGroup } : "tick"
+      : scope && "group" in scope ? { group: scope.group }
+      : scope && "session" in scope ? { session: scope.session } : undefined;
+    return lockedWrite(client => applyUpdate(client, mutate, scope, view), target);
+  }
+
+  function updateWithWithdrawal<T extends MemberWithdrawal | null>(change: MemberChange, mutate: (store: StudyGroupStore) => T) {
+    return withMemberWithdrawal(change.userId, async client => {
+      await client.query(STUDY_GROUP_WRITE_LOCK);
+      return "leave" in change
+        ? applyUpdate<T>(client, mutate, undefined, change)
+        : applyUpdate<T>(client, mutate, undefined, { action: "attendance", ...change });
+    });
+  }
+
+  // Count memberships independently of sessions. A scheduled session, even
+  // when starting soon, is not live. The group card never needs room history.
+  const cardFields = `g.id, g.title, g.course_id, g.about, g.host_user_id, g.status, g.created_at, g.updated_at,
+    mine.role, (SELECT count(*) FROM study_group_memberships m
+                WHERE m.group_id = g.id AND m.left_at IS NULL) AS member_count,
+    EXISTS (SELECT 1 FROM live_sessions s WHERE s.group_id = g.id AND s.status = 'live') AS live`;
+  type CardRow = GroupDbRow & { role: GroupCard["role"]; member_count: string; live: boolean };
+
+  const activeCards = `SELECT ${cardFields} FROM study_groups g
+    LEFT JOIN study_group_memberships mine ON mine.group_id = g.id AND mine.user_id = $1 AND mine.left_at IS NULL
+    WHERE g.status = 'active'`;
+
+  function mapCard(row: CardRow): GroupCard {
+    return { group: mapGroup(row), role: row.role, memberCount: Number(row.member_count), live: row.live };
+  }
+
+  async function readGroupCard(groupId: string, userId: string, client?: PoolClient): Promise<GroupCard | null> {
+    const sql = `${activeCards} AND g.id = $2`;
+    const args = [userId, groupId];
+    const { rows: [row] } = client ? await client.query<CardRow>(sql, args) : await query<CardRow>(sql, args);
+    return row ? mapCard(row) : null;
+  }
+
+  function createHostGroup(group: StudyGroupRow) {
+    return lockedWrite(async client => {
+      // A separate statement after the host/course lock sees the previous
+      // creator's commit even if this transaction began while it was pending.
+      const result = await client.query(
+        `WITH created AS (
+           INSERT INTO study_groups (id, title, course_id, about, host_user_id, status, created_at, updated_at)
+           SELECT $1, $2, $3, $4, $5, 'active', $6, $6
+           WHERE NOT EXISTS (
+             SELECT 1 FROM study_groups WHERE host_user_id = $5 AND course_id = $3 AND status = 'active'
+           ) RETURNING id, host_user_id, created_at
+         )
+         INSERT INTO study_group_memberships (id, group_id, user_id, role, joined_at, left_at)
+         SELECT $7, id, host_user_id, 'host', created_at, NULL FROM created`,
+        [group.id, group.title, group.courseId, group.about, group.hostUserId, group.createdAt, randomUUID()]
+      );
+      return result.rowCount === 1;
+    }, { create: group });
+  }
+
+  function editHostGroup(groupId: string, userId: string, edit: (card: GroupCard | null) => GroupCard) {
+    return lockedWrite(async client => {
+      const card = edit(await readGroupCard(groupId, userId, client));
+      await client.query("UPDATE study_groups SET title=$2, about=$3, updated_at=$4 WHERE id=$1",
+        [groupId, card.group.title, card.group.about, card.group.updatedAt]);
+      return card;
+    }, { group: groupId });
+  }
+
+  async function readLearnerSchedule(userId: string) {
+    type Entry = {
+      id: string; status: StudyGroupRow["status"]; role: MembershipRow["role"];
+      starts_at: Date | null; session_status: LiveSessionRow["status"] | null;
+    };
+    // Preserve cancelled groups and removed sessions for the helpdesk. A
+    // membership still belongs in the result if no session was scheduled.
+    const { rows } = await query<Entry>(
+      `SELECT g.id, g.status, m.role, s.starts_at, s.status AS session_status
+       FROM study_group_memberships m JOIN study_groups g ON g.id = m.group_id
+       LEFT JOIN live_sessions s ON s.group_id = m.group_id
+       WHERE m.user_id = $1 AND m.left_at IS NULL`, [userId]
+    );
+    const result: LearnerSchedule = { groups: [], memberships: [], sessions: [] };
+    const seen = new Set<string>();
+    for (const row of rows) {
+      if (!seen.has(row.id)) {
+        seen.add(row.id);
+        result.memberships.push({ userId, groupId: row.id, role: row.role, leftAt: null });
+        result.groups.push({ id: row.id, status: row.status });
+      }
+      if (row.starts_at && row.session_status) result.sessions.push({ groupId: row.id, startsAt: iso(row.starts_at), status: row.session_status });
+    }
+    return result;
+  }
+
+  function joinMember(groupId: string, userId: string, courseId: string, joinedAt: string) {
+    return lockedWrite(async client => {
+      // Access was checked outside the lock. A cancelled or replaced course
+      // must not inherit the grant. A concurrent join keeps its role and date.
+      await client.query(
+        `INSERT INTO study_group_memberships (id, group_id, user_id, role, joined_at, left_at)
+         SELECT $5, g.id, $2, 'member', $4, NULL FROM study_groups g
+         WHERE g.id = $1 AND g.course_id = $3 AND g.status = 'active'
+         ON CONFLICT (group_id, user_id) DO UPDATE
+           SET joined_at = EXCLUDED.joined_at, role = 'member', left_at = NULL
+           WHERE study_group_memberships.left_at IS NOT NULL`,
+        [groupId, userId, courseId, joinedAt, randomUUID()]
+      );
+      const card = await readGroupCard(groupId, userId, client);
+      return card?.group.courseId === courseId ? card : null;
+    }, { group: groupId });
+  }
+
+  async function appendSeatTokenLog({ sessionId, userId, enteredAt, heldSince, line }: SeatTokenLog) {
+    return lockedWrite(async client => {
+      // Record issuance only while the same admission is still authorized.
+      // Store snapshots represent PostgreSQL timestamps to millisecond precision.
+      const result = await client.query(
+        `INSERT INTO study_group_token_log (line)
+         SELECT $1 WHERE EXISTS (
+           SELECT 1 FROM study_group_presences p
+           JOIN live_sessions s ON s.id=p.session_id AND s.status='live'
+           JOIN study_groups g ON g.id=s.group_id AND g.status='active'
+           JOIN study_group_memberships m ON m.group_id=g.id AND m.user_id=p.user_id AND m.left_at IS NULL
+           WHERE p.session_id=$2 AND p.user_id=$3 AND p.left_at IS NULL
+             AND p.entered_at >= $4::timestamptz AND p.entered_at < $4::timestamptz + INTERVAL '1 millisecond'
+             AND COALESCE(p.last_seen_at,p.entered_at) > $5::timestamptz)`,
+        [line, sessionId, userId, enteredAt, heldSince]);
+      return result.rowCount === 1;
+    }, { session: sessionId });
   }
 
   async function appendTokenLog(line: string) {
@@ -799,18 +1175,12 @@ export function createPostgresStudyGroupRepository(): StudyGroupRepository {
     return result.rows[0] ? mapWebhookReceipt(result.rows[0]) : null;
   }
 
-  // One UPDATE under the write lock instead of update()'s whole-store load
-  // and diff (QA 2026-10-19 final review B3): heartbeats arrive every 10 s
-  // from every seat holder. The lock keeps a concurrent update() from
-  // writing back a stale last_seen_at it loaded before this renewal.
+  // PostgreSQL serializes concurrent updates of this seat. A delayed heartbeat
+  // cannot move its lease backwards. Aggregate writers still wait at the barrier.
   async function renewSeat(input: { sessionId: string; userId: string; at: string; heldSince: string; startsBy: string }) {
-    await ensureSchema();
-    const client = await getPool().connect();
-    try {
-      await client.query("BEGIN");
-      await client.query(STUDY_GROUP_WRITE_LOCK);
+    return lockedWrite(async client => {
       const result = await client.query(
-        `UPDATE study_group_presences p SET last_seen_at = $3
+        `UPDATE study_group_presences p SET last_seen_at = GREATEST(p.last_seen_at, p.entered_at, $3::timestamptz)
           WHERE p.session_id = $1 AND p.user_id = $2 AND p.entered_at IS NOT NULL AND p.left_at IS NULL
             AND COALESCE(p.last_seen_at, p.entered_at) > $4
             AND EXISTS (SELECT 1 FROM live_sessions s WHERE s.id = p.session_id AND (s.status = 'live'
@@ -818,23 +1188,16 @@ export function createPostgresStudyGroupRepository(): StudyGroupRepository {
           RETURNING p.id`,
         [input.sessionId, input.userId, input.at, input.heldSince, input.startsBy]
       );
-      await client.query("COMMIT");
       return (result.rowCount ?? 0) > 0;
-    } catch (error) {
-      try {
-        await client.query("ROLLBACK");
-      } catch {
-        // The connection is unusable; the original error is the real one.
-      }
-      throw error;
-    } finally {
-      client.release();
-    }
+    }, { session: input.sessionId });
   }
 
   async function markWebhookProcessed(input: { receiptId: string; result: "processed" | "ignored" | "failed"; failureClass?: string }) {
     await query(
-      `UPDATE study_group_webhook_receipts SET status = $2, failure_class = $3, processed_at = NOW() WHERE receipt_id = $1`,
+      `UPDATE study_group_webhook_receipts
+          SET status = $2, failure_class = $3, processed_at = NOW()
+        WHERE receipt_id = $1
+          AND (status = 'received' OR (status = 'failed' AND failure_class = 'abandoned'))`,
       [input.receiptId, input.result, input.failureClass ?? null]
     );
   }
@@ -847,7 +1210,7 @@ export function createPostgresStudyGroupRepository(): StudyGroupRepository {
     const result = await query(
       `UPDATE study_group_webhook_receipts
        SET status = 'failed', failure_class = 'abandoned', processed_at = NOW()
-       WHERE receipt_id IN (
+       WHERE status = 'received' AND receipt_id IN (
          SELECT receipt_id FROM study_group_webhook_receipts
          WHERE status = 'received' AND received_at < NOW() - ($1::int * INTERVAL '1 second')
          ORDER BY received_at, receipt_id
@@ -972,7 +1335,35 @@ export function createPostgresStudyGroupRepository(): StudyGroupRepository {
 
   return {
     read,
+    readView: view => read(undefined, view),
+    updateView: (view, mutate) => update(mutate, undefined, view),
+    updateWithWithdrawal: persistenceEnabled() ? updateWithWithdrawal : undefined,
+    readGroupCard,
+    createHostGroup,
+    editHostGroup,
+    readLearnerSchedule,
+    joinMember,
+    async readDiscover(actorUserId, courseId) {
+      // An unrepresentable filter cannot match a stored text key. An empty filter still means all courses.
+      if (courseId && (courseId.includes("\0") || !courseId.isWellFormed())) return [];
+      const result = await query<CardRow>(
+        `${activeCards} AND mine.user_id IS NULL AND ($2::text IS NULL OR g.course_id = $2)`,
+        [actorUserId, courseId || null]
+      );
+      return result.rows.map(mapCard);
+    },
+    async readMine(actorUserId) {
+      const result = await query<CardRow & Pick<MembershipDbRow, "role" | "joined_at">>(
+        `SELECT ${cardFields}, mine.joined_at
+         FROM study_group_memberships mine
+         JOIN study_groups g ON g.id = mine.group_id
+         WHERE mine.user_id = $1 AND mine.left_at IS NULL AND g.status = 'active'`,
+        [actorUserId], "lg_groups_mine_v1"
+      );
+      return result.rows.map(row => ({ ...mapCard(row), role: row.role, joinedAt: iso(row.joined_at) }));
+    },
     appendTokenLog,
+    appendSeatTokenLog,
     async listPendingReschedules({ now, limit }) {
       const result = await query<{ id: string }>(
         `SELECT id FROM live_sessions

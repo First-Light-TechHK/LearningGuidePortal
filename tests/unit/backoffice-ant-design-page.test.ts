@@ -50,11 +50,12 @@ test("Backoffice Ant Design retains bilingual actions, retries, popup scope, mob
   try {
     for (const locale of ["en-GB","zh-CN"] as const) {
       const copy=getMessages(locale), common=getCourseManagementMessages(locale);
-      const page=await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:"reduce"});
+      const page=await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:"reduce",timezoneId:"America/Los_Angeles"});
+      await page.route("**/*", route => route.abort());
       lastPage=page;
       page.setDefaultTimeout(6000);
       const errors:string[]=[];page.on("pageerror",e=>errors.push(e.message));
-      const order:BackofficeOrder={id:"fixture-order",userEmail:"learner@fixture.test",amountMinor:3900,currency:"usd",status:"paid",paymentMode:"demo",createdAt:"2026-10-20T10:00:00Z",plan:{name:"Science plan"},activities:[]};
+      const order:BackofficeOrder={id:"fixture-order",userEmail:"learner@fixture.test",amountMinor:3900,currency:"usd",status:"paid",paymentMode:"demo",createdAt:"2026-12-31T18:00:00Z",lastSyncedAt:"2026-12-31T18:09:00Z",plan:{name:"Science plan"},activities:[]};
       const course={id:"fixture-course",slug:"fixture-course",title:"Fixture course",description:"Course description",category:"Science",status:"draft",sections:[{id:"section",title:"Preview section",lessons:[{id:"lesson",title:"Draft lesson",body:"",durationMinutes:1,contents:[{id:"clip",type:"video",title:"Draft clip",mode:"lecture",url:"/preview.webm",nodes:[]}]}]}],createdAt:"2026-10-20T10:00:00Z",updatedAt:"2026-10-20T10:00:00Z"};
       let failOrders=true,failRefund=true,failPayment=true,failLibrary=true,failCms=true,failCancel=true;
       const writes:Array<{path:string;body:Record<string,unknown>}>=[];
@@ -116,7 +117,11 @@ test("Backoffice Ant Design retains bilingual actions, retries, popup scope, mob
       failOrders=false;await page.getByRole("button",{name:copy.backoffice.orders.refresh,exact:true}).click();
       await expect(page.locator(".bo-desktop .lg-ant-table-content > table")).toContainText("Science plan");
       await expect(page.locator(".bo-desktop .lg-ant-table-content > table")).toContainText("39.00");
+      const hkt = locale === "en-GB" ? "1 Jan 2027, 02:" : "2027年1月1日 02:";
+      await expect(page.locator(".bo-desktop .lg-ant-table-content > table")).toContainText(hkt + "00");
       await page.locator(".lg-ant-table-row-expand-icon").first().click();
+      await expect(page.locator(".bo-desktop .bo-detail")).toContainText(hkt + "00");
+      await expect(page.locator(".bo-desktop .bo-detail")).toContainText(hkt + "09");
       await page.locator(".bo-desktop").getByRole("button",{name:copy.backoffice.orders.refund,exact:true}).click();
       const dialog=page.getByRole("dialog");await expect(dialog).toBeVisible();
       await expect.poll(()=>page.evaluate(()=>document.body.style.overflow)).toBe("hidden");
@@ -158,6 +163,8 @@ test("Backoffice Ant Design retains bilingual actions, retries, popup scope, mob
       order.activities=[{action:"check_payment",result:"succeeded",reason:null,createdAt:"2026-11-03T08:00:00Z",actorRole:"learner"}];
       await page.getByRole("button",{name:copy.backoffice.orders.refresh,exact:true}).click();
       await page.locator(".bo-mobile-cards summary").click();
+      await expect(page.locator(".bo-mobile-cards .bo-detail")).toContainText(locale === "en-GB" ? "4 Nov 2026, 16:00" : "2026年11月4日 16:00");
+      await expect(page.locator(".bo-mobile-cards .bo-detail li")).toContainText(locale === "en-GB" ? "3 Nov 2026, 16:00" : "2026年11月3日 16:00");
       const cancelOrder=page.locator(".bo-mobile-cards").getByRole("button",{name:copy.orderManagement.cancel,exact:true});
       await cancelOrder.click();await expect(dialog).toBeVisible();
       await expect(dialog).toContainText(copy.orderManagement.cancelDescription);

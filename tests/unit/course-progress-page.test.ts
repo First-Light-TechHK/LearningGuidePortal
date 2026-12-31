@@ -25,7 +25,11 @@ test("text points share continuous anchors, track scroll and resume, and preserv
     const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
     const requests: any[] = []; let failNext = true, hold = true, release: (() => void) | undefined;
     await page.route("http://progress.test/**", async route => {
-      const pathname = new URL(route.request().url()).pathname;
+      const { pathname, searchParams } = new URL(route.request().url());
+      if (pathname === "/api/ai-tutor" && route.request().method() === "GET") {
+        const mode = searchParams.get("mode") === "socratic" ? "socratic" : "lecture";
+        return route.fulfill({ json: { ok: true, conversation: { id: "conversation-progress", mode, messages: [] }, welcome: "" } });
+      }
       if (pathname.startsWith("/api/study/")) {
         const body = route.request().postDataJSON(); requests.push(body);
         if (body.completeLesson) {

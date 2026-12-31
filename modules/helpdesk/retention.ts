@@ -20,6 +20,7 @@
 //   status, error code; never text);
 // - staff "run now" (POST .../jobs/assist-retention/run): idempotent by its
 //   Idempotency-Key, recorded with the staff member BackOffice checked.
+import { NEXT_LABEL_MAX } from "./assistantTurn";
 import { hostname } from "node:os";
 import {
   ASSIST_RETENTION_DAYS, HelpdeskProblem,
@@ -50,6 +51,13 @@ export function scrubForRetention(row: RetentionRow, account: LearnerAccount | u
   const context = scrubContextOf(account, row.contacts);
   const scrub = (text: string | null) => (text === null ? null : scrubPii(text, context));
   const texts: AssistTexts | null = row.texts ? { ...row.texts, opening: scrub(row.texts.opening), closing: scrub(row.texts.closing), reply: scrub(row.texts.reply), explanation: scrub(row.texts.explanation) } : null;
+  const navigation = texts?.navigation;
+  if (texts && navigation?.next) {
+    texts.navigation = { ...navigation, next: {
+      ...navigation.next,
+      steps: navigation.next.steps.map((step) => ({ ...step, label: clip(scrubPii(step.label, context), NEXT_LABEL_MAX) }))
+    } };
+  }
   const question = clip(scrubPii(row.question, context), QUESTION_MAX).trim();
   return { id: row.id, question: question || "-", answer: row.kind === "clarify" ? scrub(row.answer) : row.answer, texts };
 }

@@ -40,10 +40,12 @@ export async function POST(request: Request) {
       buttonLink: typeof body.buttonLink === "string" ? body.buttonLink : null,
       audience: (body.audience === "paid" ? "paid" : body.audience === "all" ? "all" : body.audience) as "all" | "paid",
       createdBy: operator,
+      creationId: body.creationId,
+      creatorId: body.creatorId,
     });
     return notificationJson({ ok: true, broadcast }, 200);
   } catch (error) {
-    if (error instanceof BroadcastError) return notificationJson({ ok: false, code: error.code, error: error.message }, error.code === "invalid" ? 400 : 404);
+    if (error instanceof BroadcastError) return notificationJson({ ok: false, code: error.code, error: error.message }, error.code === "broadcast_conflict" ? 409 : 400);
     throw error;
   }
 }

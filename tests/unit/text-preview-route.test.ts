@@ -37,6 +37,7 @@ test("public Lesson server props exclude hidden text and media before signing, a
     assert.ok(result, "the preview lesson must render before recommendations resolve");
     assert.deepEqual(state.lessonArgs,["course","user",locale,"public"],"the public route resolves the requested Lesson's entry mode");
     const props = result.props.children.props;
+    assert.equal(props.bookmarkOwnerId, "user");
     assert.equal(props.learningHeader, false, "visitor preview keeps the compact ReadingNavigation instead of the immersive header");
     assert.deepEqual(await props.mediaContents, props.lesson.contents);
     assert.equal(props.entitled, false); assert.equal(props.textPreview.rule, "first-point"); assert.equal(props.nextHref, null);
@@ -63,6 +64,7 @@ test("public Lesson server props exclude hidden text and media before signing, a
     const requestCount = state.recommendationRequests.length;
     const entitledResult = await invoke(locale);
     const entitled = entitledResult.props.children.props;
+    assert.equal(entitled.bookmarkOwnerId, "user");
     assert.equal(entitled.learningHeader, true, "entitled public-lesson renders the immersive LearningHeader");
     assert.equal(entitled.languageSwitch, undefined);
     assert.equal(entitled.textPreview, undefined); assert.equal(entitled.trialGate, undefined); assert.match(JSON.stringify(entitled.lesson), /POINT-3-SECRET/);

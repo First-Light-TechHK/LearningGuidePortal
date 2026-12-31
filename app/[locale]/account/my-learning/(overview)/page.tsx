@@ -1,3 +1,4 @@
+import { headerAvatar } from "@/lib/avatarVersion.server";
 import { redirect } from "next/navigation";
 import { AccountNav } from "@/components/portal/AccountNav";
 import { OverviewDesign } from "@/components/portal/OverviewDesign";
@@ -17,7 +18,7 @@ export default async function MyLearningPage({ params }: { params: Promise<{ loc
   const data = await getOverviewDisplay(user.id, user.nickname, locale);
   const messages = getMessages(locale);
   return <main className={`portal-page portal-account-page ${styles.page}`}>
-    <PortalHeader locale={locale} active="my-learning" signedIn displayName={user.nickname} avatarUrl={user.avatarPath ? "/api/my-learning/avatar" : undefined}/>
+    <PortalHeader locale={locale} active="my-learning" signedIn displayName={user.nickname} avatarUrl={headerAvatar(user)}/>
     <AccountNav locale={locale} copy={messages.account}/>
     <OverviewDesign data={data} locale={locale}/>
     <PortalFooter locale={locale}/>

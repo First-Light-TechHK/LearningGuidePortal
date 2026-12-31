@@ -66,6 +66,12 @@ async function purchase() {
   return pendingBody.order.id as string;
 }
 
+test("an unauthenticated Quote cannot enter the payment pipeline", async () => {
+  clearCookies();
+  const response = await callRoute(quote.POST, jsonRequest("POST", "http://localhost/api/purchase/quote", { planId: COURSE_PLAN }));
+  assert.equal(response.status, 401);
+});
+
 test("AUTH-04 functional: a student session GET /api/backoffice/orders is 403", async () => {
   await signIn("ord-student-list");
   const response = await callRoute(orders.GET, jsonRequest("GET", "http://localhost/api/backoffice/orders"));

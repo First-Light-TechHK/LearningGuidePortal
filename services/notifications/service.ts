@@ -1,3 +1,7 @@
+import { readTemplateRows, syncTemplateDocuments, updateTemplateRows } from "@/repositories/notificationTemplateRows";
+import { changeBroadcastRows, changeBroadcastTestRows, readBroadcastAudience, readBroadcastRows } from "@/repositories/broadcastRows";
+import { postgresStudyGroupReminders, readReminderFacts } from "@/repositories/notificationEmailRows";
+import { changeAddressedNotice, changeEmailNotice, changePublishedNotice } from "@/repositories/notificationSchedulerRows";
 import { randomUUID } from "node:crypto";
 import {
   audienceUsers,
@@ -5,6 +9,7 @@ import {
   buildSeenEventKeys,
   createBroadcastDraftInData,
   createNotificationInData,
+  decodeCursor,
   deleteBroadcastDraftInData,
   encodeCursor,
   ensureNotificationTemplatesInData,
@@ -12,8 +17,10 @@ import {
   insertTestNotificationInData,
   listBroadcastsInData,
   listLearnerNotificationsInData,
+  paidAudienceUsers,
   purgeExpiredNotificationRecordsInData,
   querySendLogInData,
+  RETENTION_DAYS,
   sendBroadcastInData,
   sendBroadcastTestInData,
   sendLogDetailInData,
@@ -23,23 +30,26 @@ import {
   updateBroadcastDraftInData,
   updateTemplateInData,
   withdrawBroadcastInData,
-  type BroadcastDraftInput,
+  type BroadcastCreateInput,
+  type BroadcastData,
   type BroadcastUpdateInput,
   type SendLogFilters,
   type TemplateUpdateInput,
+  type TemplateUpdateResult,
 } from "./core";
 import { canSendEmail, NOTIFICATION_TEMPLATES, sampleTemplateParams, TEMPLATE_CATEGORY_ORDER, TEMPLATE_NAMES } from "./templates";
 import { FIELD_LABELS, MissingNotificationDataError, renderTemplate, UnknownTemplateVariableError, validateTemplateCopy } from "./render";
-import type { LearnerListOptions, LearnerListResult } from "./core";
+import type { LearnerListOptions, LearnerListResult, NotificationData, ReadNoticeData, UnreadNotice } from "./core";
 import type { NotificationChannel, NotificationCopy, NotificationLanguage, NotificationLogEntry, NotificationTemplate } from "./types";
 import { EmailDeliveryError, emailDeliveryConfigured, sendNotificationTestEmail } from "../emailService";
+import { changeLearnerRead, readLearnerInbox, readLearnerInboxPage, readLearnerUnread, syncReadDocuments } from "@/repositories/notificationRows";
 import { ensureProductData, editProductData, readProductData, type ProductNotification } from "../productStore";
 import { sendNotificationEmailForUser, type SendEmail, type SendNotificationEmailResult } from "./email";
 
 /**
  * Application service for the notification domain. Route handlers stay thin
- * (parse → validate → call here → return); all writes go through the Portal's
- * serialised product transaction.
+ * (parse → validate → call here → return). Covered read-state changes share
+ * the notice writer's ordering lock. Other edits retain aggregate semantics.
  */
 
 export type NotificationEventInput = {
@@ -60,7 +70,7 @@ function templateOrder(template: NotificationTemplate) {
 }
 
 export async function listTemplates(): Promise<NotificationTemplate[]> {
-  const data = await ensureProductData();
+  const data = await readTemplateRows() ?? await ensureProductData();
   ensureNotificationTemplatesInData(data);
   return [...(data.notificationTemplates || [])].sort((left, right) =>
     TEMPLATE_CATEGORY_ORDER.indexOf(left.category) - TEMPLATE_CATEGORY_ORDER.indexOf(right.category)
@@ -68,15 +78,33 @@ export async function listTemplates(): Promise<NotificationTemplate[]> {
 }
 
 export async function getTemplate(templateId: string): Promise<NotificationTemplate | null> {
-  const templates = await listTemplates();
-  return templates.find((item) => item.id === templateId) || null;
+  const data = await readTemplateRows(templateId);
+  if (!data) return (await listTemplates()).find(row => row.id === templateId) || null;
+  ensureNotificationTemplatesInData(data);
+  const row = data.notificationTemplates?.find(item => item.id === templateId);
+  return row ? { ...row, name: TEMPLATE_NAMES[row.id] || row.id } : null;
 }
 
-/** Operator save through the serialised product transaction (NTF-BO-020/021). */
+class TemplateRejected extends Error {
+  constructor(readonly result: Extract<TemplateUpdateResult, { ok: false }>) {
+    super(result.message);
+  }
+}
+
+/** Save one template through the same short transaction as notification claims. */
 export async function updateTemplate(input: TemplateUpdateInput) {
-  return editProductData((data) => {
+  const updated = await updateTemplateRows(input);
+  if (updated) return updated;
+  return editProductData(async (data, execute) => {
     ensureNotificationTemplatesInData(data);
-    return updateTemplateInData(data, input);
+    const previousEmail = data.notificationTemplates?.find(item => item.id === input.id)?.emailEnabled;
+    const result = updateTemplateInData(data, input);
+    if (!result.ok) throw new TemplateRejected(result);
+    if (execute) await syncTemplateDocuments(execute, data, result.template.emailEnabled !== previousEmail);
+    return result;
+  }).catch(error => {
+    if (error instanceof TemplateRejected) return error.result;
+    throw error;
   });
 }
 
@@ -216,32 +244,22 @@ export async function emitNotificationEvent(input: NotificationEventInput): Prom
   const explicitUserId = input.userId?.trim() || "";
   const explicitEmail = normaliseEmail(input.email);
 
-  return editProductData((data) => {
-    ensureNotificationTemplatesInData(data);
-    const now = new Date().toISOString();
-    const resolveUser = () => {
-      if (explicitUserId) return data.users.find((user) => user.id === explicitUserId) || null;
-      if (explicitEmail) return data.users.find((user) => normaliseEmail(user.email) === explicitEmail) || null;
-      return null;
-    };
-    const recipient = resolveUser();
-    if ((explicitUserId || explicitEmail) && !recipient) return { created: false, reason: "unknown_user", recipients: 0 } as const;
-    if (recipient && (recipient.status !== "active" || recipient.deactivatedAt || recipient.mergedIntoUserId)) {
-      return { created: false, reason: "unknown_user", recipients: 0 } as const;
-    }
-
-    if (!recipient && !FANOUT_EVENTS.has(templateId)) {
-      return { created: false, reason: "unknown_user", recipients: 0 } as const;
-    }
-
-    const recipients = recipient ? [recipient] : audienceUsers(data, "paid", new Date(now));
-    if (!recipients.length) return { created: false, reason: "no_recipients", recipients: 0 } as const;
+  const unknownUser = { created: false, reason: "unknown_user", recipients: 0 } as const;
+  const eligible = (user: NotificationData["users"][number]) => user.status === "active" && !user.deactivatedAt && !user.mergedIntoUserId;
+  const createFor = (data: NotificationData, recipients: readonly NotificationData["users"][number][], addressed: boolean, now: string): NotificationEventResult => {
     const created: string[] = [];
     let lastReason: NotificationEventResult | null = null;
     const seenEventKeys = recipients.length > 1 ? buildSeenEventKeys(data) : undefined;
+    const notices: ProductNotification[] = [];
+    const logs: NotificationLogEntry[] = [];
     for (const user of recipients) {
-      const key = recipient ? eventKey : `${eventKey}:${user.id}`;
-      const result = createNotificationInData(data, {
+      const key = addressed ? eventKey : `${eventKey}:${user.id}`;
+      // One recipient at a time, with the same shared dedupe set. Collect
+      // additions without walking or shifting the audience on each message.
+      const target: NotificationData = seenEventKeys
+        ? { ...data, users: [user], notifications: [], notificationLog: [] }
+        : data;
+      const result = createNotificationInData(target, {
         userId: user.id,
         templateId,
         eventKey: key,
@@ -250,18 +268,58 @@ export async function emitNotificationEvent(input: NotificationEventInput): Prom
         now,
         seenEventKeys,
       });
+      if (seenEventKeys) {
+        notices.push(...target.notifications);
+        logs.push(...(target.notificationLog ?? []));
+      }
       if (result.created) created.push(result.notification.id);
       else lastReason = { created: false, reason: result.reason, recipients: 0, ...(result.variables ? { variables: result.variables } : {}) };
     }
+    if (notices.length) data.notifications = notices.reverse().concat(data.notifications);
+    if (logs.length) data.notificationLog = logs.reverse().concat(data.notificationLog ?? []);
     if (!created.length) {
       if (lastReason && lastReason.created === false) return { ...lastReason, recipients: recipients.length };
       return { created: false, reason: "duplicate", recipients: recipients.length };
     }
     return { created: true, recipients: created.length, notificationId: created[0], notificationIds: created };
+  };
+
+  const addressed = (data: NotificationData): NotificationEventResult => {
+    const [user] = data.users;
+    return user && eligible(user) ? createFor(data, [user], true, new Date().toISOString()) : unknownUser;
+  };
+  const scoped = explicitUserId
+    ? await changeAddressedNotice(explicitUserId, templateId, eventKey, addressed)
+    : explicitEmail
+      ? await changeEmailNotice(explicitEmail, templateId, eventKey, normaliseEmail, addressed)
+      : FANOUT_EVENTS.has(templateId)
+        ? await changePublishedNotice(templateId, eventKey, (data, now) => {
+          const recipients = paidAudienceUsers(data, now);
+          if (!recipients.length) return { created: false, reason: "no_recipients", recipients: 0 } as const;
+          return createFor(data, recipients, false, now.toISOString());
+        })
+        : null;
+  if (scoped) return scoped;
+
+  return editProductData((data) => {
+    ensureNotificationTemplatesInData(data);
+    const recipient = explicitUserId
+      ? data.users.find((user) => user.id === explicitUserId)
+      : explicitEmail ? data.users.find((user) => normaliseEmail(user.email) === explicitEmail) : undefined;
+    if (recipient && !eligible(recipient)) return unknownUser;
+    if (!recipient && (explicitUserId || explicitEmail || !FANOUT_EVENTS.has(templateId))) return unknownUser;
+
+    const now = new Date().toISOString();
+    const recipients = recipient ? [recipient] : paidAudienceUsers(data, new Date(now));
+    if (!recipients.length) return { created: false, reason: "no_recipients", recipients: 0 } as const;
+    return createFor(data, recipients, Boolean(recipient), now);
   });
 }
 
 export type CatalogueNotificationInput = {
+  /** Optional eligibility check under the product barrier. Never re-borrow a connection. */
+  accept?: (read?: typeof import("@/services/persistence/db").query) => Promise<boolean>;
+  planGeneration?: number;
   templateId: string;
   userId: string;
   eventKey: string;
@@ -318,10 +376,21 @@ export async function emitCatalogueNotification(input: CatalogueNotificationInpu
   if (!channels.includes("in_app")) return { created: false, reason: "invalid_template", channels };
 
   const deferEmail = input.templateId === "LIVE_SESSION_REMINDER" && input.deferReminderEmail === true && channels.includes("email");
-  const result = await editProductData((data) => {
+  const result = await editProductData(async (data, read) => {
+    if (input.accept && !await input.accept(read)) return { created: false, reason: "duplicate" } as const;
+    if (read && input.sessionId && (input.moveId || input.planGeneration !== undefined)
+      && (input.templateId === "LIVE_SESSION_REMINDER" || input.templateId === "LIVE_SESSION_RESCHEDULED")
+      && postgresStudyGroupReminders()) {
+      const facts = await readReminderFacts(read, input.sessionId, input.userId, false);
+      if (!facts || facts.generation !== (input.planGeneration ?? 0)
+        || facts.startsAt.toISOString() !== input.params.session_time
+        || (input.moveId && facts.pendingMoveId && facts.pendingMoveId !== input.moveId)) {
+        return { created: false, reason: "duplicate" } as const;
+      }
+    }
     if (input.moveId) {
       const move = input.sessionId ? data.studyGroupMoves?.[input.sessionId] : undefined;
-      if (!move || move.id !== input.moveId || move.withdrawnFor?.includes(input.userId) || Date.parse(move.startsAt) <= Date.now()) {
+      if (!move || move.id !== input.moveId || (!input.planGeneration && move.withdrawnFor?.includes(input.userId)) || Date.parse(move.startsAt) <= Date.now()) {
         return { created: false, reason: "duplicate" } as const;
       }
     }
@@ -333,6 +402,8 @@ export async function emitCatalogueNotification(input: CatalogueNotificationInpu
       isTest: input.isTest,
       related: input.related || input.sessionId || null,
       sessionId: input.sessionId,
+      planGeneration: input.planGeneration,
+      moveId: input.moveId,
       replaceUnreadEventKeyPrefix: input.replaceUnreadEventKeyPrefix,
       // Exactly one owner: either the deferred dispatcher or the send below.
       freezeEmailParams: deferEmail,
@@ -357,46 +428,84 @@ export async function emitCatalogueNotification(input: CatalogueNotificationInpu
 }
 
 export async function listLearnerNotifications(userId: string, options: LearnerListOptions = {}): Promise<LearnerListResult> {
-  const data = await readProductData();
+  const now = options.now ? new Date(options.now) : new Date();
+  const limit = Math.min(50, Math.max(1, options.limit || 20));
+  const cutoff = new Date(now.getTime() - RETENTION_DAYS * 86_400_000);
+  const page = Number.isInteger(limit) && Number.isFinite(cutoff.getTime())
+    ? await readLearnerInboxPage(userId, cutoff.toISOString(), limit, options.filter === "unread", decodeCursor(options.cursor))
+    : undefined;
+  const data = page ?? await readLearnerInbox(userId) ?? await readProductData();
   const user = data.users.find((item) => item.id === userId);
   const language: NotificationLanguage = options.language || (user?.locale.toLowerCase().startsWith("zh") ? "zh" : "en");
-  return listLearnerNotificationsInData(data, userId, { ...options, language });
+  const result = listLearnerNotificationsInData(data, userId, { ...options, now, language });
+  return page ? { ...result, total: page.total, unreadCount: page.unreadCount } : result;
 }
 
 export async function unreadNotificationCount(userId: string): Promise<number> {
-  return unreadCountInData(await readProductData(), userId);
+  return unreadCountInData(await readLearnerUnread(userId) ?? await readProductData(), userId);
 }
 
 export async function setNotificationRead(userId: string, notificationId: string, read: boolean) {
-  return editProductData((data) => {
-    const item = setNotificationReadInData(data, userId, notificationId, read);
-    return { notification: item, unreadCount: unreadCountInData(data, userId) };
+  const apply = (data: ReadNoticeData, others?: UnreadNotice[]) => {
+    const notification = setNotificationReadInData(data, userId, notificationId, read);
+    const inbox = others ? { notifications: [notification, ...others] } : data;
+    return { notification, unreadCount: unreadCountInData(inbox, userId) };
+  };
+  const result = await changeLearnerRead(userId, notificationId, apply);
+  if (result) return result;
+  return editProductData(async (data, execute) => {
+    const before = data.notificationLog?.length ?? 0;
+    const fallback = apply(data);
+    if (execute && (data.notificationLog?.length ?? 0) !== before) await syncReadDocuments(execute, data);
+    return fallback;
   });
 }
 
 export async function audienceCounts(now = new Date()) {
-  const data = await readProductData();
+  const data = await readBroadcastAudience("counts") ?? await readProductData();
   return {
     all: audienceUsers(data, "all", now).length,
     paid: audienceUsers(data, "paid", now).length,
   };
 }
 
-export async function createBroadcastDraft(input: BroadcastDraftInput) {
-  return editProductData((data) => createBroadcastDraftInData(data, input));
+export async function createBroadcastDraft(input: BroadcastCreateInput) {
+  const candidate: BroadcastData = { users: [], subscriptions: [], notifications: [] };
+  const draft = createBroadcastDraftInData(candidate, input);
+  const result = await changeBroadcastRows(draft.id, "draft", view => {
+    if (view.notificationBroadcasts?.length) {
+      if (input.creationId === undefined) throw new Error("Broadcast identifier already exists");
+      return createBroadcastDraftInData(view, input);
+    }
+    view.notificationBroadcasts = [draft];
+    return draft;
+  });
+  return result ?? editProductData((data) => createBroadcastDraftInData(data, input));
 }
 
-export async function sendBroadcast(broadcastId: string, actor: string) {
-  return editProductData((data) => sendBroadcastInData(data, broadcastId, actor));
+export async function sendBroadcast(broadcastId: string, actor: string, confirmed?: BroadcastUpdateInput) {
+  const apply = (data: BroadcastData) => {
+    const sent = sendBroadcastInData(data, broadcastId, actor, undefined, confirmed);
+    const broadcast = broadcastDetailInData(data, broadcastId)?.broadcast;
+    // The write returns the committed receipt. GET keeps reporting live
+    // history, which can have fewer retained notification rows on replay.
+    return { ...sent, broadcast: broadcast ? {
+      ...broadcast, recipients: sent.recipients,
+      rate: sent.recipients ? broadcast.read / sent.recipients : 0,
+    } : null };
+  };
+  return await changeBroadcastRows(broadcastId, "send", apply) ?? editProductData(apply);
 }
 
 /** "Send test to me" on the broadcast editor (NTF-BC-014): on-screen content, nothing saved. */
 export async function sendBroadcastTest(input: Parameters<typeof sendBroadcastTestInData>[1]) {
-  return editProductData((data) => sendBroadcastTestInData(data, input));
+  const apply = (data: BroadcastData) => sendBroadcastTestInData(data, input);
+  return await changeBroadcastTestRows(input.operatorEmail, apply) ?? editProductData(apply);
 }
 
 export async function withdrawBroadcast(broadcastId: string, actor: string) {
-  return editProductData((data) => withdrawBroadcastInData(data, broadcastId, actor));
+  const apply = (data: BroadcastData) => withdrawBroadcastInData(data, broadcastId, actor);
+  return await changeBroadcastRows(broadcastId, "withdraw", apply) ?? editProductData(apply);
 }
 
 /** Broadcast list, newest first, 20 per page, with live read rates (NTF-BC-001..004). */
@@ -405,15 +514,17 @@ export async function listBroadcasts(page = 1) {
 }
 
 export async function updateBroadcast(broadcastId: string, patch: BroadcastUpdateInput, operator: string) {
-  return editProductData((data) => updateBroadcastDraftInData(data, broadcastId, patch, operator));
+  const apply = (data: BroadcastData) => updateBroadcastDraftInData(data, broadcastId, patch, operator);
+  return await changeBroadcastRows(broadcastId, "draft", apply) ?? editProductData(apply);
 }
 
 export async function deleteBroadcast(broadcastId: string, operator: string) {
-  return editProductData((data) => deleteBroadcastDraftInData(data, broadcastId, operator));
+  const apply = (data: BroadcastData) => deleteBroadcastDraftInData(data, broadcastId, operator);
+  return await changeBroadcastRows(broadcastId, "draft", apply) ?? editProductData(apply);
 }
 
 export async function broadcastDetail(broadcastId: string) {
-  return broadcastDetailInData(await readProductData(), broadcastId);
+  return broadcastDetailInData(await readBroadcastRows(broadcastId) ?? await readProductData(), broadcastId);
 }
 
 export async function querySendLog(filters: SendLogFilters) {

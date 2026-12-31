@@ -73,14 +73,14 @@ function manifestPath(courseId: string, knowledgeId: string) {
   return path.join(sourceRoot(courseId, knowledgeId), "manifest.json");
 }
 
-export async function getSourceMaterials(courseId: string, knowledgeId: string): Promise<SourceManifest> {
-  const manifest = await readJson<SourceManifest>(manifestPath(courseId, knowledgeId), {
-    files: [],
-    qaNotes: null,
-    videos: [],
-    updatedAt: new Date().toISOString()
+function readManifest(courseId: string, knowledgeId: string) {
+  return readJson<SourceManifest>(manifestPath(courseId, knowledgeId), {
+    files: [], qaNotes: null, videos: [], updatedAt: new Date().toISOString()
   });
-  return reconcileManifestWithDisk(courseId, knowledgeId, manifest);
+}
+
+export async function getSourceMaterials(courseId: string, knowledgeId: string): Promise<SourceManifest> {
+  return reconcileManifestWithDisk(courseId, knowledgeId, await readManifest(courseId, knowledgeId));
 }
 
 export async function saveSourceMaterials(courseId: string, knowledgeId: string, manifest: SourceManifest) {
@@ -131,12 +131,7 @@ export async function deleteSourceMaterialFile(
   sourceType: SourceFileType,
   identity: { fileId?: string; storedName?: string; relativePath?: string }
 ) {
-  const rawManifest = await readJson<SourceManifest>(manifestPath(courseId, knowledgeId), {
-    files: [],
-    qaNotes: null,
-    videos: [],
-    updatedAt: new Date().toISOString()
-  });
+  const rawManifest = await readManifest(courseId, knowledgeId);
   const reconciledManifest = await getSourceMaterials(courseId, knowledgeId);
   const rawFiles = sourceType === "qa_note" ? (rawManifest.qaNotes ? [rawManifest.qaNotes] : []) : rawManifest.files;
   const reconciledFiles = sourceType === "qa_note" ? (reconciledManifest.qaNotes ? [reconciledManifest.qaNotes] : []) : reconciledManifest.files;
@@ -208,17 +203,19 @@ async function fileRecordFromDisk(courseId: string, knowledgeId: string, bucket:
 async function listStoredNames(courseId: string, knowledgeId: string, bucket: "files" | "qa_notes") {
   try {
     const names = await listDir(path.join(sourceRoot(courseId, knowledgeId), bucket));
-    return names
-      .filter((name) => allowed.includes(path.extname(name).toLowerCase()))
-      .sort((a, b) => a.localeCompare(b));
+    return names.filter((name) => allowed.includes(path.extname(name).toLowerCase()));
   } catch {
     return [];
   }
 }
 
 async function reconcileManifestWithDisk(courseId: string, knowledgeId: string, manifest: SourceManifest): Promise<SourceManifest> {
-  const fileNames = await listStoredNames(courseId, knowledgeId, "files");
-  const qaNames = await listStoredNames(courseId, knowledgeId, "qa_notes");
+  const [fileNames, qaNames] = await Promise.all([
+    listStoredNames(courseId, knowledgeId, "files"),
+    listStoredNames(courseId, knowledgeId, "qa_notes")
+  ]);
+  fileNames.sort((a, b) => a.localeCompare(b));
+  qaNames.sort((a, b) => a.localeCompare(b));
   const files = await Promise.all(
     fileNames.map((name) => fileRecordFromDisk(courseId, knowledgeId, "files", name, manifest.files.find((file) => file.storedName === name)))
   );
@@ -397,21 +394,13 @@ async function deleteTranscriptFile(courseId: string, knowledgeId: string, relat
 }
 
 export async function getSourceMaterialCounts(courseId: string, knowledgeId: string) {
-  const root = sourceRoot(courseId, knowledgeId);
-  const countLegal = async (dir: string) => {
-    try {
-      const names = await listDir(dir);
-      return names.filter((name) => allowed.includes(path.extname(name).toLowerCase())).length;
-    } catch {
-      return 0;
-    }
-  };
-  const videos = await readJson<VideoLink[]>(path.join(root, "videos.json"), (await getSourceMaterials(courseId, knowledgeId)).videos || []);
-  return {
-    videoCount: videos.length,
-    documentCount: await countLegal(path.join(root, "files")),
-    qaNotesCount: await countLegal(path.join(root, "qa_notes"))
-  };
+  const [videos, files, notes] = await Promise.all([
+    readJson<VideoLink[] | undefined>(path.join(sourceRoot(courseId, knowledgeId), "videos.json"), undefined),
+    listStoredNames(courseId, knowledgeId, "files"),
+    listStoredNames(courseId, knowledgeId, "qa_notes")
+  ]);
+  const links = videos === undefined ? (await readManifest(courseId, knowledgeId)).videos : videos;
+  return { videoCount: Array.isArray(links) ? links.length : 0, documentCount: files.length, qaNotesCount: notes.length };
 }
 
 export function normaliseContext(courseId?: string | null, knowledgeId?: string | null) {

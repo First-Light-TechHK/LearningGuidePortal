@@ -18,7 +18,7 @@ async function openCreateForm(page: Page, locale: Locale) {
   await page.getByRole("button", { name: `+ ${copy.create}` }).click();
   const form = page.getByRole("dialog");
   return {
-    copy, form, courseOption, otherCourse,
+    copy, form, courseOptions, courseOption, otherCourse,
     course: form.getByRole("combobox"),
     title: form.getByRole("textbox", { name: copy.groupTitle }),
     about: form.getByRole("textbox", { name: copy.about }),
@@ -53,6 +53,38 @@ for (const locale of ["en-GB", "zh-CN"] as const) {
       await selectCourse(courseOption.title);
       await expect(title).toHaveValue(`${courseOption.title} (${nickname})`);
       await expect(about).toHaveValue(courseOption.shortDescription ?? "");
+    });
+
+    test("reopening the course picker after Escape keeps the selected course until a new choice is confirmed", async ({ page }) => {
+      const { form, courseOptions, course, title, about, selectCourse } = await openCreateForm(page, locale);
+      const selected = courseOptions[1];
+      const next = courseOptions[2] ?? courseOptions[0];
+      await selectCourse(selected.title);
+      await title.fill("My own Study Group");
+      await about.fill("Keep the description");
+
+      await course.press("Enter");
+      await expect(course).toHaveAttribute("aria-expanded", "true");
+      await expect(form.getByRole("option", { name: selected.title, exact: true })).toHaveAttribute("aria-selected", "true");
+      await course.press("ArrowDown");
+      await course.press("Escape");
+      await expect(course).toHaveAttribute("aria-expanded", "false");
+
+      // The highlighted option was never confirmed. Reopening starts on the saved choice.
+      await course.press("Enter");
+      await expect(course).toHaveAttribute("aria-expanded", "true");
+      await course.press("Enter");
+      await expect(course).toHaveAttribute("aria-expanded", "false");
+      await expect(about).toHaveValue("Keep the description");
+
+      await course.press("Enter");
+      await expect(course).toHaveAttribute("aria-expanded", "true");
+      await course.press("ArrowDown");
+      await course.press("Enter");
+      await expect(course).toHaveAttribute("aria-expanded", "false");
+      await expect(form.getByTitle(next.title, { exact: true }).filter({ visible: true })).toHaveCount(1);
+      await expect(about).toHaveValue((next.shortDescription ?? "").slice(0, 200));
+      await expect(title).toHaveValue("My own Study Group");
     });
 
     test("preserves a custom group title across course changes and saves with blank About", async ({ page, browser }) => {

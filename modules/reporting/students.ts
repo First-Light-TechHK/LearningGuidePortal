@@ -3,11 +3,11 @@ import { AnalyticsFailure, selectedWindow, visitorSummary, type Selection } from
 import { orderRecordsAvailable } from "./orders";
 import { InvalidRegistrationData, registrationReport } from "./registrations";
 
-export async function studentSummary(selection: Selection, now = new Date()) {
+export async function studentSummary(selection: Selection, now = new Date(), signal?: AbortSignal) {
   const { period, startDate, endDate, timeZone, todayDate, dates, live } = selectedWindow(selection, now);
   const [accounts, visits] = await Promise.allSettled([
-    readReportFacts("users").then(users => registrationReport(users, period, now, live?.window)),
-    visitorSummary(selection, undefined, now),
+    readReportFacts("users", undefined, signal).then(users => registrationReport(users, period, now, live?.window)),
+    visitorSummary(selection, undefined, now, signal),
   ]);
   const registrations = accounts.status === "fulfilled" ? accounts.value : null;
   const visitors = visits.status === "fulfilled" ? visits.value : null;

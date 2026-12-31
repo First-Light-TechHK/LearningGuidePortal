@@ -413,7 +413,10 @@ export function createAdminHelpdeskClient(deps: AdminHelpdeskClientDeps = {}) {
     }
   }
 
-  return { faqs, faq, suggest, suggestReply, reportOutcome, faqRelease };
+  return {
+    faqs, faq, suggest, suggestReply, reportOutcome, faqRelease,
+    get faqReleaseScope() { return target()?.baseUrl ?? ""; }
+  };
 }
 
 export type AdminHelpdeskClient = ReturnType<typeof createAdminHelpdeskClient>;

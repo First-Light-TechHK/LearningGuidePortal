@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { seedLegacyPendingSession } from "./helpers/pending-account";
 import { after, before, test } from "node:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,7 +31,7 @@ before(async () => {
   for (const name of ["operator", "teacher", "foreign", "student", "disabled", "pending"]) {
     users[name] = await store.registerUser({ email: `${name}@lgteacher.test`, password: "regression-password1", role: name === "operator" ? "operator" : "student" });
     if (name !== "pending") await store.verifyEmailToken(await store.issueEmailVerificationToken(users[name].id));
-    token[name] = (await store.createSession(users[name].id)).token;
+    token[name] = (name === "pending" ? await seedLegacyPendingSession(users[name].id) : await store.createSession(users[name].id)).token;
   }
   const seed = await store.ensureProductData();
   for (const name of ["teacher", "foreign", "disabled", "pending"]) seed.users.find(item => item.id === users[name].id)!.role = "teacher";

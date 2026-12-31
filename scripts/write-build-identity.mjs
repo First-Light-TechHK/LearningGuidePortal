@@ -76,7 +76,11 @@ export function buildWithIdentity(root, env, compile) {
       const head = git('rev-parse', 'HEAD');
       dirty = Boolean(git('status', '--porcelain', '--untracked-files=normal'));
       gitHead = head;
-    } catch { /* Source builds may not have a Git binary. */ }
+    } catch (error) {
+      if (env.BUILD_COMMIT) {
+        throw new Error('BUILD_COMMIT requires a verifiable Git checkout', { cause: error });
+      }
+    }
   }
   const buildCommit = resolveBuildCommit({ requested: env.BUILD_COMMIT, gitHead, dirty });
   // The checkout in Actions is pristine. Measure that same stage in App Runner,
@@ -94,10 +98,18 @@ export function buildWithIdentity(root, env, compile) {
   const buildId = existsSync(idFile) ? readFileSync(idFile, 'utf8').trim() : null;
   writeFileSync(join(dist, 'build-identity.json'), JSON.stringify({ buildCommit, buildId, ...snapshot }) + '\n');
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+async function main() {
   const compile = process.argv[2] === '--build' ? () => {
     const next = createRequire(import.meta.url).resolve('next/dist/bin/next');
     execFileSync(process.execPath, [next, 'build', ...process.argv.slice(3)], { stdio: 'inherit' });
   } : undefined;
   buildWithIdentity(process.cwd(), process.env, compile);
+  if (compile) await (await import("./build-portal-server.mjs")).buildPortalServer();
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
 }

@@ -217,6 +217,13 @@ test("v4 review: the Contact Support page's order from ?orderId: the learner's o
   const lookups: string[] = [];
   const lookup = async (orderId: string) => { lookups.push(orderId); return projectOrder(source(), learner.id, orderId); };
   assert.deepEqual(await supportOrder(ORDER_ID, lookup), { order: { id: ORDER_ID }, orderUnavailable: false });
+  for (const status of ["pending", "failed", "canceled", "refunded"] as const) {
+    const owned = projectOrder(source({ status }), learner.id, ORDER_ID);
+    assert.equal(owned?.status, status, "the operator's order projection is unchanged");
+    assert.deepEqual(await supportOrder(ORDER_ID, async () => owned), {
+      order: status === "refunded" ? { id: ORDER_ID } : null, orderUnavailable: false
+    }, status);
+  }
   assert.deepEqual(await supportOrder([ORDER_ID, OTHER_ORDER_ID], lookup), { order: { id: ORDER_ID }, orderUnavailable: false }, "a repeated parameter: the first");
   assert.deepEqual(await supportOrder(OTHER_ORDER_ID, lookup), { order: null, orderUnavailable: true }, "another learner's order");
   assert.deepEqual(await supportOrder("order_unknown", lookup), { order: null, orderUnavailable: true }, "no such order");

@@ -1,3 +1,4 @@
+import { isLocale } from "@/lib/i18n/config";
 import { NextResponse } from "next/server";
 import { currentProductUserFromRequest } from "@/services/productAuth";
 import { StudyGroupError } from "./domain";
@@ -27,8 +28,13 @@ const statusFor: Record<string, number> = {
   livekit_temporarily_unavailable: 503
 };
 
+export function studyGroupLocale(request: Request) {
+  const locale = request.headers.get("x-portal-locale");
+  return locale && isLocale(locale) ? locale : undefined;
+}
+
 export function studyGroupData(data: unknown, status = 200) {
-  return NextResponse.json({ ok: true, code: "ok", message: "", data }, { status });
+  return NextResponse.json({ ok: true, code: "ok", message: "", data }, { status, headers: { Vary: "Cookie, X-Portal-Locale" } });
 }
 
 export function studyGroupFailure(error: unknown) {

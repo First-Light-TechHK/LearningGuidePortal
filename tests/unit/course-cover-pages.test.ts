@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { build } from "esbuild";
 import { renderToStaticMarkup } from "react-dom/server";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 
@@ -21,9 +21,10 @@ test("catalogue and home keep other cards when a display cover cannot be signed"
     outdir: "cover-pages", bundle: true, write: false, platform: "node", format: "cjs", jsx: "automatic",
     external: ["react", "react/jsx-runtime", "/portal/*"], loader: { ".css": "local-css" },
     plugins: [{ name: "page-fixtures", setup(b) {
-      b.onResolve({ filter: /^(next\/|@\/services\/(productStore|productAuth|adminCatalogue|persistence\/s3)$|@\/components\/portal\/(PortalFooter|PortalHeader|BannerCarousel|BannerSlides|StreamedContent)$)/ }, args => ({ path: args.path, namespace: "fixture" }));
+      b.onResolve({ filter: /^(next\/|@\/services\/(productStore|productAuth|adminCatalogue|persistence\/s3)$|@\/repositories\/catalogueRows$|@\/components\/portal\/(PortalFooter|PortalHeader|BannerCarousel|BannerSlides|StreamedContent)$)/ }, args => ({ path: args.path, namespace: "fixture" }));
       b.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ contents:
-        args.path.endsWith("productStore") ? "export async function listPublishedCourses(){if(globalThis.coverPageFixture.failCatalogue)throw new Error('catalogue failed');return globalThis.coverPageFixture.courses} export async function getPortalContent(){return {categories:[]}} export async function checkEntitlement(){return {allowed:false}}"
+        args.path.endsWith("productStore") ? "export async function listPublishedCourses(){if(globalThis.coverPageFixture.failCatalogue)throw new Error('catalogue failed');return globalThis.coverPageFixture.courses} export async function getPortalContent(){return {categories:[],banners:{'en-GB':[],'zh-CN':[]}}} export async function checkEntitlement(){return {allowed:false}}"
+        : args.path.endsWith("catalogueRows") ? "export const readCatalogueCategoryLabels=async()=>undefined"
         : args.path.endsWith("productAuth") ? "export const currentProductUser=async()=>null"
         : args.path.endsWith("adminCatalogue") ? "export const adminCatalogueEnabled=()=>false;export const getPopularCourseIds=async()=>({published:false,courseIds:[]});export const getDiscoveryBanner=async()=>({published:false,banner:null});export const getHomeBanners=async()=>({published:false,slides:null})"
         : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(src){if(src.startsWith('https://example.test/private-old'))throw new Error('sign failed');return src==='new-cover'?'/signed-new.jpg':src==='new-thumb'?'/signed-thumb.jpg':src}"
@@ -34,7 +35,9 @@ test("catalogue and home keep other cards when a display cover cannot be signed"
       }));
     } }],
   });
-  const directory = await mkdtemp(path.join(process.cwd(), "node_modules", "course-cover-pages-"));
+  const output = path.join(process.cwd(), "test-results");
+  await mkdir(output, { recursive: true });
+  const directory = await mkdtemp(path.join(output, "course-cover-pages-"));
   (globalThis as unknown as { coverPageFixture: typeof state }).coverPageFixture = state;
   try {
     for (const [index, file] of bundle.outputFiles.entries()) {

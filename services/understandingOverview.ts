@@ -1,6 +1,6 @@
 import type { UnderstandingOverviewDisplay } from "@/contracts/understanding-overview";
 import { listLessonAssessments } from "@/repositories/lessonAssessmentRepository";
-import { assessmentContext, assessmentStorageLanguage, assessmentVariant, assessmentWasCompleted, summariseAssessment } from "./lessonAssessmentService";
+import { assessmentContext, assessmentStorageLanguage, assessmentVariant, assessmentWasCompleted, knowledgeAssessmentRevision, summariseAssessment } from "./lessonAssessmentService";
 import { lessonAssessmentAvailability } from "@/lib/lessonResources";
 import { localizedTitle } from "@/lib/courseTitles";
 import { formatLessonNumber } from "@/lib/courseSyllabus";
@@ -8,20 +8,33 @@ import { formatLessonNumber } from "@/lib/courseSyllabus";
 export async function getUnderstandingOverview(userId: string, courseId: string, locale?: string): Promise<UnderstandingOverviewDisplay> {
   const { course } = await assessmentContext(userId, courseId);
   const records = await listLessonAssessments(userId, course.id);
+  const byLesson = new Map<string, typeof records>();
+  for (const record of records) {
+    const attempts = byLesson.get(record.lessonId);
+    if (attempts) attempts.push(record);
+    else byLesson.set(record.lessonId, [record]);
+  }
   const sourceLessons = course.sections.flatMap(section => section.lessons);
   let completed = 0, total = 0;
   const lessons = sourceLessons.map((source, index) => {
-    const { lesson, contentLanguage } = assessmentVariant(course, source, locale);
+    const { lesson, contentLanguage, effectiveLanguage } = assessmentVariant(course, source, locale);
     const available = lessonAssessmentAvailability(lesson);
-    const current = records.filter(record =>
-      record.lessonId === lesson.id &&
+    const attempts = byLesson.get(lesson.id) ?? [];
+    const current = attempts.filter(record =>
       record.contentLanguage === assessmentStorageLanguage(
-        course, lesson.id, record.kind, contentLanguage, records, record.applicationQuestionId
+        course, lesson.id, record.kind, contentLanguage, attempts, record.applicationQuestionId
       )
     );
     const knowledgeRecord = available.knowledge > 0
       ? current.find(record => record.kind === "knowledge") : undefined;
-    const knowledge = summariseAssessment(knowledgeRecord, "knowledge", available.knowledge);
+    const compatibleKnowledge = knowledgeRecord?.attempt.kind === "knowledge" &&
+      knowledgeRecord.attempt.responses.length === available.knowledge &&
+      (!knowledgeRecord.knowledgeRevision ||
+        knowledgeRecord.knowledgeRevision === knowledgeAssessmentRevision(lesson, effectiveLanguage));
+    const knowledge = compatibleKnowledge || !knowledgeRecord
+      ? summariseAssessment(knowledgeRecord, "knowledge", available.knowledge)
+      : { ...summariseAssessment(undefined, "knowledge", available.knowledge),
+        latestResult: summariseAssessment(knowledgeRecord, "knowledge").latestResult };
     const questions = lesson.assessments?.application?.questions;
     const applicationRecords = available.application ? current.filter(record => record.kind === "application" &&
       (questions?.length

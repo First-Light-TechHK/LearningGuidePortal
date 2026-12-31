@@ -1,3 +1,4 @@
+import { formatHktDate, hktParts, type HktParts } from "@/lib/hktDate";
 import { getMessages } from "@/lib/i18n/messages";
 import { subscriptionCategoryLabel } from "@/lib/subscriptionCategoryLabel";
 import type { NotificationLanguage } from "./types";
@@ -9,44 +10,10 @@ import type { NotificationLanguage } from "./types";
  * Times always carry the zone: "7:00 PM (HKT)".
  */
 
-const HKT = "Asia/Hong_Kong";
-const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const MONTHS_EN_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-
-type HktParts = { year: number; month: number; day: number; hour: number; minute: number };
-
-function hktParts(value: string | number | Date): HktParts | null {
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-  const formatter = new Intl.DateTimeFormat("en-GB", {
-    timeZone: HKT,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
-  const parts = Object.fromEntries(formatter.formatToParts(date).filter((part) => part.type !== "literal").map((part) => [part.type, part.value]));
-  return {
-    year: Number(parts.year),
-    month: Number(parts.month),
-    day: Number(parts.day),
-    hour: Number(parts.hour),
-    minute: Number(parts.minute),
-  };
-}
+export { formatHktDate };
 
 function dateKey(parts: HktParts) {
   return `${parts.year}-${parts.month}-${parts.day}`;
-}
-
-export function formatHktDate(value: string | number | Date, language: NotificationLanguage, monthStyle: "short" | "long" = "short"): string {
-  const parts = hktParts(value);
-  if (!parts) return String(value);
-  if (language === "zh") return `${parts.year}年${parts.month}月${parts.day}日`;
-  const months = monthStyle === "long" ? MONTHS_EN_LONG : MONTHS_EN;
-  return `${parts.day} ${months[parts.month - 1]} ${parts.year}`;
 }
 
 /** "7:00 PM (HKT)" / "19:00 (HKT)". */

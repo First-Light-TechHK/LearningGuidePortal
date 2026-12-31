@@ -552,3 +552,95 @@ test('retrying a sent broadcast returns the existing count without duplicating d
  const data=await store.readProductData();
  assert.equal(data.notifications.filter(n=>n.broadcastId===draft.id).length,result.recipients);
 });
+
+test("confirmed broadcast binds the send and its replay to all seven fields", async () => {
+  const root = "/api/integration/notifications/broadcasts";
+  const operator = "editor-a@example.test";
+  const draft = { titleEn: "News", bodyEn: "Welcome", titleZh: null, bodyZh: null,
+    buttonText: null, buttonLink: null, audience: "paid" };
+  const created = await broadcastsRoute.POST(request(root, TOKEN, { ...draft, operator }, "POST"));
+  const { id } = (await created.json()).broadcast;
+  const send = (fields: Record<string, unknown>) => broadcastRoute.PATCH(
+    request(root + "/" + id, TOKEN, { ...fields, operator, action: "send_confirmed" }, "PATCH"), params(id));
+  const read = async () => {
+    const data = await store.ensureProductData();
+    return {
+      draft: data.notificationBroadcasts!.find(row => row.id === id)!,
+      rows: data.notifications.filter(row => row.broadcastId === id),
+      log: data.notificationLog?.filter(row => row.broadcastId === id),
+    };
+  };
+  const edited = { ...draft, audience: "all" };
+  const other = await broadcastsRoute.PATCH(request(root, TOKEN, { ...edited, id,
+    operator: "editor-b@example.test", action: "update" }, "PATCH"));
+  assert.equal(other.status, 200);
+  const before = await read();
+  assert.equal(before.draft.audience, "all");
+  for (const mismatch of [draft, { ...edited, titleEn: "Changed" }, { ...edited, bodyEn: "Changed" },
+    { ...edited, titleZh: "题" }, { ...edited, bodyZh: "文" }, { ...edited, buttonText: "Go", buttonLink: "/go" }]) {
+    const denied = await send(mismatch);
+    assert.equal(denied.status, 409);
+    assert.equal((await denied.json()).code, "broadcast_conflict");
+  }
+  for (const key of Object.keys(edited)) assert.equal((await send({ ...edited, [key]: undefined })).status, 400);
+  assert.equal((await send({ ...edited, titleZh: false })).status, 400);
+  assert.deepEqual(await read(), before, "rejecting a changed confirmation must have no effect");
+
+  const result = await send({ ...edited, titleEn: " News ", titleZh: "  " });
+  assert.equal(result.status, 200);
+  const after = await read();
+  assert.equal(after.draft.status, "sent");
+  assert.ok(after.rows.length > 0);
+  assert.equal(after.rows.length, (await result.json()).recipients);
+  assert.equal(new Set(after.rows.map(row => row.userId)).size, after.rows.length);
+  assert.equal(after.draft.audit?.filter(row => row.action === "broadcast_sent").length, 1);
+  assert.equal((await send(edited)).status, 200);
+  assert.equal((await send(draft)).status, 409);
+  assert.deepEqual(await read(), after);
+});
+
+test("new broadcast retries resolve only the same editor intent and unchanged draft", async () => {
+  const root = "/api/integration/notifications/broadcasts";
+  const creationId = "ff67332d-efcf-4d7b-a593-fec285412136";
+  const operator = "Editor";
+  const content = { operator, titleEn: "News", bodyEn: "Text", audience: "all" };
+  const payload = { ...content, creationId, creatorId: "staff-a" };
+  const create = (body: object) => broadcastsRoute.POST(request(root, TOKEN, body, "POST"));
+  const saved = async (body: object) => {
+    const response = await create(body);
+    assert.equal(response.status, 200);
+    return (await response.json()).broadcast;
+  };
+  const drafts = async () => (await store.readProductData()).notificationBroadcasts;
+  const before = await drafts();
+  const first = await saved(payload);
+  const second = await saved({ ...payload, titleEn: " News ", bodyZh: "" });
+  assert.equal(second.id, first.id);
+  assert.deepEqual(second, first);
+  assert.equal((await drafts())!.length, before!.length + 1);
+  const others = [await saved({ ...payload, creatorId: "staff-b" }),
+    await saved({ ...payload, creationId: creationId.slice(0, -1) + "7" }), await saved(content), await saved(content)];
+  assert.equal(new Set([first, ...others].map(row => row.id)).size, 5);
+  const stable = await drafts();
+  for (const value of [null, false, "", "bad-id"]) {
+    assert.equal((await create({ ...payload, creationId: value })).status, 400);
+  }
+  assert.equal((await create({ ...content, creationId })).status, 400);
+  const conflict = async (body: object) => {
+    const response = await create(body);
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, "broadcast_conflict");
+  };
+  await conflict({ ...payload, audience: "paid" });
+  assert.deepEqual(await drafts(), stable);
+  await service.updateBroadcast(first.id, { bodyEn: "Other" }, "other");
+  await conflict(payload);
+  await service.deleteBroadcast(first.id, operator);
+  await conflict(payload);
+  const separate = { ...payload, creatorId: "staff-b" };
+  await service.sendBroadcast(others[0].id, operator);
+  await conflict(separate);
+  await service.withdrawBroadcast(others[0].id, operator);
+  await conflict(separate);
+  assert.equal((await drafts())!.length, stable!.length);
+});

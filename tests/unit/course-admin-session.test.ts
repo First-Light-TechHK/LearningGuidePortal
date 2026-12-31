@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { seedLegacyPendingSession } from "./helpers/pending-account";
 import { before, after, test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -26,7 +27,7 @@ before(async () => {
     const email = `${name}@admin-session.test`;
     const user = await store.registerUser({ email, password: "password1", role: name === "operator" ? "operator" : "student" });
     if (name !== "pending") await store.verifyEmailToken(await store.issueEmailVerificationToken(user.id));
-    accounts[name] = { id: user.id, email, token: (await store.createSession(user.id)).token };
+    accounts[name] = { id: user.id, email, token: (name === "pending" ? await seedLegacyPendingSession(user.id) : await store.createSession(user.id)).token };
   }
   const course = await store.createCourseForOperator({ title: "Admin-session ownership" }, accounts.operator.id);
   await store.assignCourseOwner(accounts.operator.id, course.id, { email: accounts.teacher.email, expectedUpdatedAt: course.updatedAt });

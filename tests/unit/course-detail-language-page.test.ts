@@ -17,13 +17,15 @@ let publicLessonModule: Promise<(props: { params: Promise<{ locale: string; slug
 
 function loadPage() {
   pageModule ??= (async () => {
+    const support = await import("../../services/courseDetailSupport");
+    (globalThis as typeof globalThis & { courseDetailLanguageSupport?: typeof support }).courseDetailLanguageSupport = support;
     const bundle = await build({
       absWorkingDir: cwd,
       entryPoints: ["app/[locale]/portal/courses/[slug]/(detail)/page.tsx"],
       bundle: true, write: false, platform: "node", format: "cjs", jsx: "automatic",
       external: ["react/jsx-runtime"], loader: { ".css": "empty" },
       plugins: [{ name: "detail-page-dependencies", setup(builder) {
-        builder.onResolve({ filter: /^(next\/|@\/services\/|@\/components\/portal\/)/ }, args =>
+        builder.onResolve({ filter: /^(next\/|@\/services\/|@\/components\/portal\/|@\/repositories\/catalogueRows$)/ }, args =>
           ["@/services/courseCoverSigning", "@/components/portal/LessonAccessProblem"].includes(args.path)
             ? undefined : ({ path: args.path, namespace: "mock" }));
         builder.onLoad({ filter: /.*/, namespace: "mock" }, args => ({ contents:
@@ -31,13 +33,13 @@ function loadPage() {
           : args.path.endsWith("productStore") ? `
             const store=()=>globalThis.courseDetailLanguagePage.store;
             export const getPortalContent=(...a)=>store().getPortalContent(...a);
-            export const getLessonBookmarks=(...a)=>store().getLessonBookmarks(...a);
-            export const getCoursePage=(...a)=>store().getCoursePage(...a);
-            export const isHiddenAdminCourse=(...a)=>store().isHiddenAdminCourse(...a);
-            export const getProductCourse=(...a)=>store().getProductCourse(...a);
-            export const getCourseLearningMode=(...a)=>store().getCourseLearningMode(...a);
-            export const listPlans=(...a)=>store().listPlans(...a);
+            export const getCourseDetailView=(...a)=>store().getCourseDetailView(...a);
           `
+          : args.path.endsWith("courseDetailSupport") ? `
+            const support=()=>globalThis.courseDetailLanguageSupport;
+            export const getCourseDetailLearning=(...a)=>support().getCourseDetailLearning(...a);
+            export const getCourseDetailPlan=(...a)=>support().getCourseDetailPlan(...a);
+          ` : args.path.endsWith("catalogueRows") ? "export const readCatalogueCategoryLabels=async()=>undefined"
           : args.path.endsWith("productAuth") ? "export async function currentProductUser(){return globalThis.courseDetailLanguagePage.user}"
           : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(){return ''}"
           : args.path === "next/navigation" ? "export function notFound(){throw new Error('not-found')};export function redirect(url){throw new Error('redirect:'+url)}"

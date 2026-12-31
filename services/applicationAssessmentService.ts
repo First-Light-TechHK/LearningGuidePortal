@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { APPLICATION_TEST_LEGACY_EVALUATION_LIMIT } from "@/contracts/application-test";
-import { APPLICATION_EVALUATION_LEASE_MS, AssessmentError, parseAssessmentWrite, type AssessmentFailureReason, type SavedAssessment } from "@/contracts/lesson-assessment";
-import { assessmentContext, assessmentVariant, readAssessment, writeAssessment, validateApplicationQuestion } from "./lessonAssessmentService";
-import { lessonEffectiveLanguage } from "@/lib/effectiveLanguage";
+import { APPLICATION_EVALUATION_LEASE_MS, AssessmentError, parseAssessmentResume, parseAssessmentWrite, type AssessmentFailureReason, type SavedAssessment } from "@/contracts/lesson-assessment";
+import { assessmentContext, assessmentVariant, readApplicationAttempt, readAssessment, writeAssessment, validateApplicationQuestion } from "./lessonAssessmentService";
 import { lessonSlots } from "@/lib/courseSyllabus";
-import { listLessonAssessments, publicAssessment, saveLessonAssessment, type InternalRecord, type JobRecord } from "@/repositories/lessonAssessmentRepository";
+import { listLessonAssessments, publicAssessment, readTutorSession, saveLessonAssessment, type InternalRecord, type JobRecord } from "@/repositories/lessonAssessmentRepository";
 import { evaluateApplication, evaluateStep, KsTutorError, resolveApplicationRelease, tutorCourseRef } from "./ksTutorClient";
 import { getApplicationTestSample } from "./applicationTestSample";
+import { ASSESSMENT_BUDGET_MS, notifyAssessmentWorker, resumeAssessmentJob } from "./applicationAssessmentWorker";
+import { answerHash } from "./assessmentRecovery";
 
 const EVALUATION_REQUEST_MS = 70_000;
 type EvaluationStage = "resolve_release" | "bind_release" | "evaluate" | "save_result";
@@ -34,22 +35,62 @@ function assessmentFailureReason(stage: EvaluationStage, error: unknown): Assess
   return "serviceUnavailable";
 }
 
+async function resumeApplicationAssessment(userId: string, courseId: string, lessonId: string,
+  input: ReturnType<typeof parseAssessmentResume>, requestId: string) {
+  const { course } = await assessmentContext(userId, courseId);
+  const lesson = lessonSlots(course).find(item => item?.id === lessonId);
+  if (!lesson) throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
+  const variant = assessmentVariant(course, lesson, input.locale);
+  validateApplicationQuestion(variant.lesson, input.questionId);
+  const current = await readAssessment(userId, course.id, lessonId, "application", variant.effectiveLanguage, input.questionId);
+  if (current?.evaluation?.id !== input.evaluationId) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
+  const read = () => readTutorSession(userId, course.id, lessonId, current.contentLanguage, input.questionId);
+  const record = await read();
+  const evaluation = record?.evaluation;
+  const job = record?.assessmentJob;
+  if (!record || !job || job.userId !== userId || job.courseId !== course.id ||
+      record.lessonId !== lessonId || record.kind !== "application" || record.attempt.kind !== "application" ||
+      evaluation?.id !== input.evaluationId || evaluation.eventId === input.clientEventId || !evaluation.locale ||
+      !evaluation.questionParagraphs?.length || evaluation.requestHash !== answerHash(record.attempt.answer, evaluation.locale) ||
+      record.submissions?.find(item => item.id === evaluation.id)?.answer !== record.attempt.answer)
+    throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
+  const source = evaluation.courseSource;
+  const ref = tutorCourseRef(course);
+  if (job.contentLanguage !== variant.effectiveLanguage ||
+      (source && (ref.source !== "commerce" || source.courseId !== ref.key || source.lessonId !== lessonId ||
+        source.contentLanguage !== job.contentLanguage || (source.applicationQuestionId ?? "legacy") !== (input.questionId ?? "legacy"))))
+    throw new AssessmentError("ASSESSMENT_SOURCE_CHANGED", 409);
+  const replayed = (saved?: InternalRecord) => saved?.evaluation?.id === input.evaluationId &&
+    saved.assessmentJob?.resume?.eventId === input.clientEventId &&
+    saved.assessmentJob.resume.expectedVersion === input.expectedVersion;
+  if (replayed(record)) return publicAssessment(record);
+  if (record.version !== input.expectedVersion) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
+  const next = await resumeAssessmentJob(record, input.clientEventId, requestId);
+  const hash = createHash("sha256").update(JSON.stringify(["resume", evaluation.id, record.version])).digest("hex");
+  try {
+    const saved = await saveLessonAssessment(userId, course.id, lessonId, "application", record.version, input.clientEventId, hash, next);
+    // A concurrent replay can return the original writer's job.
+    if ((saved as InternalRecord).assessmentJob?.requestId === requestId) notifyAssessmentWorker("resumed");
+    console.info(JSON.stringify({ event: "assessment_resumed", requestId, evaluationId: evaluation.id, priorAttempts: job.attempts }));
+    return publicAssessment(saved);
+  } catch (error) {
+    const latest = await read();
+    if (latest && replayed(latest)) return publicAssessment(latest);
+    throw error;
+  }
+}
+
 export async function submitApplicationAssessment(userId: string, courseId: string, lessonId: string, value: unknown, requestId = randomUUID()) {
+  if (value && typeof value === "object" && "action" in value)
+    return resumeApplicationAssessment(userId, courseId, lessonId, parseAssessmentResume(value as Record<string, unknown>), requestId);
   const input = parseAssessmentWrite(value);
   if (input.attempt.kind !== "application" || input.attempt.phase !== "answer" || !input.attempt.answer.trim()) throw new AssessmentError("ASSESSMENT_INVALID");
   const locale = (value as { locale?: unknown }).locale;
   if (locale !== "en-GB" && locale !== "zh-CN") throw new AssessmentError("ASSESSMENT_INVALID");
   const startedAt = Date.now();
-  const { course } = await assessmentContext(userId, courseId);
-  const questionId = (value as { questionId?: unknown }).questionId;
-  if (questionId !== undefined && (typeof questionId !== "string" || !questionId)) throw new AssessmentError("ASSESSMENT_INVALID");
-  const sourceLesson = lessonSlots(course).find(item => item?.id === lessonId);
-  if (!sourceLesson) throw new AssessmentError("ASSESSMENT_NOT_FOUND", 404);
-  const effectiveLanguage = lessonEffectiveLanguage(course, sourceLesson, locale);
-  const requestHash = createHash("sha256").update(JSON.stringify([input.attempt.answer, effectiveLanguage])).digest("hex");
-  const selectedLesson = assessmentVariant(course, sourceLesson, effectiveLanguage).lesson;
-  const selectedQuestion = validateApplicationQuestion(selectedLesson, questionId);
-  const existing = await readAssessment(userId, course.id, lessonId, "application", effectiveLanguage, questionId);
+  const { course, lesson, questionId, selectedQuestion, effectiveLanguage, contentLanguage, data: existing } =
+    await readApplicationAttempt(userId, courseId, lessonId, locale, (value as { questionId?: unknown }).questionId, "submit");
+  const requestHash = answerHash(input.attempt.answer, effectiveLanguage);
   const deferred = (value as {background?:unknown}).background === true;
   const previous = existing?.evaluation?.eventId === input.clientEventId ? existing.evaluation : undefined;
   const evaluationId = previous?.id ?? randomUUID();
@@ -60,7 +101,9 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   };
   if (previous && existing) {
     if (previous.requestHash !== requestHash || existing?.attempt.kind !== "application" || existing.attempt.answer !== input.attempt.answer) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
-    if (previous.progress) return existing;
+    // A replay always returns saved progress. Only an explicit resume may retry a failed job.
+    if (previous.progress)
+      return existing;
     if (previous.status === "done") {
       trace("assessment_replayed", { status: "done" });
       return existing;
@@ -69,9 +112,7 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   if (existing?.evaluation?.status === "pending" && (existing.evaluation.progress || Date.now() - Date.parse(existing.evaluation.startedAt) < APPLICATION_EVALUATION_LEASE_MS)) throw new AssessmentError("ASSESSMENT_CONFLICT", 409);
   const signal = AbortSignal.timeout(EVALUATION_REQUEST_MS);
   const courseRef = tutorCourseRef(course);
-  const { lesson, contentLanguage: selected } = assessmentVariant(course, sourceLesson, effectiveLanguage);
   const language = effectiveLanguage;
-  const contentLanguage = existing ? existing.contentLanguage : course.origin === "admin" ? language : selected;
   const application = lesson.assessments?.application;
   const discipline = course.category === "Society" ? undefined : course.category;
   // Events created before course snapshots were supported must retain their original KS source.
@@ -86,8 +127,10 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
     courseSource = { courseId: course.adminCourseId, courseVersionId: course.adminPublishedVersionId,
       lessonId, assessmentId: "default", contentLanguage: language, discipline, ...(questionId ? { applicationQuestionId: questionId } : {}) };
   }
+  // A retry can straddle conversion of the unnamed first question to "legacy".
+  // Keep the original source ID on the request to the pinned course version.
   if (courseSource && (courseRef.source !== "commerce" || courseSource.courseId !== courseRef.key || courseSource.lessonId !== lessonId ||
-      courseSource.applicationQuestionId !== questionId))
+      (courseSource.applicationQuestionId ?? "legacy") !== (questionId ?? "legacy")))
     throw new AssessmentError("ASSESSMENT_SOURCE_CHANGED", 409);
   const resolveRelease = () => resolveApplicationRelease(course.slug, requestId, AbortSignal.any([signal, AbortSignal.timeout(5_000)]), courseRef);
   let releaseId = previous?.releaseId;
@@ -124,30 +167,34 @@ export async function submitApplicationAssessment(userId: string, courseId: stri
   const hash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
   const save = (version: number, record: SavedAssessment, eventId = randomUUID()) =>
     saveLessonAssessment(userId, course.id, lessonId, "application", version, eventId, hash, record);
-  const readCurrent = async () => {
-    const records = await listLessonAssessments(userId, course.id);
-    return records.find(item => item.lessonId === lessonId && item.kind === "application" && item.contentLanguage === contentLanguage && item.applicationQuestionId === (questionId === "legacy" ? undefined : questionId));
-  };
+  const readCurrent = async () => (await listLessonAssessments(userId, course.id, {
+    lessonId, kind: "application", contentLanguage, questionId,
+  }))[0];
 
   if (deferred) {
+    const publishedReference = (selectedQuestion ?? application)?.reference.join("\n\n");
+    const referenceAnswer = previous?.progress?.referenceAnswer ??
+      (courseSource && !previous && publishedReference?.trim()
+        ? { status: "available" as const, sourceTitle: "Application Test", contentMarkdown: publishedReference }
+        : undefined);
     const job: JobRecord = {
       ...pending,
-      evaluation:{...claim,progress:{stage:"queued",dimensions:[],rows:[],
-        ...(courseSource && !previous && (selectedQuestion ?? application)?.reference.join("").trim() ? {
-          referenceAnswer: { status: "available", sourceTitle: "Application Test", contentMarkdown: (selectedQuestion ?? application)!.reference.join("\n\n") }
-        } : {})}},
+      evaluation: { ...claim, progress: { stage: "queued", dimensions: [], rows: [],
+        ...(referenceAnswer && { referenceAnswer }) } },
       assessmentJob:{userId,courseId:course.id,requestId,dueAt:timestamp,
         contentLanguage:courseSource?.contentLanguage ?? language,
         discipline:courseSource ? courseSource.discipline : discipline,
-        expiresAt:new Date(Date.now()+6*60_000).toISOString(),attempts:0,preparations:0,accepted:[],issues:[]},
+        expiresAt:new Date(Date.now()+ASSESSMENT_BUDGET_MS).toISOString(),attempts:0,preparations:0,accepted:[],issues:[]},
     };
     try {
       const saved=await save(input.expectedVersion,job);
+      if ((saved as InternalRecord).assessmentJob?.requestId === requestId) notifyAssessmentWorker("queued");
       trace("assessment_queued",{status:"pending",recovered:!!previous});
       return publicAssessment(saved);
     } catch(error) {
       const current=await readCurrent();
-      if(current?.evaluation?.eventId===input.clientEventId && current.evaluation.requestHash===requestHash)return current;
+      if (current && current.version > input.expectedVersion &&
+          current.evaluation?.eventId === input.clientEventId && current.evaluation.requestHash === requestHash) return current;
       throw error;
     }
   }

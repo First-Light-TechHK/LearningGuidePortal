@@ -1,3 +1,4 @@
+import { matchesExpectedUser } from "@/lib/expectedUser";
 import { isLocale } from "@/lib/i18n/config";
 import { NextResponse } from "next/server";
 import { CourseLearningModeError, isCourseLearningMode, isCourseLearningModeContext } from "@/contracts/course-learning-mode";
@@ -11,6 +12,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ cour
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(4500)]);
   const user = await currentProductUserFromRequest(request);
   if (!user) return NextResponse.json({ ok: false, code: "unauthorised", message: "Sign in is required." }, { status: 401 });
+  if (!matchesExpectedUser(request, user.id)) return NextResponse.json({ ok: false, code: "account_changed", message: "The signed-in account has changed." }, { status: 403 });
   let body: unknown;
   try { body = await request.json(); } catch { return NextResponse.json({ ok: false, code: "invalid", message: "Choose a learning mode." }, { status: 400 }); }
   if (!body || typeof body !== "object" || !("mode" in body) || !isCourseLearningMode(body.mode)) {

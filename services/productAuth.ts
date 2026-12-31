@@ -1,12 +1,12 @@
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { classifyLoginDevice } from "@/lib/loginDeviceLabels";
 import type { LoginDeviceLabels } from "@/contracts/login-devices";
 import type { Locale } from "@/lib/i18n/config";
 import { adminHosts, isAdminHost, isKnowledgeAdminPath, requestOriginMatches } from "./adminHost";
 import { devicesForDisplay } from "./loginDevice";
-import { completePortalSessionDevice, getPortalSessionByToken, getSettingsAccountBySessionToken, getUserBySessionToken } from "./loginSessions";
+import { completePortalSessionDevice, getPersistedSessionUser, getPortalSessionByToken, getSettingsAccountBySessionToken, getUserBySessionToken } from "./loginSessions";
 import type { ProductData, ProductUser } from "@/contracts/product";
 import { canAuthorCourses, canOperateBackoffice } from "./backofficeAccess";
 
@@ -21,13 +21,14 @@ async function headerHostname() {
   return raw.split(":")[0].toLowerCase();
 }
 
-export async function currentProductUser(): Promise<ProductUser | null> {
-  const cookieStore = await cookies();
+export async function currentProductUser(request?: Request): Promise<ProductUser | null> {
+  const cookieStore = request instanceof NextRequest ? request.cookies : await cookies();
   return getUserBySessionToken(cookieStore.get(SESSION_COOKIE)?.value);
 }
 
-export async function currentPortalSession() {
-  return getPortalSessionByToken((await cookies()).get(SESSION_COOKIE)?.value);
+export async function currentPortalSession(request?: Request) {
+  const cookieStore = request instanceof NextRequest ? request.cookies : await cookies();
+  return getPortalSessionByToken(cookieStore.get(SESSION_COOKIE)?.value);
 }
 
 export function completeCurrentPortalSessionDevice(request: Request, proof: string, browserDevice: LoginDeviceLabels) {
@@ -87,14 +88,16 @@ export async function isCurrentAdminHost() {
   return adminHosts().includes(await headerHostname());
 }
 
+export function learnerSessionToken(request: Request) {
+  return requestCookie(request, SESSION_COOKIE);
+}
+
 export async function currentProductUserFromRequest(request: Request, allowEmailBinding = false, readData?: () => Promise<ProductData>): Promise<ProductUser | null> {
-  const header = request.headers.get("cookie") ?? "";
-  const token = header
-    .split(";")
-    .map((part) => part.trim())
-    .find((part) => part.startsWith(`${SESSION_COOKIE}=`))
-    ?.slice(SESSION_COOKIE.length + 1);
-  return getUserBySessionToken(token, allowEmailBinding, readData);
+  return getUserBySessionToken(learnerSessionToken(request), allowEmailBinding, readData);
+}
+
+export function currentPersistedUserFromRequest(request: Request) {
+  return getPersistedSessionUser(requestCookie(request, SESSION_COOKIE));
 }
 
 export async function currentEmailBindingUser() {

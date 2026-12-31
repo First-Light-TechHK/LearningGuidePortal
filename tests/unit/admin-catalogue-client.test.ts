@@ -433,3 +433,75 @@ test("snapshot pagination rejects invented or non-advancing cursors", async () =
     ? page([{ id: "a" }], "a") : page([{ id: "b" }], "b");
   await assert.rejects(readCatalogueSnapshot(), error => isKind(error, "invalid"));
 });
+
+test("versioned course detail separates malformed publication from withdrawal and a valid empty syllabus", async () => {
+  enableProjection();
+  const id = "9f1d122d-e2af-4d4d-8f2e-176a31ef2b01";
+  const detail = { id, liveStatus: "ONLINE", publishedVersionId: "fixture-v1", sections: [] };
+  function respond(data: unknown, status = 200) {
+    globalThis.fetch = async input => {
+      assert.equal(String(input), `https://admin.sandbox.test/api/portal/v1/courses/${id}`);
+      return jsonResponse({ success: status === 200, data }, status);
+    };
+  }
+
+  for (const malformed of [
+    { ...detail, id: "another-course" },
+    { ...detail, sections: undefined },
+    { ...detail, sections: { lessons: [] } },
+    { ...detail, publishedVersionId: "  " },
+    { ...detail, publishedVersionId: 42 },
+    { ...detail, publishedVersionId: null },
+  ]) {
+    respond(malformed);
+    await assert.rejects(getCourse(id), { kind: "invalid" }, JSON.stringify(malformed));
+  }
+  for (const status of [404, 503]) {
+    respond(null, status);
+    await assert.rejects(getCourse(id), { kind: "http", status });
+  }
+  respond({ id });
+  assert.deepEqual(await getCourse(id), { id });
+  respond(detail);
+  assert.deepEqual(await getCourse(id), detail);
+});
+
+test("versioned course detail requires an unambiguous published lesson mapping", async () => {
+  enableProjection();
+  const id = "course-a";
+  const first = { id: "lesson-a" };
+  const second = { id: "lesson-b" };
+  const sections = [{ lessons: [first] }, { lessons: [second] }];
+  const detail = { id, publishedVersionId: "release-a", lessonCount: 2, sections };
+  function respond(data: unknown) {
+    globalThis.fetch = async () => jsonResponse({ success: true, data });
+  }
+
+  for (const [label, malformedSections] of [
+    ["null section", [null]],
+    ["missing lessons", [{}]],
+    ["non-array lessons", [{ lessons: "lesson-a" }]],
+    ["null lesson", [{ lessons: [null, second] }]],
+    ["array lesson", [{ lessons: [[], second] }]],
+    ["missing lesson ID", [{ lessons: [{}, second] }]],
+    ["blank lesson ID", [{ lessons: [{ id: " " }, second] }]],
+    ["repeated lesson across sections", [{ lessons: [first] }, { lessons: [first] }]],
+    ["lesson IDs that the adapter would trim to the same value", [{ lessons: [first, { id: " lesson-a " }] }]],
+    ["missing advertised lesson", [{ lessons: [first] }]],
+  ] as const) {
+    respond({ ...detail, sections: malformedSections });
+    await assert.rejects(getCourse(id), { kind: "invalid" }, label);
+  }
+
+  for (const valid of [
+    detail,
+    { ...detail, id: "course-b" },
+    { ...detail, publishedVersionId: "release-b", lessonCount: 1, sections: [{ lessons: [first] }] },
+    { ...detail, lessonCount: undefined },
+    { ...detail, lessonCount: 0, sections: [{ lessons: [] }] },
+    { id, sections: [{ lessons: [{ title: "Legacy lesson" }] }] },
+  ]) {
+    respond(valid);
+    assert.deepEqual(await getCourse(valid.id), JSON.parse(JSON.stringify(valid)));
+  }
+});

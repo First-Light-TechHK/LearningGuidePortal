@@ -1,22 +1,40 @@
-import { readReportFacts } from "@/repositories/reportingRepository";
+import { orderNet } from "./orderNet";
+import { readOrderReportFacts } from "@/repositories/reportingRepository";
 import type { Fact } from "./projection";
 import { appEnvironment } from "@/services/runtimeConfig";
 import { REPORTING_DAY_MS, reportingWindow, type ReportingPeriod } from "./window";
 
 // This report presents the USD slice of the stored order records.
 export const orderCurrency = "USD";
-const orderCurrencies = new Set(Intl.supportedValuesOf("currency"));
+const knownCurrencies = Intl.supportedValuesOf("currency");
+const orderCurrencies = new Set(knownCurrencies);
 
 type RecordedOrder = Pick<Fact<"orders">, "id" | "status" | "paymentMode" | "kind" | "amountMinor" | "paidAt"> & {
   currency: unknown;
 };
 
+type OrderSelection = ReportingPeriod | "today";
+
+function orderWindow(selection: OrderSelection, now: Date) {
+  const period = selection === "today" ? 1 : selection;
+  const live = selection === "today" ? { window: "through-today" as const, asOf: now.toISOString() } : undefined;
+  const range = reportingWindow(period, now, live?.window);
+  // Both the projected query and legacy records use an exclusive upper bound.
+  // Include the selected instant at the same millisecond precision as paidAt.
+  const end = live ? now.getTime() + 1 : range.todayStart;
+  return { ...range, period, end, live };
+}
+
 /** Only dated, positive Stripe payments appear on the original payment day.
  * A later refund leaves that record intact. Order status and cumulative refunds
  * cannot establish when money was returned or whether a transaction was live.
  */
-export function recordedOrderSummary(orders: RecordedOrder[], period: ReportingPeriod, now = new Date()) {
-  const { start, startDate, endDate, timeZone, dates } = reportingWindow(period, now);
+export function recordedOrderSummary(orders: RecordedOrder[], selection: OrderSelection, now = new Date()) {
+  return summarizeOrders(orders, orderWindow(selection, now));
+}
+
+function summarizeOrders(orders: RecordedOrder[], window: ReturnType<typeof orderWindow>) {
+  const { period, start, end, startDate, endDate, timeZone, dates, live } = window;
   const daily = dates.map(date => ({
     date, recordedOrders: 0, paidOrders: null, netCollectedMinor: null,
   }));
@@ -46,15 +64,15 @@ export function recordedOrderSummary(orders: RecordedOrder[], period: ReportingP
       undatedOrders++;
       continue;
     }
+    if (paidAt < start || paidAt >= end) continue;
     const day = daily[Math.floor((paidAt - start) / REPORTING_DAY_MS)];
-    if (!day) continue;
     recordedOrders++;
     recordedAmountMinor += order.amountMinor;
     if (!Number.isSafeInteger(recordedAmountMinor)) throw new Error("Unsafe order amount total");
     day.recordedOrders++;
   }
   return {
-    period, startDate, endDate, timeZone, currency: orderCurrency, currencies: [orderCurrency],
+    period, startDate, endDate, timeZone, ...live, currency: orderCurrency, currencies: [orderCurrency],
     scope: "order_records" as const, recordedOrders, recordedAmountMinor, undatedOrders,
     paidOrders: null, netCollectedMinor: null, daily,
   };
@@ -66,8 +84,15 @@ export function orderRecordsAvailable() {
   return ["DEV", "SIT", "UAT", "SANDBOX"].includes(appEnvironment());
 }
 
-export async function orderSummary(period: ReportingPeriod) {
+export async function orderSummary(selection: OrderSelection, signal?: AbortSignal) {
   if (!orderRecordsAvailable()) throw new Error("Live payment reporting unavailable");
-  const orders = await readReportFacts("orders");
-  return recordedOrderSummary(orders, period);
+  const started = performance.now();
+  const now = new Date();
+  const window = orderWindow(selection, now);
+  const orders = await readOrderReportFacts({
+    start: window.start, end: window.end, currency: orderCurrency, knownCurrencies,
+  }, signal);
+  const gross = summarizeOrders(orders, window);
+  const net = await orderNet(gross, { start: window.start, end: window.end }, now.getTime(), started, signal);
+  return net ? { ...gross, ...net } : gross;
 }

@@ -10,7 +10,7 @@ export function hongKongDate(instant: number) {
 export type ReportingWindowMode = "through-today" | "completed";
 
 /** A live N-day window contains today and N-1 preceding Hong Kong dates.
- * Orders and older callers keep the completed-day contract. */
+ * Orders opt into this mode only for today. Other order periods use completed days. */
 export function reportingWindow(period: ReportingPeriod, now: Date, mode: ReportingWindowMode = "completed") {
   const todayStart = Math.floor((now.getTime() + HONG_KONG_OFFSET_MS) / REPORTING_DAY_MS) * REPORTING_DAY_MS - HONG_KONG_OFFSET_MS;
   const endDay = mode === "through-today" ? todayStart : todayStart - REPORTING_DAY_MS;

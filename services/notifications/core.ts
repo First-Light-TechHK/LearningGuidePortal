@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { MigrationOrm } from "../migrationOrm";
 import type {
   ProductData,
@@ -53,7 +53,12 @@ function makeId(prefix: string) {
   return `${prefix}_${Date.now()}_${randomUUID().slice(0, 8)}`;
 }
 
-export function notificationTables(data: ProductData) {
+type NoticeTables = Pick<ProductData, "notificationTemplates" | "notificationBroadcasts" | "notificationLog">;
+export type NotificationData = NoticeTables & Pick<ProductData, "notifications"> & {
+  users: Pick<ProductUser, "id" | "locale" | "nickname" | "status" | "deactivatedAt" | "mergedIntoUserId">[];
+};
+
+export function notificationTables(data: NoticeTables) {
   data.notificationTemplates ||= [];
   data.notificationBroadcasts ||= [];
   data.notificationLog ||= [];
@@ -65,7 +70,7 @@ export function notificationTables(data: ProductData) {
 }
 
 /** Idempotent seed: insert a missing template, never overwrite an operator edit. */
-export function ensureNotificationTemplatesInData(data: ProductData): string[] {
+export function ensureNotificationTemplatesInData(data: NoticeTables): string[] {
   const { templates } = notificationTables(data);
   const added: string[] = [];
   const currentD5 = templates.find((item) => item.id === "SUB_RENEWAL_REMINDER");
@@ -205,10 +210,13 @@ function appendAudit(
  * (PRD NTF-BO-020); `expectedUpdatedAt` guards against a silent overwrite
  * (NTF-BO-021). Subscription templates are locked on (NTF-BO-004).
  */
-export function updateTemplateInData(data: ProductData, input: TemplateUpdateInput): TemplateUpdateResult {
+export function updateTemplateInData(data: NoticeTables & Pick<ProductData, "notifications">, input: TemplateUpdateInput): TemplateUpdateResult {
   const template = notificationTables(data).templates.find((item) => item.id === input.id);
   if (!template) return { ok: false, code: "not_found", message: "Notification template not found." };
-  const now = input.now || new Date().toISOString();
+  // A second save in the same millisecond must still invalidate the
+  // editor's previous version. Keep explicit clocks for deterministic callers.
+  const previous = Date.parse(template.updatedAt ?? "");
+  const now = input.now || new Date(Math.max(Date.now(), Number.isFinite(previous) ? previous + 1 : 0)).toISOString();
 
   if (input.enabled !== undefined && typeof input.enabled !== "boolean") {
     return { ok: false, code: "validation_failed", message: "enabled must be a boolean.", issues: [] };
@@ -291,7 +299,7 @@ export type RenderedTestNotificationInput = {
 };
 
 /** Store a rendered `[TEST]` in-app message plus its Test delivery log (NTF-BO-019). */
-export function insertTestNotificationInData(data: ProductData, input: RenderedTestNotificationInput) {
+export function insertTestNotificationInData(data: NoticeTables & Pick<ProductData, "notifications">, input: RenderedTestNotificationInput) {
   const now = input.now || new Date().toISOString();
   const notification: ProductNotification = {
     id: makeId("notification"),
@@ -330,6 +338,8 @@ export type CreateNotificationInput = {
   params: Record<string, unknown>;
   isTest?: boolean;
   related?: string | null;
+  planGeneration?: number;
+  moveId?: string;
   /** Live Session link carried by the reminders strip (BUG-0109). */
   sessionId?: string;
   /**
@@ -391,7 +401,7 @@ export type CreateNotificationResult =
   | { created: true; notification: ProductNotification; log: NotificationLogEntry }
   | { created: false; reason: "duplicate" | "disabled" | "missing_data" | "unknown_template" | "unknown_user" | "invalid_template"; variables?: string[] };
 
-function appendLog(data: ProductData, entry: Omit<NotificationLogEntry, "id" | "channel">): NotificationLogEntry {
+function appendLog(data: NoticeTables, entry: Omit<NotificationLogEntry, "id" | "channel">): NotificationLogEntry {
   const row: NotificationLogEntry = { ...entry, channel: "in_app", id: makeId("nlog") };
   notificationTables(data).log.unshift(row);
   return row;
@@ -402,7 +412,7 @@ function categoryForTemplate(template: NotificationTemplate): NotificationCatego
 }
 
 /** The "user + event key" pairs of every non-test message and log entry, built once for a fan-out. */
-export function buildSeenEventKeys(data: ProductData): Set<string> {
+export function buildSeenEventKeys(data: NoticeTables & Pick<ProductData, "notifications">): Set<string> {
   const seen = new Set<string>();
   for (const item of data.notifications) if (item.eventKey && !item.isTest) seen.add(`${item.userId}\u0000${item.eventKey}`);
   for (const entry of notificationTables(data).log) if (entry.eventKey && !entry.isTest) seen.add(`${entry.userId}\u0000${entry.eventKey}`);
@@ -422,7 +432,7 @@ function liveSessionInboxLink(templateId: string | undefined, sessionId: string 
  * learner can only create one non-test row. Missing data records Failed
  * "missing data" and sends nothing (PRD §10).
  */
-export function createNotificationInData(data: ProductData, input: CreateNotificationInput): CreateNotificationResult {
+export function createNotificationInData(data: NotificationData, input: CreateNotificationInput): CreateNotificationResult {
   const template = notificationTables(data).templates.find((item) => item.id === input.templateId);
   if (!template) return { created: false, reason: "unknown_template" };
   const user = data.users.find((item) => item.id === input.userId);
@@ -535,6 +545,8 @@ export function createNotificationInData(data: ProductData, input: CreateNotific
     };
     data.notifications.unshift(notification);
   }
+  if (input.planGeneration !== undefined) notification.planGeneration = input.planGeneration;
+  if (input.moveId !== undefined) notification.moveId = input.moveId;
   notification.copies = inboxCopies(template, primaryLanguage, rendered, input.params, Boolean(input.isTest));
   for (const locale of ["en-GB", "zh-CN"] as const) {
     const copy = notification.copies[locale];
@@ -698,11 +710,17 @@ export function categoryLabel(category: NotificationCategory, language: Notifica
  * the P0 catalogue; they carry no category/template/broadcast marker and are
  * not shown in the new Notification Center or counted in its badge.
  */
-function learnerVisible(item: ProductNotification) {
+export type UnreadNotice = Pick<ProductNotification, "userId" | "createdAt" | "readAt" | "withdrawnAt"
+  | "isTest" | "category" | "templateId" | "broadcastId">;
+export type ReadNoticeData = Pick<ProductData, "notifications" | "notificationLog">;
+
+function learnerVisible(item: UnreadNotice) {
   return Boolean(item.category || item.templateId || item.broadcastId);
 }
 
-function learnerItems(data: ProductData, userId: string, language: NotificationLanguage, now: Date): LearnerNotificationItem[] {
+type InboxData = Pick<ProductData, "notifications" | "notificationTemplates">;
+
+function learnerItems(data: InboxData, userId: string, language: NotificationLanguage, now: Date): LearnerNotificationItem[] {
   const cutoff = now.getTime() - RETENTION_DAYS * DAY_MS;
   return data.notifications
     .filter((item) => item.userId === userId && learnerVisible(item) && !item.withdrawnAt && Date.parse(item.createdAt) >= cutoff)
@@ -770,7 +788,7 @@ export function decodeCursor(value: string | null | undefined): NotificationCurs
   }
 }
 
-export function listLearnerNotificationsInData(data: ProductData, userId: string, options: LearnerListOptions = {}): LearnerListResult {
+export function listLearnerNotificationsInData(data: InboxData, userId: string, options: LearnerListOptions = {}): LearnerListResult {
   const now = options.now ? new Date(options.now) : new Date();
   const language: NotificationLanguage = options.language || "en";
   const limit = Math.min(50, Math.max(1, options.limit || 20));
@@ -786,14 +804,14 @@ export function listLearnerNotificationsInData(data: ProductData, userId: string
   return { items, unreadCount, total: filtered.length, nextCursor };
 }
 
-export function unreadCountInData(data: ProductData, userId: string, now = new Date()): number {
+export function unreadCountInData(data: { notifications: readonly UnreadNotice[] }, userId: string, now = new Date()): number {
   const cutoff = now.getTime() - RETENTION_DAYS * DAY_MS;
   return data.notifications.filter((item) =>
     item.userId === userId && learnerVisible(item) && !item.withdrawnAt && !item.isTest && !item.readAt && Date.parse(item.createdAt) >= cutoff,
   ).length;
 }
 
-export function setNotificationReadInData(data: ProductData, userId: string, notificationId: string, read: boolean, now = new Date().toISOString()) {
+export function setNotificationReadInData(data: ReadNoticeData, userId: string, notificationId: string, read: boolean, now = new Date().toISOString()) {
   const item = data.notifications.find((notification) => notification.id === notificationId && notification.userId === userId);
   if (!item) throw new Error("Notification not found.");
   if (Boolean(item.readAt) === read) return item;
@@ -810,14 +828,26 @@ export function setNotificationReadInData(data: ProductData, userId: string, not
  * Audiences (PRD §7.4)
  * ------------------------------------------------------------------ */
 
-export function allAudienceUsers(data: ProductData): ProductUser[] {
+export type AudienceData = {
+  users: Pick<ProductUser, "id" | "email" | "emailVerifiedAt" | "status" | "deactivatedAt" | "mergedIntoUserId" | "locale">[];
+  subscriptions: ProductData["subscriptions"];
+};
+
+export type BroadcastData = AudienceData & NoticeTables
+  & Pick<ProductData, "notifications">;
+
+type AudienceUser = Pick<ProductUser, "id" | "email" | "emailVerifiedAt" | "status" | "deactivatedAt" | "mergedIntoUserId">;
+export type AudienceSubscription = Pick<ProductData["subscriptions"][number],
+  "userId" | "source" | "state" | "supersededBy" | "validTo" | "graceEndsAt">;
+
+export function allAudienceUsers<User extends AudienceUser>(data: { users: readonly User[] }): User[] {
   return data.users.filter((user) =>
     Boolean(user.email) && Boolean(user.emailVerifiedAt) && user.status === "active" && !user.deactivatedAt && !user.mergedIntoUserId,
   );
 }
 
 /** PRD §7.4: paid = access at send time, including cancel-at-period-end and grace. */
-function subscriptionHasLiveAccess(subscription: ProductData["subscriptions"][number], now: number) {
+function subscriptionHasLiveAccess(subscription: AudienceSubscription, now: number) {
   if (subscription.supersededBy) return false;
   if (subscription.state === "active" || subscription.state === "cancel_at_period_end") {
     return Date.parse(subscription.validTo) > now;
@@ -832,7 +862,9 @@ function subscriptionHasLiveAccess(subscription: ProductData["subscriptions"][nu
   return false;
 }
 
-export function paidAudienceUsers(data: ProductData, now = new Date()): ProductUser[] {
+export function paidAudienceUsers<User extends AudienceUser>(
+  data: { users: readonly User[]; subscriptions: readonly AudienceSubscription[] }, now = new Date(),
+): User[] {
   const live = new Set(
     data.subscriptions
       .filter((subscription) => subscription.source === "purchase" && subscriptionHasLiveAccess(subscription, now.getTime()))
@@ -841,7 +873,7 @@ export function paidAudienceUsers(data: ProductData, now = new Date()): ProductU
   return allAudienceUsers(data).filter((user) => live.has(user.id));
 }
 
-export function audienceUsers(data: ProductData, audience: "all" | "paid", now = new Date()): ProductUser[] {
+export function audienceUsers(data: AudienceData, audience: "all" | "paid", now = new Date()) {
   return audience === "paid" ? paidAudienceUsers(data, now) : allAudienceUsers(data);
 }
 
@@ -863,7 +895,7 @@ export type BroadcastDraftInput = {
 export type BroadcastUpdateInput = Partial<Omit<BroadcastDraftInput, "createdBy">>;
 
 export class BroadcastError extends Error {
-  constructor(public readonly code: "invalid" | "not_found" | "not_draft" | "not_sent", message: string) {
+  constructor(public readonly code: "invalid" | "not_found" | "not_draft" | "not_sent" | "broadcast_conflict", message: string) {
     super(message);
     this.name = "BroadcastError";
   }
@@ -909,13 +941,38 @@ function validateBroadcastFields(input: {
   return { titleEn, bodyEn, titleZh, bodyZh, buttonText, buttonLink, audience: input.audience };
 }
 
-export function createBroadcastDraftInData(data: ProductData, input: BroadcastDraftInput, now = new Date().toISOString()): NotificationBroadcast {
+export type BroadcastCreateInput = BroadcastDraftInput & { creationId?: unknown; creatorId?: unknown };
+
+function sameBroadcastFields(broadcast: NotificationBroadcast, expected: NormalisedBroadcastFields) {
+  return (Object.keys(expected) as (keyof NormalisedBroadcastFields)[]).every(key => expected[key] === (broadcast[key] ?? null));
+}
+
+// Scope a new editor intent to the employee ID supplied by Admin, never to display name or copy.
+function draftId({ creationId, creatorId }: BroadcastCreateInput) {
+  if (creationId === undefined && creatorId === undefined) return makeId("broadcast");
+  if (typeof creationId !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(creationId)
+      || typeof creatorId !== "string" || !creatorId.trim()) {
+    throw new BroadcastError("invalid", "Invalid draft creation identity.");
+  }
+  const key = JSON.stringify([creatorId, creationId.toLowerCase()]);
+  return "broadcast_" + createHash("sha256").update(key).digest("hex");
+}
+
+export function createBroadcastDraftInData(data: BroadcastData, input: BroadcastCreateInput, now = new Date().toISOString()): NotificationBroadcast {
   const fields = validateBroadcastFields(input);
   const createdBy = stringValue(input.createdBy);
   if (!createdBy) throw new BroadcastError("invalid", "createdBy is required.");
-  const { broadcasts } = notificationTables(data);
+  const broadcasts = (data.notificationBroadcasts ||= []);
+  const id = draftId(input);
+  if (input.creationId !== undefined) {
+    const prior = broadcasts.find(row => row.id === id);
+    if (prior) {
+      if (!prior.deletedAt && prior.status === "draft" && sameBroadcastFields(prior, fields)) return prior;
+      throw new BroadcastError("broadcast_conflict", "Broadcast changed. Check the saved version before retrying.");
+    }
+  }
   const broadcast: NotificationBroadcast = {
-    id: makeId("broadcast"),
+    id,
     ...fields,
     status: "draft",
     createdBy,
@@ -944,13 +1001,13 @@ function broadcastSummary(broadcast: NotificationBroadcast) {
 
 /** Save a draft (PRD 7.2 Save draft). Only a draft can be edited. */
 export function updateBroadcastDraftInData(
-  data: ProductData,
+  data: BroadcastData,
   broadcastId: string,
   patch: BroadcastUpdateInput,
   operator: string,
   now = new Date().toISOString(),
 ): NotificationBroadcast {
-  const broadcast = notificationTables(data).broadcasts.find((item) => item.id === broadcastId);
+  const broadcast = (data.notificationBroadcasts || []).find((item) => item.id === broadcastId);
   if (!broadcast || broadcast.deletedAt) throw new BroadcastError("not_found", "Broadcast not found.");
   if (broadcast.status !== "draft") throw new BroadcastError("not_draft", "Only a draft can be edited.");
   const before = broadcastSummary(broadcast);
@@ -970,8 +1027,8 @@ export function updateBroadcastDraftInData(
 }
 
 /** PRD 7: delete a draft. The row remains as an audited tombstone. */
-export function deleteBroadcastDraftInData(data: ProductData, broadcastId: string, operator: string, now = new Date().toISOString()) {
-  const broadcast = notificationTables(data).broadcasts.find((item) => item.id === broadcastId);
+export function deleteBroadcastDraftInData(data: BroadcastData, broadcastId: string, operator: string, now = new Date().toISOString()) {
+  const broadcast = (data.notificationBroadcasts || []).find((item) => item.id === broadcastId);
   if (!broadcast || broadcast.deletedAt) throw new BroadcastError("not_found", "Broadcast not found.");
   if (broadcast.status !== "draft") throw new BroadcastError("not_draft", "Only a draft can be deleted.");
   broadcast.deletedAt = now;
@@ -980,11 +1037,29 @@ export function deleteBroadcastDraftInData(data: ProductData, broadcastId: strin
   return { deleted: true as const };
 }
 
-export function sendBroadcastInData(data: ProductData, broadcastId: string, actor: string, now = new Date().toISOString()) {
-  const broadcast = notificationTables(data).broadcasts.find((item) => item.id === broadcastId);
+export function sendBroadcastInData(data: BroadcastData, broadcastId: string, actor: string,
+  now = new Date().toISOString(), confirmed?: BroadcastUpdateInput) {
+  const broadcast = (data.notificationBroadcasts || []).find((item) => item.id === broadcastId);
   if (!broadcast || broadcast.deletedAt) throw new BroadcastError("not_found", "Broadcast not found.");
+  // Compare the operator's confirmation inside the write, including on replay.
+  // Membership is still resolved at send time, only the audience rule is fixed.
+  if (confirmed !== undefined) {
+    const { titleEn, bodyEn, audience, titleZh, bodyZh, buttonText, buttonLink } = confirmed;
+    if (titleEn === undefined || bodyEn === undefined || audience === undefined ||
+        titleZh === undefined || bodyZh === undefined || buttonText === undefined || buttonLink === undefined) {
+      throw new BroadcastError("invalid", "Confirm every broadcast field, including cleared values.");
+    }
+    const expected = validateBroadcastFields({ ...confirmed, titleEn, bodyEn, audience });
+    if (!sameBroadcastFields(broadcast, expected)) {
+      throw new BroadcastError("broadcast_conflict", "Broadcast changed. Review the latest draft before sending.");
+    }
+  }
   // A timed-out caller may safely retry after the atomic send has committed.
-  if (broadcast.status === "sent") return { recipients: data.notifications.filter(item => item.broadcastId === broadcast.id && !item.isTest).length };
+  if (broadcast.status === "sent") {
+    const prior = broadcast.audit?.find(entry => entry.action === "broadcast_sent")?.after?.recipients;
+    return { recipients: typeof prior === "number" && Number.isSafeInteger(prior) && prior >= 0
+      ? prior : broadcastReadRateInData(data, broadcast.id).recipients };
+  }
   if (broadcast.status !== "draft") throw new BroadcastError("not_draft", "Only a draft can be sent.");
   const recipients = audienceUsers(data, broadcast.audience, new Date(now));
   for (const user of recipients) {
@@ -1023,7 +1098,7 @@ export function sendBroadcastInData(data: ProductData, broadcastId: string, acto
  * with the operator's email as a `[TEST]` row (isTest, excluded from every count).
  */
 export function sendBroadcastTestInData(
-  data: ProductData,
+  data: BroadcastData,
   input: BroadcastUpdateInput & { titleEn: string; bodyEn: string; operatorEmail: string; operator: string; language?: NotificationLanguage },
   now = new Date().toISOString(),
 ) {
@@ -1052,8 +1127,8 @@ export function sendBroadcastTestInData(
   return { ok: true, sentTo: user.email || email, notificationId: result.notification.id, logId: result.log.id } as const;
 }
 
-export function withdrawBroadcastInData(data: ProductData, broadcastId: string, actor: string, now = new Date().toISOString()) {
-  const broadcast = notificationTables(data).broadcasts.find((item) => item.id === broadcastId);
+export function withdrawBroadcastInData(data: BroadcastData, broadcastId: string, actor: string, now = new Date().toISOString()) {
+  const broadcast = (data.notificationBroadcasts || []).find((item) => item.id === broadcastId);
   if (!broadcast || broadcast.deletedAt) throw new BroadcastError("not_found", "Broadcast not found.");
   if (broadcast.status !== "sent") throw new BroadcastError("not_sent", "Only a sent broadcast can be withdrawn.");
   broadcast.status = "withdrawn";
@@ -1073,7 +1148,7 @@ export function withdrawBroadcastInData(data: ProductData, broadcastId: string, 
   return { withdrawn };
 }
 
-export function broadcastReadRateInData(data: ProductData, broadcastId: string) {
+export function broadcastReadRateInData(data: BroadcastData, broadcastId: string) {
   const rows = data.notifications.filter((item) => item.broadcastId === broadcastId && !item.isTest);
   const read = rows.filter((item) => item.readAt).length;
   return { recipients: rows.length, read, rate: rows.length ? read / rows.length : 0 };
@@ -1098,8 +1173,8 @@ export function listBroadcastsInData(data: ProductData, page = 1) {
 }
 
 /** "View" detail: the broadcast, its live read rate and the recorded status times. */
-export function broadcastDetailInData(data: ProductData, broadcastId: string) {
-  const broadcast = notificationTables(data).broadcasts.find((item) => item.id === broadcastId);
+export function broadcastDetailInData(data: BroadcastData, broadcastId: string) {
+  const broadcast = (data.notificationBroadcasts || []).find((item) => item.id === broadcastId);
   if (!broadcast || broadcast.deletedAt) return null;
   const readRate = broadcastReadRateInData(data, broadcastId);
   return {

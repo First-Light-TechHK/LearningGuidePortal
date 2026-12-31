@@ -63,14 +63,58 @@ jobs:
         run: npx tsc --noEmit -p tsconfig.io.json
 
       - name: overlay run
+        id: overlay
         run: |
-          mkdir -p receipts
-          python -m overlay run --root . --workdir . --write-receipt receipts/
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          dir=$(mktemp -d "$RUNNER_TEMP/overlay.XXXXXXXX")
+          echo "receipt=$dir" >> "$GITHUB_OUTPUT"
+          python -m overlay run --root . --workdir . --write-receipt "$dir"
+          python - "$dir" <<'PY'
+          import os, sys, yaml
+          from pathlib import Path
+
+          receipt, = Path(sys.argv[1]).glob("*.yaml")
+          data = yaml.safe_load(receipt.read_text())
+          if data["git_sha"] != os.environ["GITHUB_SHA"] or data["wrote_by"] != "run":
+              sys.exit("Expected an Overlay execution receipt for this commit")
+          selected = [e["suite"] for e in data["events"] if e["type"] == "selected"]
+          passed = [e["suite"] for e in data["events"] if e["type"] == "ran" and e["exit_code"] == 0]
+          if not selected or len(set(selected)) != len(selected) or sorted(selected) != sorted(passed):
+              sys.exit(f"Incomplete Overlay run. Selected {selected}, passed {passed}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"Overlay {len(passed)}/{len(selected)} · " + ", ".join(passed), file=summary)
+          PY
 
       - name: Upload run receipt
-        if: always()
+        if: always() && steps.overlay.outputs.receipt != ''
         uses: actions/upload-artifact@v4
         with:
           name: overlay-run
-          path: receipts/
+          path: ${{ steps.overlay.outputs.receipt }}
           if-no-files-found: error
+
+  reporting-production:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install PostgreSQL 16
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16 postgresql-client-16
+      - run: npm ci
+      - name: Build the triggering commit
+        env:
+          BUILD_COMMIT: ${{ github.sha }}
+        run: npm run build
+      - name: Verify Next reports and ingestion on private PostgreSQL
+        run: |
+          bin="$(bash scripts/pg16-bin.sh server)"
+          node tests/production-reporting/run.cjs "$bin" "$GITHUB_SHA"

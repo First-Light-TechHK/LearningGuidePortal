@@ -490,3 +490,119 @@ test("one active session keeps preview and entitled mode revisions independent o
   assert.deepEqual(authenticated?.courseLearningModePreferences?.[page.courseId], { preview: "text", entitled: "video" });
   assert.equal(await store.getCourseLearningMode(user.id, page.courseId), "video");
 });
+
+test("temporary course verification failure is recoverable across tutor, courseware and assessment", async t => {
+  const { userId, courseId, upstream } = await openedPage(t);
+  setCookie(SESSION_COOKIE, (await store.createSession(userId)).token);
+  const tutor = await import("../../app/api/ai-tutor/route");
+  const cards = await import("../../app/api/courseware/route");
+  const answers = await import("../../app/api/courses/[courseId]/lessons/[lessonId]/assessments/[kind]/route");
+  const origin = "http://localhost/api";
+  const query = "?courseId=" + encodeURIComponent(courseId) + "&lessonId=lesson";
+  const request = () => tutor.DELETE(jsonRequest("DELETE", origin + "/ai-tutor" + query + "&reset=1"));
+  const state = async () => (await store.readProductData()).conversations;
+  const before = await state();
+  for (const status of [503, 404]) {
+    upstream.detail = async () => new Response(null, { status });
+    const reset = await request();
+    const card = await cards.GET(jsonRequest("GET", origin + "/courseware" + query));
+    const answer = await answers.GET(jsonRequest("GET", origin + "/courses/" + courseId + "/lessons/lesson/assessments/knowledge"),
+      { params: Promise.resolve({ courseId, lessonId: "lesson", kind: "knowledge" }) });
+    assert.deepEqual([reset.status, card.status, answer.status, (await answer.json()).code], status === 503
+      ? [503, 503, 503, "ASSESSMENT_UNAVAILABLE"] : [404, 403, 404, "ASSESSMENT_NOT_FOUND"]);
+    assert.deepEqual(await state(), before);
+  }
+  upstream.detail = async () => success(detail);
+  assert.equal((await request()).status, 200);
+  assert.equal((await state()).filter(c => c.userId === userId && c.courseId === courseId && c.lessonId === "lesson").length, 1);
+});
+
+test("a saved experiment cannot keep writing after its original reference becomes unavailable", async t => {
+  const { userId, courseId } = await openedPage(t);
+  const { PUT } = await import("../../app/api/courseware/route");
+  const { token } = await store.createSession(userId);
+  setCookie(SESSION_COOKIE, token);
+  Object.assign(process.env, { TUTOR_FEEDBACK_BACKOFFICE_URL: "https://cards.invalid", KS_TUTOR_API_KEY: "fixture" });
+  const reference = {
+    id: "ref-2", releaseId: "original", versionId: "v2", coursewareId: "rates", label: "2",
+    recommend: true, scope: "lesson", guide: "",
+    inputs: { rate: 1 }, manifest: {
+      protocol: 1, entry: "rate.html", title: "Rate", teachingNotes: "",
+      inputs: { rate: { type: "number", label: "Rate", meaning: "Rate", min: 0, max: 9 } }, outputs: {}, actions: {},
+    },
+  } as const;
+  const state = (rate: number) => ({ inputs: { rate }, outputs: {}, actions: [] });
+  const card = { instanceId: "chosen", reference, initialInputs: reference.inputs };
+  const lessonId = "lesson";
+  const conversation = await store.getConversation(userId, undefined, courseId, lessonId, "lecture");
+  await store.saveConversation({ ...conversation, coursewareStates: { chosen: state(1) }, messages: [
+    { role: "assistant", content: "Try it", createdAt: conversation.updatedAt, courseware: card },
+  ] });
+  const read = async () => (await store.readProductData()).conversations.find(c => c.id === conversation.id)?.coursewareStates;
+  const send = (rate: number, instanceId = "chosen") => PUT(jsonRequest("PUT", "http://localhost/api/courseware", {
+    courseId, lessonId, conversationId: conversation.id, instanceId, state: state(rate),
+  }));
+  const projection = globalThis.fetch;
+  const paths: string[] = [];
+  let check = async () => success({ available: true });
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.host !== "cards.invalid") return projection(input, init);
+    paths.push(url.pathname);
+    return check();
+  };
+  assert.equal((await send(5, "other")).status, 404);
+  assert.equal((await send(99)).status, 404);
+  assert.deepEqual(paths, []);
+  for (const [status, code] of [[410, "COURSEWARE_WITHDRAWN"], [410, "COURSEWARE_DELETED"],
+    [404, "NOT_FOUND"], [503, "BUSY"], [503, "THROWN"]] as const) {
+    check = async () => {
+      if (code === "THROWN") throw new Error("disconnected");
+      return Response.json({ error: { code } }, { status });
+    };
+    const reply = await send(4);
+    assert.equal(reply.status, status);
+    if (status === 410) assert.equal((await reply.json()).code, code);
+    assert.deepEqual(await read(), { chosen: state(1) });
+  }
+  check = async () => success({ available: true });
+  // A card update must not expire another grant just because it appears first.
+  await store.editProductData(data => {
+    const grant = data.entitlements.find(item => item.userId === userId && item.id === "science");
+    assert.ok(grant);
+    data.entitlements.unshift({ ...grant, id: "already-ended", validTo: "2021-01-01T00:00:00Z" });
+  });
+  const grants = (await store.readProductData()).entitlements;
+  assert.equal((await send(8)).status, 200);
+  assert.deepEqual((await store.readProductData()).entitlements, grants);
+  assert.deepEqual(await read(), { chosen: state(8) });
+  assert.deepEqual([...new Set(paths)], ["/api/portal/v1/courseware/study-course/lesson/original/ref-2/availability"]);
+  const replace = async (releaseId: string) => store.saveConversation({
+    ...conversation, coursewareStates: { chosen: state(8) }, messages: [
+      { role: "assistant", content: "Try it", createdAt: conversation.updatedAt,
+        courseware: { ...card, reference: { ...reference, releaseId } } },
+    ],
+  });
+  check = async () => {
+    await replace("different");
+    return success({ available: true });
+  };
+  assert.equal((await send(9)).status, 409);
+  assert.deepEqual(await read(), { chosen: state(8) });
+  await replace("original");
+  check = async () => {
+    await store.deleteSession(token);
+    return success({ available: true });
+  };
+  assert.equal((await send(7)).status, 409);
+  assert.deepEqual(await read(), { chosen: state(8) });
+  assert.equal((await send(3)).status, 401);
+  setCookie(SESSION_COOKIE, (await store.createSession(userId)).token);
+
+  check = async () => {
+    await store.resetTutorConversation(userId, courseId, lessonId, "lecture");
+    return success({ available: true });
+  };
+  assert.equal((await send(9)).status, 409);
+  assert.equal(await read(), undefined);
+});

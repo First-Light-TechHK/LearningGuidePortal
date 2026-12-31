@@ -49,6 +49,16 @@ test("v5 signals: payment_failed is a subscription in grace (past due) that has 
   assert.deepEqual(signals({ orders: [order("failed", at(-HOUR), "someone_else")] }), [], "another learner's order is ignored");
 });
 
+test("the assistant receives only the learner's paid and refunded records for suggestions and question context", async () => {
+  const { assistantPaymentRecords } = await import("../../modules/helpdesk/runtime");
+  const hidden = [order("pending", at(-HOUR)), order("failed", at(-2 * HOUR)), order("canceled", at(-3 * HOUR)), order("paid", at(-MIN), "someone_else")];
+  assert.deepEqual(assistantPaymentRecords(ME, hidden), []);
+  const visible = [order("paid", at(-DAY)), order("refunded", at(-2 * DAY))];
+  const orders = assistantPaymentRecords(ME, [...hidden, ...visible]);
+  assert.deepEqual(orders, visible);
+  assert.deepEqual(signals({ orders }), ["recent_purchase"]);
+});
+
 test("v5 signals: payment_pending is a latest order pending for more than 10 minutes", () => {
   assert.deepEqual(signals({ orders: [order("pending", at(-10 * MIN))] }), [], "exactly 10 minutes is not more than 10");
   assert.deepEqual(signals({ orders: [order("pending", at(-10 * MIN - 1))] }), ["payment_pending"]);

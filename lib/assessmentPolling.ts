@@ -18,53 +18,64 @@ export function mergeProgress(record: SavedAssessment, status: AssessmentStatus)
   if (previous.rows.some(row => !snapshot.rows.some(next => next.key === row.key))) return;
   const changed = JSON.stringify(previous.rows) !== JSON.stringify(snapshot.rows);
   const progress = { ...snapshot, stage: status.stage ?? snapshot.stage };
-  return { changed, record: { ...record, version: status.version, evaluation: { ...evaluation, progress } } };
+  return { changed, record: { ...record, version: status.version, evaluation: {
+    ...evaluation, progress, delayed: status.delayed, teachingPending: status.teachingPending,
+  } } };
 }
 
 export function pollAssessment(options: {
   current: () => SavedAssessment | null;
   read: (params: URLSearchParams | undefined, signal: AbortSignal) => Promise<Response>;
   accept: (record: SavedAssessment | null) => boolean;
-  failed: () => void;
+  failed: (status?: number) => void;
 }) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const controller = new AbortController();
   const { signal } = controller;
-  let busy = false, finished = false, fullOnly = false;
+  let busy = false, finished = false;
+  let terminalVersion: number | undefined;
   let lastProgress = Date.now(), retryAt = 0;
   let token: string | undefined;
 
   const schedule = () => {
     clearTimeout(timer);
     if (!signal.aborted && !finished && !document.hidden) {
-      timer = setTimeout(check, Math.max(assessmentDelay(Date.now() - lastProgress), retryAt - Date.now()));
+      const delay = options.current()?.evaluation?.delayed ? 15000 : assessmentDelay(Date.now() - lastProgress);
+      timer = setTimeout(check, Math.min(2_147_483_647, Math.max(delay, retryAt - Date.now())));
     }
   };
   async function check() {
     clearTimeout(timer);
     if (signal.aborted || finished || busy || document.hidden) return;
     if (Date.now() < retryAt) {
-      timer = setTimeout(check, retryAt - Date.now());
+      timer = setTimeout(check, Math.min(2_147_483_647, retryAt - Date.now()));
       return;
     }
     busy = true;
-    async function parse(response: Response) {
-      if (!response.ok) {
-        const seconds = Number(response.headers.get("Retry-After"));
-        if (seconds > 0 && Number.isFinite(seconds)) retryAt = Date.now() + seconds * 1000;
-        if ([401, 403, 404].includes(response.status)) finished = true;
-      }
-      return response.json();
+    let code: number | undefined;
+    async function read(params?: URLSearchParams) {
+      const deadline = new AbortController();
+      const timeout = setTimeout(() => deadline.abort(), 12000);
+      try {
+        const response = await options.read(params, AbortSignal.any([signal, deadline.signal]));
+        code = response.status;
+        if (!response.ok) {
+          const header = response.headers.get("Retry-After");
+          const wait = header && /^\d+$/.test(header) ? Date.now() + Number(header) * 1000 : Date.parse(header ?? "");
+          if (Number.isFinite(wait)) retryAt = Math.max(retryAt, wait);
+          if ([401, 403, 404].includes(response.status)) finished = true;
+        }
+        const body = await response.json();
+        return { response, body };
+      } finally { clearTimeout(timeout); }
     }
     const record = options.current();
     const evaluation = record?.evaluation;
     try {
-      const light = !fullOnly && record && evaluation?.status === "pending" && evaluation.progress;
+      const light = terminalVersion === undefined && record && evaluation?.status === "pending" && evaluation.progress;
       const params = light ? new URLSearchParams({ view: "status", evaluationId: evaluation.id,
         knownVersion: String(record.version), ...(token && { progressToken: token }) }) : undefined;
-      let response = await options.read(params, signal);
-      if (signal.aborted) return;
-      let body = await parse(response);
+      let { response, body } = await read(params);
       if (signal.aborted || record !== options.current()) return;
       if (params && response.ok && body.ok && body.status?.status === "pending") {
         const merged = mergeProgress(record!, body.status);
@@ -76,31 +87,32 @@ export function pollAssessment(options: {
       }
       if (params && (response.status === 409 || (response.ok && body.ok && body.status))) {
         // Keep partial rows visible until the matching authoritative record arrives.
-        fullOnly = response.status !== 409;
-        response = await options.read(undefined, signal);
-        body = await parse(response);
+        terminalVersion = response.status === 409 ? undefined : body.status.version;
+        ({ response, body } = await read());
       }
       if (signal.aborted || record !== options.current()) return;
       if (!response.ok || !body.ok) {
         const wait = Number(body.retryAfterMs);
-        if (wait > 0 && Number.isFinite(wait)) retryAt = Date.now() + wait;
+        if (wait > 0 && Number.isFinite(wait)) retryAt = Math.max(retryAt, Date.now() + wait);
         throw new Error("ASSESSMENT_STATUS_FAILED");
       }
       // A legacy Portal may return the full GET even for view=status.
       const data: SavedAssessment | null = body.data ?? null;
-      if (fullOnly && data && record && data.version > record.version && data.evaluation?.id !== evaluation?.id) {
-        fullOnly = false;
+      if (terminalVersion !== undefined) {
+        // A concurrent resume may already have moved the same evaluation back to pending.
+        if (!data || data.version < terminalVersion || (data.version === terminalVersion &&
+            (!data.evaluation || data.evaluation.id !== evaluation?.id || data.evaluation.status === "pending")) ||
+            (data.evaluation?.status === "done" && !data.evaluation.result)) {
+          throw new Error("ASSESSMENT_RESULT_PENDING");
+        }
+        terminalVersion = undefined;
         token = undefined;
-      }
-      if (fullOnly && (!data?.evaluation || data.evaluation.id !== evaluation?.id ||
-          data.evaluation.status === "pending" || (data.evaluation.status === "done" && !data.evaluation.result))) {
-        throw new Error("ASSESSMENT_RESULT_PENDING");
       }
       if (options.accept(data)) finished = data?.evaluation?.status !== "pending";
     } catch {
       if (!signal.aborted) {
         retryAt = Math.max(retryAt, Date.now() + SLOW_MS);
-        options.failed();
+        options.failed(code);
       }
     } finally {
       busy = false;
@@ -112,6 +124,7 @@ export function pollAssessment(options: {
     else void check();
   }
   document.addEventListener("visibilitychange", visibility);
+  if (typeof window !== "undefined") window.addEventListener("online", visibility);
   schedule();
   return {
     check,
@@ -119,6 +132,7 @@ export function pollAssessment(options: {
       controller.abort();
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", visibility);
+      if (typeof window !== "undefined") window.removeEventListener("online", visibility);
     },
   };
 }

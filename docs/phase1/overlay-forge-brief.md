@@ -4,6 +4,42 @@
 
 Overlay I/O failures require a diagnosis against the current contract. Confirm that fixtures reach the behaviour under test, fix product defects, and keep concurrency and security assertions. A fixture correction must be explained and must not relax the invariant merely to make a check pass.
 
+## Portal 日常检查入口
+
+| 工作流 | 职责 |
+|---|---|
+| Verify | 类型检查、lint、构建与产品回归 |
+| overlay-check | 运行选中套件，核实当前提交和执行回执。并行执行报表生产构建与独立 PostgreSQL HTTP 回归 |
+| forge-check | 核对合并规则、说明和工作流清单 |
+| Study Group PG I/O | 执行 PostgreSQL、权限、媒体、学习概览和并发检查 |
+
+报表作业保留独立结果。Overlay 回执只涵盖选中的套件，报表作业失败会使整个工作流失败。发布脚本使用的四个工作流路径和检查名保持不变。Admin 的 CI 另行验证跨仓操作，并在当次运行中固定两端提交号。
+
+## 轻量回归
+
+两个套件直接运行 `tests/unit/` 下的现有用例，无需启动数据库。
+
+- `my-learning` 用 `admin-overview-visibility.test.ts` 检查课程卡片共享一次目录读取、按权限补齐详情、仅重试失败项。用 `notification-sync.test.ts` 检查重复点击只发送一次，迟到响应不会覆盖新状态。
+- `portal` 用 `portal-pool.test.ts` 检查多实例连接预算、连接池复用与按需连接。用 `product-write-boundary.test.ts` 检查本地写入顺序、失败不重放和无部分提交。
+
+数据库锁等待、扫描范围和传输量仍由原 PostgreSQL I/O 作业验证。
+
+## Portal I/O 套件分工
+
+九个套件保持启用。以下五个套件在原有命令中补齐七个顶层 I/O 文件。表中的文件均相对于 `tests/io/`。
+
+| 套件 | 补充文件 | 验收行为 |
+|---|---|---|
+| login | `registration-consent.test.ts` | AUTH-07 检查两个公开注册入口的同意字段。AUTH-04 检查 Admin 主机、操作员身份及会话隔离。 |
+| my-learning | `course-mode-position.test.ts` | ML-FR-007 检查文字和视频各自的恢复点、旧位置回退与撤权。沿用 2026-11-11 课时完成规则，课程百分比已退役。 |
+| portal | `contact.test.ts` | UC-PORTAL-2 检查联系请求归属、同意、重复提交和内容冲突。 |
+| order | `receipt-locale.test.ts`、`stripe-receipt-identity.test.ts`、`upgrade-receipt.test.ts` | ORDER-03 检查原付款归属、语言、收据跳转及拒绝路径。 |
+| payment | `subscription-management.test.ts` | PAY-07 区分本人到期前恢复续订和账单事件，检查失联重试及通知去重。 |
+
+以上补充使用临时本地存储或模拟服务，不访问真实邮件或支付服务。AUTH-07、UC-PORTAL-2、ORDER-03 是本仓套件内的追踪编号。用例和 trace 描述预期，实际结果以测试输出为准。
+
+`dev-science-expiry.test.ts` 留在 PostgreSQL I/O 作业中单独执行。ai-tutor、helpdesk、study-group、visitor-trial 沿用已有命令。小组脚本匹配 `tests/io/postgres/study-group-*.test.ts`。order、payment 和 visitor-trial 仍在前序测试成功后执行各自的 PostgreSQL 持久化测试。Verify 保留原有单元和页面回归。
+
 ## UAT incident safeguards (30 September 2026)
 
 - `overlay.yaml` explicitly selects `functional` and `regression` for `main`, `dev`, `sit`, `uat` and `ppe`, with the same `default` fallback. The six existing active suites remain selected. This makes the intended environment-branch scope explicit; it does not activate the deferred standalone `concurrency` or `agent` kinds. Concurrent-registration checks remain part of the active functional login suite.
@@ -51,7 +87,7 @@ The sections below record the original tool integration and historical expected 
 - `overlay-check.yml`：checkout `AIOps@overlay-v2.0.0` → `_aiops`，`overlay validate` + `cover` + `run`。不要把 `test:io` 加进 Verify。
 - `forge-check.yml`：checkout `AIOps@forge-v1.1.5` → `_aiops`，`forge check` + `forge status --check-state`。
 - `forge.yaml`：`protect: [main]`；required_checks = Typecheck / Lint / Build and test / overlay-check / forge-check。第一次不设 `deny_paths`。
-- `tests/io/*` 是 Overlay `product_command`。**不在** `test:ci` 里。
+- 顶层 `tests/io/*.test.ts` 由上方套件及 PostgreSQL I/O 作业分工执行。新增文件时同步确认执行入口。
 - `docs/STATE.md` 由 `forge status --write` 生成，不要手改。
 
 ## 规格红（预期，直到产品改）

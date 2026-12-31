@@ -2,7 +2,7 @@
 
 import { AuthNavigationLink } from "@/components/portal/AuthNavigationLink";
 import Link from "next/link";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useContext, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { classifyLoginDevice, mergeLoginDeviceLabels, sameLoginDeviceLabels } from "@/lib/loginDeviceLabels";
 import type { PortalSessionResponse } from "@/contracts/portal-session";
@@ -11,6 +11,8 @@ import Image from "next/image";
 import type { Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import { PortalLanguageLink } from "@/components/portal/PortalLanguageLink";
+import { SettingsAvatar } from "./SettingsAvatar";
+import { pictureUrl } from "@/lib/avatarUrl";
 import { AccountMenu } from "@/components/portal/AccountMenu";
 import { NotificationBell } from "@/components/portal/NotificationBell";
 import styles from "./portal-header.module.css";
@@ -22,14 +24,23 @@ export function PortalHeader({ locale, active, signedIn: initialSignedIn = false
   const copy = messages.portal;
   const pathname = usePathname();
   const router = useRouter();
+  const scope = useContext(SettingsAvatar);
+  const current = scope?.current;
+  const unversioned = useRef(0);
+  const apply = scope?.apply;
+  const changedOwner = scope?.changedOwner;
   const [identity, setIdentity] = useState({ signedIn: initialSignedIn, displayName: initialName, avatarUrl: initialAvatar });
   useEffect(() => {
     setIdentity({ signedIn: initialSignedIn, displayName: initialName, avatarUrl: initialAvatar });
+  }, [initialSignedIn, initialName, initialAvatar, serverUserId]);
+
+  useEffect(() => {
     let controller: AbortController;
     let refreshRequested = false;
     const refresh = async () => {
       controller?.abort();
       const request = controller = new AbortController();
+      const atStart = current?.current;
       try {
         const response = await fetch("/api/auth/me", { cache: "no-store", credentials: "same-origin", signal: request.signal });
         if (!response.ok) return;
@@ -49,9 +60,24 @@ export function PortalHeader({ locale, active, signedIn: initialSignedIn = false
             }).catch(() => {});
           }
         }
-        setIdentity({ signedIn: Boolean(data.user), displayName: data.user?.nickname, avatarUrl: data.user?.avatarUrl || undefined });
+        const version = response.headers?.get("X-Avatar-Version");
+        const changed = serverUserId !== undefined && serverUserId !== (data.user?.id ?? null);
+        if (changed) changedOwner?.(true);
+        const url = data.user?.avatarUrl || undefined;
+        if (!changed && atStart && version) {
+          const cleanup = response.headers.get("X-Avatar-Cleanup");
+          // An empty picture alone does not confirm that file removal finished.
+          const retryCleanup = !url && (cleanup === "pending" ||
+            (cleanup !== "clear" && version === atStart.version && atStart.retryCleanup));
+          if (atStart.version !== version || atStart.retryCleanup !== retryCleanup) {
+            apply?.(atStart, { version, retryCleanup, src: url ? pictureUrl(version) : undefined });
+          }
+        }
+        // A proxy may omit the version. Recheck the authenticated image in that case only.
+        const image = url && (version ? pictureUrl(version) : url + "?refresh=" + ++unversioned.current);
+        setIdentity({ signedIn: Boolean(data.user), displayName: data.user?.nickname, avatarUrl: image });
         // Course access belongs to the server render, not just the refreshed header.
-        if (serverUserId !== undefined && (data.user === null || typeof data.user?.id === "string") && serverUserId !== (data.user?.id ?? null) && !refreshRequested) {
+        if (changed && (data.user === null || typeof data.user?.id === "string") && !refreshRequested) {
           refreshRequested = true;
           router.refresh();
         }
@@ -61,14 +87,18 @@ export function PortalHeader({ locale, active, signedIn: initialSignedIn = false
     const onRestore = (event: PageTransitionEvent) => { if (event.persisted) void refresh(); };
     window.addEventListener("pageshow", onRestore);
     return () => { controller?.abort(); window.removeEventListener("pageshow", onRestore); };
-  }, [pathname, initialSignedIn, initialName, initialAvatar, serverUserId, router]);
+  }, [pathname, initialSignedIn, initialName, initialAvatar, serverUserId, router, current, apply, changedOwner]);
   const { signedIn, displayName, avatarUrl } = identity;
+  function imageFailed(src: string) {
+    // Show the initial until the next successful identity check retries the image.
+    setIdentity(last => last.avatarUrl === src ? { ...last, avatarUrl: undefined } : last);
+  }
 
   return (
     <header className={`${styles.header} portal-header ${signedIn ? "portal-header--signed-in" : "portal-header--visitor"}`}>
       <div className="portal-header-inner">
         <Link prefetch={false} className="portal-brand" href={`/${locale}/portal`}>
-          <span className="portal-brand-mark" aria-hidden="true"><Image src="/portal/logo.png" width={24} height={24} alt="" /></span>
+          <span className="portal-brand-mark" aria-hidden="true"><Image src="/portal/logo.png" width={35} height={35} alt="" /></span>
           <span>{messages.brand}</span>
         </Link>
         <nav className="portal-nav" aria-label={copy.navigation.primaryLabel}>
@@ -83,7 +113,7 @@ export function PortalHeader({ locale, active, signedIn: initialSignedIn = false
           {signedIn ? null : <Suspense fallback={<Link prefetch={false} className="portal-header-link" href={`/${locale}/portal/sign-in`}>{copy.signIn}</Link>}><AuthNavigationLink locale={locale} className="portal-header-link">{copy.signIn}</AuthNavigationLink></Suspense>}
           {signedIn ? <NotificationBell locale={locale} /> : null}
           {signedIn ? null : <Suspense fallback={<Link prefetch={false} className="portal-button portal-button-primary portal-header-cta" href={`/${locale}/portal/sign-up`}>{copy.navigation.getStarted}</Link>}><AuthNavigationLink locale={locale} mode="sign-up" className="portal-button portal-button-primary portal-header-cta">{copy.navigation.getStarted}</AuthNavigationLink></Suspense>}
-          {signedIn ? <AccountMenu locale={locale} displayName={displayName} avatarUrl={avatarUrl} labels={{ myLearning: copy.myLearning, settings: messages.account.settings, notifications: copy.notifications, signOut: messages.learning.signOut }} /> : null}
+          {signedIn ? <AccountMenu locale={locale} displayName={displayName} avatarUrl={scope ? scope.picture.src : avatarUrl} onAvatarError={scope ? undefined : imageFailed} labels={{ myLearning: copy.myLearning, settings: messages.account.settings, notifications: copy.notifications, signOut: messages.learning.signOut }} /> : null}
         </div>
       </div>
     </header>

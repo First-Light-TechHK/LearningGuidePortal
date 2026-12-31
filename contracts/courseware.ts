@@ -80,6 +80,46 @@ function validateValue(definition: CoursewareField, value: unknown): value is Co
   return definition.type === "boolean" ? typeof value === "boolean" : typeof value === "string" && value.length <= 240;
 }
 
+function fieldDefinition(value: unknown): value is CoursewareField {
+  if (!isObject(value) || typeof value.label !== "string" || typeof value.meaning !== "string" ||
+      (value.type !== "number" && value.type !== "string" && value.type !== "boolean") ||
+      (value.unit !== undefined && typeof value.unit !== "string") ||
+      (value.integer !== undefined && typeof value.integer !== "boolean")) return false;
+  const { min, max } = value;
+  if ((min !== undefined && (typeof min !== "number" || !Number.isFinite(min))) ||
+      (max !== undefined && (typeof max !== "number" || !Number.isFinite(max))) ||
+      (min !== undefined && max !== undefined && min > max)) return false;
+  return value.default === undefined || validateValue(value as CoursewareField, value.default);
+}
+
+function fieldDefinitions(value: unknown): value is Record<string, CoursewareField> {
+  return isObject(value) && Object.values(value).every(fieldDefinition);
+}
+
+function textValues(value: unknown): value is Record<string, string> {
+  return isObject(value) && Object.values(value).every(item => typeof item === "string");
+}
+
+export function parseCoursewareReference(value: unknown): CoursewareReference | null {
+  if (!isObject(value)) return null;
+  const { id, releaseId, versionId, coursewareId, label, recommend, scope, position, guide, manifest } = value;
+  if (typeof id !== "string" || !id.trim() || typeof releaseId !== "string" || !releaseId.trim() ||
+      typeof versionId !== "string" || !versionId.trim() || typeof coursewareId !== "string" || !coursewareId.trim() ||
+      typeof label !== "string" || typeof recommend !== "boolean" || (scope !== "lesson" && scope !== "course") ||
+      (position !== undefined && position !== "before" && position !== "after") ||
+      (guide != null && typeof guide !== "string") || !isObject(manifest)) return null;
+  const { protocol, entry, title, teachingNotes, inputs, outputs, actions } = manifest;
+  if ((protocol !== 0 && protocol !== 1) || typeof entry !== "string" || !coursewareFilePath(entry) ||
+      typeof title !== "string" || typeof teachingNotes !== "string" ||
+      !fieldDefinitions(inputs) || !fieldDefinitions(outputs) || !textValues(actions)) return null;
+  const overrides = values(inputs, value.inputs);
+  if (!overrides) return null;
+  return {
+    id, releaseId, versionId, coursewareId, label, recommend, scope, ...(position ? { position } : {}), guide: guide ?? "", inputs: overrides,
+    manifest: { protocol, entry, title, teachingNotes, inputs, outputs, actions },
+  };
+}
+
 function values(fields: Record<string, CoursewareField>, value: unknown): CoursewareValues | null {
   if (!isObject(value)) return null;
   const result: CoursewareValues = {};

@@ -45,9 +45,9 @@ export function createLessonBookmarkSyncStorage(baseKey: string, getStorage: () 
       clear();
       return true;
     },
-    // A loss of access rejects the entire pending event, including any newer
+    // A stale revision or loss of access rejects the entire pending event, including any newer
     // sample attached to it. A replacement event belongs to a different write.
-    discardDeniedRequest(request: LessonBookmarkInput) {
+    discardRejectedRequest(request: LessonBookmarkInput) {
       if (read()?.request?.clientEventId === request.clientEventId) clear();
     },
     clear,

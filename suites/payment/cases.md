@@ -3,7 +3,9 @@
 Black-box I/O against quote, checkout, demo confirm, trial, subscription, entitlement check, and `/api/payment/webhook`.
 Suite is active. Overlay select runs this product_command. PAY-01..07 Stripe internals stay specified.
 
-PAY-01..07 Stripe internals stay specified. Executable I/O covers the HTTP-visible subset in demo and webhook authenticity.
+The suite covers demo flows, webhook validation and subscription changes with provider doubles in `tests/io/subscription-management.test.ts`.
+
+The original unit file for the zero invoice, grace anchor, invoice after cancellation and overlapping entitlement cases is absent. Keep their unit trace entries as design obligations. A successful suite command cannot establish those four results.
 
 ## PAY-01 Trial zero invoice
 
@@ -28,7 +30,7 @@ PAY-01..07 Stripe internals stay specified. Executable I/O covers the HTTP-visib
 - Steps: Complete a demo trial twice; GET entitlements
 - Expected: `validTo` does not move; still trial, not a longer purchase
 - Title: Service-level $0 invoice.paid on a trialing subscription does not convert
-- Steps: `tests/unit/pay-invariants.test.ts` `convertStripeTrial(amountMinor: 0)` and `applyVerifiedStripeEvent` `$0` `subscription_create`
+- Steps: Design case only. Exercise `convertStripeTrial(amountMinor: 0)` and `applyVerifiedStripeEvent` `$0` `subscription_create`
 - Expected: source stays trial; no purchase subscription. This is the PAY-01 Stripe-internal lock, not HTTP.
 ## PAY-02 Upgrade source cancel
 
@@ -163,7 +165,7 @@ PAY-01..07 Stripe internals stay specified. Executable I/O covers the HTTP-visib
 ### Negative
 - Title: payment_failed for an unknown subscription
 - Steps: Signed `invoice.payment_failed` for a missing subscription
-- Expected: HTTP 500; entitlement stays false. The webhook cannot reconcile an unknown Stripe subscription in the I/O harness. Do not treat 200 or 400 as pass. Grace = original expiry + 3 days remains specified.
+- Expected: The original specification requires HTTP 500 and no entitlement grant. Its scope needs confirmation for unclassified invoices. In `tests/io/payment.test.ts` a renewal with an unavailable invoice returns 500 and payment_sync_failed. The fixture without a billing reason returns 200 with ignored=true. Neither grants access. The second fixture does not prove the original blanket 500 requirement.
 
 
 ### Edge
@@ -174,24 +176,30 @@ PAY-01..07 Stripe internals stay specified. Executable I/O covers the HTTP-visib
 - Steps: Signed `invoice.payment_failed` with no subscription
 - Expected: No entitlement grant
 - Title: Service-level graceEndsAt is original validTo + 3 days
-- Steps: `tests/unit/pay-invariants.test.ts` `markStripeSubscriptionGrace` after a paid 6-month term
+- Steps: Design case only. Exercise `markStripeSubscriptionGrace` after a paid 6-month term
 - Expected: `graceEndsAt = original validTo + 3 days`; paid validTo is not collapsed to now+3 days
-## PAY-07 Invoice unsets cancel
+## PAY-07 Paid renewal changes
 
 
 ### Functional
+- Title: A paid learner explicitly restores renewal before expiry
+- Steps: Cancel renewal, then POST `resume` for the same subscription before its original expiry.
+- Expected: HTTP 200 with active renewal, the original expiry and continued access.
 - Title: Cancel at period end keeps access
 - Steps: Complete a demo purchase; POST /api/subscription `cancel`; GET entitlements
 - Expected: HTTP 200; entitlement stays true until the period ends. `invoice.paid` must not clear cancel_at_period_end remains specified
 
 
 ### Negative
-- Title: A paid purchase cannot be resumed
-- Steps: Cancel; POST `resume`
-- Expected: HTTP 400; cannot be restored
+- Title: Expired subscriptions cannot be resumed
+- Steps: Expire the subscription and POST `resume`.
+- Expected: HTTP 400 with no provider update.
 
 
 ### Edge
+- Title: Lost responses and webhook races produce one cancellation
+- Steps: Retry after a lost provider response. Separately deliver the provider webhook before local confirmation.
+- Expected: The retry reuses the operation key and preserves expiry. The race produces one cancellation notice.
 - Title: Resume without a subscription id
 - Steps: POST /api/subscription `{ action: "resume" }`
 - Expected: HTTP 400
@@ -199,8 +207,8 @@ PAY-01..07 Stripe internals stay specified. Executable I/O covers the HTTP-visib
 - Steps: Complete a demo purchase; POST cancel twice; GET entitlements
 - Expected: Entitlement stays true until the period ends
 - Title: Service-level invoice.paid does not clear cancel_at_period_end
-- Steps: `tests/unit/pay-invariants.test.ts` cancel then `applyStripePaidInvoice` / `applyVerifiedStripeEvent` invoice.paid with `cancelAtPeriodEnd: false`
-- Expected: Local subscription remains `cancel_at_period_end`; paid purchase still cannot resume
+- Steps: Design case only. Exercise cancel then `applyStripePaidInvoice` / `applyVerifiedStripeEvent` invoice.paid with `cancelAtPeriodEnd: false`
+- Expected: The invoice alone leaves the subscription in `cancel_at_period_end`. Only an explicit request may restore renewal before expiry.
 ## PAY-08 Overlap delete
 
 
@@ -224,7 +232,7 @@ PAY-01..07 Stripe internals stay specified. Executable I/O covers the HTTP-visib
 - Steps: Complete a course plan; complete a covering category plan; GET /api/subscription
 - Expected: First plan row is still listed and not `expired`; course check stays allowed
 - Title: Service-level overlapping purchase expires the previous entitlement row
-- Steps: `tests/unit/pay-invariants.test.ts` course then category complete; read product.json entitlements
+- Steps: Design case only. Exercise course then category complete; read product.json entitlements
 - Expected: Previous entitlement id remains with `state=expired`; exactly one active row
 ## PAY-09 Device and repurchase
 

@@ -1,5 +1,6 @@
+import { changeSubscriptionBatch, purgeNoticeRows, readNotificationWindow, type SubscriptionBatch } from "@/repositories/notificationSchedulerRows";
 import { purgeInteractionEvents } from "./interactions";
-import { createNotificationInData, notificationEmailRow, purgeExpiredNotificationRecordsInData } from "./core";
+import { createNotificationInData, notificationEmailRow, purgeExpiredNotificationRecordsInData, RETENTION_DAYS } from "./core";
 import { dispatchPendingNotificationEmails, sendNotificationEmailForUser, type SendEmail } from "./email";
 import { editProductData, planDisplayName, planScopeName, readProductData } from "../productStore";
 import type { ProductData, ProductPlan, ProductSubscription, ProductUser } from "../productStore";
@@ -37,18 +38,19 @@ const DAY_MS = 86_400_000;
 
 type HktParts = { year: number; month: number; day: number; hour: number; minute: number };
 
+const formatter = new Intl.DateTimeFormat("en-GB", {
+  timeZone: HKT,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
 function hktParts(value: Date | string | number): HktParts | null {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return null;
-  const formatter = new Intl.DateTimeFormat("en-GB", {
-    timeZone: HKT,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
   const parts = Object.fromEntries(
     formatter.formatToParts(date).filter((part) => part.type !== "literal").map((part) => [part.type, part.value]),
   );
@@ -98,7 +100,7 @@ export function renewalReminderEligible(subscription: ProductSubscription): bool
   return true;
 }
 
-export function renewalReminderParams(plan: ProductPlan, subscription: ProductSubscription, user: ProductUser, data: ProductData): Record<string, unknown> {
+export function renewalReminderParams(plan: ProductPlan, subscription: ProductSubscription, user: Pick<ProductUser, "nickname">, data: Pick<SubscriptionBatch, "courses">): Record<string, unknown> {
   return {
     plan_name: planDisplayName(plan),
     scope_name: planScopeName(plan, data),
@@ -119,7 +121,11 @@ const RENEWAL_REMINDER_WINDOWS = [
   { daysBefore: RENEWAL_REMINDER_DAYS_BEFORE, templateId: "SUB_RENEWAL_REMINDER", stateKey: "renewalReminderDay" },
 ] as const;
 
-type NotificationJobData = ProductData & { notificationJobState?: NotificationJobState };
+function renewalEventKey(subscription: ProductSubscription, templateId: string) {
+  return `${subscription.id}:${subscription.validTo}:${templateId}`;
+}
+
+type NotificationJobData = Pick<ProductData, "subscriptions"> & { notificationJobState?: NotificationJobState };
 
 export type RenewalReminderSummary = {
   ran: boolean;
@@ -169,7 +175,10 @@ export async function runRenewalReminderJob(options: {
     return { ran: false, reason: "already_ran", due: 0, created: 0, emailsSent: 0, emailsFailed: 0, skipped: 0 };
   }
   // Read-only pre-check: a day with nothing due must not open a write transaction.
-  const snapshot = await readProductData();
+  // Each HKT day spans the preceding UTC afternoon and the target UTC day.
+  const days = RENEWAL_REMINDER_WINDOWS.flatMap(({ daysBefore }) =>
+    [daysBefore - 1, daysBefore].map(delta => new Date((dayNumber(day) + delta) * DAY_MS).toISOString().slice(0, 10)));
+  const snapshot = await readNotificationWindow(days) ?? await readProductData();
   const snapshotState = (snapshot as NotificationJobData).notificationJobState || {};
   // A deployment after today's D-5 run must still be able to send the newly
   // introduced D-30 window, without replaying the already-claimed D-5 window.
@@ -179,8 +188,8 @@ export async function runRenewalReminderJob(options: {
     return { ran: true, due: 0, created: 0, emailsSent: 0, emailsFailed: 0, skipped: 0 };
   }
 
-  const claim: RenewalClaim = await editProductData((data) => {
-    const state = ((data as NotificationJobData).notificationJobState ||= {});
+  const claimRenewals = (data: SubscriptionBatch): RenewalClaim => {
+    const state = (data.notificationJobState ||= {});
     const windows = RENEWAL_REMINDER_WINDOWS.filter((window) => options.force || state[window.stateKey] !== day);
     if (windows.length === 0) {
       return { ran: false, reason: "already_ran", due: 0, created: 0, skipped: 0, jobs: [] };
@@ -207,7 +216,7 @@ export async function runRenewalReminderJob(options: {
         const result = createNotificationInData(data, {
           userId: user.id,
           templateId: window.templateId,
-          eventKey: `${subscription.id}:${subscription.validTo}:${window.templateId}`,
+          eventKey: renewalEventKey(subscription, window.templateId),
           params,
           related: subscription.id,
           now: nowIso,
@@ -223,7 +232,12 @@ export async function runRenewalReminderJob(options: {
     }
     for (const window of windows) state[window.stateKey] = day;
     return { ran: true, due, created: jobs.length, skipped, jobs };
-  });
+  };
+  const claim = await changeSubscriptionBatch(days, undefined, subscription =>
+    renewalReminderEligible(subscription) ? RENEWAL_REMINDER_WINDOWS
+      .filter(window => isRenewalReminderDue(subscription.validTo, now, window.daysBefore))
+      .map(window => renewalEventKey(subscription, window.templateId)) : [], claimRenewals)
+    ?? await editProductData(claimRenewals);
 
   if (!claim.ran) {
     if (claim.reason === "already_ran") renewalDayRun = day;
@@ -277,11 +291,13 @@ export function subscriptionExpiryNotificationEligible(subscription: ProductSubs
     && currentTime - expiryTime <= SUBSCRIPTION_EXPIRY_NOTIFICATION_LOOKBACK_MS;
 }
 
+const expirySeparator = ":SUB_EXPIRED:";
+
 function subscriptionExpiryEventKey(subscription: ProductSubscription, expiredAt: string): string {
-  return `${subscription.id}:SUB_EXPIRED:${expiredAt}`;
+  return subscription.id + expirySeparator + expiredAt;
 }
 
-function hasSubscriptionExpiryEvent(data: ProductData, subscription: ProductSubscription, expiredAt: string): boolean {
+function hasSubscriptionExpiryEvent(data: Pick<ProductData, "notifications" | "notificationLog">, subscription: ProductSubscription, expiredAt: string): boolean {
   const eventKey = subscriptionExpiryEventKey(subscription, expiredAt);
   return data.notifications.some((item) => item.userId === subscription.userId && item.eventKey === eventKey && !item.isTest)
     || (data.notificationLog || []).some((item) => item.userId === subscription.userId && item.eventKey === eventKey && !item.isTest);
@@ -290,9 +306,12 @@ function hasSubscriptionExpiryEvent(data: ProductData, subscription: ProductSubs
 export async function runSubscriptionExpiryNotificationJob(options: { now?: Date | string } = {}): Promise<SubscriptionExpiryNotificationSummary> {
   const now = options.now instanceof Date ? options.now : new Date(options.now || Date.now());
   const nowIso = now.toISOString();
-  const snapshot = await readProductData();
+  const days = [new Date(now.getTime() - SUBSCRIPTION_EXPIRY_NOTIFICATION_LOOKBACK_MS).toISOString().slice(0, 10), nowIso.slice(0, 10)];
+  const snapshot = await readNotificationWindow(days, expirySeparator) ?? await readProductData();
   if (!snapshot.subscriptions.some((subscription) => {
     if (!subscriptionExpiryNotificationEligible(subscription, now)) return false;
+    // A covered query already checked the learner and both event ledgers.
+    if (!("users" in snapshot)) return true;
     const user = snapshot.users.find((item) => item.id === subscription.userId);
     return Boolean(user && user.status === "active" && !user.deactivatedAt && !user.mergedIntoUserId
       && !hasSubscriptionExpiryEvent(snapshot, subscription, subscriptionExpiryDate(subscription)!));
@@ -300,7 +319,7 @@ export async function runSubscriptionExpiryNotificationJob(options: { now?: Date
     return { ran: true, eligible: 0, created: 0, skipped: 0 };
   }
 
-  return editProductData((data): SubscriptionExpiryNotificationSummary => {
+  const createNotices = (data: SubscriptionBatch): SubscriptionExpiryNotificationSummary => {
     let eligible = 0;
     let created = 0;
     let skipped = 0;
@@ -330,7 +349,11 @@ export async function runSubscriptionExpiryNotificationJob(options: { now?: Date
       else skipped += 1;
     }
     return { ran: true, eligible, created, skipped };
-  });
+  };
+  return await changeSubscriptionBatch(days, expirySeparator, subscription =>
+    subscriptionExpiryNotificationEligible(subscription, now)
+      ? [subscriptionExpiryEventKey(subscription, subscriptionExpiryDate(subscription)!)] : [], createNotices)
+    ?? editProductData(createNotices);
 }
 
 export type RetentionSummary = {
@@ -347,7 +370,9 @@ export async function runNotificationRetentionJob(options: { now?: Date | string
   if (!options.force && retentionDayRun === day) {
     return { ran: false, reason: "already_ran", notifications: 0, logs: 0 };
   }
-  const result: RetentionSummary = await editProductData((data): RetentionSummary => {
+  const cutoff = new Date(now.getTime() - RETENTION_DAYS * DAY_MS);
+  const fast = await purgeNoticeRows(day, cutoff, options.force);
+  const result: RetentionSummary = fast ?? await editProductData((data): RetentionSummary => {
     const state = ((data as NotificationJobData).notificationJobState ||= {});
     if (!options.force && state.retentionDay === day) {
       return { ran: false, reason: "already_ran", notifications: 0, logs: 0 };
@@ -374,17 +399,22 @@ export async function runNotificationJobsOnce(options: {
   appUrl?: string;
   send?: SendEmail;
   force?: boolean;
+  shutdown?: AbortSignal;
 } = {}): Promise<NotificationJobsSummary> {
   const renewal = await runRenewalReminderJob(options);
+  options.shutdown?.throwIfAborted();
   const expiry = await runSubscriptionExpiryNotificationJob({ now: options.now });
+  options.shutdown?.throwIfAborted();
   const emails = await dispatchPendingNotificationEmails({ scope: "other", now: options.now, appUrl: options.appUrl, send: options.send });
+  options.shutdown?.throwIfAborted();
   const retention = await runNotificationRetentionJob({ now: options.now, force: options.force });
   return { renewal, emails, expiry, retention };
 }
 
 type SchedulerHolder = typeof globalThis & {
   __lgNotificationSchedulerTimer?: ReturnType<typeof setInterval>;
-  __lgNotificationSchedulerRunning?: boolean;
+  __lgNotificationSchedulerRunning?: Promise<void>;
+  __lgNotificationShutdown?: AbortController;
 };
 
 /**
@@ -396,10 +426,11 @@ type SchedulerHolder = typeof globalThis & {
 export function startNotificationScheduler(): void {
   const holder = globalThis as SchedulerHolder;
   if (holder.__lgNotificationSchedulerTimer) return;
+  const shutdown = new AbortController();
+  holder.__lgNotificationShutdown = shutdown;
   const timer = setInterval(() => {
     if (holder.__lgNotificationSchedulerRunning) return;
-    holder.__lgNotificationSchedulerRunning = true;
-    void runNotificationJobsOnce()
+    holder.__lgNotificationSchedulerRunning = runNotificationJobsOnce({ shutdown: shutdown.signal })
       .then((result) => {
         if (result.renewal.created > 0 || result.emails.attempted > 0 || result.expiry.created > 0 || result.retention.ran) {
           console.info(JSON.stringify({
@@ -411,17 +442,22 @@ export function startNotificationScheduler(): void {
           }));
         }
       })
-      .catch(() => console.info(JSON.stringify({ type: "notifications.jobs_failed" })))
-      .finally(() => { holder.__lgNotificationSchedulerRunning = false; });
+      .catch(() => { if (!shutdown.signal.aborted) console.info(JSON.stringify({ type: "notifications.jobs_failed" })); })
+      .finally(() => { holder.__lgNotificationSchedulerRunning = undefined; });
   }, NOTIFICATION_JOB_TICK_MS);
   timer.unref?.();
   holder.__lgNotificationSchedulerTimer = timer;
 }
 
-export function stopNotificationScheduler(): void {
+export function stopNotificationScheduler(): Promise<void> | undefined {
   const holder = globalThis as SchedulerHolder;
-  if (!holder.__lgNotificationSchedulerTimer) return;
-  clearInterval(holder.__lgNotificationSchedulerTimer);
-  holder.__lgNotificationSchedulerTimer = undefined;
-  holder.__lgNotificationSchedulerRunning = false;
+  if (holder.__lgNotificationSchedulerTimer) {
+    clearInterval(holder.__lgNotificationSchedulerTimer);
+    holder.__lgNotificationShutdown?.abort();
+    holder.__lgNotificationShutdown = undefined;
+    holder.__lgNotificationSchedulerTimer = undefined;
+  }
+  // Stop new stages now. Keep the pool open for the current stage, including
+  // the claim receipt after SMTP. The launcher's original deadline still wins.
+  return holder.__lgNotificationSchedulerRunning;
 }

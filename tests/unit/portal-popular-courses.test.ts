@@ -86,7 +86,7 @@ test("home page renders Popular Courses from Admin's published order and falls b
     plugins: [{ name: "popular-page-fixtures", setup(b) {
       b.onResolve({ filter: /^(next\/|@\/services\/(productStore|productAuth|adminCatalogue|persistence\/s3)$|@\/components\/portal\/(PortalFooter|PortalHeader|BannerCarousel|BannerSlides)$)/ }, args => ({ path: args.path, namespace: "fixture" }));
       b.onLoad({ filter: /.*/, namespace: "fixture" }, args => {
-        const contents = args.path.endsWith("productStore") ? "export async function listPublishedCourses(){return globalThis.portalPopularFixture.courses} export async function getPortalContent(){return {categories:[]}}"
+        const contents = args.path.endsWith("productStore") ? "export async function listPublishedCourses(){return globalThis.portalPopularFixture.courses} export async function getPortalContent(){return {categories:[],banners:{'en-GB':[],'zh-CN':[]}}}"
           : args.path.endsWith("productAuth") ? "export const currentProductUser=async()=>null"
           : args.path.endsWith("adminCatalogue") ? "export const adminCatalogueEnabled=()=>globalThis.portalPopularFixture.adminEnabled; export async function getPopularCourseIds(){const state=globalThis.portalPopularFixture;state.calls++;if(state.popular==='error')throw Object.assign(new Error('Admin popular unavailable'),{kind:'http',status:404});return state.popular} export async function getHomeBanners(){return {published:false,slides:null}}"
           : args.path.endsWith("/s3") ? "export async function signCourseMediaUrl(src){return src}"

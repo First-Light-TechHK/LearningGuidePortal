@@ -5,18 +5,17 @@ import { PortalProvider } from "./ui/PortalProvider";
 import { PortalButton } from "./ui/PortalButton";
 
 import Image from "next/image";
-import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { SubscriptionSelectionState } from "@/contracts/subscription-selection";
-import type { UpgradeQuoteDisplay } from "@/contracts/stripe-upgrade";
+import { formatSubscriptionDate } from "@/lib/hktDate";
 import { getMessages } from "@/lib/i18n/messages";
-import { subscriptionOrdersPath } from "@/lib/subscriptionOrdersPath";
+import { usePaymentAction } from "./usePaymentAction";
+import { paymentDeadline, paymentErrorText, PaymentRequestError, requestQuote } from "./paymentRequest";
 import { formatPlanPrice } from "@/lib/planPricing";
 import { PricingPlans } from "./PricingPlans";
 import { PurchasePanel } from "./PurchasePanel";
 
 type Props = Parameters<typeof PricingPlans>[0] & { selection: SubscriptionSelectionState };
-const dateLabel = (locale: Props["locale"], date: string) => new Date(date).toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
 function OwnedChip({ children, label }: { children: React.ReactNode; label?: string }) {
   return <span className="pricing-owned-chip">{children}{label && <small>{label}</small>}</span>;
@@ -39,8 +38,8 @@ function SubscriptionSummary({ locale, selection, categories, courseTitles }: Pr
   const price = everything?.amountMinor != null ? formatPlanPrice(locale, { amountMinor: everything.amountMinor, currency: everything.currency }) : null;
   const coverage = copy.coverage.replace("{count}", String(categories.length));
   const description = everything ? `${coverage} · ${everything.paymentPending ? copy.paymentPending : everything.renewal && price
-    ? copy.nextPayment.replace("{date}", dateLabel(locale, everything.validTo)).replace("{price}", price)
-    : copy.accessUntil.replace("{date}", dateLabel(locale, everything.validTo))}` : selection.categoryRenewals ? copy.separateRenewals : copy.separateDates;
+    ? copy.nextPayment.replace("{date}", formatSubscriptionDate(locale, everything.validTo)).replace("{price}", price)
+    : copy.accessUntil.replace("{date}", formatSubscriptionDate(locale, everything.validTo))}` : selection.categoryRenewals ? copy.separateRenewals : copy.separateDates;
   return <div className="pricing-ownership-summary" data-subscription-state={selection.kind}>
     <section className="pricing-owned-status">
       <Image src="/portal/subscription-selection/check.svg" width={48} height={48} alt=""/>
@@ -71,57 +70,47 @@ function ExpandedSelection({ locale, plans, categories, courseTitles, selection,
   const categoryCourses = courseTitles.filter(course => course.category === category);
   const source = selection.categorySubscription;
   const everythingPlan = plans.find(plan => plan.scope === "everything" && plan.device === "pc" && plan.termMonths === source?.termMonths);
-  const [quote, setQuote] = useState<(UpgradeQuoteDisplay & { resumePending?: boolean }) | null>(null);
+  const [quote, setQuote] = useState<Awaited<ReturnType<typeof requestQuote>> | null>(null);
   const [refresh, setRefresh] = useState(0);
-  const points = everythingPlan?.aiPoints ?? 0;
-  const addedPoints = Math.max(0, points - (source?.aiPoints || 0));
-  const [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const [blockingOrderId, setBlockingOrderId] = useState<string | null>(null);
-  const inFlight = useRef(false);
+  const [loading, setLoading] = useState(false), [quoteError, setQuoteError] = useState("");
+  const action = usePaymentAction(locale);
+  const busy = loading || action.busy;
+  const error = action.error || quoteError;
   useEffect(() => {
     const restore = (event: PageTransitionEvent) => {
-      if (event.persisted) { inFlight.current = false; setBusy(false); setRefresh(value => value + 1); }
+      if (event.persisted) setRefresh(value => value + 1);
     };
     window.addEventListener("pageshow", restore);
     return () => window.removeEventListener("pageshow", restore);
   }, []);
   useEffect(() => {
-    setQuote(null); setError(""); setBlockingOrderId(null);
-    if (!one || !source?.canUpgrade || !everythingPlan || everythingPlan.available === false) return;
+    setQuote(null); setQuoteError("");
+    if (!one || !source?.canUpgrade || !everythingPlan || everythingPlan.available === false) {
+      setLoading(false);
+      return;
+    }
     const controller = new AbortController();
+    const { signal } = controller;
     let timer: ReturnType<typeof setTimeout>;
-    setBusy(true);
-    void (async () => {
-      try {
-        const response = await fetch("/api/subscription/quote", { method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "upgrade", subscriptionId: source.id }) });
-        const data = await response.json() as { quote?: UpgradeQuoteDisplay; resumePending?: boolean; code?: keyof ReturnType<typeof getMessages>["paymentErrors"]; blockingOrderId?: string };
-        if (data.blockingOrderId && !controller.signal.aborted) setBlockingOrderId(data.blockingOrderId);
-        if (!response.ok || !data.quote || !Number.isSafeInteger(data.quote.amountMinor) || data.quote.amountMinor < 0 || !Number.isFinite(Date.parse(data.quote.expiresAt)) || Date.parse(data.quote.expiresAt) <= Date.now()) throw new Error(data.code && getMessages(locale).paymentErrors[data.code] || text.quoteError);
-        if (controller.signal.aborted) return;
-        setQuote({ ...data.quote, resumePending: data.resumePending });
-        timer = setTimeout(() => { setQuote(null); setRefresh(value => value + 1); }, Date.parse(data.quote.expiresAt) - Date.now());
-      } catch (failure) {
-        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : text.quoteError);
-      } finally { if (!controller.signal.aborted) setBusy(false); }
-    })();
+    setLoading(true);
+    void requestQuote(locale, { kind: "upgrade", subscriptionId: source.id }, paymentDeadline(signal)).then(result => {
+      if (signal.aborted) return;
+      setQuote(result);
+      timer = setTimeout(() => setRefresh(value => value + 1), Date.parse(result.expiresAt) - Date.now());
+    }).catch(failure => {
+      if (signal.aborted) return;
+      setQuoteError(paymentErrorText(locale, failure, text.quoteError));
+      if (failure instanceof PaymentRequestError && failure.retryable) {
+        window.addEventListener("focus", () => setRefresh(value => value + 1), { once: true, signal });
+      }
+    }).finally(() => { if (!signal.aborted) setLoading(false); });
     return () => { controller.abort(); clearTimeout(timer); };
   }, [one, source?.id, source?.canUpgrade, everythingPlan?.id, everythingPlan?.available, locale, refresh, text.quoteError]);
   const estimate = quote ? formatPlanPrice(locale, quote) : "—";
-  async function upgrade() {
-    if (inFlight.current || !quote || !source?.canUpgrade || everythingPlan?.available === false) return;
-    if (Date.parse(quote.expiresAt) <= Date.now()) { setQuote(null); setRefresh(value => value + 1); return; }
-    inFlight.current = true; setBusy(true); setError("");
-    try {
-      let destination = `/${locale}/portal/subscription/confirmation?quoteId=${encodeURIComponent(quote.id)}`;
-      if (quote.resumePending) {
-        const response = await fetch("/api/purchase/checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ quoteId: quote.id, locale, resumeOnly: true }) });
-        const result = await response.json() as { checkoutUrl?: string | null; error?: string; blockingOrderId?: string };
-        setBlockingOrderId(result.blockingOrderId || null);
-        if (!response.ok) throw new Error(result.error || text.quoteError);
-        destination = result.checkoutUrl || destination;
-      }
-      window.location.assign(destination);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : copy.unavailable); inFlight.current = false; setBusy(false); }
+  function upgrade() {
+    if (busy || !quote || !source?.canUpgrade || everythingPlan?.available === false) return;
+    const expired = Date.parse(quote.expiresAt) <= Date.now();
+    void action.begin({ kind: "upgrade", subscriptionId: source.id }, expired ? undefined : quote);
   }
   const termSwitch = <div className="pricing-term-switch" role="group" aria-label={copy.term}>{([6, 12] as const).map(value => <PortalButton htmlType="button" key={value} aria-pressed={term === value} onClick={() => setTerm(value)}>{value === 6 ? copy.sixMonths : copy.year}</PortalButton>)}</div>;
   return <div className={`pricing-comparison-wrap pricing-selection--${selection.kind}`} data-subscription-state={selection.kind}>
@@ -130,20 +119,20 @@ function ExpandedSelection({ locale, plans, categories, courseTitles, selection,
     <div className={`pricing-comparison ${!one ? "pricing-comparison--last" : ""}`}>
       {one && <article className="pricing-design-card pricing-design-card--everything pricing-upgrade-card" data-selected={selectedScope === "everything"} onClick={() => setSelectedScope("everything")} onFocusCapture={() => setSelectedScope("everything")}>
         <div className="pricing-card-tags"><span>{copy.recommended}</span><span className="pricing-saving">{text.extraCategories.replace("{count}", String(remaining.length))}</span></div>
-        <header className="pricing-card-heading"><h2>{text.upgrade}</h2><p>{source ? text.upgradeDescription.replace("{count}", String(remaining.length)).replace("{date}", dateLabel(locale, source.validTo)) : text.upgradeUnavailable}</p></header>
+        <header className="pricing-card-heading"><h2>{text.upgrade}</h2><p>{source ? text.upgradeDescription.replace("{count}", String(remaining.length)).replace("{date}", formatSubscriptionDate(locale, source.validTo)) : text.upgradeUnavailable}</p></header>
         <div className="pricing-selection-price" aria-live="polite"><div className="pricing-card-price"><strong>{estimate}</strong></div><small>{busy && !quote ? text.quoteLoading : text.estimate.replace("{days}", String(source?.remainingDays || 0))}</small></div>
         <div className="pricing-card-includes"><p>{text.allIncluded}</p><div className="pricing-category-switch pricing-category-switch--all">{[...owned, ...remaining].map(item => selection.ownedCategoryIds.includes(item.id) ? <OwnedChip key={item.id} label={text.owned}>{item.labels[locale]}</OwnedChip> : <span className="pricing-included-chip" key={item.id}>{item.labels[locale]}</span>)}</div>
           <div className="pricing-card-course-list"><p>{copy.courseSummary.replace("{courses}", String(courseTitles.length)).replace("{categories}", String(categories.length))} · <a href={`/${locale}/portal/courses`}>{copy.viewAll}</a></p><small>{copy.newEverything}</small></div></div>
-        <ul className="pricing-card-benefits"><li><span>{copy.points}</span><strong>{points.toLocaleString(locale, { useGrouping: true })} (+{addedPoints.toLocaleString(locale, { useGrouping: true })})</strong></li></ul>
-        <div className="pricing-upgrade-action">{blockingOrderId && <p><Link href={subscriptionOrdersPath(locale, blockingOrderId)}>{getMessages(locale).orderManagement.viewOrders}</Link></p>}{error && <><p role="alert" className="portal-form-error">{error}</p><PortalButton htmlType="button" disabled={busy} onClick={() => setRefresh(value => value + 1)}>{text.quoteRetry}</PortalButton></>}{!source?.canUpgrade ? <p role="status">{text.upgradeUnavailable}</p> : (!everythingPlan || everythingPlan.available === false) && <p role="status">{copy.unavailable}</p>}<PortalButton htmlType="button" loading={busy} disabled={busy || !quote || !source?.canUpgrade || !everythingPlan || everythingPlan.available === false} onClick={() => void upgrade()}>{busy ? getMessages(locale).learning.processing : text.upgradeAction.replace("{price}", estimate)}</PortalButton></div>
+        <ul className="pricing-card-benefits"><li><span>{copy.aiTutor}</span><strong>{copy.tutorIncluded}</strong></li></ul>
+        <div className="pricing-upgrade-action">{error && <><p role="alert" className="portal-form-error">{error}</p><PortalButton htmlType="button" disabled={busy} onClick={() => { action.clearError(); setRefresh(value => value + 1); }}>{text.quoteRetry}</PortalButton></>}{!source?.canUpgrade ? <p role="status">{text.upgradeUnavailable}</p> : (!everythingPlan || everythingPlan.available === false) && <p role="status">{copy.unavailable}</p>}<PortalButton htmlType="button" loading={busy} disabled={busy || !quote || !source?.canUpgrade || !everythingPlan || everythingPlan.available === false} onClick={() => void upgrade()}>{busy ? getMessages(locale).learning.processing : text.upgradeAction.replace("{price}", estimate)}</PortalButton></div>
       </article>}
       <article className={`pricing-design-card pricing-design-card--category ${!one ? "pricing-last-category" : ""}`} data-selected={selectedScope === "category"} onClick={() => setSelectedScope("category")} onFocusCapture={() => setSelectedScope("category")}>
         {one && <div className="pricing-card-tags"/>}
         <header className="pricing-card-heading"><h2>{one ? text.addCategory : text.addTitle.replace("{category}", categoryName)}</h2><p>{one ? text.addDescription : text.lastDescription}</p></header>
         <div className="pricing-selection-price"><div className="pricing-selection-price-row"><div className="pricing-card-price"><strong>{categoryPrice || "—"}</strong></div>{termSwitch}</div></div>
         <div className="pricing-card-includes"><p>{one ? copy.chooseCategory : text.lastCategory}</p><div className="pricing-category-switch" role="group" aria-label={copy.category}>{[...owned, ...remaining].map(item => selection.ownedCategoryIds.includes(item.id) ? <OwnedChip key={item.id} label={text.owned}>{item.labels[locale]}</OwnedChip> : <PortalButton htmlType="button" key={item.id} disabled={!selectable(item.id)} aria-pressed={category === item.id} onClick={() => setCategory(item.id)}>{item.labels[locale]}</PortalButton>)}</div>
-          <div className="pricing-card-course-list"><p>{copy.categorySummary.replace("{count}", String(categoryCourses.length)).replace("{titles}", categoryCourses.map(item => item.title).join(", "))}</p><small>{copy.newCategory}</small></div></div>
-        <ul className="pricing-card-benefits"><li><span>{copy.points}</span><strong>{(categoryPlan?.aiPoints ?? 0).toLocaleString(locale)}</strong></li></ul>
+          <div className="pricing-card-course-list"><p>{copy.categorySummary.replace("{count}", String(categoryCourses.length)).replace("{titles}", categoryCourses.map(item => item.title).join(copy.courseSeparator))}</p><small>{copy.newCategory}</small></div></div>
+        <ul className="pricing-card-benefits"><li><span>{copy.aiTutor}</span><strong>{copy.tutorIncluded}</strong></li></ul>
         {one && <div className="pricing-upgrade-note"><Image src="/portal/subscription-selection/note.svg" width={16} height={16} alt=""/><p>{text.upgradeNote}</p></div>}
         {categoryPlan && categoryPrice ? <PurchasePanel key={categoryPlan.id} locale={locale} courseId="*" plans={[categoryPlan]} compact allowTrial={false} copy={{ buy: text.addAction.replace("{category}", categoryName).replace("{price}", categoryPrice), choosePlan: copy.term, startTrial: "" }}/> : <p role="status">{copy.unavailable}</p>}
       </article>

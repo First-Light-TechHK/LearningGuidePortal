@@ -200,6 +200,65 @@ test("a successful SMTP send creates no email log", async () => {
   assert.equal("logId" in result, false);
 });
 
+test("shutdown waits for SMTP and its claim receipt before closing the store", { timeout: 10000 }, async t => {
+  const user = await cleanUser("mail-drain@example.test");
+  const eventKey = "failed:drain:1";
+  await notifications.emitNotificationEvent({
+    eventType: "SUB_RENEWAL_FAILED", userId: user.id, eventKey,
+    params: { plan_name: "Everything", scope_name: "Everything", renewal_amount: 1000, grace_end_date: new Date().toISOString() },
+  });
+  const entered = Promise.withResolvers<void>();
+  const delivered = Promise.withResolvers<void>();
+  const locked = Promise.withResolvers<void>();
+  const commit = Promise.withResolvers<void>();
+  const sends: string[] = [];
+  t.mock.method(nodemailer, "createTransport", () => ({
+    sendMail: async (message: Mail) => {
+      sends.push(message.to);
+      entered.resolve();
+      await delivered.promise;
+      return { accepted: [message.to], rejected: [] };
+    }
+  }));
+  let releaseStore: Promise<unknown> | undefined;
+  let stopped = false;
+  try {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    scheduler.startNotificationScheduler();
+    t.mock.timers.tick(scheduler.NOTIFICATION_JOB_TICK_MS);
+    await entered.promise;
+    const read = async () => (await store.readProductData()).notifications.find(n => n.eventKey === eventKey)!;
+    assert.ok("emailClaimedAt" in await read());
+    releaseStore = store.editProductData(async () => {
+      locked.resolve();
+      await commit.promise;
+    });
+    await locked.promise;
+    const stopping = Promise.resolve(scheduler.stopNotificationScheduler()).then(() => { stopped = true; });
+    await Promise.resolve();
+    const stoppedDuringSend = stopped;
+    delivered.resolve();
+    // A provider receipt alone is insufficient. The write queue still
+    // holds the local claim completion behind the transaction above.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const stoppedBeforeCommit = stopped;
+    commit.resolve();
+    await releaseStore;
+    await stopping;
+    assert.equal(stoppedDuringSend, false);
+    assert.equal(stoppedBeforeCommit, false);
+    assert.equal("emailClaimedAt" in await read(), false);
+    assert.equal("params" in await read(), false);
+    await email.dispatchPendingNotificationEmails({ now: new Date(Date.now() + 11 * 60_000), appUrl: APP_URL });
+    assert.deepEqual(sends, [user.email]);
+  } finally {
+    delivered.resolve();
+    commit.resolve();
+    await releaseStore;
+    await scheduler.stopNotificationScheduler();
+  }
+});
+
 test("an SMTP failure keeps the in-app message without logging or resending the email", async () => {
   const user = await cleanUser("email-failed@example.test");
   const event = await notifications.emitNotificationEvent({
@@ -320,6 +379,74 @@ test("renewal reminder is skipped when auto-renewal is off, six days out, or bef
   assert.equal(data.notifications.some((item) => item.userId === off.id && item.templateId === "SUB_RENEWAL_REMINDER"), false);
   assert.equal(data.notifications.some((item) => item.userId === sixDays.id && item.templateId === "SUB_RENEWAL_REMINDER"), false);
   assert.equal(data.notifications.some((item) => item.userId === due.id && item.templateId === "SUB_RENEWAL_REMINDER"), true);
+});
+
+test("D-30 and D-5 use the Hong Kong renewal day in both inbox languages and captured SMTP text and HTML", async () => {
+  const validTo = "2027-04-13T18:00:00Z"; // 02:00 HKT on 14 April.
+  const recipients: Array<{
+    user: Awaited<ReturnType<typeof cleanUser>>;
+    subscription: Awaited<ReturnType<typeof activeSubscription>>;
+    locale: "en-GB" | "zh-CN";
+  }> = [];
+  for (const locale of ["en-GB", "zh-CN"] as const) {
+    const user = await cleanUser(`hkt-renewal-${locale.toLowerCase()}@example.test`);
+    await store.editProductData(data => { data.users.find(row => row.id === user.id)!.locale = locale; });
+    const subscription = await activeSubscription(user.id, { validTo });
+    assert.equal(scheduler.renewalReminderEligible(subscription), true);
+    assert.equal(scheduler.renewalReminderEligible({ ...subscription, supersededBy: "upgrade" }), false);
+    recipients.push({ user, subscription, locale });
+  }
+  const april = { "en-GB": "14 Apr 2027", "zh-CN": "2027年4月14日", emailEnglish: "14 April 2027" };
+  const october = { "en-GB": "14 Oct 2027", "zh-CN": "2027年10月14日", emailEnglish: "14 October 2027" };
+  const nextValidTo = "2027-10-13T18:00:00Z";
+  for (const [end, dates, days, day, previousDay] of [
+    [validTo, april, 30, "2027-03-15", "2027-03-14"],
+    [validTo, april, 5, "2027-04-09", "2027-04-08"],
+    [nextValidTo, october, 30, "2027-09-14", "2027-09-13"],
+    [nextValidTo, october, 5, "2027-10-09", "2027-10-08"],
+  ] as const) {
+    if (end === nextValidTo && days === 30) {
+      await store.editProductData(data => {
+        for (const { subscription } of recipients) {
+          data.subscriptions.find(row => row.id === subscription.id)!.validTo = nextValidTo;
+        }
+      });
+    }
+    const templateId = days === 30 ? "SUB_RENEWAL_REMINDER_D30" : "SUB_RENEWAL_REMINDER";
+    const now = new Date(`${day}T02:00:00.000Z`);
+    const before = mails.length;
+    assert.equal(scheduler.isRenewalReminderDue(end, now, days), true);
+    const early = await scheduler.runRenewalReminderJob({ now: `${previousDay}T02:00:00.000Z`, appUrl: APP_URL });
+    assert.equal(early.created, 0, "the UTC date must not trigger reminders a day early");
+    const beforeTen = await scheduler.runRenewalReminderJob({ now: `${day}T01:59:59Z`, appUrl: APP_URL });
+    assert.equal(beforeTen.reason, "before_window");
+    assert.equal(mails.length, before);
+
+    const run = await scheduler.runRenewalReminderJob({ now, appUrl: APP_URL });
+    assert.equal(run.created, recipients.length);
+    assert.equal(run.emailsSent, recipients.length);
+    const replay = await scheduler.runRenewalReminderJob({ now, force: true, appUrl: APP_URL });
+    assert.equal(replay.created, 0);
+    const sent = mails.slice(before);
+    assert.equal(sent.length, recipients.length);
+    const data = await store.readProductData();
+    for (const { user, subscription, locale } of recipients) {
+      const rows = data.notifications.filter(row => row.userId === user.id && row.templateId === templateId &&
+        row.eventKey === `${subscription.id}:${end}:${templateId}`);
+      assert.equal(rows.length, 1);
+      assert.equal(data.subscriptions.find(row => row.id === subscription.id)?.validTo, end);
+      const mail = sent.find(item => item.to === user.email);
+      assert.ok(mail?.html);
+      const emailDate = locale === "en-GB" ? dates.emailEnglish : dates[locale];
+      for (const [body, expected] of [[mail.text, emailDate], [mail.html, emailDate], [rows[0].body, dates[locale]]] as const) {
+        assert.ok(body.includes(expected), `${templateId} ${locale} must show the Hong Kong renewal day: ${expected}`);
+        assert.doesNotMatch(body, /13 (?:Apr(?:il)?|Oct(?:ober)?) 2027|2027年(?:4|10)月13日/);
+      }
+      for (const language of ["en-GB", "zh-CN"] as const) {
+        assert.ok(rows[0].copies?.[language]?.body.includes(dates[language]));
+      }
+    }
+  }
 });
 
 test("subscription expiry notices cover cancellation and grace after a learner read, but not an auto-renewing pending period", async () => {

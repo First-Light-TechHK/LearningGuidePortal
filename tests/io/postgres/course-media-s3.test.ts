@@ -7,9 +7,11 @@ import { once } from "node:events";
 import { setTimeout as wait } from "node:timers/promises";
 import test from "node:test";
 import { Client } from "pg";
+import { measurePoolBytes } from "./poolBytes";
 import { defaultData } from "@/services/productDefaults";
 import { getPool, ensureSchema, postgresSsl, query } from "@/services/persistence/db";
 import { serveCourseMedia, STORED_RANGE_CHUNK_BYTES } from "@/services/courseMedia";
+import { vfsRemove } from "@/services/persistence/vfs";
 import { s3MediaMetadata, s3OpenMediaRange } from "@/services/persistence/s3";
 
 // Use the AWS SDK over a loopback HTTP connection. Never download a real object,
@@ -45,8 +47,28 @@ function objectStore() {
   let thumbnailAvailable = false;
   const heads: string[] = [];
   const faults: string[] = [];
+  const objects = new Set(["qa/remove/first", "qa/remove/second", "qa/keep"]);
+  let rejectSecond = true;
   const server = createServer((request, response) => {
-    const key = new URL(request.url!, "http://localhost").pathname;
+    const url = new URL(request.url!, "http://localhost");
+    const key = url.pathname;
+    if (request.method === "POST" && url.searchParams.has("delete")) {
+      let xml = "";
+      request.setEncoding("utf8");
+      request.on("data", chunk => { xml += chunk; });
+      request.on("end", () => {
+        let errors = "";
+        for (const [, name] of xml.matchAll(/<Key>([^<]+)<\/Key>/g)) {
+          if (rejectSecond && name === "qa/remove/second") {
+            errors += "<Error><Key>" + name + "</Key><Code>AccessDenied</Code></Error>";
+            rejectSecond = false;
+          } else objects.delete(name);
+        }
+        response.writeHead(200, { "Content-Type": "application/xml" }).end(
+          '<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">' + errors + "</DeleteResult>");
+      });
+      return;
+    }
     if (request.method === "HEAD") heads.push(key);
     if (key.includes("/" + thumbnailId + ".") || key.includes("/" + retryThumbnailId + ".")) {
       const isThumbnail = key.endsWith(".png");
@@ -107,7 +129,7 @@ function objectStore() {
     }
     if (!response.destroyed) response.end();
   }
-  return { server, heads, enableThumbnail: () => { thumbnailAvailable = true; },
+  return { server, objects, heads, enableThumbnail: () => { thumbnailAvailable = true; },
     stats: () => ({ active, peak, cancelled, requests, sent, maxRange, faults }) };
 }
 
@@ -118,7 +140,7 @@ test("PostgreSQL index → AWS SDK → streaming media under contention and canc
   const schema = "media_" + randomUUID().replaceAll("-", "");
   const client = new Client({ connectionString: db, ssl: postgresSsl(db) });
   await client.connect();
-  const { server, stats, heads, enableThumbnail } = objectStore();
+  const { server, objects, stats, heads, enableThumbnail } = objectStore();
   t.after(async () => {
     server.closeAllConnections();
     server.close();
@@ -159,6 +181,7 @@ test("PostgreSQL index → AWS SDK → streaming media under contention and canc
       { id: "unknown", title: "Unavailable video", type: "video", triggerTime: 3, url: thumbnailUrl(unknownVideoId) },
     ],
   }];
+  const received = measurePoolBytes(t, getPool());
   await ensureSchema();
   await query("INSERT INTO app_files(path,storage,content) VALUES ('learning_guide/product.json','db',$1)", [JSON.stringify(product)]);
   await query("INSERT INTO app_files(path,storage,s3_key,byte_size) VALUES ($1,'s3','qa/movie.bin',$2)",
@@ -313,5 +336,124 @@ test("PostgreSQL index → AWS SDK → streaming media under contention and canc
     assert.equal(range.status, 206);
     assert.equal(range.headers.get("content-range"), `bytes 100-255/${size}`);
     assert.deepEqual(Buffer.from(await range.arrayBuffer()), chunk.subarray(100, 256));
+  });
+
+  await t.test("indexed local media rereads grants without reading the learner's history", async () => {
+    const { editProductData } = await import("@/repositories/productRepository");
+    const { createSession } = await import("@/services/productStore");
+    const route = await import("@/app/api/course-media/[courseId]/[assetId]/route");
+    const { token } = await createSession(learnerId);
+    await editProductData(() => {});
+    const [{ ordered_rows: ordered }] = (await client.query(
+      `SELECT ordered_rows FROM ${schema}.product_row_state`)).rows;
+    assert.equal(ordered, true);
+
+    const request = (method: "GET" | "HEAD", headers: Record<string, string> = {}, signedIn = true) => route[method](
+      new Request("http://learner.media.test" + url, {
+        method, headers: { ...headers, ...(signedIn ? { cookie: "learning_guide_session=" + token } : {}) },
+      }),
+      { params: Promise.resolve({ courseId: course.id, assetId: id }) },
+    );
+    const get = async (start: number, end: number, throughRoute = false) => {
+      const headers = { Range: `bytes=${start}-${end}` };
+      const response = throughRoute ? await request("GET", headers) : await serveCourseMedia(
+        new Request("http://learner.media.test" + url, { headers }), learner, course.id, id,
+      );
+      assert.equal(response.status, 206);
+      assert.equal(response.headers.get("content-range"), `bytes ${start}-${end}/${size}`);
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), chunk.subarray(start, end + 1));
+    };
+    const at = "2025-01-01T00:00:00Z";
+    const lessonId = course.sections[0].lessons[1].id;
+    await get(100, 255);
+    const cold = received();
+    await get(160, 175);
+    const small = received() - cold;
+    const routeCold = received();
+    await get(160, 175, true);
+    const routeSmall = received() - routeCold;
+    await editProductData(data => {
+      data.studyRecords.push({ id: "media-history", userId: learnerId, courseId: course.id, startedAt: at, updatedAt: at,
+        currentLessonId: lessonId, totalSeconds: 800, progress: 0, completedAt: null, accessContext: "entitled" });
+      for (let i = 0; i < 800; i++) data.studyEvents.push({ id: `history-${i}`, clientEventId: `event-${i}`,
+        userId: learnerId, courseId: course.id, lessonId, event: "video_progress", seconds: i, createdAt: at,
+        accessContext: "entitled" });
+    });
+    const counts = () => client.query<{ count: number }>(
+      `SELECT count(*)::int FROM ${schema}.orm_rows WHERE table_name='studyEvents' AND payload->>'userId'=$1`,
+      [learnerId]).then(result => result.rows[0].count);
+    assert.equal(await counts(), 800);
+    const warm = received();
+    await get(160, 175);
+    const large = received() - warm;
+    const routeWarm = received();
+    await get(160, 175, true);
+    const routeLarge = received() - routeWarm;
+    t.diagnostic("Local paid Range PostgreSQL socket bytes before/after 800 events: " + JSON.stringify({ small, large, routeSmall, routeLarge }));
+
+    const head = await request("HEAD", { Range: "bytes=100-255" });
+    assert.equal(head.status, 200);
+    assert.equal(head.body, null);
+    assert.equal(head.headers.get("content-length"), String(size));
+    const invalid = await request("GET", { Range: `bytes=${size}-` });
+    assert.equal(invalid.status, 416);
+    assert.equal(invalid.headers.get("content-range"), `bytes */${size}`);
+    assert.equal((await invalid.arrayBuffer()).byteLength, 0);
+    const staleRange = await request("GET", { Range: "bytes=100-255", "If-Range": '"old"' });
+    assert.equal(staleRange.status, 200);
+    assert.equal(staleRange.headers.get("content-length"), String(size));
+    assert.equal(staleRange.headers.get("content-range"), null);
+    await staleRange.body!.cancel();
+
+    const setGrant = async (scope: string, scopeId: string, state = "active", until = "2099-01-01T00:00:00Z") => {
+      await client.query(`UPDATE ${schema}.orm_rows SET payload=payload || $1::jsonb
+        WHERE table_name='entitlements' AND id='media-grant'`, [{ scope, scopeId, state, validTo: until }]);
+      const { rows } = await client.query(`SELECT payload->>'state' AS state, payload->>'validTo' AS "validTo"
+        FROM ${schema}.orm_rows WHERE table_name='entitlements' AND id='media-grant'`);
+      assert.deepEqual(rows, [{ state, validTo: until }]);
+    };
+    await setGrant("category", course.category!);
+    await get(100, 255);
+    await setGrant("category", "unrelated-category");
+    assert.equal((await request("GET", { Range: "bytes=100-255" })).status, 404);
+    await setGrant("everything", "*");
+    await get(100, 255);
+    await setGrant("course", course.id, "active", "2025-01-01T00:00:00Z");
+    assert.equal((await request("HEAD")).status, 404);
+    await setGrant("course", course.id, "revoked");
+    assert.equal((await request("GET", { Range: "bytes=160-175" })).status, 404);
+    assert.equal((await request("GET", {}, false)).status, 404);
+
+    // A compatibility document, even an empty one, is authoritative over the row.
+    await setGrant("course", course.id);
+    await client.query(`INSERT INTO ${schema}.orm_rows(table_name,id,payload)
+      VALUES ('doc:entitlements','entitlements','[]')`);
+    assert.equal((await request("GET", { Range: "bytes=100-255" })).status, 404);
+    await client.query(`DELETE FROM ${schema}.orm_rows WHERE table_name='doc:entitlements' AND id='entitlements'`);
+    await get(100, 255);
+
+    await client.query(`UPDATE ${schema}.orm_rows SET payload=jsonb_set(payload,'{status}','"archived"')
+      WHERE table_name='courses' AND id=$1`, [course.id]);
+    assert.equal((await request("GET", { Range: "bytes=160-175" })).status, 404);
+    assert.equal(await counts(), 800);
+    assert.ok(small > 0 && large > 0 && large - small < 16 * 1024, `unrelated study history was transferred: ${small} → ${large}`);
+  });
+
+  await t.test("an HTTP 200 with S3 delete errors leaves the index retryable, including already absent keys", async () => {
+    const root = process.cwd();
+    const remove = () => vfsRemove(root, root + "/remove");
+    const paths = async () => (await query<{ path: string }>(
+      "SELECT path FROM app_files WHERE path LIKE 'remove/%' OR path='keep' ORDER BY path")).rows.map(row => row.path);
+    await query("INSERT INTO app_files(path, storage, s3_key) VALUES " +
+      "('remove/first','s3','qa/remove/first'),('remove/second','s3','qa/remove/second'),('keep','s3','qa/keep')");
+    const failure = await remove().then(() => null, (error: Error) => error);
+    assert.deepEqual([...objects].sort(), ["qa/keep", "qa/remove/second"]);
+    assert.deepEqual(await paths(), ["keep", "remove/first", "remove/second"]);
+    assert.ok(failure instanceof Error);
+    assert.doesNotMatch(failure.message, /qa\//);
+    await remove();
+    await remove();
+    assert.deepEqual([...objects], ["qa/keep"]);
+    assert.deepEqual(await paths(), ["keep"]);
   });
 });

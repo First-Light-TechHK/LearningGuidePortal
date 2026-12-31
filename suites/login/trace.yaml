@@ -79,3 +79,27 @@ items:
     level: integration
     case_id: AUTH-06/io/edge
     type: edge
+  - function_id: AUTH-04
+    level: integration
+    case_id: AUTH-04/admin-registration/functional
+    type: functional
+  - function_id: AUTH-04
+    level: integration
+    case_id: AUTH-04/admin-registration/negative
+    type: negative
+  - function_id: AUTH-04
+    level: integration
+    case_id: AUTH-04/admin-registration/edge
+    type: edge
+  - function_id: AUTH-07
+    level: integration
+    case_id: AUTH-07/consent/functional
+    type: functional
+  - function_id: AUTH-07
+    level: integration
+    case_id: AUTH-07/consent/negative
+    type: negative
+  - function_id: AUTH-07
+    level: integration
+    case_id: AUTH-07/consent/edge
+    type: edge

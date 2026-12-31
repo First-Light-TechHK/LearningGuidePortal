@@ -1,7 +1,7 @@
 import type Stripe from "stripe";
 import type { CheckoutPaymentAttempt } from "@/contracts/payment";
 import { applyVerifiedStripeEvent, stripeOrderContext, assertStripeUpgradeAllowed, listPendingStripeCategoryCheckouts } from "./productStore";
-import { getStripe } from "./stripeClient";
+import { getStripe, isUsdCheckout } from "./stripeClient";
 import { assertStripeEnvironment } from "./stripeSandboxEnvironment";
 import { assertPurchasedPeriod } from "./stripePrices";
 import type { CheckWebhookEnvironment } from "./stripeWebhookEnvironment";
@@ -59,7 +59,7 @@ export async function reconcileStripeCheckoutAttempt(event: Stripe.PaymentIntent
       || (charge && charge !== identifier(intent.latest_charge))) return { ignored: true };
     const failureReason = error.decline_code === "insufficient_funds" ? "insufficient_funds"
       : error.code === "card_declined" ? "card_declined" : "payment_failed";
-    attempt = { state: "failed", attemptedAt, paymentIntentId: intent.id, failureReason, canRetry: session.status === "open" };
+    attempt = { state: "failed", attemptedAt, paymentIntentId: intent.id, failureReason, canRetry: session.status === "open" && isUsdCheckout(session) };
   } else {
     if (intent.status !== "processing" && intent.status !== "succeeded") return { ignored: true };
     attempt = { state: intent.status === "succeeded" ? "synchronising" : "processing", attemptedAt, paymentIntentId: intent.id, canRetry: false };
@@ -99,6 +99,11 @@ export async function reconcileRetrievedCheckout(event: CheckoutEvent, session: 
   if (session.metadata?.app !== "learning_guide") return { ignored: true };
   const context = await stripeOrderContext(session.metadata.orderId);
   if (!context) throw new Error("Order is not available yet.");
+  if (context.order.historicalResolution && context.order.stripeCheckoutSessionId === session.id) return { duplicate: true };
+  if (session.status === "expired" && session.payment_status === "paid") throw new Error("Checkout status mismatch.");
+  if (session.payment_status === "paid" && session.presentment_details
+    && (session.presentment_details.presentment_currency !== context.order.currency
+      || session.presentment_details.presentment_amount !== session.amount_total)) throw new Error("Checkout presentment mismatch.");
   if (context.order.upgradeCredit) return reconcileCreditUpgradeCheckout(event, session, context.order);
   const { order } = context;
   if (session.metadata.userId !== order.userId || session.metadata.quoteId !== order.quoteId || session.metadata.planId !== order.planId

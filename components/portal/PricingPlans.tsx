@@ -14,6 +14,11 @@ import type { PortalCategory } from "@/lib/portalContent";
 type Plan = { alreadySubscribed?: boolean; available?: boolean; id: string; name: string; termMonths: 6 | 12; device: "pc" | "mobile"; amountMinor: number; currency: string; aiPoints?: number; scope?: string; scopeId?: string | null; category?: string | null };
 type Copy = ReturnType<typeof getMessages>["pricingDesign"];
 
+function cardPrice(locale: Locale, plan: { amountMinor: number; currency: string }) {
+  const price = formatPlanPrice(locale, plan);
+  return plan.amountMinor % 100 === 0 ? price.replace(/\.00$/, "") : price;
+}
+
 export function PricingPlans(props: Parameters<typeof PricingPlansContent>[0]) {
   return <PortalProvider locale={props.locale}><PricingPlansContent {...props}/></PortalProvider>;
 }
@@ -33,7 +38,7 @@ function PricingPlansContent({ locale, plans, categories, courseTitles, selected
     {([6, 12] as const).map(value => <PortalButton htmlType="button" key={value} aria-pressed={term === value} onClick={() => setTerm(value)}>{value === 12 ? copy.year : copy.sixMonths}</PortalButton>)}
   </div></div><div className="pricing-comparison">{(["everything", "category"] as const).map(scope => {
     const plan = plans.find(item => item.scope === scope && item.device === "pc" && item.termMonths === term && (scope === "everything" || (item.scopeId || item.category) === category));
-    const price = plan && plan.available !== false ? formatPlanPrice(locale, plan) : null;
+    const price = plan && plan.available !== false ? cardPrice(locale, plan) : null;
     const categoryPrices = categories.map(item => plans.find(candidate => candidate.scope === "category" && candidate.device === "pc" && candidate.termMonths === term && (candidate.scopeId || candidate.category) === item.id && candidate.currency === plan?.currency && candidate.available !== false));
     const comparisonAmount = categoryPrices.length && categoryPrices.every(Boolean) ? categoryPrices.reduce((sum, item) => sum + item!.amountMinor, 0) : 0;
     const savings = scope === "everything" && price && plan ? Math.max(0, comparisonAmount - plan.amountMinor) : 0;
@@ -42,12 +47,12 @@ function PricingPlansContent({ locale, plans, categories, courseTitles, selected
     const planName = scope === "everything" ? copy.everything : categoryName;
     const buyLabel = copy.getPlan.replace("{plan}", planName).replace("{price}", price || "—");
     return <article className={`pricing-design-card pricing-design-card--${scope}`} key={scope} data-selected={selectedScope === scope} onClick={() => setSelectedScope(scope)} onFocusCapture={() => setSelectedScope(scope)}>
-      <div className="pricing-card-tags">{scope === "everything" ? <><span>{copy.recommended}</span>{savings > 0 && plan ? <span className="pricing-saving">{copy.save.replace("{amount}", formatPlanPrice(locale, { ...plan, amountMinor: savings }))}</span> : null}</> : null}</div>
+      <div className="pricing-card-tags">{scope === "everything" ? <><span>{copy.recommended}</span>{savings > 0 && plan ? <span className="pricing-saving">{copy.save.replace("{amount}", cardPrice(locale, { ...plan, amountMinor: savings }))}</span> : null}</> : null}</div>
       <header className="pricing-card-heading"><h2>{copy[scope]}</h2><p>{scope === "everything" ? copy.everythingDescription : copy.categoryDescription}</p></header>
-      <div className="pricing-card-price"><strong>{price || "—"}</strong>{savings > 0 && plan ? <del>{formatPlanPrice(locale, { ...plan, amountMinor: comparisonAmount })}</del> : null}{plan ? <span>{copy.priceTerm.replace("{months}", String(term))}</span> : null}</div>
+      <div className="pricing-card-price"><strong>{price || "—"}</strong>{savings > 0 && plan ? <del>{cardPrice(locale, { ...plan, amountMinor: comparisonAmount })}</del> : null}{plan ? <span>{copy.priceTerm.replace("{months}", String(term))}</span> : null}</div>
       <div className="pricing-card-includes"><p>{scope === "everything" ? copy.includesAll : copy.chooseCategory}</p><div className={`pricing-category-switch ${scope === "everything" ? "pricing-category-switch--all" : ""}`} role="group" aria-label={copy.category}>{categories.map(item => <PortalButton htmlType="button" key={item.id} title={scope === "category" && plans.some(candidate => candidate.scope === "category" && candidate.device === "pc" && (candidate.scopeId || candidate.category) === item.id && candidate.alreadySubscribed) ? copy.alreadySubscribed : undefined} disabled={scope === "category" && !plans.some(candidate => candidate.scope === "category" && candidate.device === "pc" && candidate.termMonths === term && (candidate.scopeId || candidate.category) === item.id && !candidate.alreadySubscribed && candidate.available !== false)} aria-pressed={scope === "everything" || category === item.id} onClick={() => { if (scope === "category") setCategory(item.id); }}>{item.labels[locale]}</PortalButton>)}</div>
-      <div className="pricing-card-course-list"><p>{scope === "everything" ? <>{copy.courseSummary.replace("{courses}", String(includedCourses.length)).replace("{categories}", String(categories.length))} · <a href={`/${locale}/portal/courses`}>{copy.viewAll}</a></> : copy.categorySummary.replace("{count}", String(includedCourses.length)).replace("{titles}", includedCourses.map(item => item.title).join(", "))}</p><small>{scope === "everything" ? copy.newEverything : copy.newCategory}</small></div></div>
-      <ul className="pricing-card-benefits"><li><span>{copy.points}</span><strong>{(plan?.aiPoints ?? 0).toLocaleString(locale)}</strong></li></ul>
+      <div className="pricing-card-course-list"><p>{scope === "everything" ? <>{copy.courseSummary.replace("{courses}", String(includedCourses.length)).replace("{categories}", String(categories.length))} · <a href={`/${locale}/portal/courses`}>{copy.viewAll}</a></> : copy.categorySummary.replace("{count}", String(includedCourses.length)).replace("{titles}", includedCourses.map(item => item.title).join(copy.courseSeparator))}</p><small>{scope === "everything" ? copy.newEverything : copy.newCategory}</small></div></div>
+      <ul className="pricing-card-benefits"><li><span>{copy.aiTutor}</span><strong>{copy.tutorIncluded}</strong></li></ul>
       {plan && plan.available !== false ? <PurchasePanel key={plan.id} locale={locale} courseId="*" plans={[plan]} allowTrial={false} compact copy={{ buy: buyLabel, choosePlan: copy.term, startTrial: "" }} /> : <p role="status">{scope === "category" && plans.some(item => item.scope === "category") && plans.filter(item => item.scope === "category").every(item => item.alreadySubscribed) ? copy.alreadySubscribed : copy.unavailable}</p>}
     </article>;
   })}</div></div>;

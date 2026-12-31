@@ -10,6 +10,7 @@
 name: Study Group PG I/O
 
 on:
+  pull_request:
   push:
   workflow_dispatch:
 
@@ -23,7 +24,7 @@ concurrency:
 jobs:
   pg-io:
     name: Study Group PostgreSQL I/O
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
       postgres:
@@ -44,6 +45,8 @@ jobs:
       DATABASE_SSL: "0"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -59,15 +62,39 @@ jobs:
         run: bash scripts/studygroup-io-postgres.sh
 
       - name: Run the Helpdesk PostgreSQL io tests
-        run: bash scripts/pg-io-postgres.sh tests/io/postgres/helpdesk-repository.test.ts tests/io/postgres/helpdesk-insights.test.ts
+        run: bash scripts/pg-io-postgres.sh tests/io/postgres/helpdesk-*.test.ts
+
+      - name: Match pg_dump and pg_restore to the PostgreSQL 16 service
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+          bin="$(bash scripts/pg16-bin.sh client)"
+          echo "$bin" >> "$GITHUB_PATH"
 
       - name: Run notification and product PostgreSQL proofs
         run: |
-          NOTIFICATION_QA_DATABASE_URL="$DATABASE_URL" bash scripts/pg-io-postgres.sh \
-            tests/io/postgres/notification-interactions.test.ts \
-            tests/io/postgres/login-device-persistence.test.ts \
-            tests/io/postgres/product-lock-directory.test.ts \
-            tests/io/postgres/schema-fresh-vs-migrations.test.ts
+          set -eo pipefail
+          # Discover ordinary tests by default. Other steps run the specialised
+          # suites. Order, payment and trial are outside this workflow.
+          files=()
+          for file in tests/io/postgres/*.test.ts; do
+            case "${file##*/}" in
+              study-group-*.test.ts|helpdesk-*.test.ts|reporting-*.test.ts) continue ;;
+              lesson-assessment-history.test.ts|learner-reads.test.ts|course-media-s3.test.ts) continue ;;
+              order-persistence.test.ts|payment-persistence.test.ts|visitor-trial-persistence.test.ts) continue ;;
+            esac
+            files+=("$file")
+          done
+          NOTIFICATION_QA_DATABASE_URL="$DATABASE_URL" bash scripts/pg-io-postgres.sh --test-reporter=tap "${files[@]}" | tee "$RUNNER_TEMP/product-pg.tap"
+          grep -Eq '^# pass [1-9][0-9]*$' "$RUNNER_TEMP/product-pg.tap"
+          grep -qx '# todo 0' "$RUNNER_TEMP/product-pg.tap"
+          grep -qx '# skipped 0' "$RUNNER_TEMP/product-pg.tap"
+          grep -qx '# cancelled 0' "$RUNNER_TEMP/product-pg.tap"
+
+      - name: Check dropped PostgreSQL connections in the local service database
+        env:
+          PG_IO_FAULT_DATABASE: study_group_io
+        run: bash scripts/pg-io-postgres.sh tests/io/postgres/pool-disconnect.proof.ts
 
       - name: Check read-time and persisted expiry with isolated legacy fixtures
         run: |
@@ -88,8 +115,4 @@ jobs:
         env:
           REPORTING_TEST_PG: "1"
         run: |
-          bash scripts/pg-io-postgres.sh \
-            tests/io/postgres/reporting-ingestion.test.ts \
-            tests/io/postgres/reporting-daily.test.ts \
-            tests/io/postgres/reporting-analytics.test.ts \
-            tests/io/postgres/reporting-source-integrity.test.ts
+          bash scripts/pg-io-postgres.sh tests/io/postgres/reporting-*.test.ts

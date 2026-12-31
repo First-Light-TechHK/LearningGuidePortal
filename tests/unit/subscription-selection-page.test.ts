@@ -26,19 +26,23 @@ test("five subscription designs retain bilingual responsive states, original ico
   const categories = defaultPortalContent.categories;
   const plans: ProductPlan[] = ([6, 12] as const).flatMap(termMonths => [{ id: `everything-${termMonths}`, courseId: "*", name: "Everything", scope: "everything", scopeId: "*", termMonths, device: "pc", amountMinor: termMonths === 6 ? 9900 : 19800, currency: "usd", aiPoints: termMonths === 6 ? 1500 : 3100 }, ...categories.map(category => ({ id: `${category.id}-${termMonths}`, courseId: "*", name: category.id, scope: "category" as const, scopeId: category.id, termMonths, device: "pc" as const, amountMinor: termMonths === 6 ? 3900 : 7800, currency: "usd" as const, aiPoints: termMonths === 6 ? 500 : 1100 }))]);
   const courseTitles = [{ category: "Chinese Humanities", title: "Chinese History" }, { category: "Chinese Humanities", title: "Chinese Literature" }, { category: "European Humanities", title: "The Art of Seeing" }, { category: "European Humanities", title: "Renaissance Thought" }, { category: "Science", title: "Physics" }, { category: "Science", title: "Chemistry" }, ...Array.from({length:8},(_,index)=>({category:"European Humanities",title:`European Art and Philosophy ${index+1}`}))];
-  const subscription = (scopeId: string): ProductSubscription => ({ id: `sub-${scopeId}`, userId: "owner", planId: `${scopeId}-6`, courseId: "*", scope: scopeId === "everything" ? "everything" : "category", scopeId, device: "pc", stripeSubscriptionId: "sub_stripe", stripeCustomerId: "cus_owner", source: "purchase", state: "active", cancelAtPeriodEnd: false, validFrom: "2026-08-01T00:00:00Z", validTo: "2027-01-31T00:00:00Z" });
+  const subscription = (scopeId: string): ProductSubscription => ({ id: `sub-${scopeId}`, userId: "owner", planId: `${scopeId}-6`, courseId: "*", scope: scopeId === "everything" ? "everything" : "category", scopeId, device: "pc", stripeSubscriptionId: "sub_stripe", stripeCustomerId: "cus_owner", source: "purchase", state: "active", cancelAtPeriodEnd: false, validFrom: "2026-08-01T00:00:00Z", validTo: "2027-04-13T18:00:00Z" });
   const fixtures = [[], [subscription("Chinese Humanities")], [subscription("Chinese Humanities"), subscription("Science")], categories.map(c => subscription(c.id)), [subscription("everything")]];
   const browser = await chromium.launch();
   try { for (const locale of ["en-GB", "zh-CN"] as const) {
-    const copy = getMessages(locale), page = await browser.newPage({ viewport: { width: 1440, height: 1024 } });
+    const copy = getMessages(locale), page = await browser.newPage({ timezoneId: locale === "en-GB" ? "America/Los_Angeles" : "Asia/Hong_Kong", viewport: { width: 1440, height: 1024 } });
     let mode = "success", amountMinor = 3586, resumePending = false;
-    const requests: any[] = [], resumes: unknown[] = [];
+    const requests: any[] = [], checkouts: unknown[] = [];
     const hostedCheckout = "https://checkout.stripe.com/fixture";
     await page.route(hostedCheckout, route => route.fulfill({ status: 204 }));
     await page.route("http://selection.test/**", async route => {
       const pathname = new URL(route.request().url()).pathname;
-      if (pathname === "/api/subscription/quote") { requests.push(route.request().postDataJSON()); return route.fulfill({ status: mode === "success" ? 200 : mode === "anonymous" ? 401 : 400, json: mode === "success" ? { quote: { id: "trusted-quote", amountMinor, currency: "usd", expiresAt: new Date(Date.now() + 600000).toISOString() }, resumePending } : { code: "upgrade_unavailable", error: copy.paymentErrors.upgrade_unavailable } }); }
-      if (pathname === "/api/purchase/checkout") { resumes.push(route.request().postDataJSON()); return route.fulfill({ json: { checkoutUrl: hostedCheckout } }); }
+      if (pathname === "/api/subscription/quote") {
+        requests.push(route.request().postDataJSON());
+        if (mode === "conflict") return route.fulfill({ status: 409, json: { code: "upgrade_in_progress", error: copy.paymentErrors.upgrade_in_progress, blockingOrderId: "order-blocked" } });
+        return route.fulfill({ status: mode === "success" ? 200 : mode === "anonymous" ? 401 : 400, json: mode === "success" ? { quote: { id: "trusted-quote", amountMinor, currency: "usd", expiresAt: new Date(Date.now() + 600000).toISOString() }, resumePending } : { code: "upgrade_unavailable", error: copy.paymentErrors.upgrade_unavailable } });
+      }
+      if (pathname === "/api/purchase/checkout") { checkouts.push(route.request().postDataJSON()); return route.fulfill({ json: { checkoutUrl: hostedCheckout } }); }
       if (pathname.startsWith("/portal/")) return route.fulfill({ body: await readFile(path.join("public", pathname)), contentType: "image/svg+xml" });
       return route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' });
     });
@@ -57,7 +61,21 @@ test("five subscription designs retain bilingual responsive states, original ico
     const mount = (index: number) => page.evaluate(p => (window as any).mount(p), propsFor(index));
     for (let index = 0; index < fixtures.length; index++) {
       await mount(index); const kind = propsFor(index).selection.kind;
+      const hktDate = locale === "en-GB" ? "14 Apr 2027" : "2027年4月14日";
+      if (index === 4) {
+        const summary = page.locator(".pricing-owned-copy p");
+        const next = copy.subscriptionSelection.nextPayment.replace("{date}", hktDate).replace("{price}", "US$99.00");
+        assert.ok((await summary.textContent())?.includes(next));
+        const stopped = propsFor(index);
+        assert.ok(stopped.selection.everything);
+        stopped.selection.everything.renewal = false;
+        await page.evaluate(p => (window as any).mount(p), { ...stopped, key: "ending" });
+        assert.ok((await summary.textContent())?.includes(copy.subscriptionSelection.accessUntil.replace("{date}", hktDate)));
+        await mount(index);
+      }
       if (index === 0) assert.equal(await page.locator(".pricing-design-card").count(), 2);
+      if (index < 3) assert.deepEqual(await page.locator(".pricing-card-benefits strong").allTextContents(),
+        Array(index === 2 ? 1 : 2).fill(copy.pricingDesign.tutorIncluded));
       if (index === 0) {
         for(const viewport of [{width:1280,height:640},{width:1366,height:650},{width:1440,height:768},{width:1536,height:864},{width:1920,height:900},{width:1024,height:768}]) {
           await page.setViewportSize(viewport);
@@ -155,10 +173,10 @@ test("five subscription designs retain bilingual responsive states, original ico
     await page.setViewportSize({ width: 1440, height: 1024 }); await mount(2);
     await page.getByRole("button", { name: copy.pricingDesign.year, exact: true }).click();
     assert.equal(await page.locator(".pricing-card-price strong").textContent(), "US$78.00");
-    assert.equal(await page.locator('.pricing-card-benefits strong').textContent(),'1,100');
+    assert.equal(await page.locator('.pricing-card-benefits strong').textContent(),copy.pricingDesign.tutorIncluded);
     resumePending = true;
     await Promise.all([page.waitForResponse(hostedCheckout), page.locator(".purchase-actions button").click()]);
-    assert.deepEqual(resumes, [{ quoteId: "trusted-quote", locale, resumeOnly: true }]);
+    assert.deepEqual(checkouts, [{ quoteId: "trusted-quote", locale, resumeOnly: true }]);
     resumePending = false;
     await mount(0); await mount(2);
     await page.getByRole("button", { name: copy.pricingDesign.year, exact: true }).click();
@@ -168,19 +186,48 @@ test("five subscription designs retain bilingual responsive states, original ico
     assert.equal(await page.locator(".pricing-upgrade-action button").last().isDisabled(), true);
     assert.equal(await page.locator(".pricing-upgrade-action button").last().evaluate(e=>getComputedStyle(e).backgroundColor),"rgb(152, 162, 179)");
     assert.equal(await page.locator(".pricing-upgrade-card .pricing-card-price strong").textContent(), "—");
+    mode = "conflict";
+    const retry = page.getByRole("button", { name: copy.subscriptionSelection.quoteRetry, exact: true });
+    const [conflict] = await Promise.all([page.waitForResponse(r => r.url().endsWith("/api/subscription/quote")), retry.click()]);
+    assert.equal(conflict.status(), 409);
+    await page.getByText(copy.subscriptionSelection.quoteLoading, { exact: true }).waitFor({ state: "visible" });
+    assert.equal(await page.getByRole("alert").count(), 0);
+    assert.equal(await retry.count(), 0);
+    assert.equal(await page.locator(".pricing-upgrade-action button").last().isDisabled(), true);
+    assert.equal(await page.locator('a[href*="/payment/orders"],a[href*="/subscription/orders"]').count(), 0);
     mode = "success"; amountMinor = 1467; resumePending = true;
-    await page.getByRole("button", { name: copy.subscriptionSelection.quoteRetry, exact: true }).click();
     await page.waitForFunction(() => document.querySelector(".pricing-upgrade-card .pricing-card-price strong")?.textContent === "US$14.67");
+    assert.equal(requests.length, 3, "retry the blocked quote in the background");
+    assert.equal(checkouts.length, 1, "do not submit a checkout when the quote recovers");
     assert.equal(await page.locator(".pricing-upgrade-card .pricing-card-price strong").textContent(), "US$14.67");
     assert.ok((await page.locator(".pricing-upgrade-action button").last().textContent())?.includes("US$14.67"));
+    const accountError = getMessages(locale === "en-GB" ? "zh-CN" : "en-GB").paymentErrors.upgrade_in_progress;
+    const pendingUpgrades: unknown[] = [];
+    await page.route("http://selection.test/api/purchase/checkout", route => {
+      pendingUpgrades.push(route.request().postDataJSON());
+      return route.fulfill({
+        status: 409, json: { code: "upgrade_in_progress", error: accountError, blockingOrderId: "pending-upgrade" },
+      });
+    }, { times: 4 });
+    const action = page.locator(".pricing-upgrade-action");
+    await action.getByRole("button").last().click();
+    await action.getByRole("alert").waitFor();
+    assert.deepEqual(pendingUpgrades, [
+      { quoteId: "trusted-quote", locale, resumeOnly: true },
+      ...Array.from({ length: 3 }, () => ({ quoteId: "trusted-quote", locale, resumeOnly: true, recovery: true, blockingOrderId: "pending-upgrade" })),
+    ]);
+    assert.equal(await action.getByRole("alert").textContent(), copy.paymentErrors.payment_unavailable);
+    assert.equal(await action.getByRole("link", { name: /^(View order|查看订单)$/i }).count(), 0);
+    assert.equal(await action.locator('a[href*="/payment/orders"],a[href*="/subscription/orders"]').count(), 0);
     await Promise.all([page.waitForResponse(hostedCheckout), page.locator(".pricing-upgrade-action button").last().click()]);
-    assert.deepEqual(resumes, Array.from({ length: 2 }, () => ({ quoteId: "trusted-quote", locale, resumeOnly: true })));
+    assert.deepEqual(checkouts, Array.from({ length: 2 }, () => ({ quoteId: "trusted-quote", locale, resumeOnly: true })));
     resumePending = false;
     await mount(0); await mount(1);
     await page.waitForFunction(() => document.querySelector(".pricing-upgrade-card .pricing-card-price strong")?.textContent === "US$14.67");
     const quoteRequests = requests.length;
     await page.locator(".pricing-upgrade-action button").last().click(); await page.waitForURL(`**/${locale}/portal/subscription/confirmation?quoteId=trusted-quote`);
     assert.equal(requests.length, quoteRequests, "the displayed Stripe quote is reused without replacing its price on click");
+    assert.equal(checkouts.length, 2, "a new upgrade still requires consent");
     await page.close();
   } } finally { await browser.close(); delete (globalThis as any).selectionFooter; }
 });

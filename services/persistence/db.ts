@@ -1,5 +1,7 @@
-import { Pool, type QueryResultRow } from "pg";
-import { readFileSync } from "node:fs";
+import { Pool, type PoolClient, type QueryResultRow } from "pg";
+import { portalRuntime } from "../portalRuntime";
+import { resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 
 let pool: Pool | null = null;
 let schemaReady: Promise<void> | null = null;
@@ -14,24 +16,100 @@ export function postgresSsl(connectionString: string) {
   return { rejectUnauthorized: false as const };
 }
 
+const DEFAULT_POOL_MAX = 10;
+
+// Count every process that can overlap (including during a rollout) and its
+// main thread plus API workers. The budget excludes Admin and maintenance.
+export function portalPoolLimit(env: Record<string, string | undefined>) {
+  const budget = env.PORTAL_DB_CONNECTION_BUDGET;
+  const processes = env.PORTAL_DB_MAX_PROCESSES;
+  const shared = env.PG_APP_CONNECTION_BUDGET !== undefined ||
+    env.PG_APP_LEGACY_CONNECTIONS !== undefined || env.ADMIN_DB_CONNECTION_BUDGET !== undefined;
+  const pair = env.PORTAL_HTTP_PROCESSES === "2";
+  if (env.PORTAL_HTTP_PROCESSES !== undefined && env.PORTAL_HTTP_PROCESSES !== "1" && !pair) {
+    throw new Error("Invalid PORTAL_HTTP_PROCESSES");
+  }
+  if (pair && (!shared || env.PORTAL_API_WORKERS)) {
+    throw new Error("Two HTTP processes require explicit connection budgets and no API workers");
+  }
+  if (!shared && budget === undefined && processes === undefined) return DEFAULT_POOL_MAX;
+  function positive(key: string, raw?: string) {
+    if (!raw || !/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+      throw new Error(key + " must be a positive integer");
+    }
+    return Number(raw);
+  }
+  const total = positive("PORTAL_DB_CONNECTION_BUDGET", budget);
+  if (shared) {
+    // Both services validate the same physical cluster envelope. Old
+    // allocations remain reserved until those processes actually exit.
+    const cluster = positive("PG_APP_CONNECTION_BUDGET", env.PG_APP_CONNECTION_BUDGET);
+    const admin = env.ADMIN_DB_CONNECTION_BUDGET === "0" ? 0 :
+      positive("ADMIN_DB_CONNECTION_BUDGET", env.ADMIN_DB_CONNECTION_BUDGET);
+    const legacy = env.PG_APP_LEGACY_CONNECTIONS ?? "0";
+    const reserved = legacy === "0" ? 0 : positive("PG_APP_LEGACY_CONNECTIONS", legacy);
+    if (total + admin + reserved > cluster) throw new Error("PG_APP_CONNECTION_BUDGET exceeded");
+  }
+  const replicas = positive("PORTAL_DB_MAX_PROCESSES", processes);
+  const workers = env.PORTAL_API_WORKERS ? positive("PORTAL_API_WORKERS", env.PORTAL_API_WORKERS) : 0;
+  const perInstance = pair ? 2 : workers + 1;
+  const max = Math.floor(total / (replicas * perInstance));
+  // Helpdesk holds a session advisory lock while its job borrows a second client.
+  if (max < 2) throw new Error("PORTAL_DB_CONNECTION_BUDGET must allow at least two connections per pool");
+  return Math.min(DEFAULT_POOL_MAX, max);
+}
+
 export function getPool() {
   const connectionString = process.env.DATABASE_URL?.trim();
   if (!connectionString) throw new Error("DATABASE_URL is not configured");
   if (!pool) {
-    pool = new Pool({
+    const max = portalPoolLimit(process.env);
+    // Next instrumentation and handlers may bundle db.ts separately. With a
+    // budget, share one Pool per JS runtime. Worker threads have distinct globals.
+    const host = process.env.PORTAL_DB_CONNECTION_BUDGET === undefined
+      ? undefined : globalThis as typeof globalThis & { __lgPortalPool?: Pool };
+    const existing = host?.__lgPortalPool;
+    if (existing && (existing.options.max !== max || existing.options.connectionString !== connectionString)) {
+      throw new Error("Portal pool configuration differs between modules");
+    }
+    pool = existing ?? new Pool({
       connectionString,
-      max: 10,
+      max,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 10_000,
       ssl: postgresSsl(connectionString)
     });
+    if (!existing) {
+      const runtime = portalRuntime();
+      const current = pool;
+      if (runtime) (runtime.closePools ??= new Set()).add(() => current.end());
+      // pg-pool only forwards idle errors. A checked-out connection can die
+      // between statements as well. A single socket loss may emit both a
+      // backend error and an end error. Never log a client or replay writes.
+      const reported = new WeakSet<PoolClient>();
+      const onDisconnect = (_error: Error, client: PoolClient) => {
+        if (reported.has(client)) return;
+        reported.add(client);
+        console.warn("PostgreSQL connection lost");
+      };
+      pool.on("error", onDisconnect);
+      pool.on("connect", client => client.on("error", error => onDisconnect(error, client)));
+    }
+    if (host) host.__lgPortalPool = pool;
   }
   return pool;
 }
 
 export async function ensureSchema() {
   if (!schemaReady) {
-    schemaReady = bootstrapSchema().catch((error) => {
+    schemaReady = bootstrapSchema().then(async () => {
+      // Once a source has taken ownership, a replacement instance with stale
+      // configuration cannot silently resume the legacy polling path.
+      const { rows: [origin] } = await getPool().query("SELECT source FROM course_delivery_origin WHERE singleton");
+      if (origin && origin.source !== process.env.COURSE_SYNC_SOURCE?.trim()) {
+        throw new Error("Portal course source differs from the configured delivery source");
+      }
+    }).catch((error) => {
       schemaReady = null;
       throw error;
     });
@@ -80,6 +158,55 @@ const SCHEMA_PROBE = `
     AND to_regclass('app_files') IS NOT NULL
     AND to_regclass('data_migrations') IS NOT NULL
     AND to_regclass('orm_rows') IS NOT NULL
+    AND to_regclass('product_row_state') IS NOT NULL
+    AND to_regclass('orm_study_user_idx') IS NOT NULL
+    AND to_regclass('live_sessions_status_start_idx') IS NOT NULL
+    AND to_regclass('orm_notifications_user_idx') IS NOT NULL
+    AND to_regclass('orm_course_slug_idx') IS NOT NULL
+    AND to_regclass('orm_course_conflict_idx') IS NOT NULL
+    AND to_regclass('orm_course_admin_idx') IS NOT NULL
+    AND to_regclass('orm_notice_mail_log_idx') IS NOT NULL
+    AND to_regclass('orm_notice_event_idx') IS NOT NULL
+    AND to_regclass('orm_mail_candidates_idx') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('study_group_presences')
+      AND tgname='study_group_seat_clock' AND tgenabled IN ('O','A')
+      AND tgfoid=to_regprocedure('keep_open_seat_clock()') AND tgtype=19 AND tgqual IS NOT NULL)
+    AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('study_group_memberships')
+      AND tgname='study_group_member_active' AND tgenabled IN ('O','A')
+      AND tgfoid=to_regprocedure('require_active_membership_group()') AND tgtype=21 AND tgqual IS NOT NULL)
+    AND to_regclass('registration_position') IS NOT NULL
+    AND to_regclass('orm_verification_user_idx') IS NOT NULL
+    AND to_regclass('orm_verification_hash_idx') IS NOT NULL
+    AND to_regclass('orm_notifications_position_idx') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('product_row_state')
+          AND attname='registration_rows' AND NOT attisdropped)
+    AND (SELECT count(*) FROM pg_trigger WHERE tgrelid=to_regclass('orm_rows') AND tgenabled IN ('O','A')
+          AND tgfoid=to_regprocedure('invalidate_product_row_state()')
+          AND tgname IN ('registration_token_added','registration_token_changed','registration_token_removed')) = 3
+    AND to_regclass('orm_account_user_idx') IS NOT NULL
+    AND to_regclass('orm_due_access_idx') IS NOT NULL
+    AND to_regclass('study_groups_active_host_course_idx') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('product_row_state')
+      AND attname='ordered_rows' AND NOT attisdropped)
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('product_row_state')
+      AND attname='notice_rows' AND NOT attisdropped)
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('orm_rows')
+      AND attname='study_position' AND NOT attisdropped AND atttypid='bigint'::regtype)
+    AND to_regclass('orm_event_position_idx') IS NOT NULL
+    AND to_regclass('orm_sessions_user_idx') IS NOT NULL
+    AND to_regclass('orm_study_replay_idx') IS NOT NULL
+    AND (SELECT count(*) FROM pg_trigger WHERE tgenabled IN ('O','A')
+          AND tgfoid = to_regprocedure('invalidate_product_row_state()')
+          AND (tgname NOT IN ('product_rows_changed','product_rows_removed','product_rows_added')
+            OR (position('notifications' in pg_get_triggerdef(oid)) > 0
+              AND position('notificationLog' in pg_get_triggerdef(oid)) > 0
+              AND position('notificationTemplates' in pg_get_triggerdef(oid)) > 0))
+          AND (tgname NOT IN ('product_rows_changed','product_rows_removed')
+            OR (position('doc:adminCatalogueSnapshot' in pg_get_triggerdef(oid)) > 0
+              AND position('doc:notificationJobState' in pg_get_triggerdef(oid)) > 0))
+          AND ((tgrelid = to_regclass('app_files') AND tgname IN ('product_file_changed','product_files_cleared'))
+            OR (tgrelid = to_regclass('orm_rows') AND tgname IN
+              ('product_rows_added','product_rows_changed','product_rows_removed','product_rows_cleared')))) = 6
     AND to_regclass('reporting_page_events') IS NOT NULL
     AND to_regclass('reporting_page_events_time_idx') IS NOT NULL
     AND to_regclass('reporting_daily_visitors') IS NOT NULL
@@ -176,14 +303,158 @@ const SCHEMA_PROBE = `
         AND column_name = 'scrubbed_at'
         AND table_schema = ANY (current_schemas(false))
     )
-  ) AS ready
+  ) AS ready, to_regclass('orm_notification_log_position_idx') IS NOT NULL AS log_position,
+  (to_regclass('orm_reset_user_idx') IS NOT NULL
+    AND to_regclass('orm_reset_hash_idx') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('product_row_state')
+          AND attname='reset_rows' AND NOT attisdropped)
+    AND (SELECT count(*) FROM pg_trigger WHERE tgrelid=to_regclass('orm_rows') AND tgenabled IN ('O','A')
+          AND tgfoid=to_regprocedure('invalidate_product_row_state()')
+          AND tgname IN ('reset_token_added','reset_token_changed','reset_token_removed')) = 3) AS reset_projection,
+  (EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('study_group_memberships')
+       AND attname='room_generation' AND NOT attisdropped)
+   AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('study_group_attendance_intents')
+       AND attname='plan_generation' AND NOT attisdropped)) AS group_generations,
+  (EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('product_row_state')
+       AND attname='conversation_rows' AND NOT attisdropped AND attnotnull AND atttypid='boolean'::regtype)
+   AND EXISTS (SELECT FROM pg_index WHERE indexrelid=to_regclass('orm_conversation_user_idx')
+       AND indrelid=to_regclass('orm_rows') AND indisvalid)
+   AND (SELECT count(*) FROM pg_trigger WHERE tgrelid=to_regclass('orm_rows') AND tgenabled IN ('O','A')
+       AND tgfoid=to_regprocedure('invalidate_product_row_state()') AND tgqual IS NOT NULL
+       AND (tgname,tgtype) IN (('conversation_added',5),('conversation_removed',9),('conversation_changed',17))) = 3
+  ) AS conversation_projection,
+  (to_regclass('auth_overlay') IS NOT NULL AND to_regclass('auth_users_email_idx') IS NOT NULL
+    AND to_regclass('auth_sessions_owner_idx') IS NOT NULL
+    AND to_regclass('auth_password_resets_order_idx') IS NOT NULL
+    AND to_regclass('auth_password_resets_open_idx') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('product_row_state')
+      AND attname='auth_reset_ready' AND NOT attisdropped AND attnotnull)
+    AND to_regclass('auth_verification_order_idx') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('auth_verification')
+      AND attname='delivery_pending' AND NOT attisdropped AND attnotnull AND atttypid='boolean'::regtype)
+    AND to_regclass('auth_verification_time_idx') IS NOT NULL
+    AND to_regclass('auth_verification_open_idx') IS NOT NULL
+    AND to_regclass('auth_verification_legacy_idx') IS NOT NULL
+    AND to_regprocedure('auth_export_legacy()') IS NOT NULL
+    AND to_regprocedure('auth_has_verification_position_conflicts()') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('product_row_state')
+      AND attname='auth_ready' AND NOT attisdropped AND attnotnull)
+    AND (SELECT count(*) FROM pg_trigger WHERE tgenabled IN ('O','A')
+      AND (tgrelid,tgname) IN ((to_regclass('auth_users'),'auth_user_change'),
+        (to_regclass('auth_sessions'),'auth_session_change'),(to_regclass('auth_verification'),'auth_verification_change'),
+        (to_regclass('orm_rows'),'auth_legacy_insert'),(to_regclass('orm_rows'),'auth_legacy_update'),
+        (to_regclass('auth_password_resets'),'auth_reset_change'),
+        (to_regclass('product_row_state'),'auth_certify'))) = 7) AS auth_projection,
+  (to_regclass('lesson_bookmark_slots') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('orm_rows')
+      AND tgname='sync_lesson_bookmark_slots' AND tgfoid=to_regprocedure('sync_lesson_bookmark_slots()')
+      AND tgenabled IN ('O','A'))) AS bookmark_slots,
+  (EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('lesson_bookmark_slots')
+      AND confrelid=to_regclass('study_record_keys') AND conname='lesson_bookmark_slots_record_owner_fkey' AND convalidated)
+    AND (SELECT count(*) FROM pg_trigger WHERE tgenabled IN ('O','A')
+      AND (tgrelid,tgname) IN ((to_regclass('lesson_bookmark_slots'),'bookmark_slot_needs_owner'),
+        (to_regclass('study_record_keys'),'study_owner_bookmark_slots'))) = 2) AS bookmark_owners,
+  EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('study_record_keys')
+    AND tgname='study_owner_bookmark_slots' AND tgenabled IN ('O','A')
+    AND tgfoid=to_regprocedure('sync_repaired_study_owner_bookmarks_v2()')) AS bookmark_owner_lookup,
+  to_regprocedure('portal_legacy_snapshot()') IS NOT NULL AS legacy_snapshot,
+  (to_regclass('study_order_batches') IS NOT NULL
+    AND to_regprocedure('saved_study_order()') IS NOT NULL
+    AND to_regprocedure('checkpoint_study_order(text[])') IS NOT NULL
+    AND (SELECT count(*) FROM pg_trigger WHERE tgrelid=to_regclass('app_files')
+      AND tgfoid=to_regprocedure('reset_study_order()') AND tgenabled IN ('O','A')
+      AND tgname IN ('study_order_file','study_order_clear')) = 2) AS study_order,
+  (to_regprocedure('auth_effective_provider_records(json)') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_proc WHERE oid=to_regprocedure('auth_checkpoint_provider_identities()')
+      AND proconfig IS NOT NULL)
+    AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('app_files')
+      AND tgname='protect_legacy_student_access' AND tgenabled IN ('O','A')
+      AND tgfoid=to_regprocedure('guard_legacy_student_access_v2()'))) AS snapshot_fields,
+  (to_regclass('auth_provider_overlay') IS NOT NULL AND to_regclass('auth_provider_owner_idx') IS NOT NULL
+    AND to_regprocedure('auth_checkpoint_provider_identities()') IS NOT NULL
+    AND to_regprocedure('auth_export_provider_identities()') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('product_row_state')
+      AND attname='provider_identities_ready' AND NOT attisdropped)
+    AND (SELECT count(*) FROM pg_trigger WHERE tgenabled IN ('O','A') AND
+      (tgrelid=to_regclass('orm_rows') AND tgname IN ('auth_provider_legacy_insert','auth_provider_legacy_update',
+        'auth_provider_legacy_delete','auth_provider_legacy_truncate')
+       OR tgrelid=to_regclass('app_files') AND tgname IN ('auth_provider_file_insert','auth_provider_file_update',
+        'auth_provider_file_delete','auth_provider_file_truncate'))) = 8) AS provider_projection,
+  (to_regclass('avatar_upload_intents') IS NOT NULL
+    AND to_regclass('avatar_upload_recovery_idx') IS NOT NULL
+    AND to_regclass('avatar_upload_owner_recovery_idx') IS NOT NULL) AS avatar_upload_projection,
+  EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('helpdesk_rate_hits')
+    AND attname = 'request_fingerprint' AND attnum > 0 AND NOT attisdropped) AS ticket_admission,
+  (to_regclass('auth_users_notice_legacy_email_idx') IS NOT NULL
+    AND to_regclass('orm_notice_purchase_audience_idx') IS NOT NULL) AS notice_audience,
+  (to_regclass('student_access_state') IS NOT NULL
+    AND to_regclass('student_access_globals') IS NOT NULL
+    AND to_regclass('student_access_user_versions') IS NOT NULL
+    AND to_regclass('student_access_overrides') IS NOT NULL
+    AND to_regclass('student_access_audit') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('app_files')
+      AND tgname='protect_legacy_student_access' AND tgenabled IN ('O','A'))) AS student_access,
+  EXISTS (SELECT FROM pg_index WHERE indexrelid=to_regclass('orm_study_record_owner_idx')
+    AND indrelid=to_regclass('orm_rows') AND indisvalid AND indisready AND indpred IS NOT NULL) AS study_record_owner,
+  (to_regclass('course_delivery_origin') IS NOT NULL
+    AND to_regclass('course_delivery_operation') IS NOT NULL
+    AND to_regclass('course_delivery_version') IS NOT NULL
+    AND to_regclass('course_delivery_one_activation') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('course_delivery_current')
+      AND attname='mirror_digest' AND NOT attisdropped)
+    AND (SELECT count(*) FROM pg_trigger WHERE tgrelid=to_regclass('orm_rows') AND tgenabled IN ('O','A')
+      AND tgname IN ('guard_delivery_insert','guard_delivery_update','guard_delivery_delete'))=3) AS course_delivery,
+  (to_regclass('study_record_keys') IS NOT NULL
+    AND to_regclass('orm_study_record_position_idx') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_index WHERE indexrelid=to_regclass('orm_study_event_business_key')
+      AND indrelid=to_regclass('orm_rows') AND indisunique AND indisvalid AND indisready)
+    AND (SELECT count(*) FROM pg_trigger WHERE tgrelid=to_regclass('orm_rows')
+      AND tgfoid=to_regprocedure('project_study_record_key()') AND tgenabled IN ('O','A')
+      AND tgname IN ('study_record_key_insert','study_record_key_update','study_record_key_delete')) = 3) AS study_keys
 `;
+type SchemaProbe = {
+  ready: boolean;
+  log_position: boolean;
+  reset_projection: boolean;
+  group_generations: boolean;
+  conversation_projection: boolean;
+  auth_projection: boolean;
+  bookmark_slots: boolean;
+  provider_projection: boolean;
+  avatar_upload_projection: boolean;
+  ticket_admission: boolean;
+  notice_audience: boolean;
+  student_access: boolean;
+  study_record_owner: boolean;
+  course_delivery: boolean;
+  study_keys: boolean;
+  bookmark_owners: boolean;
+  bookmark_owner_lookup: boolean;
+  legacy_snapshot: boolean;
+  snapshot_fields: boolean;
+  study_order: boolean;
+};
+
+function isCurrent(state: SchemaProbe | undefined) {
+  return state?.ready === true
+    && state.log_position && state.reset_projection && state.group_generations
+    && state.conversation_projection && state.auth_projection && state.bookmark_slots
+    && state.provider_projection && state.avatar_upload_projection && state.ticket_admission && state.notice_audience
+    && state.student_access && state.study_keys && state.bookmark_owners && state.legacy_snapshot && state.snapshot_fields
+    && state.study_record_owner && state.course_delivery && state.bookmark_owner_lookup && state.study_order;
+}
+
+function readBootstrapMigration(migration: string) {
+  // The source CLI can run from another cwd. The packaged runner launches from the app root.
+  const checkoutFile = resolve(__dirname, "../..", migration);
+  return readFileSync(existsSync(checkoutFile) ? checkoutFile : resolve(process.cwd(), migration), "utf8");
+}
 
 // Exported for the fresh-database proofs (tests/io/postgres/schema-fresh-vs-migrations.test.ts):
 // whether ensureSchema() would take the no-DDL fast path right now.
 export async function schemaIsCurrent(): Promise<boolean> {
-  const result = await getPool().query<{ ready: boolean }>(SCHEMA_PROBE);
-  return result.rows[0]?.ready === true;
+  const { rows: [state] } = await getPool().query<SchemaProbe>(SCHEMA_PROBE);
+  return isCurrent(state);
 }
 
 function isRetryableSchemaLockError(error: unknown) {
@@ -204,12 +475,14 @@ async function runSchemaBatchOnce(): Promise<void> {
     // transaction — including the bootstrap serialization itself — is bounded.
     await client.query(`SET LOCAL lock_timeout = '${SCHEMA_LOCK_TIMEOUT_MS}ms'`);
     await client.query("SELECT pg_advisory_xact_lock($1, 1)", [SCHEMA_BOOTSTRAP_LOCK]);
-    const current = await client.query<{ ready: boolean }>(SCHEMA_PROBE);
-    if (current.rows[0]?.ready === true) {
+    const { rows: [state] } = await client.query<SchemaProbe>(SCHEMA_PROBE);
+    if (isCurrent(state)) {
       await client.query("ROLLBACK");
       return;
     }
-    await client.query(`
+    // Serialize row backfills before taking DDL locks. Never replay 034 solely for a newer projection.
+    await client.query("SELECT pg_advisory_xact_lock(719301, 1)");
+    if (!state?.ready) await client.query(`
       -- Mirrors db/migrations/014_contact_requests.sql.
 -- Additive and repeatable. Roll back application code first; retain this table
 -- for support history. Drop only after an approved export/retention decision.
@@ -594,6 +867,73 @@ CREATE UNIQUE INDEX IF NOT EXISTS orm_accounts_provider_subject_key ON orm_rows 
 WHERE table_name = 'accounts';
 CREATE UNIQUE INDEX IF NOT EXISTS orm_email_binding_token_hash_key ON orm_rows ((payload->>'tokenHash'))
 WHERE table_name = 'emailBindingTokens';
+        -- Mirrors db/migrations/034_product_row_state.sql.
+-- Only a complete aggregate write can certify that these ORM rows cover the
+-- snapshot. A missing row always sends the reader back to legacy hydration.
+CREATE TABLE IF NOT EXISTS product_row_state (
+  singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+  catalogue JSONB
+);
+-- Older writers must not certify coverage or ordering for the new collections.
+ALTER TABLE product_row_state ADD COLUMN IF NOT EXISTS ordered_rows BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE product_row_state ADD COLUMN IF NOT EXISTS notice_rows BOOLEAN NOT NULL DEFAULT FALSE;
+
+CREATE OR REPLACE FUNCTION invalidate_product_row_state() RETURNS trigger
+LANGUAGE plpgsql AS $invalidate$
+BEGIN
+  IF TG_TABLE_NAME = 'app_files' AND TG_OP <> 'TRUNCATE' THEN
+    IF (TG_OP = 'INSERT' OR OLD.path <> 'learning_guide/product.json')
+      AND (TG_OP = 'DELETE' OR NEW.path <> 'learning_guide/product.json') THEN
+      RETURN NULL;
+    END IF;
+  END IF;
+  EXECUTE format('DELETE FROM %I.product_row_state', TG_TABLE_SCHEMA);
+  RETURN NULL;
+END
+$invalidate$;
+
+CREATE OR REPLACE TRIGGER product_file_changed AFTER INSERT OR UPDATE OR DELETE ON app_files
+  FOR EACH ROW EXECUTE FUNCTION invalidate_product_row_state();
+CREATE OR REPLACE TRIGGER product_files_cleared AFTER TRUNCATE ON app_files
+  FOR EACH STATEMENT EXECUTE FUNCTION invalidate_product_row_state();
+
+-- The WHEN clauses avoid queuing a trigger for normal saves. Ownership is
+-- read from the current payload. A removed or renamed row can expose a base
+-- item, and a malformed ID can override a different row during hydration.
+CREATE OR REPLACE TRIGGER product_rows_removed AFTER DELETE ON orm_rows
+  FOR EACH ROW WHEN (OLD.table_name IN ('users','sessions','courses','studyRecords','studyEvents','entitlements','orders','plans','subscriptions','notifications','notificationLog','notificationTemplates','doc:portalContent','doc:adminCatalogueSnapshot','doc:notificationJobState'))
+  EXECUTE FUNCTION invalidate_product_row_state();
+CREATE OR REPLACE TRIGGER product_rows_added AFTER INSERT ON orm_rows
+  FOR EACH ROW WHEN (NEW.table_name IN ('users','sessions','courses','studyRecords','studyEvents','entitlements','orders','plans','subscriptions','notifications','notificationLog','notificationTemplates')
+    AND NEW.payload->'id' IS DISTINCT FROM to_jsonb(NEW.id))
+  EXECUTE FUNCTION invalidate_product_row_state();
+CREATE OR REPLACE TRIGGER product_rows_changed AFTER UPDATE ON orm_rows
+  FOR EACH ROW WHEN (
+    (OLD.table_name IN ('users','sessions','courses','studyRecords','studyEvents','entitlements','orders','plans','subscriptions','notifications','notificationLog','notificationTemplates','doc:portalContent','doc:adminCatalogueSnapshot','doc:notificationJobState')
+      AND (OLD.id <> NEW.id OR OLD.table_name <> NEW.table_name))
+    OR (NEW.table_name IN ('users','sessions','courses','studyRecords','studyEvents','entitlements','orders','plans','subscriptions','notifications','notificationLog','notificationTemplates')
+      AND NEW.payload->'id' IS DISTINCT FROM to_jsonb(NEW.id)))
+  EXECUTE FUNCTION invalidate_product_row_state();
+CREATE OR REPLACE TRIGGER product_rows_cleared AFTER TRUNCATE ON orm_rows
+  FOR EACH STATEMENT EXECUTE FUNCTION invalidate_product_row_state();
+
+-- Repairing missing triggers cannot prove what happened during the gap.
+DELETE FROM product_row_state;
+
+-- Begin with the learner, including on courses shared by many students.
+-- A course-only index also matches all their grants and events. The hash
+-- keeps long legacy IDs indexable without imposing a new length limit.
+CREATE INDEX IF NOT EXISTS orm_study_user_idx ON orm_rows USING hash ((payload->>'userId'))
+  WHERE table_name IN ('studyRecords','studyEvents','entitlements');
+
+-- Per-collection snapshot ordinal. Events also use it for later row-only appends.
+ALTER TABLE orm_rows ADD COLUMN IF NOT EXISTS study_position BIGINT;
+CREATE INDEX IF NOT EXISTS orm_event_position_idx ON orm_rows (study_position)
+  WHERE table_name='studyEvents';
+CREATE INDEX IF NOT EXISTS orm_sessions_user_idx ON orm_rows USING hash ((payload->>'userId'))
+  WHERE table_name='sessions';
+CREATE INDEX IF NOT EXISTS orm_study_replay_idx ON orm_rows USING hash ((payload->>'clientEventId'))
+  WHERE table_name='studyEvents';
         -- Mirrors db/migrations/012_study_group_persistence.sql so a boot with
         -- no schema job self-heals (010 precedent); the two copies must
         -- declare the same tables and constraints
@@ -760,7 +1100,208 @@ WHERE table_name = 'emailBindingTokens';
         );
         CREATE INDEX IF NOT EXISTS study_group_webhook_receipts_received_idx
           ON study_group_webhook_receipts (received_at);
+-- Lookup only the learner's associated orders and subscriptions.
+CREATE INDEX IF NOT EXISTS orm_account_user_idx ON orm_rows USING hash ((payload->>'userId'))
+  WHERE table_name IN ('orders','subscriptions');
+-- UTC seconds are sortable. Noncanonical dates are candidates for the
+-- application parser, which remains authoritative for expiry.
+CREATE INDEX IF NOT EXISTS orm_due_access_idx ON orm_rows
+  ((CASE WHEN payload->>'validTo' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$'
+      THEN left(payload->>'validTo',19) ELSE '' END) COLLATE "C")
+  WHERE (table_name='entitlements' AND payload->>'state'='active')
+     OR (table_name='subscriptions' AND payload->>'state' IN ('active','cancel_at_period_end','grace'));
+-- Do not require historical data to be unique during an upgrade.
+CREATE INDEX IF NOT EXISTS study_groups_active_host_course_idx
+  ON study_groups(host_user_id, course_id) WHERE status='active';
+CREATE INDEX IF NOT EXISTS live_sessions_status_start_idx
+  ON live_sessions(status, starts_at) WHERE status IN ('live','scheduled');
+CREATE INDEX IF NOT EXISTS orm_notifications_user_idx ON orm_rows USING hash ((payload->>'userId'))
+  WHERE table_name='notifications';
+CREATE INDEX IF NOT EXISTS orm_course_slug_idx ON orm_rows USING hash ((payload->>'slug'))
+  WHERE table_name='courses';
+CREATE INDEX IF NOT EXISTS orm_course_conflict_idx ON orm_rows USING hash ((payload->>'adminConflictedId'))
+  WHERE table_name='courses' AND payload->>'adminConflictedId' IS NOT NULL;
+CREATE INDEX IF NOT EXISTS orm_course_admin_idx ON orm_rows USING hash ((payload->>'adminCourseId'))
+  WHERE table_name='courses' AND payload->>'origin'='admin';
+CREATE INDEX IF NOT EXISTS orm_notice_mail_log_idx ON orm_rows USING hash ((payload->>'notificationId'))
+  WHERE table_name='notificationLog' AND payload->>'channel'='email';
+CREATE INDEX IF NOT EXISTS orm_notice_event_idx ON orm_rows USING hash ((payload->>'eventKey'))
+  WHERE table_name IN ('notifications','notificationLog');
+CREATE INDEX IF NOT EXISTS orm_mail_candidates_idx ON orm_rows (id)
+  WHERE table_name='notifications' AND payload ? 'params'
+    AND jsonb_typeof(payload->'params') IN ('object','array');
+
+-- Mirrors db/migrations/036_registration_rows.sql.
+-- A verified full snapshot is the only authority for the newest-first token
+-- list. Older writers publish the default false after changing app_files.
+ALTER TABLE product_row_state ADD COLUMN IF NOT EXISTS registration_rows BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE SEQUENCE IF NOT EXISTS registration_position;
+CREATE INDEX IF NOT EXISTS orm_verification_user_idx ON orm_rows USING hash ((payload->>'userId'))
+  WHERE table_name='verificationTokens';
+CREATE INDEX IF NOT EXISTS orm_verification_hash_idx ON orm_rows USING hash ((payload->>'tokenHash'))
+  WHERE table_name='verificationTokens';
+CREATE INDEX IF NOT EXISTS orm_notifications_position_idx ON orm_rows (study_position)
+  WHERE table_name='notifications';
+
+-- Deleting a row could expose an older token in the base document.
+CREATE OR REPLACE TRIGGER registration_token_removed AFTER DELETE ON orm_rows
+  FOR EACH ROW WHEN (OLD.table_name='verificationTokens')
+  EXECUTE FUNCTION invalidate_product_row_state();
+CREATE OR REPLACE TRIGGER registration_token_added AFTER INSERT ON orm_rows
+  FOR EACH ROW WHEN (NEW.table_name='verificationTokens' AND
+    (NEW.payload->'id' IS DISTINCT FROM to_jsonb(NEW.id) OR NEW.study_position IS NULL))
+  EXECUTE FUNCTION invalidate_product_row_state();
+CREATE OR REPLACE TRIGGER registration_token_changed AFTER UPDATE ON orm_rows
+  FOR EACH ROW WHEN (
+    (OLD.table_name='verificationTokens' AND (OLD.id<>NEW.id OR OLD.table_name<>NEW.table_name))
+    OR (NEW.table_name='verificationTokens' AND (NEW.payload->'id' IS DISTINCT FROM to_jsonb(NEW.id) OR NEW.study_position IS NULL)))
+  EXECUTE FUNCTION invalidate_product_row_state();
+
+-- Mirrors db/migrations/037_study_group_guards.sql.
+-- Older instances write the captured heartbeat time verbatim. A later arrival
+-- must not shorten an existing open lease. A real leave or re-entry is a new
+-- state and must not inherit this guard's previous timestamp.
+CREATE OR REPLACE FUNCTION keep_open_seat_clock() RETURNS trigger
+LANGUAGE plpgsql AS $seat$
+BEGIN
+  NEW.last_seen_at := GREATEST(OLD.last_seen_at, OLD.entered_at);
+  RETURN NEW;
+END
+$seat$;
+
+CREATE OR REPLACE TRIGGER study_group_seat_clock
+  BEFORE UPDATE OF last_seen_at ON study_group_presences
+  FOR EACH ROW WHEN (
+    OLD.left_at IS NULL AND NEW.left_at IS NULL
+    AND OLD.entered_at = NEW.entered_at AND OLD.session_id = NEW.session_id AND OLD.user_id = NEW.user_id
+    AND (NEW.last_seen_at IS NULL OR NEW.last_seen_at < GREATEST(OLD.last_seen_at, OLD.entered_at)))
+  EXECUTE FUNCTION keep_open_seat_clock();
+
+-- The legacy application checked the group only before an async access lookup.
+-- Reject a stale join transaction, never silently drop a write and return success.
+-- Existing historical memberships survive cancellation and remain readable.
+CREATE OR REPLACE FUNCTION require_active_membership_group() RETURNS trigger
+LANGUAGE plpgsql AS $member$
+DECLARE allowed boolean;
+BEGIN
+  IF TG_OP = 'UPDATE' AND OLD.left_at IS NULL AND OLD.group_id = NEW.group_id
+     AND OLD.user_id = NEW.user_id AND OLD.role = NEW.role THEN
+    RETURN NULL;
+  END IF;
+  EXECUTE format('SELECT true FROM %I.study_groups WHERE id=$1 AND status=''active'' FOR SHARE', TG_TABLE_SCHEMA)
+    INTO allowed USING NEW.group_id;
+  IF allowed IS NOT TRUE THEN
+    RAISE check_violation USING CONSTRAINT='study_group_active_membership',
+      MESSAGE='New membership requires an active Study Group.';
+  END IF;
+  RETURN NULL;
+END
+$member$;
+
+CREATE OR REPLACE TRIGGER study_group_member_active
+  AFTER INSERT OR UPDATE ON study_group_memberships
+  FOR EACH ROW WHEN (NEW.role='member' AND NEW.left_at IS NULL)
+  EXECUTE FUNCTION require_active_membership_group();
       `);
+    if (!state?.log_position) await client.query(`
+-- Mirrors db/migrations/038_notice_log_position.sql.
+-- Prepend to notificationLog without scanning every existing audit record.
+-- Retain the index on application rollback. It imposes no uniqueness rule.
+CREATE INDEX IF NOT EXISTS orm_notification_log_position_idx ON orm_rows (study_position)
+  WHERE table_name='notificationLog';
+    `);
+    if (!state?.reset_projection) await client.query(`
+-- Mirrors db/migrations/039_password_reset_rows.sql.
+-- Historical writers invalidate this proof when they replace product.json.
+-- They never certify the mirror until an upgraded full write has rechecked it.
+ALTER TABLE product_row_state ADD COLUMN IF NOT EXISTS reset_rows BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE INDEX IF NOT EXISTS orm_reset_user_idx ON orm_rows USING hash ((payload->>'userId'))
+  WHERE table_name='passwordResetTokens';
+CREATE INDEX IF NOT EXISTS orm_reset_hash_idx ON orm_rows USING hash ((payload->>'tokenHash'))
+  WHERE table_name='passwordResetTokens';
+
+-- A deleted overlay can expose the older payload in product.json.
+CREATE OR REPLACE TRIGGER reset_token_removed AFTER DELETE ON orm_rows
+  FOR EACH ROW WHEN (OLD.table_name='passwordResetTokens')
+  EXECUTE FUNCTION invalidate_product_row_state();
+CREATE OR REPLACE TRIGGER reset_token_added AFTER INSERT ON orm_rows
+  FOR EACH ROW WHEN (NEW.table_name='passwordResetTokens' AND
+    (NEW.payload->'id' IS DISTINCT FROM to_jsonb(NEW.id) OR NEW.study_position IS NULL))
+  EXECUTE FUNCTION invalidate_product_row_state();
+CREATE OR REPLACE TRIGGER reset_token_changed AFTER UPDATE ON orm_rows
+  FOR EACH ROW WHEN (
+    (OLD.table_name='passwordResetTokens' AND (OLD.id<>NEW.id OR OLD.table_name<>NEW.table_name))
+    OR (NEW.table_name='passwordResetTokens' AND (NEW.payload->'id' IS DISTINCT FROM to_jsonb(NEW.id) OR NEW.study_position IS NULL)))
+  EXECUTE FUNCTION invalidate_product_row_state();
+
+-- A repaired trigger cannot attest to mutations during the gap. Other
+-- collections' existing proofs are independent and remain untouched.
+UPDATE product_row_state SET reset_rows=FALSE WHERE reset_rows;
+    `);
+    if (!state?.group_generations) await client.query(`
+-- Mirrors db/migrations/040_group_generations.sql.
+-- Generations belong to an existing logical row, never to a clock or a client.
+-- Existing memberships keep their provider identity. Untagged plans predate 040.
+ALTER TABLE study_group_memberships ADD COLUMN IF NOT EXISTS room_generation INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE study_group_attendance_intents ADD COLUMN IF NOT EXISTS plan_generation INTEGER NOT NULL DEFAULT 0;
+    `);
+    if (!state?.conversation_projection) await client.query(`
+-- Mirrors db/migrations/041_conversation_rows.sql.
+-- Certify identity coverage only after a full save. There is no new ordinal:
+-- the base array still decides between multiple matches in the same scope.
+ALTER TABLE product_row_state ADD COLUMN IF NOT EXISTS conversation_rows BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE INDEX IF NOT EXISTS orm_conversation_user_idx ON orm_rows USING hash ((payload->>'userId'))
+  WHERE table_name='conversations';
+
+-- Only edits of an existing conversation in its original scope keep the proof.
+CREATE OR REPLACE TRIGGER conversation_removed AFTER DELETE ON orm_rows
+  FOR EACH ROW WHEN (OLD.table_name='conversations')
+  EXECUTE FUNCTION invalidate_product_row_state();
+CREATE OR REPLACE TRIGGER conversation_added AFTER INSERT ON orm_rows
+  FOR EACH ROW WHEN (NEW.table_name='conversations')
+  EXECUTE FUNCTION invalidate_product_row_state();
+CREATE OR REPLACE TRIGGER conversation_changed AFTER UPDATE ON orm_rows
+  FOR EACH ROW WHEN ((OLD.table_name='conversations' OR NEW.table_name='conversations') AND
+    (OLD.table_name<>NEW.table_name OR OLD.id<>NEW.id
+     OR NEW.payload->'id' IS DISTINCT FROM to_jsonb(NEW.id)
+     OR OLD.payload->'userId' IS DISTINCT FROM NEW.payload->'userId'
+     OR OLD.payload->'courseId' IS DISTINCT FROM NEW.payload->'courseId'
+     OR OLD.payload->'lessonId' IS DISTINCT FROM NEW.payload->'lessonId'))
+  EXECUTE FUNCTION invalidate_product_row_state();
+
+-- Repair cannot certify writes made while a guard was missing.
+UPDATE product_row_state SET conversation_rows=FALSE WHERE conversation_rows;
+    `);
+    if (!state?.auth_projection) await client.query(readBootstrapMigration("db/migrations/042_auth_relations.sql"));
+    if (!state?.bookmark_slots) await client.query(readBootstrapMigration("db/migrations/resume/043_lesson_bookmark_slots.sql"));
+    // 044 ends by certifying the current legacy file. On a populated upgrade
+    // run exactly that statement after 072 installs the large-document reader.
+    // Neither the DDL nor its invalidation may be skipped, even on repair.
+    const checkpoint = "SELECT auth_checkpoint_provider_identities();";
+    if (!state?.provider_projection) {
+      const provider = readBootstrapMigration("db/migrations/044_provider_identities.sql").trimEnd();
+      if (!provider.endsWith(checkpoint)) throw new Error("Unexpected provider migration checkpoint");
+      await client.query(provider.slice(0, -checkpoint.length));
+    }
+    if (!state?.avatar_upload_projection) await client.query(readBootstrapMigration("db/migrations/045_avatar_upload_intents.sql"));
+    // A missing helpdesk field alone must not replay 034 and invalidate product coverage.
+    if (!state?.ticket_admission) await client.query("ALTER TABLE helpdesk_rate_hits ADD COLUMN IF NOT EXISTS request_fingerprint TEXT");
+    if (!state?.notice_audience) await client.query(readBootstrapMigration("db/migrations/063_notification_audience_indexes.sql"));
+    if (!state?.student_access) await client.query(readBootstrapMigration("db/migrations/064_student_access.sql"));
+    if (!state?.study_keys) await client.query(readBootstrapMigration("db/migrations/study/066_study_business_keys.sql"));
+    if (!state?.bookmark_owners) await client.query(readBootstrapMigration("db/migrations/resume/067_bookmark_record_owner.sql"));
+    if (!state?.legacy_snapshot) await client.query(readBootstrapMigration("db/migrations/068_portal_legacy_snapshot.sql"));
+    if (!state?.study_record_owner) await client.query(readBootstrapMigration("db/migrations/069_study_record_owner.sql"));
+    if (!state?.course_delivery) await client.query(readBootstrapMigration("db/migrations/070_course_delivery.sql"));
+    // Reinstall the lookup whenever 067 has restored the previous trigger.
+    if (!state?.bookmark_owners || !state.bookmark_owner_lookup) {
+      await client.query(readBootstrapMigration("db/migrations/071_bookmark_owner_lookup.sql"));
+    }
+    if (!state?.snapshot_fields || !state.provider_projection || !state.student_access) {
+      await client.query(readBootstrapMigration("db/migrations/072_product_snapshot_fields.sql"));
+    }
+    if (!state?.study_order) await client.query(readBootstrapMigration("db/migrations/073_study_order.sql"));
+    if (!state?.provider_projection) await client.query(checkpoint);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -786,7 +1327,8 @@ async function bootstrapSchema(): Promise<void> {
   }
 }
 
-export async function query<T extends QueryResultRow = QueryResultRow>(text: string, params?: unknown[]) {
+// Only fixed SQL may have a name. A pooled connection reuses the statement, never the rows.
+export async function query<T extends QueryResultRow = QueryResultRow>(text: string, params?: unknown[], name?: string) {
   await ensureSchema();
-  return getPool().query<T>(text, params);
+  return name ? getPool().query<T>({ name, text, values: params }) : getPool().query<T>(text, params);
 }

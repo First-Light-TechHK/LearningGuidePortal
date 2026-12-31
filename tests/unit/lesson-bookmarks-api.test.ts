@@ -161,3 +161,34 @@ test("v2 anchor bounds and LPs follow the sanitised HTML rendered by the client"
     assert.equal((await outside.json()).error, "invalid_paragraph");
   } finally { await restore(); }
 });
+
+test("bookmark ownership is a precondition, never authentication or a user selector", async () => {
+  const { restore } = await isolate("lesson-bookmark-owner-");
+  try {
+    const store = await import("../../services/productStore");
+    const route = await import("../../app/api/study/bookmarks/route");
+    const url = "http://localhost/api/study/bookmarks?courseId=" + COURSE_ID;
+    const user = await verifiedUser(store, "owner-bookmark@example.test");
+    const other = { "X-LG-Expected-User": "other" };
+    const current = { "X-LG-Expected-User": encodeURIComponent(user.id) };
+    const read = (headers?: Record<string, string>) => route.GET(new Request(url, { headers }));
+    clearCookies();
+    assert.equal((await read(current)).status, 401);
+    assert.equal((await route.POST(jsonRequest("POST", url, {}, current))).status, 401);
+    setCookie(SESSION_COOKIE, (await store.createSession(user.id)).token);
+    const denial = await route.POST(jsonRequest("POST", url, {}, { ...other, origin: "https://foreign.test" }));
+    assert.equal((await denial.json()).error, "forbidden_origin");
+    for (const value of ["other", "", current["X-LG-Expected-User"] + ", other"]) {
+      const header = { "X-LG-Expected-User": value };
+      for (const response of [await read(header), await route.POST(jsonRequest("POST", url, {}, header))]) {
+        assert.equal(response.status, 403);
+        assert.deepEqual(await response.json(), { ok: false, error: "account_changed" });
+        assert.match(response.headers.get("Cache-Control")!, /no-store/);
+      }
+    }
+    for (const expected of [undefined, current]) {
+      assert.equal((await (await read(expected)).json()).error, "forbidden", "owner check cannot grant entitlement");
+      assert.equal((await route.POST(jsonRequest("POST", url, {}, expected))).status, 400, "existing input rules still apply");
+    }
+  } finally { await restore(); }
+});

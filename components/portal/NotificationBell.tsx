@@ -9,7 +9,8 @@ import { getMessages } from "@/lib/i18n/messages";
 import type { LearnerNotificationItem } from "@/services/notifications/types";
 import { PortalProvider } from "./ui/PortalProvider";
 import { NotificationCategoryIcon, externalLinkProps, safeNotificationLink } from "./NotificationList";
-import { fetchNotifications, setNotificationRead, trackNotificationInteraction, UNREAD_EVENT } from "./notificationsClient";
+import { updatedRows, useInbox } from "./notificationSync";
+import { trackNotificationInteraction } from "./notificationsClient";
 import s from "./notifications.module.css";
 
 const DROPDOWN_ITEMS = 5;
@@ -33,29 +34,31 @@ function NotificationBellContent({ locale }: { locale: Locale }) {
   const visible = useRef(false);
   const focused = useRef(false);
 
+  const inbox = useInbox(locale, useCallback((unreadCount, notice) => {
+    setCount(unreadCount);
+    if (notice) setItems(items => updatedRows(items, notice));
+  }, []));
+
   // One request gives the count and the five rows. Background refreshes stay silent when they fail.
   const load = useCallback(async () => {
     request.current?.abort();
     const current = request.current = new AbortController();
     try {
-      const result = await fetchNotifications({ filter: "all", limit: DROPDOWN_ITEMS, locale, signal: current.signal });
+      const result = await inbox.load({ filter: "all", limit: DROPDOWN_ITEMS, locale, signal: current.signal });
       if (current.signal.aborted) return;
-      setItems(result.items); setCount(result.unreadCount); setLoaded(true); setFailed(false);
+      setItems(result.items); setLoaded(true); setFailed(false);
     } catch {
       if (!current.signal.aborted && visible.current) setFailed(true);
     }
-  }, [locale]);
+  }, [inbox, locale]);
 
   useEffect(() => { void load(); }, [load, pathname]);
 
   useEffect(() => {
     const onShow = (event: PageTransitionEvent) => { if (event.persisted) void load(); };
-    const onUnread = (event: Event) => setCount(Number((event as CustomEvent<number>).detail) || 0);
     window.addEventListener("pageshow", onShow);
-    window.addEventListener(UNREAD_EVENT, onUnread);
     return () => {
       window.removeEventListener("pageshow", onShow);
-      window.removeEventListener(UNREAD_EVENT, onUnread);
       request.current?.abort();
     };
   }, [load]);
@@ -77,7 +80,7 @@ function NotificationBellContent({ locale }: { locale: Locale }) {
   function follow(item: LearnerNotificationItem) {
     trackNotificationInteraction("notification_item_clicked",item.id);
     // Not awaited: the browser is already following the link.
-    if (item.unread) setNotificationRead(item.id, true, { keepalive: true }).catch(() => undefined);
+    if (item.unread) inbox.mark(item.id, true, true).catch(() => undefined);
     setOpen(false);
   }
 

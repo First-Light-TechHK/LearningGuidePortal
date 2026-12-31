@@ -5,7 +5,9 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 suite=$(mktemp -d "${TMPDIR:-/tmp}/lg-learner.XXXXXXXX")
 trap 'rm -rf -- "$suite"' EXIT
-git ls-files -z | tar --null -T - -cf - | tar -xf - -C "$suite"
+# Keep the same exact exclusion as Git archive, including in sparse checkouts.
+# Any other missing tracked file still makes tar fail.
+git ls-files -z -- ':(top,exclude,literal)docs/phase1/s3-documents.md' | tar --null -T - -cf - | tar -xf - -C "$suite"
 ln -s "$PWD/node_modules" "$suite/node_modules"
 # CI builds immediately before testing. Always build from current sources locally.
 if [[ -n "${CI:-}" && -f .next/BUILD_ID ]]; then

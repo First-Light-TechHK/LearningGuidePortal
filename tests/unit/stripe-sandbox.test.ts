@@ -23,6 +23,34 @@ before(async () => {
 after(async () => { process.chdir(originalCwd); await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
 
 const price = { id: "price_fixture", active: true, livemode: false, type: "recurring", billing_scheme: "per_unit", unit_amount: 7800, currency: "usd", recurring: { interval: "year", interval_count: 1, usage_type: "licensed" } } as Stripe.Price;
+test("Checkout overrides multi-currency and adaptive defaults without changing live merchant settings", async t => {
+  const sandbox = process.env.STRIPE_SANDBOX;
+  t.after(() => { process.env.STRIPE_SANDBOX = sandbox; });
+  const calls = t.mock.method(client.getStripe().checkout.sessions, "create", async (params: Stripe.Checkout.SessionCreateParams) =>
+    ({ currency: params.currency, metadata: params.metadata, adaptive_pricing: params.adaptive_pricing }));
+  for (const flag of ["1", "0"]) {
+    process.env.STRIPE_SANDBOX = flag;
+    await client.createUsdCheckoutSession({ mode: "subscription", currency: "cny", adaptive_pricing: { enabled: true },
+      metadata: { orderId: "order_fixture", checkoutCurrency: "cny" } }, "fixture-" + flag);
+    const params = calls.mock.calls.at(-1)!.arguments[0] as Stripe.Checkout.SessionCreateParams;
+    assert.equal(params.currency, "usd");
+    assert.deepEqual(params.adaptive_pricing, { enabled: false });
+    assert.deepEqual(params.managed_payments, flag === "1" ? { enabled: false } : undefined);
+    assert.deepEqual(params.metadata, { orderId: "order_fixture", checkoutCurrency: "usd" });
+  }
+});
+
+test("Checkout never hands out a link with conflicting currency or localisation evidence", async t => {
+  let response: Partial<Stripe.Checkout.Session>;
+  t.mock.method(client.getStripe().checkout.sessions, "create", async () => response);
+  for (const override of [{ currency: "cny" }, { currency: null }, { metadata: null },
+    { adaptive_pricing: { enabled: true } }, { managed_payments: { enabled: true } },
+    { presentment_details: { presentment_amount: 26000, presentment_currency: "cny" } }]) {
+    response = { metadata: { checkoutCurrency: "usd" }, currency: "usd", url: "https://checkout.stripe.com/fixture", ...override };
+    await assert.rejects(client.createUsdCheckoutSession({ mode: "payment" }, "fixture"), { code: "payment_unavailable" });
+  }
+});
+
 test("annual price validates; accidental monthly, live, amount and currency mismatches fail", () => {
   assert.equal(validateStripePrice(price, { months: 12, amountMinor: 7800 }).id, price.id);
   assert.throws(() => validateStripePrice({ ...price, recurring: { ...price.recurring!, interval: "month" } }, { months: 12 }));

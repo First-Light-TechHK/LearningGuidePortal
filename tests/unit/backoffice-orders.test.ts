@@ -5,6 +5,8 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { stop } from "esbuild";
 import type Stripe from "stripe";
+import type { BackofficeOrdersPage } from "../../contracts/backoffice-orders";
+import { hktDayKey } from "../../lib/hktDate";
 import type { ProductEntitlement, ProductOrder, ProductSubscription } from "../../services/productStore";
 import { COURSE_ID, PLAN_ID, writeProductData } from "./helpers/my-learning";
 
@@ -150,7 +152,8 @@ test("only the orders token can list payments; composed filters use actual payme
   assert.equal((await list.GET(request())).status, 401);
   assert.equal((await confirm("unknown")).status, 404);
   assert.equal((await list.GET(request("?from=2026-02-30", token))).status, 400);
-  const response = await list.GET(request(`?status=paid&search=LEARNER&product=${PLAN_ID}&from=${paid.paidAt!.slice(0, 10)}&to=${paid.paidAt!.slice(0, 10)}`, token));
+  const day = hktDayKey(paid.paidAt!);
+  const response = await list.GET(request(`?status=paid&search=LEARNER&product=${PLAN_ID}&from=${day}&to=${day}`, token));
   assert.equal(response.status, 200);
   const filtered = await response.json();
   assert.deepEqual(filtered.items.map((row: ProductOrder) => row.id), [paid.id]);
@@ -162,14 +165,229 @@ test("only the orders token can list payments; composed filters use actual payme
   assert.equal(all.items[0].status, "processing");
 });
 
+async function orderPage(query: string) {
+  const response = await list.GET(request("?" + query, token));
+  assert.equal(response.status, 200, query);
+  return await response.json() as BackofficeOrdersPage;
+}
+
+test("Hong Kong days follow each version's default, explicit payment and failed attempt dates", async () => {
+  const createdAt = "2026-12-31T15:59:59.999Z";
+  const paidAt = "2026-12-31T18:00:00Z";
+  const yearStart = "from=2027-01-01&to=2027-01-01";
+  await seed([
+    { ...order("paid"), createdAt, paidAt },
+    { ...order("declined"), createdAt, status: "failed", paidAt: undefined,
+      checkoutPaymentAttempt: { eventId: "evt_attempt", attemptedAt: paidAt, state: "failed", canRetry: false } },
+    { ...order("undated"), createdAt, paidAt: undefined },
+  ]);
+  assert.equal((await orderPage(yearStart)).total, 1);
+  assert.equal((await orderPage("version=2&" + yearStart)).total, 0);
+  assert.equal((await orderPage("version=2&dateBasis=created&to=2026-12-31")).total, 3);
+  assert.equal((await orderPage("version=2&dateBasis=paid")).total, 1);
+  assert.equal((await orderPage("version=1")).total, 3);
+  for (const version of [1, 2]) {
+    const query = `version=${version}&${yearStart}`;
+    const paid = await orderPage(query + "&dateBasis=paid");
+    assert.deepEqual(paid.items.map(row => [row.id, row.paymentDate]), [["paid", paidAt]]);
+    const attempts = await orderPage(query + "&dateBasis=attempt&status=failed");
+    assert.deepEqual(attempts.items.map(row => [row.id, row.paymentAttemptAt, row.paymentDate]), [["declined", paidAt, null]]);
+    assert.equal((await orderPage(`version=${version}&dateBasis=paid&to=2026-12-31`)).total, 0);
+  }
+});
+
+test("a Hong Kong date includes both endpoints to the millisecond before pagination and preserves time and ID order", async () => {
+  const midnight = "2026-12-31T16:00:00.000Z";
+  await seed([
+    { ...order("edge-before"), paidAt: "2026-12-31T15:59:59.999Z" },
+    { ...order("edge-a"), paidAt: midnight },
+    { ...order("edge-z"), paidAt: midnight },
+    { ...order("edge-last"), paidAt: "2027-01-01T15:59:59.999Z" },
+    { ...order("edge-after"), paidAt: "2027-01-01T16:00:00.000Z" },
+    { ...order("other"), paidAt: midnight },
+    { ...order("edge-refund"), paidAt: midnight, status: "refunded" },
+  ]);
+  for (const version of [1, 2]) {
+    const query = `version=${version}&search=edge&status=paid&product=${PLAN_ID}&dateBasis=paid`;
+    assert.equal((await orderPage(query + "&from=2027-01-01")).total, 4);
+    assert.equal((await orderPage(query + "&to=2027-01-01")).total, 4);
+    const both = query + "&from=2027-01-01&to=2027-01-01&pageSize=2";
+    const first = await orderPage(both + "&page=1");
+    const last = await orderPage(both + "&page=2");
+    assert.deepEqual([first.total, last.total, first.page, last.page], [3, 3, 1, 2]);
+    assert.deepEqual([...first.items, ...last.items].map(row => row.id), ["edge-last", "edge-z", "edge-a"]);
+  }
+});
+
+test("offsets, legacy days and invalid values cannot shift the Hong Kong month or create a payment date", async () => {
+  await seed([
+    { ...order("east"), paidAt: "2028-03-01T00:00:00+08:00" },
+    { ...order("west"), paidAt: "2028-02-29T08:00:00-08:00" },
+    { ...order("legacy"), paidAt: "2028-03-01" },
+    { ...order("invalid"), paidAt: "2028-03-01T99:00:00Z" },
+    { ...order("missing-zone"), paidAt: "2028-03-01T00:00:00" },
+  ]);
+  const march = await orderPage("from=2028-03-01&to=2028-03-01");
+  assert.deepEqual(march.items.map(row => row.id).sort(), ["east", "legacy", "west"]);
+  assert.equal((await orderPage("from=2028-02-29&to=2028-02-29")).total, 0);
+  for (const range of ["from=2027-02-29", "to=2027-04-31", "from=2027-01-01&to=2026-12-31", "from=2027-01-01T00:00:00Z"]) {
+    assert.equal((await list.GET(request("?" + range, token))).status, 400, range);
+  }
+});
+
+test("v2 distinguishes lifecycle, payment, recovery and actual dates without changing legacy callers", async () => {
+  const pending: ProductOrder = { ...order("new-order"), status: "pending", paidAt: undefined, createdAt: date(0),
+    stripeCheckoutSessionId: "cs_Test123", stripeSubscriptionId: null, checkoutExpiresAt: date(1),
+    reconciliation: { state: "retry", checkedAt: date(0), retryCount: 2, nextRetryAt: date(1), errorCode: "provider_unavailable" } };
+  const paid = { ...order("paid"), reconciliation: { state: "synced" as const, checkedAt: date(0), retryCount: 0,
+    paymentConfirmed: true, actualAmountMinor: 7800, actualCurrency: "usd", invoiceStatus: "paid" } };
+  const owner = subscription("local-sub", paid);
+  const declined: ProductOrder = { ...order("declined"), status: "pending", paidAt: undefined, stripeSubscriptionId: null,
+    checkoutPaymentAttempt: { eventId: "evt_checkout", attemptedAt: date(-2), canRetry: true, state: "failed", paymentIntentId: "pi_Latest" } };
+  await seed([pending, paid, declined, { ...order("renewed", "sub_active", date(-80), date(-41)), quoteId: "invoice_in_renewed", paidAt: undefined },
+    { ...order("canceled", "sub_cancel"), status: "canceled", closureReason: "replaced_by_new_order",
+      replacementOrderId: pending.id, lastStripeStatus: "expired" },
+    { ...declined, id: "expired", quoteId: "quote_expired", stripeInvoiceId: null, stripePaymentIntentId: null,
+      status: "canceled", closureReason: "checkout_expired" },
+    { ...order("review", "sub_upgrade"), status: "pending", kind: "upgrade", paidAt: undefined,
+      reconciliation: { state: "review", checkedAt: date(0), retryCount: 1, paymentConfirmed: true, actualAmountMinor: 4100, actualCurrency: "cny" } },
+    { ...order("elsewhere"), stripeEnvironment: "SIT" }, { ...order("demo"), paymentMode: "demo" },
+    { ...order("trial"), kind: "trial_activation" }, { ...order("free"), amountMinor: 0 }],
+    [owner], [grant("owned", owner, paid.id), { ...grant("foreign", owner, paid.id), userId: "another" }]);
+  const query = async (suffix = "") => (await list.GET(request("?version=2" + suffix, token))).json();
+  const inspectV2 = async (id: string) => (await detail.GET(request("/" + id + "?version=2", token), params(id))).json();
+  assert.equal((await detail.GET(request("/new-order", token), params(pending.id))).status, 404);
+  assert.equal((await detail.GET(request("/elsewhere?version=2", token), params("elsewhere"))).status, 404);
+  const all = await query("&pageSize=1");
+  assert.equal(all.total, 7);
+  assert.equal(all.items[0].id, pending.id);
+  assert.equal(all.items[0].paymentStatus, null);
+  assert.equal(all.items[0].stripeCheckoutSessionId, undefined);
+  assert.equal((await query("&dateBasis=paid")).total, 1);
+  assert.equal((await query("&dateBasis=created&from=" + hktDayKey(pending.createdAt))).total, 1);
+  assert.equal((await query("&dateBasis=attempt&from=" + hktDayKey(pending.createdAt))).total, 0);
+  assert.equal((await query("&issuesOnly=true")).total, 2);
+  assert.equal((await query("&search=cs_Test123&orderType=purchase&orderStatus=pending&syncStatus=retry")).total, 1);
+  for (const reference of ["cs_test123", "cs_Test", "sub_act", "pi_Late"]) assert.equal((await query("&search=" + reference)).total, 0);
+  assert.equal((await query("&search=LEARNER")).total, 7);
+  assert.equal((await query("&search=sub_active")).total, 2);
+  assert.equal((await query("&search=in_renewed&orderType=renewal")).total, 1);
+  assert.equal((await query("&search=pi_paid")).total, 1);
+  const retryable = await query("&search=pi_Latest&status=failed&orderStatus=pending");
+  assert.equal(retryable.items[0].canRetryPayment, true);
+  assert.equal((await inspectV2("expired")).paymentAttempt.canRetry, false);
+  assert.equal((await inspectV2("expired")).orderStatus, "expired");
+  assert.equal((await inspectV2("canceled")).orderStatus, "canceled");
+  assert.equal((await inspectV2("canceled")).replacementOrderId, pending.id);
+  const review = await inspectV2("review");
+  assert.equal(review.paymentStatus, "paid");
+  assert.equal(review.orderStatus, "review");
+  assert.equal(review.canConfirmRefund, false);
+  assert.equal(review.actualCurrency, "cny");
+  assert.equal(review.receiptAvailable, false);
+  await store.editProductData(data => {
+    for (const reason of ["provider_unavailable", "internal note"]) store.addOrderActivity(data, {
+      orderId: paid.id, operatorId: "emp-test", action: "resynchronise", result: "failed", reason, providerReference: "private",
+    });
+  });
+  const successful = await inspectV2("paid");
+  assert.equal(successful.orderStatus, "paid");
+  assert.equal(successful.canConfirmRefund, true);
+  assert.equal(successful.activities.length, 2);
+  assert.match(JSON.stringify(successful.activities), /provider_unavailable/);
+  assert.doesNotMatch(JSON.stringify(successful.activities), /internal note|private/);
+  assert.equal(successful.invoiceStatus, "paid");
+  assert.equal(successful.entitlements.length, 1);
+  assert.equal(successful.consistency, "passed");
+  for (const suffix of ["?version=3", "?dateBasis=created", "?version=2&orderStatus=open", "?version=2&syncStatus=broken",
+    "?version=2&orderType=trial", "?version=2&issuesOnly=yes"]) assert.equal((await list.GET(request(suffix, token))).status, 400);
+});
+
+test("v2 keeps confirmed, pending, failed and refunded payments independent from the five sync outcomes", async () => {
+  const checkedAt = date(0);
+  const state = { checkedAt, retryCount: 0 };
+  await seed([
+    { ...order("unknown"), status: "pending", paidAt: undefined, stripeInvoiceId: null, stripePaymentIntentId: null },
+    { ...order("processing"), status: "pending", lastStripeStatus: "processing", reconciliation: { ...state, state: "synced" } },
+    { ...order("syncing"), status: "pending", reconciliation: { ...state, state: "syncing", paymentConfirmed: true } },
+    { ...order("failed"), quoteId: "invoice_in_failed", status: "failed", reconciliation: { ...state, state: "retry" } },
+    { ...order("refunded"), status: "refunded", reconciliation: { ...state, state: "review", paymentConfirmed: true } },
+  ]);
+  for (const [id, orderStatus, payment, sync] of [
+    ["unknown", "pending", null, "unverified"],
+    ["processing", "processing", "processing", "synced"],
+    ["syncing", "paid_pending_activation", "paid", "syncing"],
+    ["failed", "failed", "failed", "retry"],
+    ["refunded", "refunded", "refunded", "review"],
+  ]) {
+    const result = await list.GET(request(`?version=2&syncStatus=${sync}&orderStatus=${orderStatus}`, token));
+    const { items } = await result.json();
+    assert.equal(items.length, 1);
+    assert.equal(items[0].id, id);
+    assert.equal(items[0].paymentStatus, payment);
+    if (payment !== "paid" && payment !== "refunded") assert.equal(items[0].paymentDate, null);
+    if (id === "failed") assert.equal(items[0].orderType, "renewal");
+  }
+});
+
+test("v2 applies the unified status before paging and keeps refund authority tied to the persisted order", async () => {
+  const attempt = { eventId: "evt_decline", attemptedAt: date(-1), state: "failed" as const, canRetry: true };
+  const confirmed = { checkedAt: date(0), state: "synced" as const, paymentConfirmed: true, retryCount: 0 };
+  const retryable: ProductOrder = { ...order("retryable"), status: "pending", paidAt: undefined, checkoutPaymentAttempt: attempt };
+  await seed([
+    { ...order("grant-missing"), createdAt: date(-4) },
+    { ...order("historic", "sub_history", date(-50), date(-20)), createdAt: date(-3) },
+    { ...order("paid-but-inconsistent"), reconciliation: { ...confirmed, actualCurrency: "cny" } },
+    { ...retryable, id: "final-failure", checkoutPaymentAttempt: { ...attempt, canRetry: false } },
+    { ...retryable, id: "confirmed", createdAt: date(-1), reconciliation: confirmed },
+    { ...retryable, id: "late", status: "canceled", reconciliation: confirmed },
+    retryable,
+  ]);
+  const query = async (value: string) => (await list.GET(request("?version=2&orderStatus=" + value, token))).json();
+  const page = await query("paid_pending_activation&pageSize=1&page=2");
+  assert.equal(page.total, 2);
+  assert.equal(page.items[0].id, "grant-missing");
+  assert.equal((await query("paid")).items[0].id, "historic");
+  assert.equal((await query("pending")).items[0].id, "retryable");
+  assert.equal((await query("failed")).items[0].id, "final-failure");
+  assert.equal((await query("review")).total, 2);
+  for (const id of ["confirmed", "grant-missing", "paid-but-inconsistent", "late"]) {
+    const row = await (await detail.GET(request("/" + id + "?version=2", token), params(id))).json();
+    assert.equal(row.canConfirmRefund, id === "grant-missing" || id === "paid-but-inconsistent");
+    assert.equal(row.orderStatus, id === "late" || id === "paid-but-inconsistent" ? "review" : "paid_pending_activation");
+  }
+});
+
+test("sync and issue routes validate the integration credential, identity and pagination before dispatch", async () => {
+  const sync = await import("../../app/api/integration/orders/[id]/sync/route");
+  const issues = await import("../../app/api/integration/orders/reconciliation/issues/route");
+  assert.equal((await issues.GET(request())).status, 401);
+  assert.equal((await issues.GET(request("?pageSize=101", token))).status, 400);
+  assert.equal((await sync.POST(request("/sync", "invalid", {}), params("unknown"))).status, 401);
+  assert.equal((await sync.POST(request("/sync", token, { operatorId: "/" }), params("unknown"))).status, 400);
+  const active = order("to-sync");
+  await seed([active, { ...order("refunded"), status: "refunded" }, { ...order("abroad"), stripeEnvironment: "SIT" }]);
+  const trigger = (id: string) => sync.POST(request("/sync", token, { operatorId: "emp-test" }), params(id));
+  assert.equal((await trigger("abroad")).status, 404);
+  assert.equal((await trigger("refunded")).status, 409);
+  const queued = await trigger(active.id);
+  assert.equal(queued.status, 202);
+  assert.deepEqual(await queued.json(), { state: "queued" });
+  assert.deepEqual(await (await trigger(active.id)).json(), { state: "running" });
+  const persisted = await store.readProductData();
+  assert.equal(persisted.orderActivities.filter(entry => entry.operatorId === "emp-test" && entry.action === "resynchronise").length, 1);
+  assert.equal(persisted.orders.length, 3);
+  assert.equal((await issues.GET(request("?page=1&pageSize=10", token))).status, 200);
+});
+
 test("signed Checkout attempts appear in BackOffice and allow a same-order retry", async () => {
   const seconds = 1796983200;
-  const day = new Date(seconds * 1000).toISOString().slice(0, 10);
+  const day = hktDayKey(seconds * 1000);
   const pending: ProductOrder = { ...order("same-checkout"), status: "pending", paidAt: undefined, stripeSubscriptionId: null,
     stripeInvoiceId: null, stripePaymentIntentId: null, stripeCheckoutSessionId: "cs_attempt",
     price: { stripePriceId: "price_attempt", lookupKey: "price_attempt", amountMinor: 7800, currency: "usd", termMonths: 6 } };
   await seed([pending]);
-  const metadata = { app: "learning_guide", orderId: pending.id, userId: pending.userId, quoteId: pending.quoteId, planId: pending.planId };
+  const metadata = { app: "learning_guide", orderId: pending.id, userId: pending.userId, quoteId: pending.quoteId, planId: pending.planId, checkoutCurrency: "usd" };
   const paidSubscription = { id: "sub_attempt", customer: "cus_attempt", status: "active", items: {
     data: [{ price: { id: pending.price!.stripePriceId }, current_period_start: seconds, current_period_end: seconds + 86400 }] } };
   const session = { id: pending.stripeCheckoutSessionId, livemode: false, status: "open", payment_status: "unpaid", mode: "subscription",
@@ -242,6 +460,14 @@ test("signed Checkout attempts appear in BackOffice and allow a same-order retry
     assert.equal(expired.status, "failed");
     assert.equal(expired.paymentAttempt.canRetry, false);
     assert.equal((await store.readProductData()).orders[0].status, "canceled");
+
+    await seed([pending]);
+    session.status = "open";
+    session.subscription = null;
+    Reflect.deleteProperty(session.metadata, "checkoutCurrency");
+    await deliver("payment_intent.payment_failed", "evt_unlocked_decline");
+    assert.equal((await (await lookup()).json()).paymentAttempt.canRetry, false);
+    assert.equal((await manageOrderPayment(pending.userId, pending.id, "resume")).checkoutUrl, undefined);
   } finally {
     stripe.checkout.sessions.list = originalList;
     stripe.checkout.sessions.retrieve = originalRetrieve;

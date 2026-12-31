@@ -1,6 +1,6 @@
 schema: overlay-suite/v2
 id: order
-title: Order Management
+title: Order Management and receipts
 status: active
 kind: functional
 subject: product
@@ -9,4 +9,4 @@ packages:
   - modules/order-management
   - modules/payment-management
 blocked_reason: null
-product_command: node --import tsx --require ./scripts/register-tsconfig-paths.cjs --test --test-concurrency=1 tests/io/order.test.ts && bash scripts/pg-io-postgres.sh tests/io/postgres/order-persistence.test.ts
+product_command: node --import tsx --require ./scripts/register-tsconfig-paths.cjs --test --test-concurrency=1 tests/io/order.test.ts tests/io/receipt-locale.test.ts tests/io/stripe-receipt-identity.test.ts tests/io/upgrade-receipt.test.ts && bash scripts/pg-io-postgres.sh tests/io/postgres/order-persistence.test.ts

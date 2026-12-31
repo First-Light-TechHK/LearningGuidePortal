@@ -17,7 +17,7 @@ test("homepage title and underline stay centred after removing the Why Us label"
     plugins: [{ name: "homepage-fixtures", setup(b) {
       b.onResolve({ filter: /^(next\/|@\/services\/|@\/components\/portal\/(CatalogueCourseCard|PortalFooter|PortalHeader|BannerCarousel|BannerSlides)$)/ }, args => args.path === "@/services/courseCoverSigning" ? undefined : ({ path: args.path, namespace: "fixture" }));
       b.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ loader: "tsx", contents:
-        args.path.endsWith("productStore") ? "export const listPublishedCourses=async()=>[];export const getPortalContent=async()=>({categories:[]});"
+        args.path.endsWith("productStore") ? "export const listPublishedCourses=async()=>[];export const getPortalContent=async()=>({categories:[],banners:{'en-GB':[],'zh-CN':[]}});"
         : args.path.endsWith("productAuth") ? "export const currentProductUser=async()=>null;"
         : args.path.endsWith("adminCatalogue") ? "export const adminCatalogueEnabled=()=>false;export const getPopularCourseIds=async()=>({published:false,courseIds:[]});export const getHomeBanners=async()=>({published:false,slides:null});"
         : args.path.endsWith("/s3") ? "export const signCourseMediaUrl=async src=>src;"
