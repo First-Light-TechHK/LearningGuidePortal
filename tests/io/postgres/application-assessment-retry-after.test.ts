@@ -22,7 +22,7 @@ test("worker persists upstream backoff without crossing assessment deadlines or 
     await getPool().end();
   });
   const courseId = "modeling-life", lessonId = "modeling-life-lesson-2";
-  const labels = ["header", "release", "short-hint", "invalid-hint", "equal", "inside", "attempts", "preparations", "forbidden"] as const;
+  const labels = ["header", "release", "short-hint", "invalid-hint", "equal", "inside", "attempts", "preparations", "forbidden", "invalid"] as const;
   type Case = typeof labels[number];
   const users = new Map<Case, string>();
   for (const label of labels) users.set(label, (await verifiedUser(store, `m55-${label}@example.test`)).id);
@@ -124,16 +124,23 @@ test("worker persists upstream backoff without crossing assessment deadlines or 
   await runAssessmentJob(inside);
   assert.equal((await read(inside.assessmentJob.userId)).record.assessmentJob.dueAt, iso(Date.now() + 8000));
   for (const [label, options] of [["equal", { budget: 8000 }], ["attempts", { attempts: 3 }],
-    ["preparations", { prepare: true, preparations: 2 }], ["forbidden", {}]] as const) {
+    ["preparations", { prepare: true, preparations: 2 }], ["forbidden", {}], ["invalid", {}]] as const) {
     const current = await enqueue(label, options);
     if (label === "forbidden") respond = () => Response.json({ error: { code: "forbidden" } }, { status: 403, headers: { "Retry-After": "8" } });
+    if (label === "invalid") respond = () => Response.json({ error: { code: "TERMINAL" } }, { status: 422 });
     const callsBefore: number = calls.length;
     await runAssessmentJob(current);
     const failed = (await read(current.assessmentJob.userId)).record;
     assert.equal(calls.length, callsBefore + 1, label);
     assert.equal(failed.evaluation.status, "failed", label);
-    assert.equal(failed.evaluation.failureReason, "serviceUnavailable", label);
-    assert.equal(failed.assessmentJob, undefined, label);
+    const terminal = label === "forbidden" || label === "invalid";
+    assert.equal(failed.evaluation.failureReason, terminal ? "serviceUnavailable" : "rateLimited", label);
+    assert.equal(failed.assessmentJob.dueAt, undefined, label);
+    assert.equal(failed.assessmentJob.leaseId, undefined, label);
+    // The final attempt's 9s backoff floor exceeds the upstream 8s hint.
+    const delay = label === "attempts" ? 9000 : 8000;
+    assert.deepEqual(failed.assessmentJob.recovery, terminal ? undefined : { retryAt: iso(Date.now() + delay) }, label);
+    assert.ok(!(await dueAssessments("9999-01-01T00:00:00.000Z")).some(row => row.evaluation?.id === current.evaluation?.id), label);
     assert.equal(failed.submissions[0].result, undefined, label);
   }
   t.diagnostic("Release 503 kept its 2400ms hint. Backoff floor, invalid hint, equal deadline, final attempts, preparations and 403 retained their terminal or retry behavior.");

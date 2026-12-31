@@ -148,7 +148,7 @@ test("assessment routes preserve revisions, replay, cancellation and account own
     calls++;
     if (!input.attempt) return Response.json({ data: { ...base, accepted: [] } });
     if (mode === "retry") return Response.json({ error: { code: "TEMPORARY" } }, { status: 503 });
-    if (mode === "fail") return Response.json({ error: { code: "TERMINAL" } }, { status: 422 });
+    if (mode === "fail") return Response.json({ error: { code: "TEMPORARY" } }, { status: 503, headers: { "Retry-After": "500" } });
     claim();
     await held;
     return Response.json({ data: { ...base, accepted, feedback: {
@@ -178,18 +178,27 @@ test("assessment routes preserve revisions, replay, cancellation and account own
   assert.equal(retry.evaluation?.progress?.stage, "retrying");
   assert.ok(Date.parse(retry.assessmentJob.dueAt) > Date.parse(retry.updatedAt));
   mode = "fail";
-  await runAssessmentJob({ ...retry, assessmentJob: { ...retry.assessmentJob, dueAt: new Date(0).toISOString() } });
+  const now = Date.parse(retry.assessmentJob.dueAt);
+  t.mock.timers.enable({ apis: ["Date"], now });
+  await runAssessmentJob(retry);
   const failed = await read();
   assert.equal(failed.evaluation.status, "failed");
   assert.equal(failed.evaluation.result, undefined);
   assert.deepEqual(await dueAssessments("9999-01-01T00:00:00.000Z"), []);
   assert.equal((await reply(submit(), 200)).data.version, failed.version);
-  const retried = (await reply(submit({ ...submission, expectedVersion: failed.version }), 202)).data;
+  assert.equal((await reply(submit({ ...submission, expectedVersion: failed.version }), 200)).data.version, failed.version);
+  assert.equal(failed.evaluation.failureReason, "serviceUnavailable");
+  assert.equal(failed.evaluation.recovery.retryAt, new Date(now + 500000).toISOString());
+  const action = { action: "resume", evaluationId: id, clientEventId: randomUUID(), expectedVersion: failed.version, locale: submission.locale };
+  const resume = () => POST(request("application/evaluate", "POST", action), application);
+  await reply(resume(), 429);
+  t.mock.timers.setTime(now + 500000);
+  const retried = (await reply(resume(), 202)).data;
+  assert.equal((await reply(resume(), 202)).data.version, retried.version);
   assert.equal(retried.evaluation.id, id);
   assert.equal(retried.evaluation.releaseId, failed.evaluation.releaseId);
   assert.deepEqual(retried.submissions, failed.submissions);
 
-  await runAssessmentJob(await job());
   mode = "late";
   const finishing = runAssessmentJob(await job());
   const completion = assert.rejects(finishing, { code: "ASSESSMENT_CONFLICT" });
